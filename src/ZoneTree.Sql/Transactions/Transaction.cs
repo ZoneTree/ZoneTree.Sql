@@ -114,7 +114,12 @@ internal sealed class Transaction : IDisposable
 
   bool TryGetCached(in StoreKey key, out byte[] value)
   {
-    if (cache.TryGet(in key, snapshot, out value))
+    if (!cache.ShouldUse(out var sample))
+      return reader.TryGet(in key, out value);
+    var hit = cache.TryGet(in key, snapshot, out value);
+    if (sample)
+      cache.Record(hit);
+    if (hit)
       return true;
     if (!reader.TryGet(in key, out value))
       return false;

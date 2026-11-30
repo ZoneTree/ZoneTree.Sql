@@ -28,6 +28,12 @@ namespace ZoneTree.Sql.Storage;
 /// A transaction that writes many keys marks the whole cache instead of each bucket.
 /// A key is admitted on its second miss in a bucket, so a scan of cold keys does not
 /// allocate entries or push out hot ones.
+///
+/// A miss costs about 150 ns, mostly the bucket's cache line, and a hit saves 500 ns
+/// or more: below a hit rate of about 15% the cache costs more than it saves. Every
+/// 16th read of a thread samples the hit rate. Below 10%, the other reads bypass the
+/// cache; above 20%, they use it again. The sampled reads keep admitting hot keys, so
+/// a workload that turns hot turns the cache back on.
 /// </remarks>
 internal sealed class RowCache
 {
@@ -63,6 +69,51 @@ internal sealed class RowCache
   int allWriters;
 
   long allLastCommit;
+
+  const int SampleMask = 15;
+
+  const int SamplesPerDecision = 1024;
+
+  [ThreadStatic]
+  static uint readTick;
+
+  volatile bool bypass;
+
+  int sampledLookups;
+
+  int sampledHits;
+
+  /// <summary>
+  /// Decides how a read uses the cache: false skips it; sample tells whether the read
+  /// counts toward the hit rate.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool ShouldUse(out bool sample)
+  {
+    sample = (++readTick & SampleMask) == 0;
+    return sample || !bypass;
+  }
+
+  /// <summary>Records a sampled lookup.</summary>
+  public void Record(bool hit)
+  {
+    if (hit)
+      Interlocked.Increment(ref sampledHits);
+    if (Interlocked.Increment(ref sampledLookups) < SamplesPerDecision)
+      return;
+    var lookups = Interlocked.Exchange(ref sampledLookups, 0);
+    var hits = Interlocked.Exchange(ref sampledHits, 0);
+    if (lookups < SamplesPerDecision)
+      return;
+    var rate = (double)hits / lookups;
+    if (rate < 0.10)
+      bypass = true;
+    else if (rate > 0.20)
+      bypass = false;
+  }
+
+  /// <summary>True while the sampled hit rate is too low for the cache to pay.</summary>
+  public bool IsBypassed => bypass;
 
   public RowCache(int capacity)
   {

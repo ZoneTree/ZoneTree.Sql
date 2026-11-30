@@ -96,6 +96,7 @@ internal sealed class Store : IDisposable
             x.CompressionBlockSize = options.CompressionBlockSize;
             x.KeyCacheSize = options.KeyCacheSize;
             x.ValueCacheSize = options.ValueCacheSize;
+            options.TuneDiskSegments?.Invoke(x);
           });
       if (options.Logger != null)
         factory.SetLogger(options.Logger);

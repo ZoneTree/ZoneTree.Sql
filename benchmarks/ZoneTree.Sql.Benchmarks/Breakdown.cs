@@ -15,14 +15,37 @@ internal static class Breakdown
 
   public static void Run(string directory, int rows, int reps, int loopSeconds = 0)
   {
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory });
+    var env = (string name, int fallback) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
+    var options = new ZoneSqlOptions
+    {
+      DataDirectory = directory,
+      RowCacheSize = env("ZTSQL_ROWCACHE", 65_536),
+      SparseArrayStepSize = env("ZTSQL_SPARSE", 64),
+      CompressDiskSegments = env("ZTSQL_COMPRESS", 1) != 0,
+      CompressionBlockSize = env("ZTSQL_BLOCK", 4 << 20),
+      KeyCacheSize = env("ZTSQL_KEYCACHE", 1024),
+      ValueCacheSize = env("ZTSQL_VALUECACHE", 1024),
+      TuneDiskSegments = x =>
+      {
+        if (env("ZTSQL_SINGLE", 0) != 0)
+          x.Mode = ZoneTree.Options.DiskSegmentMode.SingleDiskSegment;
+        x.SearchHintPrefetchSize = env("ZTSQL_HINTS", x.SearchHintPrefetchSize);
+        x.MaterializedEntryCacheSize = env("ZTSQL_MATERIALIZED", x.MaterializedEntryCacheSize);
+        x.MaximumRecordCount = env("ZTSQL_PARTMAX", x.MaximumRecordCount);
+        x.MinimumRecordCount = env("ZTSQL_PARTMIN", x.MinimumRecordCount);
+      },
+    };
+    Console.WriteLine($"defaults: part max {new ZoneTree.Options.DiskSegmentOptions().MaximumRecordCount:N0} min {new ZoneTree.Options.DiskSegmentOptions().MinimumRecordCount:N0} hints {new ZoneTree.Options.DiskSegmentOptions().SearchHintPrefetchSize} materialized {new ZoneTree.Options.DiskSegmentOptions().MaterializedEntryCacheSize}");
+    using var db = ZoneSqlDatabase.Open(options);
     using var session = db.OpenSession();
     session.Execute(Schema.Create);
     foreach (var index in Schema.Indexes)
-      session.Execute(index);
+      session.Execute(Environment.GetEnvironmentVariable("ZTSQL_NOUNIQUE") == "1" ? index.Replace("UNIQUE ", "") : index);
     var insert = session.Prepare(Schema.Insert);
+    var profiles = OltpBenchmark.Generate(rows, 42);
+    var load = Stopwatch.StartNew();
     session.Execute("BEGIN");
-    foreach (var p in OltpBenchmark.Generate(rows, 42))
+    foreach (var p in profiles)
     {
       insert.Bind(1, p.Id);
       insert.Bind(2, p.Email);
@@ -34,8 +57,11 @@ internal static class Breakdown
       insert.Bind(8, p.Bio);
       insert.Execute();
     }
+    var statements = load.Elapsed;
     session.Execute("COMMIT");
+    var committed = load.Elapsed;
     db.Checkpoint();
+    Console.WriteLine($"load: statements {statements.TotalNanoseconds / rows:N0} ns/row, commit {(committed - statements).TotalNanoseconds / rows:N0} ns/row, checkpoint {(load.Elapsed - committed).TotalMilliseconds:N0} ms");
 
     var table = db.Catalog.Tables["profiles"];
     var idx = db.Catalog.Indexes["profiles_country_status"];
@@ -133,6 +159,40 @@ internal static class Breakdown
       }
     }
 
+    var coldRandom = new Random(11);
+    var distinct = Enumerable.Range(0, 200_000).Select(_ => TableCodec.RowidKey(new KeyBuilder(), table.StorageId, coldRandom.Next(1, rows + 1))).ToArray();
+    var emails = Enumerable.Range(0, 100_000).Select(_ => $"user{coldRandom.Next(1, rows + 1)}@example.com").ToArray();
+    var byEmail = session.Prepare(Schema.GetByEmail);
+    var byId = session.Prepare(Schema.GetById);
+    void Distinct()
+    {
+      var sw = Stopwatch.StartNew();
+      foreach (var k in distinct)
+      {
+        if (tx.TryGet(in k, out var v))
+          sink += v.Length;
+      }
+      Console.WriteLine($"{"cold distinct row fetch, per row",-34} {sw.Elapsed.TotalNanoseconds / distinct.Length,10:N0} ns");
+      sw.Restart();
+      foreach (var e in emails)
+      {
+        byEmail.Bind(1, e);
+        while (byEmail.Step())
+          sink += byEmail.GetInt64(0);
+        byEmail.Reset();
+      }
+      Console.WriteLine($"{"O2 statement, cold, per query",-34} {sw.Elapsed.TotalNanoseconds / emails.Length,10:N0} ns");
+      sw.Restart();
+      for (var i = 0; i < 100_000; ++i)
+      {
+        byId.Bind(1, coldRandom.Next(1, rows + 1));
+        while (byId.Step())
+          sink += byId.GetInt64(2);
+        byId.Reset();
+      }
+      Console.WriteLine($"{"O1 statement, cold, per query",-34} {sw.Elapsed.TotalNanoseconds / 100_000,10:N0} ns");
+    }
+
     var random = new Random(7);
     var cold = Enumerable.Range(0, 2000).Select(_ => TableCodec.RowidKey(new KeyBuilder(), table.StorageId, random.Next(1, rows + 1))).ToArray();
     void ColdFetch()
@@ -164,6 +224,12 @@ internal static class Breakdown
       var until = DateTime.UtcNow.AddSeconds(loopSeconds);
       while (DateTime.UtcNow < until)
         EndToEnd();
+      return;
+    }
+    if (Environment.GetEnvironmentVariable("ZTSQL_COLDONLY") == "1")
+    {
+      Distinct();
+      Distinct();
       return;
     }
     Measure("O3 statement, per query", EndToEnd, 40);

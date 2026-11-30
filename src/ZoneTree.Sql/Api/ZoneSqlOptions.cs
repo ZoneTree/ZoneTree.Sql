@@ -80,4 +80,7 @@ public sealed class ZoneSqlOptions
   /// 500 ns. 0 turns the cache off.
   /// </summary>
   public int RowCacheSize { get; set; } = 65_536;
+
+  /// <summary>For measurements: adjusts the data tree's disk segment options last.</summary>
+  internal Action<ZoneTree.Options.DiskSegmentOptions> TuneDiskSegments { get; set; }
 }
