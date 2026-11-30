@@ -166,12 +166,11 @@ internal sealed class IndexJoinOp : Operator
       builder.AppendPrefixEnd();
       var upper = builder.ToKey();
       var it = iterator;
-      it.Seek(in lower);
+      // The iterator ends at the prefix's end: it reads no entry past it.
+      it.Seek(in lower, in upper, false);
       while (it.Next())
       {
         var key = it.CurrentKey;
-        if (StoreKey.Compare(in key, in upper) >= 0)
-          break;
         if (index == null)
         {
           Add(chunk, r, in key, it.CurrentValue, ref m, context);

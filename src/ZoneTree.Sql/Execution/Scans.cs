@@ -415,8 +415,22 @@ internal sealed class TableScanOp : Operator
     ReturnIterator(dispose: true);
     iteratorContributes = false;
     iterator = iteratorOwner.RentIterator(reverse, iteratorPrefetch, false);
-    iterator.Seek(in current);
+    var (lower, upper) = ranges[rangeIndex];
+    Position(iterator, reverse, in current, in lower, in upper);
     iterator.Next();
+  }
+
+  /// <summary>
+  /// Positions an iterator at a key of a range [lower, upper), and ends it at the range's end:
+  /// the iterator reads no record past it. A reverse scan seeks at or below the upper end,
+  /// which the range excludes, and ends at the lower end.
+  /// </summary>
+  internal static void Position(ITransactionIterator<StoreKey, byte[]> iterator, bool reverse, in StoreKey key, in StoreKey lower, in StoreKey upper)
+  {
+    if (reverse)
+      iterator.Seek(in key, in lower, true);
+    else
+      iterator.Seek(in key, in upper, false);
   }
 
   public override DataChunk Next(ExecContext context)
@@ -439,7 +453,7 @@ internal sealed class TableScanOp : Operator
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
       {
-        it.Seek(reverse ? upper : lower);
+        TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
         positioned = true;
       }
       if (!it.Next())
@@ -448,21 +462,8 @@ internal sealed class TableScanOp : Operator
         continue;
       }
       var key = it.CurrentKey;
-      if (reverse)
-      {
-        if (StoreKey.Compare(in key, in upper) >= 0)
-          continue;
-        if (StoreKey.Compare(in key, in lower) < 0)
-        {
-          NextRange();
-          continue;
-        }
-      }
-      else if (StoreKey.Compare(in key, in upper) >= 0)
-      {
-        NextRange();
+      if (reverse && StoreKey.Compare(in key, in upper) >= 0)
         continue;
-      }
       var value = it.CurrentValue;
       codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
       if (emitRowRefs)
@@ -615,7 +616,7 @@ internal sealed class IndexScanOp : Operator
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
       {
-        it.Seek(reverse ? upper : lower);
+        TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
         positioned = true;
       }
       if (!it.Next())
@@ -624,21 +625,8 @@ internal sealed class IndexScanOp : Operator
         continue;
       }
       var key = it.CurrentKey;
-      if (reverse)
-      {
-        if (StoreKey.Compare(in key, in upper) >= 0)
-          continue;
-        if (StoreKey.Compare(in key, in lower) < 0)
-        {
-          NextRange();
-          continue;
-        }
-      }
-      else if (StoreKey.Compare(in key, in upper) >= 0)
-      {
-        NextRange();
+      if (reverse && StoreKey.Compare(in key, in upper) >= 0)
         continue;
-      }
       var entryValue = it.CurrentValue;
       if (covering)
       {

@@ -307,6 +307,52 @@ public static class Analytics
       var count = sw.Elapsed.TotalNanoseconds / n;
       Console.WriteLine($"per row: raw iterator {raw:N1} ns, with prefetch 64 {prefetch:N1} ns, A1 statement {a1:N1} ns, count(*) {count:N1} ns ({bytes})");
     }
+    // Warm: the A1 statement above left the blocks in the block cache. Best of five, on one
+    // thread and in parallel.
+    {
+      const string A1 = "SELECT count(*), sum(qty), avg(amount), min(amount), max(qty) FROM facts";
+      double Best(Func<double> run)
+      {
+        var best = double.MaxValue;
+        for (var i = 0; i < 5; ++i)
+          best = Math.Min(best, run());
+        return best;
+      }
+      long rows = 0, sink = 0;
+      using var tx = new Transactions.Transaction(db.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+      double Raw()
+      {
+        var sw = Stopwatch.StartNew();
+        long m = 0;
+        using var it = tx.CreateIterator(false, 0, true);
+        it.Seek(lower);
+        while (it.Next())
+        {
+          var k = it.CurrentKey;
+          if (Storage.StoreKey.Compare(in k, in upper) >= 0)
+            break;
+          sink += it.CurrentValue.Length;
+          ++m;
+        }
+        rows = m;
+        return sw.Elapsed.TotalNanoseconds / m;
+      }
+      double Statement(string sql)
+      {
+        var sw = Stopwatch.StartNew();
+        using var s = session.Prepare(sql);
+        s.Step();
+        sink += s.GetInt64(0);
+        return sw.Elapsed.TotalNanoseconds / rows;
+      }
+      var raw = Best(Raw);
+      var parallel = Best(() => Statement(A1));
+      var degree = db.Options.MaxDegreeOfParallelism;
+      db.Options.MaxDegreeOfParallelism = 1;
+      var serial = Best(() => Statement("/* serial */ " + A1));
+      db.Options.MaxDegreeOfParallelism = degree;
+      Console.WriteLine($"warm per row: raw iterator {raw:N1} ns, A1 on one thread {serial:N1} ns, A1 parallel {parallel:N1} ns ({sink})");
+    }
   }
 
   public static void Run(string root, int rows, string[] engines, int repeats)
