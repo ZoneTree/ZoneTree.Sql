@@ -187,6 +187,8 @@ internal sealed class Binder
     public bool Hidden;
     /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
     public bool MergedAway;
+    /// <summary>A column of a derived table or view, not of a table itself.</summary>
+    public bool Derived;
   }
 
   sealed class Scope(Scope parent)
@@ -257,6 +259,8 @@ internal sealed class Binder
     }
     if (found != null)
     {
+      if (OnColumn != null && resolving != null && found.Source != null && !found.Derived && insideView == 0)
+        OnColumn(resolving, found.Source);
       if (depth > 0)
       {
         ++scope.OuterHits;
@@ -279,9 +283,33 @@ internal sealed class Binder
     scope.ReadsOuter = true;
   }
 
+  /// <summary>
+  /// Called for each column reference that resolves to a column of a table, directly or
+  /// through derived tables and views: ALTER TABLE RENAME COLUMN finds references with it.
+  /// </summary>
+  public Action<ColumnExpr, ColumnDef> OnColumn { get; init; }
+
+  /// <summary>The reference being resolved, for OnColumn.</summary>
+  ColumnExpr resolving;
+
+  /// <summary>Above 0 while a view's stored query binds: its references are in the view's text, not this one's.</summary>
+  int insideView;
+
+  /// <summary>Binds trigger bodies of a view: OLD and NEW are rows of the view.</summary>
+  public void UseViewTriggerScope(ViewDef view) => UseTriggerScope(ViewTable(view));
+
   BoundExpr Resolve(Scope scope, ColumnExpr c)
   {
-    var r = ResolveColumn(scope, c.Table, c.Column);
+    resolving = c;
+    BoundExpr r;
+    try
+    {
+      r = ResolveColumn(scope, c.Table, c.Column);
+    }
+    finally
+    {
+      resolving = null;
+    }
     if (r != null)
       return r;
     if (c.Table == null && c.Column.Equals("true", StringComparison.OrdinalIgnoreCase))
@@ -647,7 +675,19 @@ internal sealed class Binder
         if (inner is ColumnExpr { Table: null } aliasRef)
         {
           var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
-          if (index >= 0 && !(core.Columns.Count > index && core.Columns[index].Alias == null && ResolveColumn(scope, null, aliasRef.Column) is BoundColumn bc && !ExprEquals(bc, items[index].Expr)))
+          // An unaliased select item is the column itself: the term names it too (OnColumn).
+          if (index >= 0 && core.Columns.Count > index && core.Columns[index].Alias == null)
+            resolving = aliasRef;
+          BoundExpr direct;
+          try
+          {
+            direct = index >= 0 && core.Columns.Count > index && core.Columns[index].Alias == null ? ResolveColumn(scope, null, aliasRef.Column) : null;
+          }
+          finally
+          {
+            resolving = null;
+          }
+          if (index >= 0 && !(direct is BoundColumn bc && !ExprEquals(bc, items[index].Expr)))
           {
             orderItems.Add((index, null, term));
             continue;
@@ -990,7 +1030,7 @@ internal sealed class Binder
       var c = columns[i];
       if (c.Hidden)
         continue;
-      scope.Columns.Add(new ScopeColumn { Table = alias, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source });
+      scope.Columns.Add(new ScopeColumn { Table = alias, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source, Derived = true });
       ++visible;
     }
     scope.Tables.Add((alias, start, visible));
@@ -1036,6 +1076,7 @@ internal sealed class Binder
       // A view is bound as a subquery; CTE scopes of the referencing query do not apply.
       var saved = cteScopes.ToList();
       cteScopes.Clear();
+      ++insideView;
       try
       {
         var (plan, columns) = BindQuery(view.Query, null);
@@ -1044,6 +1085,7 @@ internal sealed class Binder
       }
       finally
       {
+        --insideView;
         cteScopes.AddRange(saved);
       }
     }
@@ -2148,6 +2190,7 @@ internal sealed class Binder
   {
     var saved = cteScopes.ToList();
     cteScopes.Clear();
+    ++insideView;
     try
     {
       var (plan, columns) = BindQuery(view.Query, null);
@@ -2176,6 +2219,7 @@ internal sealed class Binder
     }
     finally
     {
+      --insideView;
       cteScopes.AddRange(saved);
     }
   }

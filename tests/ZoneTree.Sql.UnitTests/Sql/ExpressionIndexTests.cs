@@ -110,15 +110,44 @@ public sealed class ExpressionIndexTests : SqlTestBase
     Assert.That(() => Exec("INSERT INTO c VALUES (2, 'nope')"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY"));
   }
 
-  /// <summary>docs/differences.md: views and triggers keep the old name; SQLite rewrites them.</summary>
   [Test]
-  public void RenameColumnLeavesViewsAsWritten()
+  public void RenameColumnRewritesViewsAndTriggers()
+  {
+    Exec("CREATE TABLE log (msg TEXT)");
+    Exec("CREATE VIEW v AS SELECT name, t.a AS x FROM t WHERE name IS NOT NULL ORDER BY name");
+    Exec("CREATE TRIGGER tr AFTER UPDATE OF name, a ON t WHEN NEW.name <> OLD.name BEGIN INSERT INTO log (msg) VALUES (OLD.name || '>' || NEW.name); " +
+        "UPDATE t SET name = upper(name), b = 1 WHERE id = NEW.id AND name = lower(name); END");
+    Exec("CREATE TRIGGER ti AFTER INSERT ON log BEGIN INSERT INTO t (id, name) SELECT 100 + count(*), 'x' FROM t WHERE name = 'never'; END");
+    Exec("ALTER TABLE t RENAME COLUMN name TO title");
+    Assert.That(Query("SELECT name, sql FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY name"), Is.EqualTo(
+        "ti|CREATE TRIGGER ti AFTER INSERT ON log BEGIN INSERT INTO t (id, title) SELECT 100 + count(*), 'x' FROM t WHERE title = 'never'; END\n" +
+        "tr|CREATE TRIGGER tr AFTER UPDATE OF title, a ON t WHEN NEW.title <> OLD.title BEGIN INSERT INTO log (msg) VALUES (OLD.title || '>' || NEW.title); " +
+        "UPDATE t SET title = upper(title), b = 1 WHERE id = NEW.id AND title = lower(title); END\n" +
+        "v|CREATE VIEW v AS SELECT title, t.a AS x FROM t WHERE title IS NOT NULL ORDER BY title"));
+    Exec("DELETE FROM t");
+    Exec("INSERT INTO t VALUES (1, 'b', 1, 0)");
+    Exec("UPDATE t SET title = 'c' WHERE id = 1");
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|C|1|1\n100|x|NULL|NULL"));
+    Assert.That(Query("SELECT msg FROM log"), Is.EqualTo("b>c"));
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("C|1\nx|NULL"));
+  }
+
+  /// <summary>As in SQLite: references through another view or a derived table are not rewritten, and fail the rename.</summary>
+  [Test]
+  public void RenameColumnFailsWhenAViewWouldBreak()
   {
     Exec("CREATE VIEW v AS SELECT name FROM t");
-    Exec("ALTER TABLE t RENAME COLUMN name TO title");
+    Exec("CREATE VIEW v2 AS SELECT name FROM v");
+    Assert.That(() => Exec("ALTER TABLE t RENAME COLUMN name TO title"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in view v2 after rename: no such column: name"));
     Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name = 'v'"), Is.EqualTo("CREATE VIEW v AS SELECT name FROM t"));
-    Assert.That(() => Query("SELECT * FROM v"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("no such column: name"));
-    Exec("DROP VIEW v");
+    Exec("DROP VIEW v2");
+    Exec("CREATE VIEW w AS SELECT n.name AS nn FROM (SELECT name FROM t) AS n");
+    Assert.That(() => Exec("ALTER TABLE t RENAME COLUMN name TO title"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in view w after rename: no such column: n.name"));
+    Exec("DROP VIEW w");
+    Exec("ALTER TABLE t RENAME COLUMN name TO title");
+    Assert.That(Query("SELECT count(*) FROM v WHERE title IS NOT NULL"), Is.EqualTo("3"));
   }
 
   [Test]

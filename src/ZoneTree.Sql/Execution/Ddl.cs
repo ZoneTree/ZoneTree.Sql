@@ -858,7 +858,68 @@ internal sealed class DdlExecutor
   void RenameColumn(TableDef table, ColumnDef column, string newName)
   {
     var old = column.Name;
+    // Views and triggers name the column through their own queries: binding them while the
+    // column has its old name finds the references that resolve to it.
+    var snapshot = visible ?? catalog.Build();
+    var views = new List<(ViewDef View, string Sql)>();
+    var bound = (Views: new List<string>(), Triggers: new List<string>());
+    foreach (var view in catalog.Views.Values.ToList())
+    {
+      if (!RenamedInView(view, column, old, newName, snapshot, out var sql))
+        continue;
+      bound.Views.Add(view.Name);
+      if (sql != null)
+        views.Add((view, sql));
+    }
+    var triggers = new List<(TriggerDef Trigger, string Sql)>();
+    foreach (var trigger in catalog.Triggers.Values.ToList())
+    {
+      var found = new List<ColumnExpr>();
+      if (!Binds(trigger, snapshot, Collector(column, old, found), out _))
+        continue;
+      bound.Triggers.Add(trigger.Name);
+      var sql = ColumnRenamer.Trigger(trigger.Sql, found, table.Name, old, newName);
+      if (sql != trigger.Sql)
+        triggers.Add((trigger, sql));
+    }
     column.Name = newName;
+    foreach (var (view, sql) in views)
+    {
+      var statement = (CreateViewStatement)SqlParser.ParseOne(sql);
+      var renamed = new ViewDef { Name = view.Name, ObjectId = view.ObjectId, Temporary = view.Temporary, Columns = statement.Columns, Query = statement.Query, Sql = sql };
+      catalog.Views[view.Name] = renamed;
+      WriteView(renamed);
+    }
+    foreach (var (trigger, sql) in triggers)
+    {
+      var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
+      renamed.Temporary = trigger.Temporary;
+      catalog.Triggers[trigger.Name] = renamed;
+      WriteTrigger(renamed);
+    }
+    // As in SQLite, a view or trigger that bound before must bind after: a reference
+    // through a derived table or another view is not rewritten, and fails the rename.
+    var after = visible == null ? catalog.Build() : null;
+    if (after != null)
+    {
+      foreach (var view in bound.Views)
+      {
+        var current = catalog.Views[view];
+        try
+        {
+          new Binder(after, current.Sql, null, false).Bind(new SelectStatement { Query = current.Query, Start = current.Query.Start, End = current.Query.End });
+        }
+        catch (ZoneSqlException e)
+        {
+          throw ZoneSqlException.Error($"error in view {view} after rename: {e.Message}");
+        }
+      }
+      foreach (var name in bound.Triggers)
+      {
+        if (!Binds(catalog.Triggers[name], after, null, out var message))
+          throw ZoneSqlException.Error($"error in trigger {name} after rename: {message}");
+      }
+    }
     table.Sql = ColumnRenamer.Table(table.Sql, true, table.Name, old, newName);
     foreach (var c in table.Columns)
     {
@@ -897,6 +958,67 @@ internal sealed class DdlExecutor
       RenameParentColumns(copy, table.Name, old, newName);
       copy.Sql = ColumnRenamer.Table(copy.Sql, false, table.Name, old, newName);
       WriteTable(copy);
+    }
+  }
+
+  /// <summary>Collects the references that resolve to a column with its old name.</summary>
+  static Action<ColumnExpr, ColumnDef> Collector(ColumnDef column, string old, List<ColumnExpr> found) => (c, source) =>
+  {
+    if (ReferenceEquals(source, column) && string.Equals(c.Column, old, StringComparison.OrdinalIgnoreCase) && !found.Contains(c))
+      found.Add(c);
+  };
+
+  /// <summary>
+  /// Binds a view, collecting the references to the column: false when it does not bind;
+  /// sql is its statement with the column renamed, or null when it does not name it.
+  /// </summary>
+  static bool RenamedInView(ViewDef view, ColumnDef column, string old, string newName, CatalogSnapshot snapshot, out string sql)
+  {
+    sql = null;
+    var found = new List<ColumnExpr>();
+    try
+    {
+      new Binder(snapshot, view.Sql, null, false) { OnColumn = Collector(column, old, found) }
+          .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
+    }
+    catch (ZoneSqlException)
+    {
+      return false;
+    }
+    if (found.Count > 0)
+      sql = ColumnRenamer.Apply(view.Sql, ColumnRenamer.Renamed(found, newName));
+    return true;
+  }
+
+  /// <summary>Binds a trigger's WHEN and body over its table or view; false, with the error, when it does not bind.</summary>
+  static bool Binds(TriggerDef trigger, CatalogSnapshot snapshot, Action<ColumnExpr, ColumnDef> onColumn, out string message)
+  {
+    message = null;
+    var target = snapshot.FindTable(trigger.Table);
+    var targetView = target == null ? snapshot.FindView(trigger.Table) : null;
+    if (target == null && targetView == null)
+      return false;
+    Binder NewBinder()
+    {
+      var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn };
+      if (target != null)
+        b.UseTriggerScope(target);
+      else
+        b.UseViewTriggerScope(targetView);
+      return b;
+    }
+    try
+    {
+      if (trigger.When != null)
+        NewBinder().BindStandaloneOuter(trigger.When);
+      foreach (var step in trigger.Body)
+        NewBinder().Bind(step);
+      return true;
+    }
+    catch (ZoneSqlException e)
+    {
+      message = e.Message;
+      return false;
     }
   }
 

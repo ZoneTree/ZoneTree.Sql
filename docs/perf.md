@@ -104,15 +104,23 @@ engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
 
 | Workload | Native vs raw SQLite | ADO.NET vs Microsoft.Data.Sqlite | Dapper vs Dapper |
 | --- | ---: | ---: | ---: |
-| O7 bulk insert, one transaction | 0.48x | 0.69x | 1.40x |
-| O1 point select by primary key | 0.85x | 1.48x | 2.10x |
-| O2 point select by unique index | 0.63x | 1.33x | 1.07x |
-| O3 index range, `LIMIT 50` | 0.33x | 0.69x | 0.79x |
-| O1, 16 threads | 3.47x | 3.10x | 1.68x |
-| O3, 16 threads | 1.89x | 1.94x | 0.70x |
-| O4 autocommit insert, 3 indexes | 25.0x | 23.5x | 18.6x |
-| O5 autocommit update of an indexed column | 12.1x | 13.0x | 11.3x |
-| O6 autocommit delete by primary key | 21.3x | 20.6x | 19.2x |
+| O7 bulk insert, one transaction | 0.51x | 0.69x | 1.38x |
+| O1 point select by primary key | 0.86x | 1.06x | 1.99x |
+| O2 point select by unique index | 0.65x | 0.79x | 1.20x |
+| O3 index range, `LIMIT 50` | 1.05x | 1.63x | 2.14x |
+| O1, 16 threads | 3.58x | 3.18x | 2.26x |
+| O3, 16 threads | 4.81x | 1.98x | 1.80x |
+| O4 autocommit insert, 3 indexes | 21.4x | 21.0x | 20.0x |
+| O5 autocommit update of an indexed column | 11.7x | 11.6x | 11.5x |
+| O6 autocommit delete by primary key | 20.5x | 19.1x | 18.0x |
+
+Rerun, one pair of engines per process:
+
+```bash
+DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-native,sqlite-raw
+DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-ado,sqlite-ado
+DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-dapper,sqlite-dapper
+```
 
 - **Writes that commit win by an order of magnitude**: ZoneTree's WAL appends, where SQLite
   syncs a journal per transaction (both at their default durability).

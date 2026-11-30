@@ -60,7 +60,58 @@ internal static class ColumnRenamer
     return -1;
   }
 
-  static string Apply(string sql, IEnumerable<(int Start, int End, string Text)> edits)
+  /// <summary>Column references found by binding, renamed: their qualifiers stay.</summary>
+  public static IEnumerable<(int Start, int End, string Text)> Renamed(IEnumerable<ColumnExpr> references, string newName) =>
+      references.Select(c => (c.Start, c.End,
+          (c.Schema != null ? Quote(c.Schema) + "." : "") + (c.Table != null ? Quote(c.Table) + "." : "") + Quote(newName)));
+
+  /// <summary>
+  /// A trigger's statement with the column renamed: the references binding found, and the
+  /// column lists naming the renamed table's column: UPDATE OF, INSERT INTO t (...), and
+  /// UPDATE t SET targets.
+  /// </summary>
+  public static string Trigger(string sql, IEnumerable<ColumnExpr> references, string table, string column, string newName)
+  {
+    var s = (CreateTriggerStatement)SqlParser.ParseOne(sql);
+    var tokens = Lexer.Tokenize(sql);
+    var edits = Renamed(references, newName).ToList();
+    if (s.UpdateColumns != null && Is(s.Table, table))
+    {
+      // UPDATE OF a, b ON t: the names after OF.
+      var of = tokens.FindIndex(t => t.Keyword == Keyword.Of);
+      for (var i = of + 1; of >= 0 && i < tokens.Count && tokens[i].Keyword != Keyword.On; ++i)
+      {
+        if (Name(sql, tokens[i]) is { } name && Is(name, column))
+          edits.Add((tokens[i].Start, tokens[i].End, Quote(newName)));
+      }
+    }
+    foreach (var step in s.Body)
+    {
+      switch (step)
+      {
+        case InsertStatement { Columns: not null } insert when Is(insert.Table.Name, table):
+          {
+            var open = AfterParen(tokens, TokenAt(tokens, insert.Table.End), sql.Length);
+            if (open > 0)
+              edits.AddRange(ListNames(sql, tokens, open, column, newName));
+            break;
+          }
+        case UpdateStatement update when Is(update.Table.Name, table):
+          foreach (var set in update.Sets)
+          {
+            for (var i = TokenAt(tokens, set.Start); i < tokens.Count && tokens[i].Start < set.Value.Start && tokens[i].Kind != TokenKind.Equal; ++i)
+            {
+              if (Name(sql, tokens[i]) is { } name && Is(name, column))
+                edits.Add((tokens[i].Start, tokens[i].End, Quote(newName)));
+            }
+          }
+          break;
+      }
+    }
+    return Apply(sql, edits);
+  }
+
+  public static string Apply(string sql, IEnumerable<(int Start, int End, string Text)> edits)
   {
     var sb = new StringBuilder(sql);
     foreach (var (start, end, text) in edits.DistinctBy(e => e.Start).OrderByDescending(e => e.Start))

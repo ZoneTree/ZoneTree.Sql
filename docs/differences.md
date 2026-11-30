@@ -43,7 +43,6 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `REINDEX` | Rebuilds indexes | Checks its argument; index entries are maintained with every write |
 | `VACUUM` | Rebuilds the file | Accepted; ZoneTree merges segments in the background |
 | `VACUUM INTO 'path'` | Writes a compacted copy to a new file | Writes a compacted copy, from one snapshot, to a new directory; TEMP tables stay out, as in SQLite |
-| `ALTER TABLE ... RENAME COLUMN` | Rewrites every reference in the schema | Rewrites the table's statement, its CHECK and generated expressions, its indexes and the `REFERENCES` clauses that name the column; views and triggers keep the old name |
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
 | A database | One file | A directory |
 
