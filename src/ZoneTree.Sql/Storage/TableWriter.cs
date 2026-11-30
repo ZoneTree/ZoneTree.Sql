@@ -1,0 +1,367 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Storage;
+
+/// <summary>
+/// The rowid counter of a table: shared by every session.
+/// </summary>
+/// <remarks>
+/// Inserts take ids from an in-memory counter, so concurrent inserts never read a
+/// shared key and never conflict over ids. The counter starts after the largest rowid
+/// found by one reverse seek on the table's first insert (docs/design.md §5.7).
+/// </remarks>
+internal sealed class TableRuntime
+{
+  long next;
+
+  volatile bool initialized;
+
+  readonly object gate = new();
+
+  public long Allocate(ZoneSqlDatabase database, TableDef table)
+  {
+    if (!initialized)
+      Initialize(database, table);
+    return Interlocked.Increment(ref next);
+  }
+
+  /// <summary>An explicit rowid moves the counter past it.</summary>
+  public void Observe(ZoneSqlDatabase database, TableDef table, long rowid)
+  {
+    if (!initialized)
+      Initialize(database, table);
+    var current = Volatile.Read(ref next);
+    while (rowid > current)
+    {
+      var seen = Interlocked.CompareExchange(ref next, rowid, current);
+      if (seen == current)
+        return;
+      current = seen;
+    }
+  }
+
+  void Initialize(ZoneSqlDatabase database, TableDef table)
+  {
+    lock (gate)
+    {
+      if (initialized)
+        return;
+      var builder = new KeyBuilder();
+      builder.WriteInt64(table.StorageId);
+      var prefixLength = builder.Length;
+      var prefix = builder.ToArray();
+      builder.AppendPrefixEnd();
+      var upper = builder.ToKey();
+      long max = 0;
+      using (var rt = database.Store.Tree.BeginReadOnlyTransaction())
+      using (var it = rt.CreateReverseIterator())
+      {
+        it.Seek(upper);
+        if (it.Next())
+        {
+          var key = it.CurrentKey.ToArray();
+          if (key.AsSpan().StartsWith(prefix))
+          {
+            var reader = new KeyReader(key, prefixLength, key.Length - prefixLength);
+            max = reader.ReadInt64();
+          }
+        }
+      }
+      max = Math.Max(max, database.ReadRowidHighWater(table.StorageId));
+      Volatile.Write(ref next, max);
+      initialized = true;
+    }
+  }
+}
+
+/// <summary>
+/// Writes rows of one table with their index entries, enforcing PRIMARY KEY, UNIQUE
+/// and NOT NULL. Not thread-safe: each executor owns one.
+/// </summary>
+internal sealed class TableWriter
+{
+  readonly ZoneSqlDatabase database;
+
+  public readonly TableDef Table;
+
+  public readonly TableCodec Codec;
+
+  readonly KeyBuilder keys = new();
+
+  readonly KeyBuilder keys2 = new();
+
+  readonly SqlValue[] existing;
+
+  readonly TableRuntime runtime;
+
+  public TableWriter(ZoneSqlDatabase database, TableDef table)
+  {
+    this.database = database;
+    Table = table;
+    Codec = new TableCodec(table);
+    existing = new SqlValue[Codec.RowWidth];
+    runtime = database.Runtime(table);
+  }
+
+  public long LastRowid { get; private set; }
+
+  string ColumnList(IEnumerable<int> ordinals) =>
+      string.Join(", ", ordinals.Select(o => Table.Name + "." + (o == Codec.RowidSlot ? "rowid" : Table.Columns[o].Name)));
+
+  ZoneSqlException PrimaryKeyViolation() =>
+      new(Table.IsRowidTable ? ZoneSqlConstraint.PrimaryKey : ZoneSqlConstraint.PrimaryKey,
+          Table.IsRowidTable && Table.RowidColumn < 0
+              ? $"UNIQUE constraint failed: {Table.Name}.rowid"
+              : $"UNIQUE constraint failed: {ColumnList(Table.Key.Select(k => k.Ordinal))}");
+
+  ZoneSqlException UniqueViolation(IndexDef index) =>
+      new(ZoneSqlConstraint.Unique, index.IsAutoIndex || true
+          ? $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}"
+          : $"UNIQUE constraint failed: index '{index.Name}'");
+
+  /// <summary>Checks NOT NULL; returns false to skip the row under IGNORE.</summary>
+  bool CheckNotNull(SqlValue[] row, ConflictAction action)
+  {
+    foreach (var c in Table.Columns)
+    {
+      if (!c.NotNull || !row[c.Ordinal].IsNull)
+        continue;
+      if (c.Ordinal == Table.RowidColumn)
+        continue;
+      if (action == ConflictAction.Ignore)
+        return false;
+      if (action == ConflictAction.Replace && c.Default != null)
+      {
+        row[c.Ordinal] = Codec.MissingValue(c);
+        if (!row[c.Ordinal].IsNull)
+          continue;
+      }
+      throw new ZoneSqlException(ZoneSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}");
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// Inserts a row. Returns false when a conflict skipped it under IGNORE.
+  /// </summary>
+  public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action)
+  {
+    var fresh = false;
+    if (Table.IsRowidTable)
+    {
+      var slot = Table.RowidColumn >= 0 ? Table.RowidColumn : Codec.RowidSlot;
+      var given = row[slot];
+      if (Table.RowidColumn >= 0 && row[Codec.RowidSlot].IsNull == false && given.IsNull)
+        given = row[Codec.RowidSlot];
+      long rowid;
+      if (given.IsNull)
+      {
+        rowid = runtime.Allocate(database, Table);
+        fresh = true;
+      }
+      else
+      {
+        rowid = given.Int64;
+        runtime.Observe(database, Table, rowid);
+      }
+      row[Codec.RowidSlot] = SqlValue.Integer(rowid);
+      if (Table.RowidColumn >= 0)
+        row[Table.RowidColumn] = row[Codec.RowidSlot];
+      LastRowid = rowid;
+    }
+    if (!CheckNotNull(row, action))
+      return false;
+    var prefix = Codec.WriteRowKey(keys, row);
+    var rowKey = keys.ToKey();
+    var suffix = keys.Span[prefix..].ToArray();
+    if (!fresh && tx.TryGetForUpdate(in rowKey, out var current))
+    {
+      switch (action)
+      {
+        case ConflictAction.Ignore:
+          return false;
+        case ConflictAction.Replace:
+          DeleteExisting(tx, in rowKey, current);
+          break;
+        default:
+          throw PrimaryKeyViolation();
+      }
+    }
+    foreach (var index in Table.Indexes)
+    {
+      if (!index.Unique || Codec.HasNullIn(index, row))
+        continue;
+      Codec.IndexEntry(index, row, suffix, out var entryKey, out _);
+      if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
+        continue;
+      switch (action)
+      {
+        case ConflictAction.Ignore:
+          return false;
+        case ConflictAction.Replace:
+          {
+            var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
+            if (tx.TryGet(in otherKey, out var otherValue))
+              DeleteExisting(tx, in otherKey, otherValue);
+            break;
+          }
+        default:
+          throw UniqueViolation(index);
+      }
+    }
+    tx.Put(in rowKey, Codec.EncodeRow(row), null);
+    foreach (var index in Table.Indexes)
+    {
+      if (index.Where != null && !database.PartialIndexMatches(index, row))
+        continue;
+      Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
+      tx.Put(in entryKey, entryValue, null);
+    }
+    return true;
+  }
+
+  void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
+  {
+    Array.Clear(existing);
+    Codec.DecodeRow(in key, value, existing);
+    Delete(tx, in key, value, existing);
+  }
+
+  /// <summary>Deletes a row and its index entries. row holds its values by ordinal.</summary>
+  public void Delete(Transaction tx, in StoreKey key, byte[] value, SqlValue[] row)
+  {
+    if (Table.Indexes.Count > 0)
+    {
+      var prefix = Codec.WriteRowKey(keys, row);
+      var suffix = keys.Span[prefix..].ToArray();
+      foreach (var index in Table.Indexes)
+      {
+        if (index.Where != null && !database.PartialIndexMatches(index, row))
+          continue;
+        Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
+        tx.Delete(in entryKey, entryValue);
+      }
+    }
+    tx.Delete(in key, value);
+  }
+
+  /// <summary>
+  /// Updates a row. Returns false when a conflict skipped it under IGNORE.
+  /// </summary>
+  public bool Update(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action)
+  {
+    if (Table.IsRowidTable)
+    {
+      if (Table.RowidColumn >= 0)
+      {
+        if (newRow[Table.RowidColumn].IsNull)
+          throw new ZoneSqlException(ZoneSqlConstraint.DataType, "datatype mismatch");
+        newRow[Codec.RowidSlot] = newRow[Table.RowidColumn];
+      }
+      else if (newRow[Codec.RowidSlot].IsNull)
+        throw new ZoneSqlException(ZoneSqlConstraint.DataType, "datatype mismatch");
+      if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
+        runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
+    }
+    if (!CheckNotNull(newRow, action))
+      return false;
+    var prefix = Codec.WriteRowKey(keys, newRow);
+    var newKey = keys.ToKey();
+    var newSuffix = keys.Span[prefix..].ToArray();
+    var keyChanged = StoreKey.Compare(in oldKey, in newKey) != 0;
+    if (keyChanged && tx.TryGetForUpdate(in newKey, out var current))
+    {
+      switch (action)
+      {
+        case ConflictAction.Ignore:
+          return false;
+        case ConflictAction.Replace:
+          DeleteExisting(tx, in newKey, current);
+          break;
+        default:
+          throw PrimaryKeyViolation();
+      }
+    }
+    byte[] oldSuffix = null;
+    if (Table.Indexes.Count > 0)
+    {
+      var oldPrefix = Codec.WriteRowKey(keys2, oldRow);
+      oldSuffix = keys2.Span[oldPrefix..].ToArray();
+      foreach (var index in Table.Indexes)
+      {
+        if (!index.Unique || Codec.HasNullIn(index, newRow))
+          continue;
+        if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow))
+          continue;
+        Codec.IndexEntry(index, newRow, newSuffix, out var entryKey, out _);
+        if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
+          continue;
+        var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
+        if (StoreKey.Compare(in otherKey, in oldKey) == 0)
+          continue;
+        switch (action)
+        {
+          case ConflictAction.Ignore:
+            return false;
+          case ConflictAction.Replace:
+            if (tx.TryGet(in otherKey, out var otherValue))
+              DeleteExisting(tx, in otherKey, otherValue);
+            break;
+          default:
+            throw UniqueViolation(index);
+        }
+      }
+    }
+    var newValue = Codec.EncodeRow(newRow);
+    if (keyChanged)
+    {
+      tx.Delete(in oldKey, oldValue);
+      tx.Put(in newKey, newValue, null);
+    }
+    else if (!newValue.AsSpan().SequenceEqual(oldValue))
+      tx.Put(in oldKey, newValue, oldValue);
+    foreach (var index in Table.Indexes)
+    {
+      if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow) && index.Where == null)
+        continue;
+      var oldIn = index.Where == null || database.PartialIndexMatches(index, oldRow);
+      var newIn = index.Where == null || database.PartialIndexMatches(index, newRow);
+      StoreKey oldEntryKey = default, newEntryKey = default;
+      byte[] oldEntryValue = null, newEntryValue = null;
+      if (oldIn)
+        Codec.IndexEntry(index, oldRow, oldSuffix, out oldEntryKey, out oldEntryValue);
+      if (newIn)
+        Codec.IndexEntry(index, newRow, newSuffix, out newEntryKey, out newEntryValue);
+      if (oldIn && newIn && StoreKey.Compare(in oldEntryKey, in newEntryKey) == 0)
+      {
+        if (!oldEntryValue.AsSpan().SequenceEqual(newEntryValue))
+          tx.Put(in newEntryKey, newEntryValue, oldEntryValue);
+        continue;
+      }
+      if (oldIn)
+        tx.Delete(in oldEntryKey, oldEntryValue);
+      if (newIn)
+        tx.Put(in newEntryKey, newEntryValue, null);
+    }
+    return true;
+  }
+
+  static bool IndexColumnsChanged(IndexDef index, SqlValue[] oldRow, SqlValue[] newRow)
+  {
+    foreach (var c in index.Columns)
+    {
+      ref readonly var a = ref oldRow[c.Ordinal];
+      ref readonly var b = ref newRow[c.Ordinal];
+      if (a.IsNull != b.IsNull)
+        return true;
+      if (a.IsNull)
+        continue;
+      if (Expressions.Comparison.Compare(in a, in b, Collation.Binary) != 0)
+        return true;
+    }
+    return false;
+  }
+}

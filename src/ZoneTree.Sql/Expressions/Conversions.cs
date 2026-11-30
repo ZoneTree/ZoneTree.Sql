@@ -1,0 +1,424 @@
+using System.Globalization;
+using System.Text;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Expressions;
+
+/// <summary>
+/// Conversions between SQL types.
+/// </summary>
+/// <remarks>
+/// Implicit conversions are lossless or fail, as values stored into SQLite STRICT
+/// tables are. CAST follows SQLite: text converts by its longest numeric prefix.
+/// </remarks>
+internal static class Conversions
+{
+  static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+  static readonly string[] DateFormats = ["yyyy-MM-dd"];
+
+  static readonly string[] TimeFormats = ["HH:mm", "HH:mm:ss", "HH:mm:ss.FFFFFFF"];
+
+  static readonly string[] TimestampFormats =
+  [
+    "yyyy-MM-dd",
+    "yyyy-MM-dd HH:mm",
+    "yyyy-MM-dd HH:mm:ss",
+    "yyyy-MM-dd HH:mm:ss.FFFFFFF",
+    "yyyy-MM-ddTHH:mm",
+    "yyyy-MM-ddTHH:mm:ss",
+    "yyyy-MM-ddTHH:mm:ss.FFFFFFF",
+    "yyyy-MM-ddTHH:mm:ssK",
+    "yyyy-MM-ddTHH:mm:ss.FFFFFFFK",
+    "yyyy-MM-dd HH:mm:ssK",
+    "yyyy-MM-dd HH:mm:ss.FFFFFFFK",
+  ];
+
+  /// <summary>
+  /// Converts a value to a type without losing information, or fails.
+  /// </summary>
+  public static bool TryConvertImplicit(in SqlValue value, SqlType target, out SqlValue result)
+  {
+    if (value.IsNull)
+    {
+      result = SqlValue.NullOf(target);
+      return true;
+    }
+    var source = value.Type;
+    if (source == target || target == SqlType.Null)
+    {
+      result = value;
+      return true;
+    }
+    switch (target)
+    {
+      case SqlType.Integer:
+        switch (source)
+        {
+          case SqlType.Boolean:
+            result = SqlValue.Integer(value.Int64);
+            return true;
+          case SqlType.Real:
+            {
+              var d = value.Double;
+              if (d >= -9.2233720368547758E18 && d < 9.2233720368547758E18 && Math.Floor(d) == d)
+              {
+                result = SqlValue.Integer((long)d);
+                return true;
+              }
+              break;
+            }
+          case SqlType.Decimal:
+            {
+              var m = value.DecimalValue;
+              if (decimal.Truncate(m) == m && m >= long.MinValue && m <= long.MaxValue)
+              {
+                result = SqlValue.Integer((long)m);
+                return true;
+              }
+              break;
+            }
+          case SqlType.Text:
+            {
+              var s = value.TextValue.Trim();
+              if (long.TryParse(s, NumberStyles.AllowLeadingSign, Invariant, out var l))
+              {
+                result = SqlValue.Integer(l);
+                return true;
+              }
+              if (double.TryParse(s, NumberStyles.Float, Invariant, out var d) && Math.Floor(d) == d && Math.Abs(d) < 9.2e18)
+              {
+                result = SqlValue.Integer((long)d);
+                return true;
+              }
+              break;
+            }
+        }
+        break;
+      case SqlType.Real:
+        switch (source)
+        {
+          case SqlType.Integer:
+          case SqlType.Boolean:
+            result = SqlValue.Real(value.Int64);
+            return true;
+          case SqlType.Decimal:
+            result = SqlValue.Real((double)value.DecimalValue);
+            return true;
+          case SqlType.Text:
+            if (double.TryParse(value.TextValue.Trim(), NumberStyles.Float, Invariant, out var d))
+            {
+              result = SqlValue.Real(d);
+              return true;
+            }
+            break;
+        }
+        break;
+      case SqlType.Decimal:
+        switch (source)
+        {
+          case SqlType.Integer:
+          case SqlType.Boolean:
+            result = SqlValue.Decimal(value.Int64);
+            return true;
+          case SqlType.Real:
+            {
+              var d = value.Double;
+              if (Math.Abs(d) < 7.9e28)
+              {
+                result = SqlValue.Decimal((decimal)d);
+                return true;
+              }
+              break;
+            }
+          case SqlType.Text:
+            if (decimal.TryParse(value.TextValue.Trim(), NumberStyles.Float, Invariant, out var m))
+            {
+              result = SqlValue.Decimal(m);
+              return true;
+            }
+            break;
+        }
+        break;
+      case SqlType.Boolean:
+        switch (source)
+        {
+          case SqlType.Integer:
+            if (value.Int64 is 0 or 1)
+            {
+              result = SqlValue.Boolean(value.Int64 != 0);
+              return true;
+            }
+            break;
+          case SqlType.Text:
+            {
+              var s = value.TextValue.Trim();
+              if (s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase))
+              {
+                result = SqlValue.Boolean(true);
+                return true;
+              }
+              if (s == "0" || s.Equals("false", StringComparison.OrdinalIgnoreCase))
+              {
+                result = SqlValue.Boolean(false);
+                return true;
+              }
+              break;
+            }
+        }
+        break;
+      case SqlType.Text:
+        if (source is SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean or SqlType.Date or SqlType.Time or SqlType.Timestamp or SqlType.Uuid)
+        {
+          result = SqlValue.Text(value.ToString());
+          return true;
+        }
+        break;
+      case SqlType.Blob:
+        if (source == SqlType.Text)
+        {
+          result = SqlValue.Blob(value.Bytes);
+          return true;
+        }
+        break;
+      case SqlType.Date:
+        if (source == SqlType.Text && DateOnly.TryParseExact(value.TextValue.Trim(), DateFormats, Invariant, DateTimeStyles.None, out var date))
+        {
+          result = SqlValue.Date(date);
+          return true;
+        }
+        if (source == SqlType.Timestamp)
+        {
+          result = SqlValue.Date(DateOnly.FromDateTime(value.TimestampValue));
+          return true;
+        }
+        break;
+      case SqlType.Time:
+        if (source == SqlType.Text && TimeOnly.TryParseExact(value.TextValue.Trim(), TimeFormats, Invariant, DateTimeStyles.None, out var time))
+        {
+          result = SqlValue.Time(time);
+          return true;
+        }
+        break;
+      case SqlType.Timestamp:
+        if (source == SqlType.Text && TryParseTimestamp(value.TextValue, out var ts))
+        {
+          result = SqlValue.Timestamp(ts);
+          return true;
+        }
+        if (source == SqlType.Date)
+        {
+          result = SqlValue.Timestamp(value.DateValue.ToDateTime(TimeOnly.MinValue));
+          return true;
+        }
+        break;
+      case SqlType.Uuid:
+        if (source == SqlType.Text && Guid.TryParse(value.TextValue, out var g))
+        {
+          result = SqlValue.Uuid(g);
+          return true;
+        }
+        if (source == SqlType.Blob && value.Span.Length == 16)
+        {
+          result = SqlValue.Uuid(new Guid(value.Span));
+          return true;
+        }
+        break;
+    }
+    result = default;
+    return false;
+  }
+
+  public static bool TryParseTimestamp(string text, out DateTime value)
+  {
+    text = text.Trim();
+    if (DateTime.TryParseExact(text, TimestampFormats, Invariant, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out value))
+    {
+      value = DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+      return true;
+    }
+    return false;
+  }
+
+  public static SqlValue ConvertImplicit(in SqlValue value, SqlType target)
+  {
+    if (TryConvertImplicit(in value, target, out var result))
+      return result;
+    throw new ZoneSqlException(ZoneSqlConstraint.DataType,
+        $"cannot convert {value.Type.DeclaredName()} value {Quote(value)} to {target.DeclaredName()}");
+  }
+
+  static string Quote(in SqlValue value) =>
+      value.Type == SqlType.Text ? "'" + value.TextValue + "'" : value.ToString();
+
+  /// <summary>
+  /// CAST(value AS target), with SQLite's rules for text and numbers.
+  /// </summary>
+  public static SqlValue Cast(in SqlValue value, SqlType target)
+  {
+    if (value.IsNull)
+      return SqlValue.NullOf(target);
+    if (TryConvertImplicit(in value, target, out var result))
+      return result;
+    var source = value.Type;
+    switch (target)
+    {
+      case SqlType.Integer:
+        switch (source)
+        {
+          case SqlType.Real:
+            return SqlValue.Integer(RealToInteger(value.Double));
+          case SqlType.Decimal:
+            {
+              var m = decimal.Truncate(value.DecimalValue);
+              return SqlValue.Integer(m > long.MaxValue ? long.MaxValue : m < long.MinValue ? long.MinValue : (long)m);
+            }
+          case SqlType.Text:
+          case SqlType.Blob:
+            return SqlValue.Integer(TextToInteger(Encoding.UTF8.GetString(value.Span)));
+          case SqlType.Date:
+          case SqlType.Time:
+          case SqlType.Timestamp:
+            return SqlValue.Integer(value.Int64);
+        }
+        break;
+      case SqlType.Real:
+        switch (source)
+        {
+          case SqlType.Text:
+          case SqlType.Blob:
+            return SqlValue.Real(TextToReal(Encoding.UTF8.GetString(value.Span)));
+        }
+        break;
+      case SqlType.Decimal:
+        switch (source)
+        {
+          case SqlType.Real:
+            return SqlValue.Decimal(value.Double > 0 ? decimal.MaxValue : decimal.MinValue);
+          case SqlType.Text:
+          case SqlType.Blob:
+            return SqlValue.Decimal((decimal)TextToReal(Encoding.UTF8.GetString(value.Span)));
+        }
+        break;
+      case SqlType.Boolean:
+        switch (source)
+        {
+          case SqlType.Integer:
+            return SqlValue.Boolean(value.Int64 != 0);
+          case SqlType.Real:
+            return SqlValue.Boolean(value.Double != 0);
+          case SqlType.Decimal:
+            return SqlValue.Boolean(value.DecimalValue != 0);
+          case SqlType.Text:
+            return SqlValue.Boolean(TextToReal(value.TextValue) != 0);
+        }
+        break;
+      case SqlType.Text:
+        if (source == SqlType.Blob)
+          return SqlValue.Text(value.Bytes);
+        break;
+      case SqlType.Blob:
+        return SqlValue.Blob(Encoding.UTF8.GetBytes(value.ToString()));
+      case SqlType.Timestamp:
+        if (source == SqlType.Integer)
+          return SqlValue.Timestamp(DateTime.UnixEpoch.AddSeconds(value.Int64));
+        break;
+    }
+    throw new ZoneSqlException(ZoneSqlErrorCode.Mismatch,
+        $"cannot cast {source.DeclaredName()} to {target.DeclaredName()}");
+  }
+
+  public static long RealToInteger(double d)
+  {
+    if (double.IsNaN(d))
+      return 0;
+    if (d >= 9.2233720368547758E18)
+      return long.MaxValue;
+    if (d <= -9.2233720368547758E18)
+      return long.MinValue;
+    return (long)d;
+  }
+
+  /// <summary>SQLite's text to integer: the longest integer prefix after leading spaces.</summary>
+  public static long TextToInteger(string s)
+  {
+    var real = TextToReal(s, out var isInteger, out var integer);
+    if (isInteger)
+      return integer;
+    return RealToInteger(real);
+  }
+
+  public static double TextToReal(string s) => TextToReal(s, out _, out _);
+
+  static double TextToReal(string s, out bool isInteger, out long integer)
+  {
+    isInteger = false;
+    integer = 0;
+    var i = 0;
+    while (i < s.Length && char.IsWhiteSpace(s[i]))
+      ++i;
+    var start = i;
+    if (i < s.Length && (s[i] == '+' || s[i] == '-'))
+      ++i;
+    var digitsStart = i;
+    while (i < s.Length && char.IsAsciiDigit(s[i]))
+      ++i;
+    var intEnd = i;
+    var hasDigits = intEnd > digitsStart;
+    if (i < s.Length && s[i] == '.')
+    {
+      ++i;
+      var fracStart = i;
+      while (i < s.Length && char.IsAsciiDigit(s[i]))
+        ++i;
+      hasDigits |= i > fracStart;
+    }
+    if (!hasDigits)
+      return 0;
+    if (i < s.Length && (s[i] == 'e' || s[i] == 'E'))
+    {
+      var e = i + 1;
+      if (e < s.Length && (s[e] == '+' || s[e] == '-'))
+        ++e;
+      var expStart = e;
+      while (e < s.Length && char.IsAsciiDigit(s[e]))
+        ++e;
+      if (e > expStart)
+        i = e;
+    }
+    var text = s[start..i];
+    if (i == intEnd && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out integer))
+    {
+      isInteger = true;
+      return integer;
+    }
+    return double.Parse(text, NumberStyles.Float, Invariant);
+  }
+
+  /// <summary>
+  /// The common type two operands are converted to for comparison or arithmetic, or
+  /// Null when there is none.
+  /// </summary>
+  public static SqlType CommonNumericType(SqlType a, SqlType b)
+  {
+    if (a == b)
+      return a;
+    if (a == SqlType.Null)
+      return b;
+    if (b == SqlType.Null)
+      return a;
+    if (a == SqlType.Boolean)
+      a = SqlType.Integer;
+    if (b == SqlType.Boolean)
+      b = SqlType.Integer;
+    if (a == b)
+      return a;
+    if (a.IsNumeric() && b.IsNumeric())
+    {
+      if (a == SqlType.Real || b == SqlType.Real)
+        return SqlType.Real;
+      return SqlType.Decimal;
+    }
+    return SqlType.Null;
+  }
+}

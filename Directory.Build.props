@@ -1,0 +1,25 @@
+<Project>
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <LangVersion>15.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <Copyright>Ahmed Yasin Koculu</Copyright>
+    <Authors>Ahmed Yasin Koculu</Authors>
+    <Company>ZoneTree</Company>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://zonetree.dev</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <Version>0.1.0</Version>
+    <!-- Selects the ZoneTree reference: the NuGet package by default, or the sibling
+         source tree with -p:ZoneTreeSource=local to develop engine changes. -->
+    <ZoneTreeSource Condition="'$(ZoneTreeSource)' == ''">package</ZoneTreeSource>
+    <ZoneTreeLocalPath Condition="'$(ZoneTreeLocalPath)' == ''">$(MSBuildThisFileDirectory)../ZoneTree</ZoneTreeLocalPath>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,132 @@
+using ZoneTree.AbstractFileStream;
+using ZoneTree.Options;
+using ZoneTree.Serializers;
+using ZoneTree.Transactional;
+
+namespace ZoneTree.Sql.Storage;
+
+/// <summary>
+/// The two ZoneTree trees of a database and their maintainers.
+/// </summary>
+/// <remarks>
+/// The transactional tree holds the catalog, rows and index entries, so one commit
+/// covers every table and index. The system tree holds values that change in nearly
+/// every transaction (rowid reservations, statistics): inside the transactional tree
+/// they would be conflict hot spots, and they are monotonic or recomputable, so they
+/// need no atomicity with user transactions.
+/// </remarks>
+internal sealed class Store : IDisposable
+{
+  readonly FileStream lockFile;
+
+  public ITransactionalZoneTree<StoreKey, byte[]> Tree { get; }
+
+  public IZoneTree<StoreKey, byte[]> System { get; }
+
+  readonly IMaintainer treeMaintainer;
+
+  readonly IMaintainer systemMaintainer;
+
+  public bool InMemory { get; }
+
+  Store(
+      ITransactionalZoneTree<StoreKey, byte[]> tree,
+      IZoneTree<StoreKey, byte[]> system,
+      FileStream lockFile,
+      bool inMemory)
+  {
+    Tree = tree;
+    System = system;
+    this.lockFile = lockFile;
+    InMemory = inMemory;
+    treeMaintainer = tree.CreateMaintainer();
+    systemMaintainer = system.CreateMaintainer();
+  }
+
+  public static Store Open(ZoneSqlOptions options)
+  {
+    var inMemory = options.InMemory;
+    FileStream lockFile = null;
+    IFileStreamProvider provider = null;
+    string root;
+    if (inMemory)
+    {
+      provider = new InMemoryFileStreamProvider();
+      root = "memory";
+    }
+    else
+    {
+      root = Path.GetFullPath(options.DataDirectory);
+      Directory.CreateDirectory(root);
+      try
+      {
+        lockFile = new FileStream(Path.Combine(root, "LOCK"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+      }
+      catch (IOException e)
+      {
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"The database at '{root}' is open in another process.", e);
+      }
+    }
+    try
+    {
+      var walMode = inMemory
+          ? WriteAheadLogMode.None
+          : options.Synchronous == SynchronousMode.Off ? WriteAheadLogMode.AsyncShared : WriteAheadLogMode.Shared;
+      var factory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
+          .SetDataDirectory(Path.Combine(root, "data"))
+          .SetComparer(StoreKeyComparer.Instance)
+          .SetKeySerializer(new StoreKeySerializer())
+          .SetValueSerializer(new BytesSerializer())
+          .SetKeyHasher(new StoreKeyHasher())
+          .SetMutableSegmentMaxItemCount(options.MutableSegmentMaxItemCount)
+          .ConfigureWriteAheadLogOptions(x =>
+          {
+            x.Mode = walMode;
+            x.CompressionMethod = CompressionMethod.None;
+          });
+      if (options.Logger != null)
+        factory.SetLogger(options.Logger);
+      var tree = options.ReadOnly ? factory.OpenTransactional() : factory.OpenOrCreateTransactional();
+      if (options.AutoSyncInterval > TimeSpan.Zero)
+        tree.AutoSyncInterval = options.AutoSyncInterval;
+
+      var systemFactory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
+          .SetDataDirectory(Path.Combine(root, "system"))
+          .SetComparer(StoreKeyComparer.Instance)
+          .SetKeySerializer(new StoreKeySerializer())
+          .SetValueSerializer(new BytesSerializer())
+          .SetKeyHasher(new StoreKeyHasher())
+          .SetMutableSegmentMaxItemCount(100_000)
+          .ConfigureWriteAheadLogOptions(x =>
+          {
+            x.Mode = inMemory ? WriteAheadLogMode.None : WriteAheadLogMode.Private;
+            x.CompressionMethod = CompressionMethod.None;
+          });
+      var system = systemFactory.OpenOrCreate();
+      return new Store(tree, system, lockFile, inMemory);
+    }
+    catch
+    {
+      lockFile?.Dispose();
+      throw;
+    }
+  }
+
+  public void Dispose()
+  {
+    treeMaintainer.Dispose();
+    systemMaintainer.Dispose();
+    Tree.Dispose();
+    System.Dispose();
+    lockFile?.Dispose();
+  }
+
+  /// <summary>Moves memory segments to disk and waits for the merges (tests, VACUUM).</summary>
+  public void Checkpoint()
+  {
+    treeMaintainer.EvictToDisk();
+    treeMaintainer.WaitForBackgroundThreads();
+    systemMaintainer.EvictToDisk();
+    systemMaintainer.WaitForBackgroundThreads();
+  }
+}

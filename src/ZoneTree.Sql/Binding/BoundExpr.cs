@@ -1,0 +1,411 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Types;
+using SortKey = ZoneTree.Sql.Planning.SortKey;
+
+namespace ZoneTree.Sql.Binding;
+
+/// <summary>
+/// A bound expression: names resolved, types known.
+/// </summary>
+internal abstract class BoundExpr
+{
+  public SqlType Type { get; set; }
+
+  /// <summary>The collation the expression carries, for comparisons and ordering.</summary>
+  public Collation Collation { get; set; }
+
+  /// <summary>True when the expression reads no column, outer column or volatile function.</summary>
+  public virtual bool IsConstant => false;
+
+  /// <summary>Visits the direct children.</summary>
+  public virtual IEnumerable<BoundExpr> Children => [];
+}
+
+/// <summary>A column of the input row, by position.</summary>
+internal sealed class BoundColumn : BoundExpr
+{
+  public int Index { get; set; }
+
+  /// <summary>For diagnostics: the column name.</summary>
+  public string Name { get; set; }
+
+  /// <summary>The table column this reads, when it reads one directly.</summary>
+  public ColumnDef Source { get; set; }
+
+  public override string ToString() => Name ?? "#" + Index;
+}
+
+/// <summary>A column of an enclosing query's row, in a correlated subquery.</summary>
+internal sealed class BoundOuterColumn : BoundExpr
+{
+  /// <summary>1 for the directly enclosing query.</summary>
+  public int Depth { get; set; }
+
+  public int Index { get; set; }
+
+  public string Name { get; set; }
+}
+
+internal sealed class BoundConstant : BoundExpr
+{
+  public SqlValue Value { get; set; }
+
+  /// <summary>A string literal as written, which adapts to the type its context needs.</summary>
+  public bool IsLiteral { get; set; }
+
+  public override bool IsConstant => true;
+
+  public override string ToString() => Value.ToString();
+}
+
+internal sealed class BoundParameter : BoundExpr
+{
+  /// <summary>The 0-based parameter slot.</summary>
+  public int Index { get; set; }
+
+  public override bool IsConstant => true;
+}
+
+internal enum UnaryOp : byte
+{
+  Negate,
+  Not,
+  BitwiseNot,
+}
+
+internal sealed class BoundUnary : BoundExpr
+{
+  public UnaryOp Op { get; set; }
+
+  public BoundExpr Operand { get; set; }
+
+  public override bool IsConstant => Operand.IsConstant;
+
+  public override IEnumerable<BoundExpr> Children => [Operand];
+}
+
+internal enum BinaryOp : byte
+{
+  Add,
+  Subtract,
+  Multiply,
+  Divide,
+  Modulo,
+  Concat,
+  Equal,
+  NotEqual,
+  Less,
+  LessOrEqual,
+  Greater,
+  GreaterOrEqual,
+  And,
+  Or,
+  BitwiseAnd,
+  BitwiseOr,
+  ShiftLeft,
+  ShiftRight,
+  /// <summary>IS: equality where NULL equals NULL.</summary>
+  Is,
+  IsNot,
+}
+
+internal static class BinaryOps
+{
+  public static bool IsComparison(this BinaryOp op) =>
+      op is BinaryOp.Equal or BinaryOp.NotEqual or BinaryOp.Less or BinaryOp.LessOrEqual
+      or BinaryOp.Greater or BinaryOp.GreaterOrEqual or BinaryOp.Is or BinaryOp.IsNot;
+
+  public static bool IsArithmetic(this BinaryOp op) =>
+      op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or BinaryOp.Modulo;
+
+  /// <summary>The comparison with its operands swapped: a &lt; b is b &gt; a.</summary>
+  public static BinaryOp Flip(this BinaryOp op) => op switch
+  {
+    BinaryOp.Less => BinaryOp.Greater,
+    BinaryOp.LessOrEqual => BinaryOp.GreaterOrEqual,
+    BinaryOp.Greater => BinaryOp.Less,
+    BinaryOp.GreaterOrEqual => BinaryOp.LessOrEqual,
+    _ => op,
+  };
+
+  public static string Symbol(this BinaryOp op) => op switch
+  {
+    BinaryOp.Add => "+",
+    BinaryOp.Subtract => "-",
+    BinaryOp.Multiply => "*",
+    BinaryOp.Divide => "/",
+    BinaryOp.Modulo => "%",
+    BinaryOp.Concat => "||",
+    BinaryOp.Equal => "=",
+    BinaryOp.NotEqual => "<>",
+    BinaryOp.Less => "<",
+    BinaryOp.LessOrEqual => "<=",
+    BinaryOp.Greater => ">",
+    BinaryOp.GreaterOrEqual => ">=",
+    BinaryOp.And => "AND",
+    BinaryOp.Or => "OR",
+    BinaryOp.BitwiseAnd => "&",
+    BinaryOp.BitwiseOr => "|",
+    BinaryOp.ShiftLeft => "<<",
+    BinaryOp.ShiftRight => ">>",
+    BinaryOp.Is => "IS",
+    BinaryOp.IsNot => "IS NOT",
+    _ => "?",
+  };
+}
+
+internal sealed class BoundBinary : BoundExpr
+{
+  public BinaryOp Op { get; set; }
+
+  public BoundExpr Left { get; set; }
+
+  public BoundExpr Right { get; set; }
+
+  public override bool IsConstant => Left.IsConstant && Right.IsConstant;
+
+  public override IEnumerable<BoundExpr> Children => [Left, Right];
+}
+
+internal sealed class BoundIsNull : BoundExpr
+{
+  public BoundExpr Operand { get; set; }
+
+  public bool Not { get; set; }
+
+  public override bool IsConstant => Operand.IsConstant;
+
+  public override IEnumerable<BoundExpr> Children => [Operand];
+}
+
+internal sealed class BoundCast : BoundExpr
+{
+  public BoundExpr Operand { get; set; }
+
+  /// <summary>An implicit, lossless conversion rather than CAST.</summary>
+  public bool Implicit { get; set; }
+
+  /// <summary>A number used as a condition: x &lt;&gt; 0.</summary>
+  public bool Truth { get; set; }
+
+  /// <summary>A value stored into a column: a failed conversion is a datatype constraint error.</summary>
+  public bool Store { get; set; }
+
+  public override bool IsConstant => Operand.IsConstant;
+
+  public override IEnumerable<BoundExpr> Children => [Operand];
+}
+
+internal sealed class BoundCase : BoundExpr
+{
+  /// <summary>CASE x WHEN ...: the operand, or null for CASE WHEN ...</summary>
+  public BoundExpr Operand { get; set; }
+
+  public List<BoundExpr> Whens { get; set; } = [];
+
+  public List<BoundExpr> Thens { get; set; } = [];
+
+  public BoundExpr Else { get; set; }
+
+  public override bool IsConstant =>
+      (Operand?.IsConstant ?? true) && Whens.All(x => x.IsConstant) && Thens.All(x => x.IsConstant) && (Else?.IsConstant ?? true);
+
+  public override IEnumerable<BoundExpr> Children
+  {
+    get
+    {
+      if (Operand != null)
+        yield return Operand;
+      foreach (var w in Whens)
+        yield return w;
+      foreach (var t in Thens)
+        yield return t;
+      if (Else != null)
+        yield return Else;
+    }
+  }
+}
+
+internal sealed class BoundInList : BoundExpr
+{
+  public BoundExpr Operand { get; set; }
+
+  public List<BoundExpr> Values { get; set; } = [];
+
+  public bool Not { get; set; }
+
+  public override bool IsConstant => Operand.IsConstant && Values.All(x => x.IsConstant);
+
+  public override IEnumerable<BoundExpr> Children => [Operand, .. Values];
+}
+
+internal sealed class BoundLike : BoundExpr
+{
+  public LikeKind Kind { get; set; }
+
+  public BoundExpr Operand { get; set; }
+
+  public BoundExpr Pattern { get; set; }
+
+  public BoundExpr Escape { get; set; }
+
+  public bool Not { get; set; }
+
+  public bool CaseSensitive { get; set; }
+
+  public override bool IsConstant => Operand.IsConstant && Pattern.IsConstant && (Escape?.IsConstant ?? true);
+
+  public override IEnumerable<BoundExpr> Children =>
+      Escape == null ? [Operand, Pattern] : [Operand, Pattern, Escape];
+}
+
+internal sealed class BoundFunction : BoundExpr
+{
+  public ScalarFunction Function { get; set; }
+
+  public List<BoundExpr> Arguments { get; set; } = [];
+
+  public override bool IsConstant => Function.Deterministic && Arguments.All(x => x.IsConstant);
+
+  public override IEnumerable<BoundExpr> Children => Arguments;
+}
+
+internal enum SubqueryKind : byte
+{
+  Scalar,
+  Exists,
+  In,
+}
+
+/// <summary>A subquery inside an expression.</summary>
+internal sealed class BoundSubquery : BoundExpr
+{
+  public SubqueryKind Kind { get; set; }
+
+  public LogicalNode Plan { get; set; }
+
+  /// <summary>The operand of x IN (SELECT ...).</summary>
+  public BoundExpr Operand { get; set; }
+
+  public bool Not { get; set; }
+
+  /// <summary>True when the subquery reads columns of an enclosing query.</summary>
+  public bool Correlated { get; set; }
+
+  public override IEnumerable<BoundExpr> Children => Operand == null ? [] : [Operand];
+}
+
+/// <summary>An aggregate call, collected into an aggregate node by the binder.</summary>
+internal sealed class BoundAggregate : BoundExpr
+{
+  public AggregateFunction Function { get; set; }
+
+  public List<BoundExpr> Arguments { get; set; } = [];
+
+  public bool Distinct { get; set; }
+
+  public BoundExpr Filter { get; set; }
+
+  /// <summary>group_concat(x, sep ORDER BY ...).</summary>
+  public List<SortKey> OrderBy { get; set; }
+
+  public override IEnumerable<BoundExpr> Children => Arguments;
+}
+
+internal static class BoundExprs
+{
+  public static BoundConstant Constant(in SqlValue value) => new() { Value = value, Type = value.Type };
+
+  public static BoundExpr And(BoundExpr left, BoundExpr right)
+  {
+    if (left == null)
+      return right;
+    if (right == null)
+      return left;
+    return new BoundBinary { Op = BinaryOp.And, Left = left, Right = right, Type = SqlType.Boolean };
+  }
+
+  /// <summary>Splits a predicate into its AND-ed conjuncts.</summary>
+  public static void Conjuncts(BoundExpr expr, List<BoundExpr> result)
+  {
+    if (expr is BoundBinary { Op: BinaryOp.And } b)
+    {
+      Conjuncts(b.Left, result);
+      Conjuncts(b.Right, result);
+    }
+    else if (expr != null)
+      result.Add(expr);
+  }
+
+  public static bool Any(BoundExpr expr, Func<BoundExpr, bool> predicate)
+  {
+    if (expr == null)
+      return false;
+    if (predicate(expr))
+      return true;
+    foreach (var child in expr.Children)
+    {
+      if (Any(child, predicate))
+        return true;
+    }
+    if (expr is BoundSubquery sub && sub.Operand != null && Any(sub.Operand, predicate))
+      return true;
+    return false;
+  }
+
+  /// <summary>Collects the input column indexes an expression reads.</summary>
+  public static void Columns(BoundExpr expr, HashSet<int> result)
+  {
+    if (expr == null)
+      return;
+    if (expr is BoundColumn c)
+      result.Add(c.Index);
+    foreach (var child in expr.Children)
+      Columns(child, result);
+  }
+
+  /// <summary>Rewrites the column references of an expression.</summary>
+  public static BoundExpr MapColumns(BoundExpr expr, Func<BoundColumn, BoundExpr> map)
+  {
+    switch (expr)
+    {
+      case null:
+        return null;
+      case BoundColumn c:
+        return map(c);
+      case BoundUnary u:
+        return new BoundUnary { Op = u.Op, Operand = MapColumns(u.Operand, map), Type = u.Type, Collation = u.Collation };
+      case BoundBinary b:
+        return new BoundBinary { Op = b.Op, Left = MapColumns(b.Left, map), Right = MapColumns(b.Right, map), Type = b.Type, Collation = b.Collation };
+      case BoundIsNull n:
+        return new BoundIsNull { Operand = MapColumns(n.Operand, map), Not = n.Not, Type = n.Type };
+      case BoundCast c:
+        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store };
+      case BoundCase c:
+        return new BoundCase
+        {
+          Operand = MapColumns(c.Operand, map),
+          Whens = c.Whens.Select(x => MapColumns(x, map)).ToList(),
+          Thens = c.Thens.Select(x => MapColumns(x, map)).ToList(),
+          Else = MapColumns(c.Else, map),
+          Type = c.Type,
+          Collation = c.Collation,
+        };
+      case BoundInList i:
+        return new BoundInList { Operand = MapColumns(i.Operand, map), Values = i.Values.Select(x => MapColumns(x, map)).ToList(), Not = i.Not, Type = i.Type };
+      case BoundLike l:
+        return new BoundLike { Kind = l.Kind, Operand = MapColumns(l.Operand, map), Pattern = MapColumns(l.Pattern, map), Escape = MapColumns(l.Escape, map), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
+      case BoundFunction f:
+        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(x => MapColumns(x, map)).ToList(), Type = f.Type, Collation = f.Collation };
+      case BoundAggregate a:
+        return new BoundAggregate { Function = a.Function, Arguments = a.Arguments.Select(x => MapColumns(x, map)).ToList(), Distinct = a.Distinct, Filter = MapColumns(a.Filter, map), OrderBy = a.OrderBy, Type = a.Type, Collation = a.Collation };
+      case BoundSubquery s:
+        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = MapColumns(s.Operand, map), Not = s.Not, Correlated = s.Correlated, Type = s.Type };
+      default:
+        return expr;
+    }
+  }
+}

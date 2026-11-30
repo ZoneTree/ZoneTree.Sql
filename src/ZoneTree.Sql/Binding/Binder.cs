@@ -1,0 +1,1918 @@
+using System.Globalization;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Types;
+using SortKey = ZoneTree.Sql.Planning.SortKey;
+
+namespace ZoneTree.Sql.Binding;
+
+internal abstract class BoundStatement
+{
+  /// <summary>The type each parameter slot is converted to before execution; Null keeps the value's type.</summary>
+  public SqlType[] ParameterTypes { get; set; } = [];
+
+  /// <summary>The tables the statement reads or writes, for schema-change checks.</summary>
+  public List<TableDef> Tables { get; set; } = [];
+}
+
+internal sealed class BoundQuery : BoundStatement
+{
+  public LogicalNode Plan { get; set; }
+
+  public List<OutputColumn> Columns { get; set; }
+}
+
+internal sealed class BoundReturning
+{
+  /// <summary>Expressions over the table row: column ordinals, then the rowid.</summary>
+  public List<BoundExpr> Expressions { get; set; }
+
+  public List<OutputColumn> Columns { get; set; }
+}
+
+internal sealed class BoundInsert : BoundStatement
+{
+  public TableDef Table { get; set; }
+
+  /// <summary>The ordinals the source columns go to.</summary>
+  public int[] TargetOrdinals { get; set; }
+
+  public LogicalNode Source { get; set; }
+
+  public ConflictAction Action { get; set; }
+
+  /// <summary>Per ordinal: the default for a column the source does not provide, or null for NULL.</summary>
+  public BoundExpr[] Defaults { get; set; }
+
+  public BoundReturning Returning { get; set; }
+
+  public BoundUpsert Upsert { get; set; }
+}
+
+internal sealed class BoundUpsert
+{
+  /// <summary>The unique index the conflict target names, or null for any.</summary>
+  public IndexDef TargetIndex { get; set; }
+
+  /// <summary>True when the target is the primary key.</summary>
+  public bool TargetIsPrimaryKey { get; set; }
+
+  public bool DoNothing { get; set; }
+
+  /// <summary>SET expressions over the existing row, then the excluded row (ordinals offset by the column count + 1).</summary>
+  public List<(int Ordinal, BoundExpr Value)> Sets { get; set; }
+
+  public BoundExpr Where { get; set; }
+}
+
+internal sealed class BoundUpdate : BoundStatement
+{
+  public TableDef Table { get; set; }
+
+  /// <summary>Produces the rows to update: table columns by ordinal, then the rowid.</summary>
+  public LogicalNode Source { get; set; }
+
+  public List<(int Ordinal, BoundExpr Value)> Sets { get; set; }
+
+  public ConflictAction Action { get; set; }
+
+  public BoundReturning Returning { get; set; }
+}
+
+internal sealed class BoundDelete : BoundStatement
+{
+  public TableDef Table { get; set; }
+
+  public LogicalNode Source { get; set; }
+
+  public BoundReturning Returning { get; set; }
+}
+
+/// <summary>
+/// Resolves names and types: syntax tree to logical plan.
+/// </summary>
+internal sealed class Binder
+{
+  readonly CatalogSnapshot catalog;
+
+  readonly string sql;
+
+  readonly SqlType[] parameterHints;
+
+  readonly bool caseSensitiveLike;
+
+  SqlType[] parameterTypes = new SqlType[8];
+
+  int parameterCount;
+
+  readonly HashSet<TableDef> tables = [];
+
+  readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
+
+  public Binder(CatalogSnapshot catalog, string sql, SqlType[] parameterHints, bool caseSensitiveLike)
+  {
+    this.catalog = catalog;
+    this.sql = sql;
+    this.parameterHints = parameterHints ?? [];
+    this.caseSensitiveLike = caseSensitiveLike;
+  }
+
+  public BoundStatement Bind(Statement statement)
+  {
+    BoundStatement result = statement switch
+    {
+      SelectStatement s => BindSelect(s.Query),
+      InsertStatement i => BindInsert(i),
+      UpdateStatement u => BindUpdate(u),
+      DeleteStatement d => BindDelete(d),
+      _ => throw ZoneSqlException.Error($"cannot bind {statement.GetType().Name}"),
+    };
+    result.ParameterTypes = parameterTypes[..parameterCount];
+    result.Tables = [.. tables];
+    return result;
+  }
+
+  /// <summary>Binds an expression with no columns in scope: DEFAULT, LIMIT, PRAGMA values.</summary>
+  public BoundExpr BindStandalone(Expr expr, SqlType target = SqlType.Null)
+  {
+    var e = BindExpr(expr, new Scope(null), ExprMode.Plain);
+    return target == SqlType.Null ? e : Coerce(e, target);
+  }
+
+  /// <summary>Binds an expression over the columns of a table: CHECK, partial-index WHERE, generated columns.</summary>
+  public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null)
+  {
+    var scope = new Scope(null);
+    AddTableToScope(scope, table, table.Name, 0);
+    var e = BindExpr(expr, scope, ExprMode.Plain);
+    return target == SqlType.Null ? e : Coerce(e, target);
+  }
+
+  public SqlType[] ParameterTypesSoFar => parameterTypes[..parameterCount];
+
+  readonly HashSet<int> hinted = [];
+
+  /// <summary>The parameters whose type came from their first value rather than from their context.</summary>
+  public int[] HintedParameters => hinted.Count == 0 ? null : [.. hinted];
+
+  // ───────────────────────────── Scopes ─────────────────────────────
+
+  sealed class ScopeColumn
+  {
+    public string Table;
+    public string Name;
+    public int Index;
+    public SqlType Type;
+    public ColumnDef Source;
+    public Collation Collation;
+    public bool Hidden;
+    /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
+    public bool MergedAway;
+  }
+
+  sealed class Scope(Scope parent)
+  {
+    public readonly Scope Parent = parent;
+    public readonly List<ScopeColumn> Columns = [];
+    public readonly List<(string Alias, int Start, int Count)> Tables = [];
+    /// <summary>How many names of nested queries resolved to this scope.</summary>
+    public int OuterHits;
+    /// <summary>Set when this scope's query read a column of an enclosing scope.</summary>
+    public bool ReadsOuter;
+  }
+
+  enum ExprMode
+  {
+    Plain,
+    AllowAggregates,
+  }
+
+  void AddTableToScope(Scope scope, TableDef table, string alias, int offset)
+  {
+    var start = scope.Columns.Count;
+    foreach (var c in table.Columns)
+    {
+      scope.Columns.Add(new ScopeColumn
+      {
+        Table = alias,
+        Name = c.Name,
+        Index = offset + c.Ordinal,
+        Type = c.Type,
+        Source = c,
+        Collation = c.Collation,
+      });
+    }
+    if (table.IsRowidTable)
+    {
+      var rowidIndex = offset + table.Columns.Length;
+      foreach (var name in new[] { "rowid", "oid", "_rowid_" })
+      {
+        if (table.FindColumn(name) != null)
+          continue;
+        scope.Columns.Add(new ScopeColumn { Table = alias, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true });
+      }
+    }
+    scope.Tables.Add((alias, start, scope.Columns.Count - start));
+  }
+
+  BoundExpr ResolveColumn(Scope scope, string table, string name, int depth = 0)
+  {
+    ScopeColumn found = null;
+    foreach (var c in scope.Columns)
+    {
+      if (!string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+        continue;
+      if (table != null && !string.Equals(c.Table, table, StringComparison.OrdinalIgnoreCase))
+        continue;
+      if (found != null && found.Index != c.Index)
+      {
+        if (table == null && (c.MergedAway || found.MergedAway))
+        {
+          if (found.MergedAway)
+            found = c;
+          continue;
+        }
+        throw ZoneSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
+      }
+      found ??= c;
+    }
+    if (found != null)
+    {
+      if (depth > 0)
+      {
+        ++scope.OuterHits;
+        return new BoundOuterColumn { Depth = depth, Index = found.Index, Type = found.Type, Name = found.Name, Collation = found.Collation };
+      }
+      return new BoundColumn { Index = found.Index, Type = found.Type, Name = found.Name, Source = found.Source, Collation = found.Collation };
+    }
+    if (scope.Parent != null)
+    {
+      var outer = ResolveColumn(scope.Parent, table, name, depth + 1);
+      if (outer != null)
+        MarkReadsOuter(scope, depth);
+      return outer;
+    }
+    return null;
+  }
+
+  static void MarkReadsOuter(Scope scope, int depth)
+  {
+    scope.ReadsOuter = true;
+  }
+
+  BoundExpr Resolve(Scope scope, ColumnExpr c)
+  {
+    var r = ResolveColumn(scope, c.Table, c.Column);
+    if (r != null)
+      return r;
+    if (c.Table == null && c.Column.Equals("true", StringComparison.OrdinalIgnoreCase))
+      return BoundExprs.Constant(SqlValue.Boolean(true));
+    if (c.Table == null && c.Column.Equals("false", StringComparison.OrdinalIgnoreCase))
+      return BoundExprs.Constant(SqlValue.Boolean(false));
+    throw ZoneSqlException.Error($"no such column: {(c.Table == null ? c.Column : c.Table + "." + c.Column)}");
+  }
+
+  // ───────────────────────────── Queries ─────────────────────────────
+
+  BoundQuery BindSelect(SelectQuery query)
+  {
+    var (plan, columns) = BindQuery(query, null);
+    return new BoundQuery { Plan = plan, Columns = columns };
+  }
+
+  (LogicalNode Plan, List<OutputColumn> Columns) BindQuery(SelectQuery query, Scope outer)
+  {
+    var pushedCtes = false;
+    if (query.With != null)
+    {
+      cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
+      pushedCtes = true;
+      foreach (var cte in query.With.Tables)
+        BindCte(cte, query.With.Recursive, outer);
+    }
+    try
+    {
+      LogicalNode plan;
+      if (query.Body is SelectCore core)
+        plan = BindSelectCore(core, outer, query.OrderBy);
+      else
+      {
+        plan = BindBody(query.Body, outer);
+        if (query.OrderBy != null && query.OrderBy.Count > 0)
+          plan = BindCompoundOrderBy(plan, query.OrderBy);
+      }
+      plan = BindLimit(plan, query.Limit, query.Offset);
+      return (plan, plan.Columns);
+    }
+    finally
+    {
+      if (pushedCtes)
+        cteScopes.RemoveAt(cteScopes.Count - 1);
+    }
+  }
+
+  void BindCte(CommonTableExpression cte, bool recursiveAllowed, Scope outer)
+  {
+    var scope = cteScopes[^1];
+    var definition = new CteDefinition { Name = cte.Name };
+    var isRecursive = recursiveAllowed && cte.Query.Body is CompoundBody compound &&
+        compound.Operator is CompoundOperator.Union or CompoundOperator.UnionAll &&
+        ReferencesName(compound.Right, cte.Name);
+    if (isRecursive)
+    {
+      var compoundBody = (CompoundBody)cte.Query.Body;
+      var initial = BindBody(compoundBody.Left, outer);
+      definition.Columns = RenameColumns(initial.Columns, cte.Columns, cte.Name);
+      definition.Initial = initial;
+      definition.Recursive = true;
+      definition.RecursiveDistinct = compoundBody.Operator == CompoundOperator.Union;
+      scope[cte.Name] = definition;
+      var recursive = BindBody(compoundBody.Right, outer);
+      if (recursive.Columns.Count != definition.Columns.Count)
+        throw ZoneSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
+      definition.Plan = recursive;
+      if (cte.Query.OrderBy != null || cte.Query.Limit != null)
+      {
+        // ORDER BY / LIMIT on a recursive CTE apply to the queue; LIMIT bounds the rows produced.
+        definition.Plan = recursive;
+      }
+      return;
+    }
+    var (plan, columns) = BindQuery(cte.Query, outer);
+    definition.Columns = RenameColumns(columns, cte.Columns, cte.Name);
+    definition.Plan = plan;
+    scope[cte.Name] = definition;
+  }
+
+  static List<OutputColumn> RenameColumns(List<OutputColumn> columns, List<string> names, string table)
+  {
+    var visible = columns.Where(c => !c.Hidden).ToList();
+    if (names != null && names.Count != visible.Count)
+      throw ZoneSqlException.Error($"table {table} has {visible.Count} values for {names.Count} columns");
+    return visible.Select((c, i) => c with { Name = names?[i] ?? c.Name, Table = table }).ToList();
+  }
+
+  static bool ReferencesName(QueryBody body, string name)
+  {
+    switch (body)
+    {
+      case SelectCore core:
+        return core.From != null && SourceReferences(core.From, name);
+      case CompoundBody c:
+        return ReferencesName(c.Left, name) || ReferencesName(c.Right, name);
+      default:
+        return false;
+    }
+  }
+
+  static bool SourceReferences(TableSource source, string name) => source switch
+  {
+    TableReference t => t.Name.Schema == null && string.Equals(t.Name.Name, name, StringComparison.OrdinalIgnoreCase),
+    JoinSource j => SourceReferences(j.Left, name) || SourceReferences(j.Right, name),
+    SubqueryReference s => ReferencesName(s.Query.Body, name),
+    _ => false,
+  };
+
+  CteDefinition FindCte(string name)
+  {
+    for (var i = cteScopes.Count - 1; i >= 0; --i)
+    {
+      if (cteScopes[i].TryGetValue(name, out var cte))
+        return cte;
+    }
+    return null;
+  }
+
+  LogicalNode BindBody(QueryBody body, Scope outer)
+  {
+    switch (body)
+    {
+      case SelectCore core:
+        return BindSelectCore(core, outer, null);
+      case ValuesBody values:
+        return BindValues(values.Rows, outer, null);
+      case CompoundBody compound:
+        {
+          var left = BindBody(compound.Left, outer);
+          var right = BindBody(compound.Right, outer);
+          if (left.Columns.Count != right.Columns.Count)
+            throw ZoneSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
+          // Unify the column types.
+          var columns = new List<OutputColumn>();
+          var leftExprs = new List<BoundExpr>();
+          var rightExprs = new List<BoundExpr>();
+          var needCast = false;
+          for (var i = 0; i < left.Columns.Count; ++i)
+          {
+            var lt = left.Columns[i].Type;
+            var rt = right.Columns[i].Type;
+            var t = Functions.CommonType([lt, rt]);
+            if (t == SqlType.Null)
+              t = lt == SqlType.Null ? rt : lt;
+            needCast |= lt != t || rt != t;
+            columns.Add(left.Columns[i] with { Type = t });
+            leftExprs.Add(CastColumn(i, lt, t));
+            rightExprs.Add(CastColumn(i, rt, t));
+          }
+          if (needCast)
+          {
+            left = new LogicalProject { Input = left, Expressions = leftExprs, Columns = columns };
+            right = new LogicalProject { Input = right, Expressions = rightExprs, Columns = columns };
+          }
+          return new LogicalSetOperation { Left = left, Right = right, Operator = compound.Operator, Columns = columns };
+        }
+      default:
+        throw ZoneSqlException.Error("unsupported query body");
+    }
+  }
+
+  static BoundExpr CastColumn(int index, SqlType from, SqlType to)
+  {
+    var column = new BoundColumn { Index = index, Type = from };
+    if (from == to)
+      return column;
+    if (from == SqlType.Null)
+      return BoundExprs.Constant(SqlValue.NullOf(to));
+    return new BoundCast { Operand = column, Type = to };
+  }
+
+  static string OperatorName(CompoundOperator op) => op switch
+  {
+    CompoundOperator.Union => "UNION",
+    CompoundOperator.UnionAll => "UNION ALL",
+    CompoundOperator.Intersect => "INTERSECT",
+    _ => "EXCEPT",
+  };
+
+  LogicalNode BindValues(List<List<Expr>> rows, Scope outer, SqlType[] targetTypes)
+  {
+    var width = rows[0].Count;
+    var bound = new List<List<BoundExpr>>();
+    var scope = new Scope(outer);
+    foreach (var row in rows)
+    {
+      if (row.Count != width)
+        throw ZoneSqlException.Error("all VALUES must have the same number of terms");
+      bound.Add(row.Select(e => BindExpr(e, scope, ExprMode.Plain)).ToList());
+    }
+    var columns = new List<OutputColumn>();
+    for (var c = 0; c < width; ++c)
+    {
+      SqlType t;
+      if (targetTypes != null)
+        t = targetTypes[c];
+      else
+      {
+        t = Functions.CommonType(bound.Select(r => r[c].Type).ToArray());
+        if (t == SqlType.Null)
+          t = bound[0][c].Type;
+      }
+      foreach (var r in bound)
+        r[c] = t == SqlType.Null ? r[c] : Coerce(r[c], t);
+      columns.Add(new OutputColumn("column" + (c + 1), t));
+    }
+    return new LogicalValues { Rows = bound, Columns = columns };
+  }
+
+  LogicalNode BindCompoundOrderBy(LogicalNode plan, List<OrderingTerm> terms)
+  {
+    var keys = new List<SortKey>();
+    foreach (var term in terms)
+    {
+      var index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
+      if (index < 0)
+        throw ZoneSqlException.Error("ORDER BY term does not match any column in the result set");
+      var col = plan.Columns[index];
+      BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = col.Collation };
+      if (term.Expression is CollateExpr ce)
+        e.Collation = ParseCollation(ce.Collation);
+      keys.Add(new SortKey { Expression = e, Descending = term.Descending, Nulls = term.Nulls });
+    }
+    return new LogicalSort { Input = plan, Keys = keys, Columns = plan.Columns };
+  }
+
+  int ResolveOrderTermAgainstOutput(Expr expr, List<OutputColumn> columns)
+  {
+    if (expr is CollateExpr c)
+      expr = c.Operand;
+    if (expr is LiteralExpr { Kind: LiteralKind.Integer } lit)
+    {
+      var k = (int)lit.Integer;
+      if (k < 1 || k > columns.Count(x => !x.Hidden))
+        throw ZoneSqlException.Error($"ORDER BY term out of range - should be between 1 and {columns.Count(x => !x.Hidden)}");
+      return k - 1;
+    }
+    if (expr is ColumnExpr col && col.Table == null)
+    {
+      for (var i = 0; i < columns.Count; ++i)
+      {
+        if (!columns[i].Hidden && string.Equals(columns[i].Name, col.Column, StringComparison.OrdinalIgnoreCase))
+          return i;
+      }
+    }
+    var text = Text(expr);
+    for (var i = 0; i < columns.Count; ++i)
+    {
+      if (!columns[i].Hidden && string.Equals(columns[i].Name, text, StringComparison.OrdinalIgnoreCase))
+        return i;
+    }
+    return -1;
+  }
+
+  LogicalNode BindLimit(LogicalNode plan, Expr limit, Expr offset)
+  {
+    if (limit == null && offset == null)
+      return plan;
+    var l = limit == null ? null : Coerce(BindExpr(limit, new Scope(null), ExprMode.Plain), SqlType.Integer);
+    var o = offset == null ? null : Coerce(BindExpr(offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
+    return new LogicalLimit { Input = plan, Limit = l, Offset = o, Columns = plan.Columns };
+  }
+
+  string Text(SqlNode node)
+  {
+    if (sql == null || node.End <= node.Start || node.End > sql.Length)
+      return "?";
+    return sql[node.Start..node.End];
+  }
+
+  sealed class SelectItem
+  {
+    public BoundExpr Expr;
+    public string Name;
+    public string Table;
+    public ColumnDef Source;
+  }
+
+  LogicalNode BindSelectCore(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
+  {
+    var scope = new Scope(outer);
+    LogicalNode input = core.From == null
+        ? new LogicalValues { Rows = [[]], Columns = [] }
+        : BindFrom(core.From, scope);
+
+    if (core.Where != null)
+    {
+      var predicate = ToCondition(BindExpr(core.Where, scope, ExprMode.Plain));
+      input = new LogicalFilter { Input = input, Predicate = predicate, Columns = input.Columns };
+    }
+
+    // The select list, with * expanded.
+    var items = new List<SelectItem>();
+    foreach (var rc in core.Columns)
+    {
+      if (rc.IsStar)
+      {
+        var any = false;
+        foreach (var (alias, start, count) in scope.Tables)
+        {
+          if (rc.StarTable != null && !string.Equals(alias, rc.StarTable, StringComparison.OrdinalIgnoreCase))
+            continue;
+          for (var i = start; i < start + count; ++i)
+          {
+            var c = scope.Columns[i];
+            if (c.Hidden || (rc.StarTable == null && c.MergedAway))
+              continue;
+            items.Add(new SelectItem
+            {
+              Expr = new BoundColumn { Index = c.Index, Type = c.Type, Name = c.Name, Source = c.Source, Collation = c.Collation },
+              Name = c.Name,
+              Table = c.Table,
+              Source = c.Source,
+            });
+            any = true;
+          }
+        }
+        if (!any)
+        {
+          if (rc.StarTable != null)
+            throw ZoneSqlException.Error($"no such table: {rc.StarTable}");
+          if (core.From == null)
+            throw ZoneSqlException.Error("no tables specified");
+        }
+        continue;
+      }
+      var e = BindExpr(rc.Expression, scope, ExprMode.AllowAggregates);
+      var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
+      items.Add(new SelectItem { Expr = e, Name = name, Source = (e as BoundColumn)?.Source, Table = rc.Expression is ColumnExpr ? (e as BoundColumn)?.Source != null ? null : null : null });
+    }
+
+    // ORDER BY terms: positions and aliases refer to the select list; anything else is an expression over FROM.
+    var orderItems = new List<(int SelectIndex, BoundExpr Expr, OrderingTerm Term)>();
+    if (orderBy != null)
+    {
+      foreach (var term in orderBy)
+      {
+        var inner = term.Expression is CollateExpr collate ? collate.Operand : term.Expression;
+        if (inner is LiteralExpr { Kind: LiteralKind.Integer } lit)
+        {
+          var k = (int)lit.Integer;
+          if (k < 1 || k > items.Count)
+            throw ZoneSqlException.Error($"{OrdinalWord(orderItems.Count + 1)} ORDER BY term out of range - should be between 1 and {items.Count}");
+          orderItems.Add((k - 1, null, term));
+          continue;
+        }
+        if (inner is ColumnExpr { Table: null } aliasRef)
+        {
+          var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
+          if (index >= 0 && !(core.Columns.Count > index && core.Columns[index].Alias == null && ResolveColumn(scope, null, aliasRef.Column) is BoundColumn bc && !ExprEquals(bc, items[index].Expr)))
+          {
+            orderItems.Add((index, null, term));
+            continue;
+          }
+        }
+        orderItems.Add((-1, BindExpr(inner, scope, ExprMode.AllowAggregates), term));
+      }
+    }
+
+    var isAggregate = core.GroupBy != null && core.GroupBy.Count > 0 ||
+        items.Any(i => HasAggregate(i.Expr)) ||
+        (core.Having != null) ||
+        orderItems.Any(o => o.Expr != null && HasAggregate(o.Expr));
+
+    BoundExpr having = null;
+    if (isAggregate)
+    {
+      var groupExprs = new List<BoundExpr>();
+      if (core.GroupBy != null)
+      {
+        foreach (var g in core.GroupBy)
+        {
+          if (g is LiteralExpr { Kind: LiteralKind.Integer } lit)
+          {
+            var k = (int)lit.Integer;
+            if (k < 1 || k > items.Count)
+              throw ZoneSqlException.Error($"{OrdinalWord(groupExprs.Count + 1)} GROUP BY term out of range - should be between 1 and {items.Count}");
+            if (HasAggregate(items[k - 1].Expr))
+              throw ZoneSqlException.Error("aggregate functions are not allowed in the GROUP BY clause");
+            groupExprs.Add(items[k - 1].Expr);
+            continue;
+          }
+          if (g is ColumnExpr { Table: null } aliasRef && ResolveColumn(scope, null, aliasRef.Column) == null)
+          {
+            var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+              groupExprs.Add(items[index].Expr);
+              continue;
+            }
+          }
+          var ge = BindExpr(g, scope, ExprMode.Plain);
+          groupExprs.Add(ge);
+        }
+      }
+      var aggregates = new List<BoundAggregate>();
+      if (core.Having != null)
+        having = BindExpr(core.Having, scope, ExprMode.AllowAggregates);
+      var aggregateNode = new LogicalAggregate { Input = input, GroupBy = groupExprs };
+      foreach (var item in items)
+        item.Expr = Lift(item.Expr, groupExprs, aggregates);
+      if (having != null)
+        having = ToCondition(Lift(having, groupExprs, aggregates));
+      for (var i = 0; i < orderItems.Count; ++i)
+      {
+        if (orderItems[i].Expr != null)
+          orderItems[i] = (orderItems[i].SelectIndex, Lift(orderItems[i].Expr, groupExprs, aggregates), orderItems[i].Term);
+      }
+      aggregateNode.Aggregates = aggregates;
+      var columns = new List<OutputColumn>();
+      for (var i = 0; i < groupExprs.Count; ++i)
+        columns.Add(new OutputColumn("group" + i, groupExprs[i].Type, Collation: groupExprs[i].Collation));
+      for (var i = 0; i < aggregates.Count; ++i)
+        columns.Add(new OutputColumn(aggregates[i].Function.Name, aggregates[i].Type, Collation: aggregates[i].Collation));
+      aggregateNode.Columns = columns;
+      input = aggregateNode;
+      if (having != null)
+        input = new LogicalFilter { Input = input, Predicate = having, Columns = input.Columns };
+    }
+
+    // The projection: select items, then ORDER BY expressions not in the select list.
+    var projection = new LogicalProject { Input = input };
+    foreach (var item in items)
+    {
+      projection.Expressions.Add(item.Expr);
+      projection.Columns.Add(new OutputColumn(item.Name, item.Expr.Type, item.Table, item.Source, item.Expr.Collation));
+    }
+    var visibleCount = items.Count;
+    var sortKeys = new List<SortKey>();
+    foreach (var (selectIndex, expr, term) in orderItems)
+    {
+      int index;
+      BoundExpr keyExpr;
+      if (selectIndex >= 0)
+        index = selectIndex;
+      else
+      {
+        index = projection.Expressions.FindIndex(x => ExprEquals(x, expr));
+        if (index < 0)
+        {
+          if (core.Distinct)
+            throw ZoneSqlException.Error("ORDER BY term does not match any column in the result set");
+          index = projection.Expressions.Count;
+          projection.Expressions.Add(expr);
+          projection.Columns.Add(new OutputColumn("order" + index, expr.Type, Collation: expr.Collation) { Hidden = true });
+        }
+      }
+      var col = projection.Columns[index];
+      keyExpr = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = col.Collation };
+      if (term.Expression is CollateExpr ce)
+        keyExpr.Collation = ParseCollation(ce.Collation);
+      sortKeys.Add(new SortKey { Expression = keyExpr, Descending = term.Descending, Nulls = term.Nulls });
+    }
+
+    LogicalNode plan = projection;
+    if (core.Distinct)
+      plan = new LogicalDistinct { Input = plan, Columns = plan.Columns };
+    if (sortKeys.Count > 0)
+      plan = new LogicalSort { Input = plan, Keys = sortKeys, Columns = plan.Columns };
+    if (projection.Expressions.Count > visibleCount)
+      plan = new LogicalTrim { Input = plan, Count = visibleCount, Columns = plan.Columns.Take(visibleCount).ToList() };
+    return plan;
+  }
+
+  static string OrdinalWord(int n) => n switch
+  {
+    1 => "1st",
+    2 => "2nd",
+    3 => "3rd",
+    _ => n + "th",
+  };
+
+  static bool HasAggregate(BoundExpr e) => BoundExprs.Any(e, x => x is BoundAggregate);
+
+  /// <summary>
+  /// Rewrites an expression over FROM into one over the aggregate's output: group
+  /// expressions and aggregates become column references. A bare column becomes
+  /// any_value(column), as SQLite allows bare columns in aggregate queries.
+  /// </summary>
+  BoundExpr Lift(BoundExpr e, List<BoundExpr> groups, List<BoundAggregate> aggregates)
+  {
+    if (e == null)
+      return null;
+    for (var i = 0; i < groups.Count; ++i)
+    {
+      if (ExprEquals(e, groups[i]))
+        return new BoundColumn { Index = i, Type = e.Type, Name = (e as BoundColumn)?.Name, Collation = e.Collation, Source = (e as BoundColumn)?.Source };
+    }
+    switch (e)
+    {
+      case BoundAggregate a:
+        {
+          var index = aggregates.FindIndex(x => ExprEquals(x, a));
+          if (index < 0)
+          {
+            index = aggregates.Count;
+            aggregates.Add(a);
+          }
+          return new BoundColumn { Index = groups.Count + index, Type = a.Type, Collation = a.Collation };
+        }
+      case BoundColumn c:
+        {
+          var any = new BoundAggregate
+          {
+            Function = Aggregates.Resolve("any_value", [c.Type], false),
+            Arguments = [c],
+            Type = c.Type,
+            Collation = c.Collation,
+          };
+          return Lift(any, groups, aggregates);
+        }
+      case BoundConstant or BoundParameter or BoundOuterColumn:
+        return e;
+      case BoundSubquery s:
+        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = Lift(s.Operand, groups, aggregates), Not = s.Not, Correlated = s.Correlated, Type = s.Type };
+      default:
+        return MapChildren(e, x => Lift(x, groups, aggregates));
+    }
+  }
+
+  static BoundExpr MapChildren(BoundExpr e, Func<BoundExpr, BoundExpr> map)
+  {
+    switch (e)
+    {
+      case BoundUnary u:
+        return new BoundUnary { Op = u.Op, Operand = map(u.Operand), Type = u.Type, Collation = u.Collation };
+      case BoundBinary b:
+        return new BoundBinary { Op = b.Op, Left = map(b.Left), Right = map(b.Right), Type = b.Type, Collation = b.Collation };
+      case BoundIsNull n:
+        return new BoundIsNull { Operand = map(n.Operand), Not = n.Not, Type = n.Type };
+      case BoundCast c:
+        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store };
+      case BoundCase c:
+        return new BoundCase
+        {
+          Operand = c.Operand == null ? null : map(c.Operand),
+          Whens = c.Whens.Select(map).ToList(),
+          Thens = c.Thens.Select(map).ToList(),
+          Else = c.Else == null ? null : map(c.Else),
+          Type = c.Type,
+          Collation = c.Collation,
+        };
+      case BoundInList i:
+        return new BoundInList { Operand = map(i.Operand), Values = i.Values.Select(map).ToList(), Not = i.Not, Type = i.Type };
+      case BoundLike l:
+        return new BoundLike { Kind = l.Kind, Operand = map(l.Operand), Pattern = map(l.Pattern), Escape = l.Escape == null ? null : map(l.Escape), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
+      case BoundFunction f:
+        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(map).ToList(), Type = f.Type, Collation = f.Collation };
+      default:
+        return e;
+    }
+  }
+
+  /// <summary>Structural equality of bound expressions.</summary>
+  public static bool ExprEquals(BoundExpr a, BoundExpr b)
+  {
+    if (ReferenceEquals(a, b))
+      return true;
+    if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type)
+      return false;
+    switch (a)
+    {
+      case BoundColumn x:
+        return x.Index == ((BoundColumn)b).Index;
+      case BoundOuterColumn x:
+        return x.Index == ((BoundOuterColumn)b).Index && x.Depth == ((BoundOuterColumn)b).Depth;
+      case BoundConstant x:
+        {
+          var y = (BoundConstant)b;
+          return x.Value.IsNull == y.Value.IsNull && (x.Value.IsNull || Comparison.Compare(x.Value, y.Value, Collation.Binary) == 0);
+        }
+      case BoundParameter x:
+        return x.Index == ((BoundParameter)b).Index;
+      case BoundUnary x:
+        return x.Op == ((BoundUnary)b).Op && ExprEquals(x.Operand, ((BoundUnary)b).Operand);
+      case BoundBinary x:
+        {
+          var y = (BoundBinary)b;
+          return x.Op == y.Op && ExprEquals(x.Left, y.Left) && ExprEquals(x.Right, y.Right);
+        }
+      case BoundIsNull x:
+        return x.Not == ((BoundIsNull)b).Not && ExprEquals(x.Operand, ((BoundIsNull)b).Operand);
+      case BoundCast x:
+        return ExprEquals(x.Operand, ((BoundCast)b).Operand);
+      case BoundFunction x:
+        {
+          var y = (BoundFunction)b;
+          return x.Function.Name == y.Function.Name && x.Function.Deterministic && ListEquals(x.Arguments, y.Arguments);
+        }
+      case BoundAggregate x:
+        {
+          var y = (BoundAggregate)b;
+          return x.Function.Name == y.Function.Name && x.Distinct == y.Distinct && x.Function.IsCountStar == y.Function.IsCountStar &&
+              ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) && x.OrderBy == null && y.OrderBy == null;
+        }
+      case BoundCase x:
+        {
+          var y = (BoundCase)b;
+          return ExprEquals(x.Operand, y.Operand) && ListEquals(x.Whens, y.Whens) && ListEquals(x.Thens, y.Thens) && ExprEquals(x.Else, y.Else);
+        }
+      case BoundInList x:
+        {
+          var y = (BoundInList)b;
+          return x.Not == y.Not && ExprEquals(x.Operand, y.Operand) && ListEquals(x.Values, y.Values);
+        }
+      case BoundLike x:
+        {
+          var y = (BoundLike)b;
+          return x.Kind == y.Kind && x.Not == y.Not && ExprEquals(x.Operand, y.Operand) && ExprEquals(x.Pattern, y.Pattern) && ExprEquals(x.Escape, y.Escape);
+        }
+      default:
+        return false;
+    }
+  }
+
+  static bool ListEquals(List<BoundExpr> a, List<BoundExpr> b)
+  {
+    if (a.Count != b.Count)
+      return false;
+    for (var i = 0; i < a.Count; ++i)
+    {
+      if (!ExprEquals(a[i], b[i]))
+        return false;
+    }
+    return true;
+  }
+
+  // ───────────────────────────── FROM ─────────────────────────────
+
+  LogicalNode BindFrom(TableSource source, Scope scope)
+  {
+    switch (source)
+    {
+      case TableReference t:
+        return BindTableReference(t, scope);
+      case SubqueryReference s:
+        {
+          var (plan, columns) = BindQuery(s.Query, scope.Parent);
+          return AddDerived(plan, columns, s.Alias, scope);
+        }
+      case JoinSource j:
+        return BindJoin(j, scope);
+      case TableFunctionReference f:
+        return BindTableFunction(f, scope);
+      default:
+        throw ZoneSqlException.Error("unsupported FROM item");
+    }
+  }
+
+  LogicalNode AddDerived(LogicalNode plan, List<OutputColumn> columns, string alias, Scope scope)
+  {
+    var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
+    var start = scope.Columns.Count;
+    var visible = 0;
+    for (var i = 0; i < columns.Count; ++i)
+    {
+      var c = columns[i];
+      if (c.Hidden)
+        continue;
+      scope.Columns.Add(new ScopeColumn { Table = alias, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source });
+      ++visible;
+    }
+    scope.Tables.Add((alias, start, visible));
+    return plan;
+  }
+
+  LogicalNode BindTableReference(TableReference t, Scope scope)
+  {
+    var name = t.Name.Name;
+    var alias = t.Alias ?? name;
+    if (t.Name.Schema == null)
+    {
+      var cte = FindCte(name);
+      if (cte != null)
+      {
+        LogicalNode node = cte.Recursive && cte.Plan == null
+            ? new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }
+            : new LogicalCteRef { Cte = cte, Columns = cte.Columns };
+        return AddDerived(node, cte.Columns, alias, scope);
+      }
+    }
+    var schema = t.Name.Schema;
+    if (schema != null && !schema.Equals("main", StringComparison.OrdinalIgnoreCase) && !schema.Equals("temp", StringComparison.OrdinalIgnoreCase))
+      throw ZoneSqlException.Error($"unknown database {schema}");
+    var table = catalog.FindTable(name);
+    if (table != null)
+    {
+      tables.Add(table);
+      var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
+      AddTableToScope(scope, table, alias, offset);
+      var scan = new LogicalScan { Table = table, Alias = alias };
+      foreach (var c in table.Columns)
+        scan.Columns.Add(new OutputColumn(c.Name, c.Type, alias, c, c.Collation));
+      if (table.IsRowidTable)
+        scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, alias) { Hidden = true });
+      return scan;
+    }
+    var view = catalog.FindView(name);
+    if (view != null)
+    {
+      // A view is bound as a subquery; CTE scopes of the referencing query do not apply.
+      var saved = cteScopes.ToList();
+      cteScopes.Clear();
+      try
+      {
+        var (plan, columns) = BindQuery(view.Query, null);
+        var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, alias);
+        return AddDerived(plan, renamed, alias, scope);
+      }
+      finally
+      {
+        cteScopes.AddRange(saved);
+      }
+    }
+    throw ZoneSqlException.Error($"no such table: {t.Name}");
+  }
+
+  LogicalNode BindTableFunction(TableFunctionReference f, Scope scope)
+  {
+    var name = f.Name.Name.ToLowerInvariant();
+    if (name != "generate_series")
+      throw ZoneSqlException.Error($"no such table-valued function: {f.Name.Name}");
+    var args = f.Arguments.Select(a => Coerce(BindExpr(a, new Scope(scope.Parent), ExprMode.Plain), SqlType.Integer)).ToList();
+    if (args.Count is < 1 or > 3)
+      throw ZoneSqlException.Error("generate_series() takes 1 to 3 arguments");
+    var node = new LogicalGenerateSeries { Arguments = args, Columns = [new OutputColumn("value", SqlType.Integer, f.Alias ?? "generate_series")] };
+    return AddDerived(node, node.Columns, f.Alias ?? "generate_series", scope);
+  }
+
+  LogicalNode BindJoin(JoinSource j, Scope scope)
+  {
+    var left = BindFrom(j.Left, scope);
+    var leftCount = scope.Columns.Count;
+    var leftWidth = left.Columns.Count;
+    var rightScope = new Scope(scope.Parent);
+    var right = BindFrom(j.Right, rightScope);
+    // Shift the right side's column indexes after the left side's columns.
+    var rightStart = scope.Columns.Count;
+    foreach (var c in rightScope.Columns)
+    {
+      c.Index += leftWidth;
+      scope.Columns.Add(c);
+    }
+    foreach (var (alias, start, count) in rightScope.Tables)
+      scope.Tables.Add((alias, rightStart + start, count));
+    scope.ReadsOuter |= rightScope.ReadsOuter;
+
+    var kind = j.Kind;
+    BoundExpr condition = null;
+    var usingColumns = j.Using;
+    if (j.Natural)
+    {
+      usingColumns = [];
+      var leftNames = scope.Columns.Take(leftCount).Where(c => !c.Hidden).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+      foreach (var c in rightScope.Columns)
+      {
+        if (!c.Hidden && leftNames.Contains(c.Name) && !usingColumns.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
+          usingColumns.Add(c.Name);
+      }
+    }
+    if (usingColumns != null)
+    {
+      foreach (var name in usingColumns)
+      {
+        var l = scope.Columns.Take(leftCount).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw ZoneSqlException.Error($"cannot join using column {name} - column not present in both tables");
+        var r = scope.Columns.Skip(rightStart).FirstOrDefault(c => !c.Hidden && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw ZoneSqlException.Error($"cannot join using column {name} - column not present in both tables");
+        r.MergedAway = true;
+        var eq = Compare(BinaryOp.Equal,
+            new BoundColumn { Index = l.Index, Type = l.Type, Name = l.Name, Collation = l.Collation },
+            new BoundColumn { Index = r.Index, Type = r.Type, Name = r.Name, Collation = r.Collation });
+        condition = BoundExprs.And(condition, eq);
+      }
+    }
+    if (j.On != null)
+      condition = BoundExprs.And(condition, ToCondition(BindExpr(j.On, scope, ExprMode.Plain)));
+    if (kind == JoinKind.Cross)
+      kind = JoinKind.Inner;
+    var columns = new List<OutputColumn>(left.Columns);
+    if (kind is JoinKind.Left or JoinKind.Full)
+      columns.AddRange(right.Columns);
+    else
+      columns.AddRange(right.Columns);
+    return new LogicalJoin { Left = left, Right = right, Kind = kind, Condition = condition, Columns = columns };
+  }
+
+  // ───────────────────────────── Expressions ─────────────────────────────
+
+  BoundExpr BindExpr(Expr expr, Scope scope, ExprMode mode)
+  {
+    switch (expr)
+    {
+      case LiteralExpr lit:
+        return BindLiteral(lit);
+      case ColumnExpr c:
+        return Resolve(scope, c);
+      case ParameterExpr p:
+        return BindParameter(p);
+      case UnaryExpr u:
+        return BindUnary(u, scope, mode);
+      case BinaryExpr b:
+        return BindBinary(b, scope, mode);
+      case BetweenExpr b:
+        {
+          var operand = BindExpr(b.Operand, scope, mode);
+          var low = BindExpr(b.Low, scope, mode);
+          var high = BindExpr(b.High, scope, mode);
+          var both = BoundExprs.And(Compare(BinaryOp.GreaterOrEqual, operand, low), Compare(BinaryOp.LessOrEqual, operand, high));
+          return b.Not ? Not(both) : both;
+        }
+      case InExpr i:
+        return BindIn(i, scope, mode);
+      case LikeExpr l:
+        {
+          var operand = ToText(BindExpr(l.Operand, scope, mode));
+          var pattern = ToText(BindExpr(l.Pattern, scope, mode));
+          var escape = l.Escape == null ? null : ToText(BindExpr(l.Escape, scope, mode));
+          return new BoundLike { Kind = l.Kind, Operand = operand, Pattern = pattern, Escape = escape, Not = l.Not, CaseSensitive = l.Kind != LikeKind.Like || caseSensitiveLike, Type = SqlType.Boolean };
+        }
+      case IsNullExpr n:
+        return new BoundIsNull { Operand = BindExpr(n.Operand, scope, mode), Not = n.Not, Type = SqlType.Boolean };
+      case CaseExpr c:
+        return BindCase(c, scope, mode);
+      case CastExpr c:
+        {
+          var operand = BindExpr(c.Operand, scope, mode);
+          var target = ParseType(c.Type, out _, out _);
+          if (operand.Type == target)
+            return operand;
+          if (operand is BoundParameter p && p.Type == SqlType.Null)
+            return Coerce(operand, target);
+          if (operand.Type == SqlType.Null && operand is BoundConstant)
+            return BoundExprs.Constant(SqlValue.NullOf(target));
+          var cast = new BoundCast { Operand = operand, Type = target };
+          return Fold(cast);
+        }
+      case CollateExpr c:
+        {
+          var operand = BindExpr(c.Operand, scope, mode);
+          var copy = BoundExprs.MapColumns(operand, x => new BoundColumn { Index = x.Index, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation });
+          copy.Collation = ParseCollation(c.Collation);
+          return copy;
+        }
+      case FunctionExpr f:
+        return BindFunction(f, scope, mode);
+      case ExistsExpr e:
+        {
+          var sub = BindSubqueryPlan(e.Query, scope, out var correlated);
+          return new BoundSubquery { Kind = SubqueryKind.Exists, Plan = sub, Not = e.Not, Correlated = correlated, Type = SqlType.Boolean };
+        }
+      case SubqueryExpr s:
+        {
+          var sub = BindSubqueryPlan(s.Query, scope, out var correlated);
+          var visible = sub.Columns.Where(c => !c.Hidden).ToList();
+          if (visible.Count != 1)
+            throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
+          return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = visible[0].Type, Collation = visible[0].Collation };
+        }
+      case RowValueExpr r:
+        if (r.Items.Count == 1)
+          return BindExpr(r.Items[0], scope, mode);
+        throw ZoneSqlException.Error("row value misused");
+      default:
+        throw ZoneSqlException.Error($"unsupported expression: {expr.GetType().Name}");
+    }
+  }
+
+  LogicalNode BindSubqueryPlan(SelectQuery query, Scope scope, out bool correlated)
+  {
+    // Correlated when any name inside resolved to this scope or an enclosing one.
+    var before = OuterHits(scope);
+    var (plan, _) = BindQuery(query, scope);
+    correlated = OuterHits(scope) != before;
+    return plan;
+  }
+
+  static int OuterHits(Scope scope)
+  {
+    var total = 0;
+    for (var s = scope; s != null; s = s.Parent)
+      total += s.OuterHits;
+    return total;
+  }
+
+  BoundExpr BindLiteral(LiteralExpr lit)
+  {
+    switch (lit.Kind)
+    {
+      case LiteralKind.Null:
+        return BoundExprs.Constant(SqlValue.Null);
+      case LiteralKind.Integer:
+        return BoundExprs.Constant(SqlValue.Integer(lit.Integer));
+      case LiteralKind.Real:
+        return BoundExprs.Constant(SqlValue.Real(lit.Real));
+      case LiteralKind.String:
+        return new BoundConstant { Value = SqlValue.Text(lit.Text), Type = SqlType.Text, IsLiteral = true };
+      case LiteralKind.Blob:
+        return BoundExprs.Constant(SqlValue.Blob(lit.Blob));
+      case LiteralKind.True:
+        return BoundExprs.Constant(SqlValue.Boolean(true));
+      case LiteralKind.False:
+        return BoundExprs.Constant(SqlValue.Boolean(false));
+      case LiteralKind.CurrentDate:
+        return new BoundFunction { Function = Functions.Resolve("date", []), Type = SqlType.Text };
+      case LiteralKind.CurrentTime:
+        return new BoundFunction { Function = Functions.Resolve("time", []), Type = SqlType.Text };
+      case LiteralKind.CurrentTimestamp:
+        return new BoundFunction { Function = Functions.Resolve("datetime", []), Type = SqlType.Text };
+      default:
+        throw ZoneSqlException.Error("unsupported literal");
+    }
+  }
+
+  BoundParameter BindParameter(ParameterExpr p)
+  {
+    var index = p.Index - 1;
+    if (index < 0)
+      throw ZoneSqlException.Error("invalid parameter index");
+    if (index >= parameterTypes.Length)
+      Array.Resize(ref parameterTypes, Math.Max(index + 1, parameterTypes.Length * 2));
+    parameterCount = Math.Max(parameterCount, index + 1);
+    var type = parameterTypes[index];
+    if (type == SqlType.Null && index < parameterHints.Length)
+      type = SqlType.Null;
+    return new BoundParameter { Index = index, Type = type };
+  }
+
+  /// <summary>A parameter whose type no context fixed takes the type of its first value.</summary>
+  BoundExpr Settle(BoundExpr e)
+  {
+    if (e is BoundParameter p && p.Type == SqlType.Null)
+    {
+      var hint = p.Index < parameterHints.Length ? parameterHints[p.Index] : SqlType.Null;
+      if (hint != SqlType.Null)
+      {
+        hinted.Add(p.Index);
+        parameterTypes[p.Index] = hint;
+        return new BoundParameter { Index = p.Index, Type = hint };
+      }
+    }
+    return e;
+  }
+
+  BoundExpr BindUnary(UnaryExpr u, Scope scope, ExprMode mode)
+  {
+    var operand = BindExpr(u.Operand, scope, mode);
+    switch (u.Operator)
+    {
+      case UnaryOperator.Plus:
+        return Settle(operand);
+      case UnaryOperator.Negate:
+        {
+          operand = Settle(operand);
+          if (operand is BoundConstant { IsLiteral: true } lit && lit.Type == SqlType.Text)
+            operand = Coerce(operand, SqlType.Real);
+          if (operand.Type == SqlType.Boolean)
+            operand = Coerce(operand, SqlType.Integer);
+          if (operand.Type == SqlType.Null)
+            return operand is BoundParameter ? new BoundUnary { Op = UnaryOp.Negate, Operand = Coerce(operand, SqlType.Integer), Type = SqlType.Integer } : operand;
+          if (!operand.Type.IsNumeric())
+            throw ZoneSqlException.Error($"cannot negate a {operand.Type.DeclaredName()} value");
+          return Fold(new BoundUnary { Op = UnaryOp.Negate, Operand = operand, Type = operand.Type });
+        }
+      case UnaryOperator.Not:
+        return Not(ToCondition(operand));
+      case UnaryOperator.BitwiseNot:
+        return Fold(new BoundUnary { Op = UnaryOp.BitwiseNot, Operand = Coerce(operand, SqlType.Integer), Type = SqlType.Integer });
+      default:
+        throw ZoneSqlException.Error("unsupported unary operator");
+    }
+  }
+
+  BoundExpr Not(BoundExpr e) => Fold(new BoundUnary { Op = UnaryOp.Not, Operand = ToCondition(e), Type = SqlType.Boolean });
+
+  BoundExpr BindBinary(BinaryExpr b, Scope scope, ExprMode mode)
+  {
+    var left = BindExpr(b.Left, scope, mode);
+    var right = BindExpr(b.Right, scope, mode);
+    switch (b.Operator)
+    {
+      case BinaryOperator.And:
+        return Fold(new BoundBinary { Op = BinaryOp.And, Left = ToCondition(left), Right = ToCondition(right), Type = SqlType.Boolean });
+      case BinaryOperator.Or:
+        return Fold(new BoundBinary { Op = BinaryOp.Or, Left = ToCondition(left), Right = ToCondition(right), Type = SqlType.Boolean });
+      case BinaryOperator.Concat:
+        return Fold(new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text });
+      case BinaryOperator.Add:
+        return Arithmetic(BinaryOp.Add, left, right);
+      case BinaryOperator.Subtract:
+        return Arithmetic(BinaryOp.Subtract, left, right);
+      case BinaryOperator.Multiply:
+        return Arithmetic(BinaryOp.Multiply, left, right);
+      case BinaryOperator.Divide:
+        return Arithmetic(BinaryOp.Divide, left, right);
+      case BinaryOperator.Modulo:
+        return Arithmetic(BinaryOp.Modulo, left, right);
+      case BinaryOperator.BitwiseAnd:
+        return Fold(new BoundBinary { Op = BinaryOp.BitwiseAnd, Left = Coerce(left, SqlType.Integer), Right = Coerce(right, SqlType.Integer), Type = SqlType.Integer });
+      case BinaryOperator.BitwiseOr:
+        return Fold(new BoundBinary { Op = BinaryOp.BitwiseOr, Left = Coerce(left, SqlType.Integer), Right = Coerce(right, SqlType.Integer), Type = SqlType.Integer });
+      case BinaryOperator.ShiftLeft:
+        return Fold(new BoundBinary { Op = BinaryOp.ShiftLeft, Left = Coerce(left, SqlType.Integer), Right = Coerce(right, SqlType.Integer), Type = SqlType.Integer });
+      case BinaryOperator.ShiftRight:
+        return Fold(new BoundBinary { Op = BinaryOp.ShiftRight, Left = Coerce(left, SqlType.Integer), Right = Coerce(right, SqlType.Integer), Type = SqlType.Integer });
+      case BinaryOperator.Equal:
+        return Compare(BinaryOp.Equal, left, right);
+      case BinaryOperator.NotEqual:
+        return Compare(BinaryOp.NotEqual, left, right);
+      case BinaryOperator.Less:
+        return Compare(BinaryOp.Less, left, right);
+      case BinaryOperator.LessOrEqual:
+        return Compare(BinaryOp.LessOrEqual, left, right);
+      case BinaryOperator.Greater:
+        return Compare(BinaryOp.Greater, left, right);
+      case BinaryOperator.GreaterOrEqual:
+        return Compare(BinaryOp.GreaterOrEqual, left, right);
+      case BinaryOperator.Is:
+        return Compare(BinaryOp.Is, left, right);
+      case BinaryOperator.IsNot:
+        return Compare(BinaryOp.IsNot, left, right);
+      case BinaryOperator.JsonExtract:
+      case BinaryOperator.JsonExtractText:
+        throw ZoneSqlException.Error("JSON operators are not supported yet");
+      default:
+        throw ZoneSqlException.Error("unsupported binary operator");
+    }
+  }
+
+  BoundExpr Arithmetic(BinaryOp op, BoundExpr left, BoundExpr right)
+  {
+    left = Settle(left);
+    right = Settle(right);
+    // A text literal in arithmetic adapts to a number, as an untyped literal.
+    left = NumericLiteral(left, right);
+    right = NumericLiteral(right, left);
+    var lt = left.Type == SqlType.Boolean ? SqlType.Integer : left.Type;
+    var rt = right.Type == SqlType.Boolean ? SqlType.Integer : right.Type;
+    SqlType type;
+    if (lt == SqlType.Null && rt == SqlType.Null)
+      type = SqlType.Integer;
+    else if (lt == SqlType.Null)
+      type = rt;
+    else if (rt == SqlType.Null)
+      type = lt;
+    else
+      type = Conversions.CommonNumericType(lt, rt);
+    if (!type.IsNumeric())
+      throw ZoneSqlException.Error($"cannot apply {op.Symbol()} to {left.Type.DeclaredName()} and {right.Type.DeclaredName()}");
+    return Fold(new BoundBinary { Op = op, Left = Coerce(left, type), Right = Coerce(right, type), Type = type });
+  }
+
+  static BoundExpr NumericLiteral(BoundExpr e, BoundExpr other)
+  {
+    if (e is BoundConstant { IsLiteral: true } c && c.Type == SqlType.Text)
+    {
+      var text = c.Value.TextValue.Trim();
+      if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var l))
+        return BoundExprs.Constant(SqlValue.Integer(l));
+      if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+        return BoundExprs.Constant(SqlValue.Real(d));
+      if (other.Type.IsNumeric())
+        throw ZoneSqlException.Error($"cannot convert '{c.Value.TextValue}' to a number");
+    }
+    return e;
+  }
+
+  /// <summary>Binds a comparison: both operands take a common type, and the result is BOOLEAN.</summary>
+  BoundExpr Compare(BinaryOp op, BoundExpr left, BoundExpr right)
+  {
+    left = Settle(left);
+    right = Settle(right);
+    var type = ComparisonType(left, right);
+    var collation = PickCollation(left, right);
+    left = Coerce(left, type);
+    right = Coerce(right, type);
+    return Fold(new BoundBinary { Op = op, Left = left, Right = right, Type = SqlType.Boolean, Collation = collation });
+  }
+
+  static Collation PickCollation(BoundExpr left, BoundExpr right)
+  {
+    // An explicit COLLATE wins, then a column's collation (left first), then BINARY.
+    if (left.Collation != Collation.Binary)
+      return left.Collation;
+    return right.Collation;
+  }
+
+  SqlType ComparisonType(BoundExpr left, BoundExpr right)
+  {
+    var lt = left.Type;
+    var rt = right.Type;
+    if (lt == rt)
+      return lt == SqlType.Null ? SqlType.Integer : lt;
+    if (lt == SqlType.Null)
+      return rt;
+    if (rt == SqlType.Null)
+      return lt;
+    var leftAdapts = IsUntyped(left);
+    var rightAdapts = IsUntyped(right);
+    var numeric = Conversions.CommonNumericType(lt, rt);
+    if (numeric != SqlType.Null)
+      return numeric;
+    if (leftAdapts && !rightAdapts)
+      return rt;
+    if (rightAdapts && !leftAdapts)
+      return lt;
+    if (leftAdapts && rightAdapts)
+      return lt == SqlType.Text ? rt : lt;
+    if (lt is SqlType.Date or SqlType.Timestamp && rt is SqlType.Date or SqlType.Timestamp)
+      return SqlType.Timestamp;
+    throw ZoneSqlException.Error($"cannot compare {lt.DeclaredName()} with {rt.DeclaredName()}; use CAST");
+  }
+
+  static bool IsUntyped(BoundExpr e) => e is BoundConstant { IsLiteral: true } || e is BoundParameter;
+
+  BoundExpr BindIn(InExpr i, Scope scope, ExprMode mode)
+  {
+    var operand = Settle(BindExpr(i.Operand, scope, mode));
+    if (i.Subquery != null || i.Table != null)
+    {
+      var query = i.Subquery ?? new SelectQuery
+      {
+        Body = new SelectCore { Columns = [new ResultColumn { IsStar = true }], From = new TableReference { Name = i.Table } },
+      };
+      var sub = BindSubqueryPlan(query, scope, out var correlated);
+      var visible = sub.Columns.Where(c => !c.Hidden).ToList();
+      if (visible.Count != 1)
+        throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
+      var type = operand.Type == SqlType.Null ? visible[0].Type : visible[0].Type == SqlType.Null ? operand.Type : ComparisonType(operand, new BoundColumn { Type = visible[0].Type });
+      operand = Coerce(operand, type);
+      if (visible[0].Type != type && visible[0].Type != SqlType.Null)
+      {
+        sub = new LogicalProject
+        {
+          Input = sub,
+          Expressions = [new BoundCast { Operand = new BoundColumn { Index = 0, Type = visible[0].Type }, Type = type }],
+          Columns = [visible[0] with { Type = type }],
+        };
+      }
+      return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = operand.Collation };
+    }
+    var values = i.Values.Select(v => Settle(BindExpr(v, scope, mode))).ToList();
+    if (values.Count == 0)
+      return BoundExprs.Constant(SqlValue.Boolean(i.Not));
+    var common = operand.Type;
+    foreach (var v in values)
+    {
+      if (common == SqlType.Null)
+        common = v.Type;
+      else if (v.Type != SqlType.Null && v.Type != common)
+        common = ComparisonType(new BoundColumn { Type = common }, v);
+    }
+    if (common == SqlType.Null)
+      common = SqlType.Integer;
+    operand = Coerce(operand, common);
+    values = values.Select(v => Coerce(v, common)).ToList();
+    return Fold(new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation });
+  }
+
+  BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
+  {
+    var operand = c.Operand == null ? null : Settle(BindExpr(c.Operand, scope, mode));
+    var whens = new List<BoundExpr>();
+    var thens = new List<BoundExpr>();
+    foreach (var (when, then) in c.Branches)
+    {
+      var w = BindExpr(when, scope, mode);
+      whens.Add(operand == null ? ToCondition(w) : w);
+      thens.Add(Settle(BindExpr(then, scope, mode)));
+    }
+    var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));
+    var resultTypes = thens.Select(t => t.Type).ToList();
+    if (otherwise != null)
+      resultTypes.Add(otherwise.Type);
+    var type = Functions.CommonType(resultTypes.ToArray());
+    if (operand != null)
+    {
+      var compareType = operand.Type;
+      foreach (var w in whens)
+      {
+        if (compareType == SqlType.Null)
+          compareType = w.Type;
+        else if (w.Type != SqlType.Null && w.Type != compareType)
+          compareType = ComparisonType(new BoundColumn { Type = compareType }, w);
+      }
+      operand = Coerce(operand, compareType);
+      for (var i = 0; i < whens.Count; ++i)
+        whens[i] = Coerce(whens[i], compareType);
+    }
+    for (var i = 0; i < thens.Count; ++i)
+      thens[i] = Coerce(thens[i], type);
+    if (otherwise != null)
+      otherwise = Coerce(otherwise, type);
+    return Fold(new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, Collation = operand?.Collation ?? Collation.Binary });
+  }
+
+  BoundExpr BindFunction(FunctionExpr f, Scope scope, ExprMode mode)
+  {
+    if (f.Over != null || f.OverName != null)
+      throw ZoneSqlException.Error($"window functions are not supported yet: {f.Name}");
+    if (Aggregates.IsAggregate(f.Name, f.Arguments.Count) || f.Star)
+    {
+      if (mode != ExprMode.AllowAggregates)
+        throw ZoneSqlException.Error($"misuse of aggregate function {f.Name}()");
+      // The arguments of an aggregate cannot contain other aggregates.
+      var args = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.Plain))).ToList();
+      if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
+        f.Star = true;
+      var function = Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray(), f.Star);
+      for (var i = 0; i < args.Count && i < function.ArgumentTypes.Length; ++i)
+      {
+        if (function.ArgumentTypes[i] != SqlType.Null)
+          args[i] = Coerce(args[i], function.ArgumentTypes[i]);
+      }
+      var filter = f.Filter == null ? null : ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
+      return new BoundAggregate
+      {
+        Function = function,
+        Arguments = function.IsCountStar ? [] : args,
+        Distinct = f.Distinct,
+        Filter = filter,
+        Type = function.ReturnType,
+        Collation = args.Count > 0 ? args[0].Collation : Collation.Binary,
+      };
+    }
+    if (f.Distinct)
+      throw ZoneSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
+    var arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, mode))).ToList();
+    var resolved = Functions.Resolve(f.Name, arguments.Select(a => a.Type).ToArray())
+        ?? throw ZoneSqlException.Error($"no such function: {f.Name}");
+    for (var i = 0; i < arguments.Count; ++i)
+    {
+      var target = i < resolved.ArgumentTypes.Length ? resolved.ArgumentTypes[i] : SqlType.Null;
+      if (target != SqlType.Null)
+        arguments[i] = target == SqlType.Text ? ToText(arguments[i]) : Coerce(arguments[i], target);
+    }
+    var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
+    return Fold(new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation });
+  }
+
+  // ───────────────────────────── Coercion ─────────────────────────────
+
+  /// <summary>Makes a condition: BOOLEAN stays, numbers compare with zero.</summary>
+  BoundExpr ToCondition(BoundExpr e)
+  {
+    e = Settle(e);
+    if (e.Type == SqlType.Boolean)
+      return e;
+    if (e is BoundParameter { Type: SqlType.Null } p)
+    {
+      parameterTypes[p.Index] = SqlType.Boolean;
+      return new BoundParameter { Index = p.Index, Type = SqlType.Boolean };
+    }
+    if (e.Type == SqlType.Null)
+      return BoundExprs.Constant(SqlValue.NullOf(SqlType.Boolean));
+    return Fold(new BoundCast { Operand = e, Type = SqlType.Boolean, Collation = Collation.Binary, Truth = true });
+  }
+
+  BoundExpr ToText(BoundExpr e)
+  {
+    e = Settle(e);
+    if (e.Type == SqlType.Text)
+      return e;
+    if (e is BoundParameter { Type: SqlType.Null } p)
+    {
+      parameterTypes[p.Index] = SqlType.Text;
+      return new BoundParameter { Index = p.Index, Type = SqlType.Text };
+    }
+    if (e.Type == SqlType.Null)
+      return BoundExprs.Constant(SqlValue.NullOf(SqlType.Text));
+    return Fold(new BoundCast { Operand = e, Type = SqlType.Text });
+  }
+
+  /// <summary>
+  /// Converts an expression to a type: literals and parameters adapt, numbers widen,
+  /// anything else is a type error.
+  /// </summary>
+  public BoundExpr Coerce(BoundExpr e, SqlType target)
+  {
+    if (target == SqlType.Null || e.Type == target)
+      return e;
+    switch (e)
+    {
+      case BoundParameter p:
+        if (p.Type == SqlType.Null || IsUntyped(p))
+        {
+          parameterTypes[p.Index] = target;
+          return new BoundParameter { Index = p.Index, Type = target };
+        }
+        break;
+      case BoundConstant c:
+        {
+          if (c.Value.IsNull)
+            return BoundExprs.Constant(SqlValue.NullOf(target));
+          if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
+            return BoundExprs.Constant(converted);
+          throw new ZoneSqlException(ZoneSqlConstraint.DataType,
+              $"cannot convert {c.Value.Type.DeclaredName()} value {(c.Value.Type == SqlType.Text ? "'" + c.Value.TextValue + "'" : c.Value.ToString())} to {target.DeclaredName()}");
+        }
+    }
+    var source = e.Type;
+    if (source == SqlType.Null)
+      return new BoundCast { Operand = e, Type = target };
+    var widening =
+        (source == SqlType.Boolean && target is SqlType.Integer or SqlType.Real or SqlType.Decimal) ||
+        (source == SqlType.Integer && target is SqlType.Real or SqlType.Decimal or SqlType.Boolean) ||
+        (source == SqlType.Decimal && target == SqlType.Real) ||
+        (source == SqlType.Real && target == SqlType.Decimal) ||
+        (source == SqlType.Date && target == SqlType.Timestamp) ||
+        target == SqlType.Text;
+    if (widening)
+      return Fold(new BoundCast { Operand = e, Type = target, Implicit = true, Collation = e.Collation });
+    throw ZoneSqlException.Error($"type mismatch: {source.DeclaredName()} where {target.DeclaredName()} is expected; use CAST");
+  }
+
+  /// <summary>Folds constant expressions: literals, parameters excluded.</summary>
+  BoundExpr Fold(BoundExpr e)
+  {
+    if (!e.IsConstant || BoundExprs.Any(e, x => x is BoundParameter or BoundSubquery))
+      return e;
+    try
+    {
+      var value = ConstantEvaluator.Evaluate(e);
+      return new BoundConstant { Value = value.IsNull ? SqlValue.NullOf(e.Type) : value, Type = e.Type, Collation = e.Collation };
+    }
+    catch (ZoneSqlException)
+    {
+      // Errors such as overflow surface when the statement runs, as SQLite reports them.
+      return e;
+    }
+  }
+
+  static Collation ParseCollation(string name)
+  {
+    if (!Collations.TryParse(name, out var c))
+      throw ZoneSqlException.Error($"no such collation sequence: {name}");
+    return c;
+  }
+
+  public static SqlType ParseType(TypeName type, out int precision, out int scale)
+  {
+    precision = -1;
+    scale = -1;
+    if (type == null)
+      return SqlType.Null;
+    if (!SqlTypes.TryParse(type.Name, out var t))
+    {
+      // Type names with extra words, as SQLite allows: VARCHAR2, INT UNSIGNED.
+      var first = type.Name.Split(' ')[0];
+      if (!SqlTypes.TryParse(first, out t))
+        throw ZoneSqlException.Error($"unknown datatype: {type.Name}");
+    }
+    if (t == SqlType.Decimal && type.Arguments.Count > 0)
+    {
+      precision = int.Parse(type.Arguments[0], CultureInfo.InvariantCulture);
+      scale = type.Arguments.Count > 1 ? int.Parse(type.Arguments[1], CultureInfo.InvariantCulture) : 0;
+    }
+    return t;
+  }
+
+  // ───────────────────────────── DML ─────────────────────────────
+
+  TableDef WritableTable(ObjectName name)
+  {
+    var table = catalog.FindTable(name.Name);
+    if (table == null)
+    {
+      if (catalog.FindView(name.Name) != null)
+        throw ZoneSqlException.Error($"cannot modify {name.Name} because it is a view");
+      throw ZoneSqlException.Error($"no such table: {name}");
+    }
+    tables.Add(table);
+    return table;
+  }
+
+  BoundInsert BindInsert(InsertStatement s)
+  {
+    if (s.With != null)
+    {
+      cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
+      foreach (var cte in s.With.Tables)
+        BindCte(cte, s.With.Recursive, null);
+    }
+    var table = WritableTable(s.Table);
+    int[] targets;
+    if (s.Columns != null)
+    {
+      targets = new int[s.Columns.Count];
+      for (var i = 0; i < s.Columns.Count; ++i)
+      {
+        var name = s.Columns[i];
+        var column = table.FindColumn(name);
+        if (column == null && table.IsRowidTable && table.RowidColumn < 0 && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
+        {
+          targets[i] = table.Columns.Length;
+          continue;
+        }
+        if (column == null)
+          throw ZoneSqlException.Error($"table {table.Name} has no column named {name}");
+        if (column.Generated != null)
+          throw ZoneSqlException.Error($"cannot INSERT into generated column \"{column.Name}\"");
+        if (Array.IndexOf(targets, column.Ordinal, 0, i) >= 0)
+          throw ZoneSqlException.Error($"column {column.Name} specified more than once");
+        targets[i] = column.Ordinal;
+      }
+    }
+    else
+      targets = table.Columns.Where(c => c.Generated == null).Select(c => c.Ordinal).ToArray();
+
+    SqlType TargetType(int ordinal) => ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[ordinal].Type;
+
+    LogicalNode source;
+    if (s.DefaultValues)
+    {
+      targets = [];
+      source = new LogicalValues { Rows = [[]], Columns = [] };
+    }
+    else if (s.Values != null)
+    {
+      foreach (var row in s.Values)
+      {
+        if (row.Count != targets.Length)
+          throw ZoneSqlException.Error(s.Columns == null
+              ? $"table {table.Name} has {targets.Length} columns but {row.Count} values were supplied"
+              : $"{row.Count} values for {targets.Length} columns");
+      }
+      source = BindValues(s.Values, null, targets.Select(TargetType).ToArray());
+    }
+    else
+    {
+      var (plan, columns) = BindQuery(s.Select, null);
+      var visible = columns.Count(c => !c.Hidden);
+      if (visible != targets.Length)
+        throw ZoneSqlException.Error(s.Columns == null
+            ? $"table {table.Name} has {targets.Length} columns but {visible} values were supplied"
+            : $"{visible} values for {targets.Length} columns");
+      var exprs = new List<BoundExpr>();
+      var needProject = false;
+      for (var i = 0; i < targets.Length; ++i)
+      {
+        var t = TargetType(targets[i]);
+        BoundExpr col = new BoundColumn { Index = i, Type = columns[i].Type };
+        if (columns[i].Type != t)
+        {
+          needProject = true;
+          col = columns[i].Type == SqlType.Null ? BoundExprs.Constant(SqlValue.NullOf(t)) : StoreConversion(col, t);
+        }
+        exprs.Add(col);
+      }
+      source = needProject
+          ? new LogicalProject { Input = plan, Expressions = exprs, Columns = targets.Select((o, i) => new OutputColumn("c" + i, TargetType(o))).ToList() }
+          : plan;
+    }
+
+    var defaults = new BoundExpr[table.Columns.Length];
+    foreach (var c in table.Columns)
+    {
+      if (c.Default != null)
+        defaults[c.Ordinal] = Coerce(BindExpr(c.Default, new Scope(null), ExprMode.Plain), c.Type);
+    }
+
+    var insert = new BoundInsert
+    {
+      Table = table,
+      TargetOrdinals = targets,
+      Source = source,
+      Action = s.IsReplace ? ConflictAction.Replace : s.OrAction,
+      Defaults = defaults,
+      Returning = BindReturning(s.Returning, table),
+    };
+    if (s.Upserts.Count > 0)
+      insert.Upsert = BindUpsert(s.Upserts[0], table);
+    return insert;
+  }
+
+  /// <summary>A value stored into a column of another type: lossless conversion or a datatype error.</summary>
+  static BoundExpr StoreConversion(BoundExpr e, SqlType target) =>
+      new BoundCast { Operand = e, Type = target, Implicit = true, Store = true };
+
+  BoundUpsert BindUpsert(UpsertClause clause, TableDef table)
+  {
+    var upsert = new BoundUpsert { DoNothing = clause.DoNothing };
+    if (clause.Target != null)
+    {
+      var ordinals = clause.Target.Select(t => t.Expression is ColumnExpr ce
+          ? table.FindColumn(ce.Column)?.Ordinal ?? throw ZoneSqlException.Error($"no such column: {ce.Column}")
+          : throw ZoneSqlException.Error("ON CONFLICT targets must be columns")).ToArray();
+      var pk = table.Key.Select(k => k.Ordinal).ToArray();
+      if (pk.Length == ordinals.Length && pk.OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
+        upsert.TargetIsPrimaryKey = true;
+      else
+      {
+        upsert.TargetIndex = table.Indexes.FirstOrDefault(ix => ix.Unique && ix.Where == null && ix.Columns.Length == ordinals.Length &&
+            ix.Columns.Select(c => c.Ordinal).OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
+            ?? throw ZoneSqlException.Error("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
+      }
+    }
+    if (!clause.DoNothing)
+    {
+      // The scope: the existing row, then excluded.*.
+      var scope = new Scope(null);
+      AddTableToScope(scope, table, table.Name, 0);
+      var excludedOffset = table.Columns.Length + 1;
+      AddTableToScope(scope, table, "excluded", excludedOffset);
+      upsert.Sets = BindSets(clause.Sets, table, scope);
+      if (clause.Where != null)
+        upsert.Where = ToCondition(BindExpr(clause.Where, scope, ExprMode.Plain));
+    }
+    return upsert;
+  }
+
+  List<(int, BoundExpr)> BindSets(List<SetClause> sets, TableDef table, Scope scope)
+  {
+    var result = new List<(int, BoundExpr)>();
+    foreach (var set in sets)
+    {
+      if (set.Columns.Count != 1)
+      {
+        if (set.Value is RowValueExpr row && row.Items.Count == set.Columns.Count)
+        {
+          for (var i = 0; i < set.Columns.Count; ++i)
+            result.Add(BindSet(set.Columns[i], row.Items[i], table, scope));
+          continue;
+        }
+        throw ZoneSqlException.Error($"{set.Columns.Count} columns assigned {(set.Value is RowValueExpr r ? r.Items.Count : 1)} values");
+      }
+      result.Add(BindSet(set.Columns[0], set.Value, table, scope));
+    }
+    return result;
+  }
+
+  (int, BoundExpr) BindSet(string name, Expr value, TableDef table, Scope scope)
+  {
+    var column = table.FindColumn(name);
+    int ordinal;
+    SqlType type;
+    if (column == null)
+    {
+      if (table.IsRowidTable && table.RowidColumn < 0 && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
+      {
+        ordinal = table.Columns.Length;
+        type = SqlType.Integer;
+      }
+      else
+        throw ZoneSqlException.Error($"no such column: {name}");
+    }
+    else
+    {
+      if (column.Generated != null)
+        throw ZoneSqlException.Error($"cannot UPDATE generated column \"{column.Name}\"");
+      ordinal = column.Ordinal;
+      type = column.Type;
+    }
+    var e = Settle(BindExpr(value, scope, ExprMode.Plain));
+    if (e.Type != type)
+      e = IsUntyped(e) || e.Type == SqlType.Null ? Coerce(e, type) : StoreConversion(e, type);
+    return (ordinal, e);
+  }
+
+  BoundReturning BindReturning(List<ResultColumn> returning, TableDef table)
+  {
+    if (returning == null)
+      return null;
+    var scope = new Scope(null);
+    AddTableToScope(scope, table, table.Name, 0);
+    var result = new BoundReturning { Expressions = [], Columns = [] };
+    foreach (var rc in returning)
+    {
+      if (rc.IsStar)
+      {
+        foreach (var c in table.Columns)
+        {
+          result.Expressions.Add(new BoundColumn { Index = c.Ordinal, Type = c.Type, Name = c.Name, Source = c, Collation = c.Collation });
+          result.Columns.Add(new OutputColumn(c.Name, c.Type, table.Name, c, c.Collation));
+        }
+        continue;
+      }
+      var e = Settle(BindExpr(rc.Expression, scope, ExprMode.Plain));
+      result.Expressions.Add(e);
+      result.Columns.Add(new OutputColumn(rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression)), e.Type, Collation: e.Collation));
+    }
+    return result;
+  }
+
+  /// <summary>The rows a DML statement targets: the table scan, filtered.</summary>
+  LogicalNode BindTarget(TableDef table, string alias, Expr where, out Scope scope)
+  {
+    scope = new Scope(null);
+    AddTableToScope(scope, table, alias ?? table.Name, 0);
+    var scan = new LogicalScan { Table = table, Alias = alias ?? table.Name };
+    foreach (var c in table.Columns)
+      scan.Columns.Add(new OutputColumn(c.Name, c.Type, scan.Alias, c, c.Collation));
+    if (table.IsRowidTable)
+      scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, scan.Alias) { Hidden = true });
+    LogicalNode source = scan;
+    if (where != null)
+      source = new LogicalFilter { Input = scan, Predicate = ToCondition(BindExpr(where, scope, ExprMode.Plain)), Columns = scan.Columns };
+    return source;
+  }
+
+  BoundUpdate BindUpdate(UpdateStatement s)
+  {
+    if (s.From != null)
+      throw ZoneSqlException.Error("UPDATE ... FROM is not supported yet");
+    var table = WritableTable(s.Table);
+    var source = BindTarget(table, s.Alias, s.Where, out var scope);
+    var sets = BindSets(s.Sets, table, scope);
+    source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
+    return new BoundUpdate
+    {
+      Table = table,
+      Source = source,
+      Sets = sets,
+      Action = s.OrAction,
+      Returning = BindReturning(s.Returning, table),
+    };
+  }
+
+  BoundDelete BindDelete(DeleteStatement s)
+  {
+    var table = WritableTable(s.Table);
+    var source = BindTarget(table, s.Alias, s.Where, out var scope);
+    source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
+    return new BoundDelete { Table = table, Source = source, Returning = BindReturning(s.Returning, table) };
+  }
+
+  LogicalNode BindDmlLimit(LogicalNode source, List<OrderingTerm> orderBy, Expr limit, Expr offset, Scope scope)
+  {
+    if (orderBy != null && orderBy.Count > 0)
+    {
+      var keys = orderBy.Select(t => new SortKey
+      {
+        Expression = BindExpr(t.Expression, scope, ExprMode.Plain),
+        Descending = t.Descending,
+        Nulls = t.Nulls,
+      }).ToList();
+      source = new LogicalSort { Input = source, Keys = keys, Columns = source.Columns };
+    }
+    return BindLimit(source, limit, offset);
+  }
+}
+
+/// <summary>generate_series(start, stop, step).</summary>
+internal sealed class LogicalGenerateSeries : LogicalNode
+{
+  public List<BoundExpr> Arguments { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}

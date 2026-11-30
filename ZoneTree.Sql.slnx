@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
+  <Project Path="tests/ZoneTree.Sql.UnitTests/ZoneTree.Sql.UnitTests.csproj" />
+  <Project Path="benchmarks/ZoneTree.Sql.Floor/ZoneTree.Sql.Floor.csproj" />
+</Solution>

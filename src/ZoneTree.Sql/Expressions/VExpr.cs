@@ -1,0 +1,1258 @@
+using System.Runtime.CompilerServices;
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Expressions;
+
+/// <summary>
+/// A compiled expression that evaluates a whole chunk at once.
+/// </summary>
+internal abstract class VExpr
+{
+  public SqlType Type;
+
+  protected Vector result;
+
+  protected Vector Result(int count)
+  {
+    if (result == null)
+      result = new Vector(Type, Math.Max(count, DataChunk.DefaultCapacity));
+    else
+      result.EnsureCapacity(count);
+    result.IsConstant = false;
+    if (result.HasNulls)
+    {
+      Array.Clear(result.Nulls);
+      result.HasNulls = false;
+    }
+    return result;
+  }
+
+  protected Vector ConstantResult()
+  {
+    result ??= new Vector(Type, DataChunk.DefaultCapacity);
+    result.IsConstant = true;
+    if (result.HasNulls)
+    {
+      Array.Clear(result.Nulls);
+      result.HasNulls = false;
+    }
+    return result;
+  }
+
+  /// <summary>Evaluates the expression for the rows of the chunk. The vector stays valid until the next call.</summary>
+  public abstract Vector Evaluate(DataChunk input, ExecContext context);
+
+  /// <summary>Evaluates the expression for one row.</summary>
+  public SqlValue EvaluateRow(DataChunk input, int row, ExecContext context)
+  {
+    var v = Evaluate(input, context);
+    return v.Get(row);
+  }
+}
+
+internal sealed class VColumn(int index) : VExpr
+{
+  public readonly int Index = index;
+
+  public override Vector Evaluate(DataChunk input, ExecContext context) => input.Columns[Index];
+}
+
+internal sealed class VConstant : VExpr
+{
+  readonly SqlValue value;
+
+  public VConstant(SqlValue value, SqlType type)
+  {
+    Type = type;
+    this.value = value;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    if (result == null)
+    {
+      result = new Vector(Type, 1);
+      result.SetConstant(in value);
+    }
+    return result;
+  }
+}
+
+internal sealed class VParameter : VExpr
+{
+  readonly int index;
+
+  public VParameter(int index, SqlType type)
+  {
+    this.index = index;
+    Type = type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = ConstantResult();
+    v.SetConstant(in context.Parameters[index]);
+    return v;
+  }
+}
+
+internal sealed class VOuterColumn : VExpr
+{
+  readonly int depth;
+
+  readonly int index;
+
+  public VOuterColumn(int depth, int index, SqlType type)
+  {
+    this.depth = depth;
+    this.index = index;
+    Type = type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var (chunk, row) = context.OuterRow(depth);
+    var v = ConstantResult();
+    v.SetConstant(chunk.Columns[index].Get(row));
+    return v;
+  }
+}
+
+// ───────────────────────────── Arithmetic ─────────────────────────────
+
+internal interface IInt64BinaryOp
+{
+  /// <summary>Applies the operator; returns false to make the row NULL.</summary>
+  static abstract bool Apply(long a, long b, out long result);
+}
+
+internal interface IDoubleBinaryOp
+{
+  static abstract bool Apply(double a, double b, out double result);
+}
+
+internal struct AddInt64 : IInt64BinaryOp
+{
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool Apply(long a, long b, out long r)
+  {
+    r = a + b;
+    if (((a ^ r) & (b ^ r)) < 0)
+      throw Overflow();
+    return true;
+  }
+
+  internal static ZoneSqlException Overflow() => new(ZoneSqlErrorCode.Range, "integer overflow");
+}
+
+internal struct SubtractInt64 : IInt64BinaryOp
+{
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool Apply(long a, long b, out long r)
+  {
+    r = a - b;
+    if (((a ^ b) & (a ^ r)) < 0)
+      throw AddInt64.Overflow();
+    return true;
+  }
+}
+
+internal struct MultiplyInt64 : IInt64BinaryOp
+{
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool Apply(long a, long b, out long r)
+  {
+    var high = Math.BigMul(a, b, out r);
+    if ((high != 0 || r < 0) && (high != -1 || r >= 0))
+      throw AddInt64.Overflow();
+    return true;
+  }
+}
+
+internal struct DivideInt64 : IInt64BinaryOp
+{
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool Apply(long a, long b, out long r)
+  {
+    if (b == 0)
+    {
+      r = 0;
+      return false;
+    }
+    if (b == -1 && a == long.MinValue)
+      throw AddInt64.Overflow();
+    r = a / b;
+    return true;
+  }
+}
+
+internal struct ModuloInt64 : IInt64BinaryOp
+{
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool Apply(long a, long b, out long r)
+  {
+    if (b == 0)
+    {
+      r = 0;
+      return false;
+    }
+    r = b == -1 ? 0 : a % b;
+    return true;
+  }
+}
+
+internal struct BitAndInt64 : IInt64BinaryOp
+{
+  public static bool Apply(long a, long b, out long r)
+  {
+    r = a & b;
+    return true;
+  }
+}
+
+internal struct BitOrInt64 : IInt64BinaryOp
+{
+  public static bool Apply(long a, long b, out long r)
+  {
+    r = a | b;
+    return true;
+  }
+}
+
+internal struct ShiftLeftInt64 : IInt64BinaryOp
+{
+  public static bool Apply(long a, long b, out long r)
+  {
+    if (b < 0)
+      return ShiftRightInt64.Apply(a, -b, out r);
+    r = b >= 64 ? 0 : a << (int)b;
+    return true;
+  }
+}
+
+internal struct ShiftRightInt64 : IInt64BinaryOp
+{
+  public static bool Apply(long a, long b, out long r)
+  {
+    if (b < 0)
+      return ShiftLeftInt64.Apply(a, -b, out r);
+    r = b >= 64 ? (a < 0 ? -1 : 0) : a >> (int)b;
+    return true;
+  }
+}
+
+internal struct AddDouble : IDoubleBinaryOp
+{
+  public static bool Apply(double a, double b, out double r)
+  {
+    r = a + b;
+    return !double.IsNaN(r);
+  }
+}
+
+internal struct SubtractDouble : IDoubleBinaryOp
+{
+  public static bool Apply(double a, double b, out double r)
+  {
+    r = a - b;
+    return !double.IsNaN(r);
+  }
+}
+
+internal struct MultiplyDouble : IDoubleBinaryOp
+{
+  public static bool Apply(double a, double b, out double r)
+  {
+    r = a * b;
+    return !double.IsNaN(r);
+  }
+}
+
+internal struct DivideDouble : IDoubleBinaryOp
+{
+  public static bool Apply(double a, double b, out double r)
+  {
+    if (b == 0)
+    {
+      r = 0;
+      return false;
+    }
+    r = a / b;
+    return !double.IsNaN(r);
+  }
+}
+
+internal struct ModuloDouble : IDoubleBinaryOp
+{
+  public static bool Apply(double a, double b, out double r)
+  {
+    // SQLite's % converts real operands to integers.
+    var ib = (long)b;
+    if (ib == 0)
+    {
+      r = 0;
+      return false;
+    }
+    r = ib == -1 ? 0 : (long)a % ib;
+    return true;
+  }
+}
+
+internal sealed class VInt64Binary<TOp> : VExpr where TOp : struct, IInt64BinaryOp
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  public VInt64Binary(VExpr left, VExpr right, SqlType type)
+  {
+    this.left = left;
+    this.right = right;
+    Type = type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var count = input.Count;
+    if (l.IsConstant && r.IsConstant)
+    {
+      var c = ConstantResult();
+      if (l.IsNull(0) || r.IsNull(0) || !TOp.Apply(l.I64[0], r.I64[0], out var v))
+        c.SetNull(0);
+      else
+        c.I64[0] = v;
+      return c;
+    }
+    var o = Result(count);
+    var od = o.I64;
+    var anyNulls = l.HasNulls || r.HasNulls;
+    if (!anyNulls)
+    {
+      var ld = l.I64;
+      var rd = r.I64;
+      if (r.IsConstant)
+      {
+        var b = rd[0];
+        for (var i = 0; i < count; ++i)
+        {
+          if (!TOp.Apply(ld[i], b, out od[i]))
+            o.SetNull(i);
+        }
+      }
+      else if (l.IsConstant)
+      {
+        var a = ld[0];
+        for (var i = 0; i < count; ++i)
+        {
+          if (!TOp.Apply(a, rd[i], out od[i]))
+            o.SetNull(i);
+        }
+      }
+      else
+      {
+        for (var i = 0; i < count; ++i)
+        {
+          if (!TOp.Apply(ld[i], rd[i], out od[i]))
+            o.SetNull(i);
+        }
+      }
+      return o;
+    }
+    for (var i = 0; i < count; ++i)
+    {
+      if (l.IsNull(i) || r.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      if (!TOp.Apply(l.I64[l.IsConstant ? 0 : i], r.I64[r.IsConstant ? 0 : i], out od[i]))
+        o.SetNull(i);
+    }
+    return o;
+  }
+}
+
+internal sealed class VDoubleBinary<TOp> : VExpr where TOp : struct, IDoubleBinaryOp
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  public VDoubleBinary(VExpr left, VExpr right)
+  {
+    this.left = left;
+    this.right = right;
+    Type = SqlType.Real;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var count = input.Count;
+    if (l.IsConstant && r.IsConstant)
+    {
+      var c = ConstantResult();
+      if (l.IsNull(0) || r.IsNull(0) || !TOp.Apply(l.F64[0], r.F64[0], out var v))
+        c.SetNull(0);
+      else
+        c.F64[0] = v;
+      return c;
+    }
+    var o = Result(count);
+    var od = o.F64;
+    var ld = l.F64;
+    var rd = r.F64;
+    var lc = l.IsConstant;
+    var rc = r.IsConstant;
+    var anyNulls = l.HasNulls || r.HasNulls;
+    for (var i = 0; i < count; ++i)
+    {
+      if (anyNulls && (l.IsNull(i) || r.IsNull(i)))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      if (!TOp.Apply(ld[lc ? 0 : i], rd[rc ? 0 : i], out od[i]))
+        o.SetNull(i);
+    }
+    return o;
+  }
+}
+
+internal sealed class VDecimalBinary : VExpr
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  readonly BinaryOp op;
+
+  public VDecimalBinary(VExpr left, VExpr right, BinaryOp op)
+  {
+    this.left = left;
+    this.right = right;
+    this.op = op;
+    Type = SqlType.Decimal;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var count = l.IsConstant && r.IsConstant ? 1 : input.Count;
+    var o = l.IsConstant && r.IsConstant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (l.IsNull(i) || r.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      var a = l.Dec[l.IsConstant ? 0 : i];
+      var b = r.Dec[r.IsConstant ? 0 : i];
+      try
+      {
+        switch (op)
+        {
+          case BinaryOp.Add:
+            o.Dec[i] = a + b;
+            break;
+          case BinaryOp.Subtract:
+            o.Dec[i] = a - b;
+            break;
+          case BinaryOp.Multiply:
+            o.Dec[i] = a * b;
+            break;
+          case BinaryOp.Divide:
+            if (b == 0)
+              o.SetNull(i);
+            else
+              o.Dec[i] = a / b;
+            break;
+          case BinaryOp.Modulo:
+            if (b == 0)
+              o.SetNull(i);
+            else
+              o.Dec[i] = a % b;
+            break;
+        }
+      }
+      catch (OverflowException)
+      {
+        throw new ZoneSqlException(ZoneSqlErrorCode.Range, "decimal overflow");
+      }
+    }
+    return o;
+  }
+}
+
+// ───────────────────────────── Comparisons ─────────────────────────────
+
+internal interface ICompareOp
+{
+  static abstract bool Test(int comparison);
+}
+
+internal struct EqualOp : ICompareOp
+{
+  public static bool Test(int c) => c == 0;
+}
+
+internal struct NotEqualOp : ICompareOp
+{
+  public static bool Test(int c) => c != 0;
+}
+
+internal struct LessOp : ICompareOp
+{
+  public static bool Test(int c) => c < 0;
+}
+
+internal struct LessOrEqualOp : ICompareOp
+{
+  public static bool Test(int c) => c <= 0;
+}
+
+internal struct GreaterOp : ICompareOp
+{
+  public static bool Test(int c) => c > 0;
+}
+
+internal struct GreaterOrEqualOp : ICompareOp
+{
+  public static bool Test(int c) => c >= 0;
+}
+
+/// <summary>Compares two Int64-backed vectors (integers, booleans, dates, times, timestamps).</summary>
+internal sealed class VInt64Compare<TOp> : VExpr where TOp : struct, ICompareOp
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  public VInt64Compare(VExpr left, VExpr right)
+  {
+    this.left = left;
+    this.right = right;
+    Type = SqlType.Boolean;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    if (l.IsConstant && r.IsConstant)
+    {
+      var c = ConstantResult();
+      if (l.IsNull(0) || r.IsNull(0))
+        c.SetNull(0);
+      else
+        c.I64[0] = TOp.Test(l.I64[0].CompareTo(r.I64[0])) ? 1 : 0;
+      return c;
+    }
+    var count = input.Count;
+    var o = Result(count);
+    var od = o.I64;
+    var ld = l.I64;
+    var rd = r.I64;
+    if (r.IsConstant && !l.HasNulls)
+    {
+      if (r.IsNull(0))
+      {
+        for (var i = 0; i < count; ++i)
+          o.SetNull(i);
+        return o;
+      }
+      var b = rd[0];
+      for (var i = 0; i < count; ++i)
+        od[i] = TOp.Test(ld[i].CompareTo(b)) ? 1 : 0;
+      return o;
+    }
+    for (var i = 0; i < count; ++i)
+    {
+      if (l.IsNull(i) || r.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      od[i] = TOp.Test(ld[l.IsConstant ? 0 : i].CompareTo(rd[r.IsConstant ? 0 : i])) ? 1 : 0;
+    }
+    return o;
+  }
+}
+
+/// <summary>Compares any two vectors of one type, with a collation for text.</summary>
+internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareOp
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  readonly Collation collation;
+
+  readonly bool nullSafe;
+
+  public VGenericCompare(VExpr left, VExpr right, Collation collation, bool nullSafe = false)
+  {
+    this.left = left;
+    this.right = right;
+    this.collation = collation;
+    this.nullSafe = nullSafe;
+    Type = SqlType.Boolean;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var constant = l.IsConstant && r.IsConstant;
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    var od = o.I64;
+    var physical = l.Type.Physical();
+    for (var i = 0; i < count; ++i)
+    {
+      var ln = l.IsNull(i);
+      var rn = r.IsNull(i);
+      if (ln || rn)
+      {
+        if (nullSafe)
+          od[i] = TOp.Test(ln && rn ? 0 : 1) ? 1 : 0;
+        else
+          o.SetNull(i);
+        continue;
+      }
+      var li = l.IsConstant ? 0 : i;
+      var ri = r.IsConstant ? 0 : i;
+      int c;
+      switch (physical)
+      {
+        case PhysicalType.Int64:
+          c = l.I64[li].CompareTo(r.I64[ri]);
+          break;
+        case PhysicalType.Double:
+          c = l.F64[li].CompareTo(r.F64[ri]);
+          break;
+        case PhysicalType.Decimal:
+          c = l.Dec[li].CompareTo(r.Dec[ri]);
+          break;
+        case PhysicalType.Guid:
+          c = Comparison.CompareGuid(l.Guids[li], r.Guids[ri]);
+          break;
+        default:
+          c = l.Type == SqlType.Text
+              ? Comparison.CompareText(l.Bytes[li].Span, r.Bytes[ri].Span, collation)
+              : l.Bytes[li].Span.SequenceCompareTo(r.Bytes[ri].Span);
+          break;
+      }
+      od[i] = TOp.Test(c) ? 1 : 0;
+    }
+    return o;
+  }
+}
+
+// ───────────────────────────── Logic ─────────────────────────────
+
+internal sealed class VAnd(VExpr left, VExpr right) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    Type = SqlType.Boolean;
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var constant = l.IsConstant && r.IsConstant;
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    var od = o.I64;
+    if (!l.HasNulls && !r.HasNulls && !l.IsConstant && !r.IsConstant)
+    {
+      var ld = l.I64;
+      var rd = r.I64;
+      for (var i = 0; i < count; ++i)
+        od[i] = (ld[i] != 0) & (rd[i] != 0) ? 1 : 0;
+      return o;
+    }
+    for (var i = 0; i < count; ++i)
+    {
+      var ln = l.IsNull(i);
+      var rn = r.IsNull(i);
+      var lv = !ln && l.I64[l.IsConstant ? 0 : i] != 0;
+      var rv = !rn && r.I64[r.IsConstant ? 0 : i] != 0;
+      if ((!ln && !lv) || (!rn && !rv))
+        od[i] = 0;
+      else if (ln || rn)
+        o.SetNull(i);
+      else
+        od[i] = 1;
+    }
+    return o;
+  }
+}
+
+internal sealed class VOr(VExpr left, VExpr right) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    Type = SqlType.Boolean;
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var constant = l.IsConstant && r.IsConstant;
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    var od = o.I64;
+    for (var i = 0; i < count; ++i)
+    {
+      var ln = l.IsNull(i);
+      var rn = r.IsNull(i);
+      var lv = !ln && l.I64[l.IsConstant ? 0 : i] != 0;
+      var rv = !rn && r.I64[r.IsConstant ? 0 : i] != 0;
+      if (lv || rv)
+        od[i] = 1;
+      else if (ln || rn)
+        o.SetNull(i);
+      else
+        od[i] = 0;
+    }
+    return o;
+  }
+}
+
+internal sealed class VNot(VExpr operand) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    Type = SqlType.Boolean;
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i))
+        o.SetNull(i);
+      else
+        o.I64[i] = v.I64[i] != 0 ? 0 : 1;
+    }
+    return o;
+  }
+}
+
+internal sealed class VIsNull(VExpr operand, bool not) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    Type = SqlType.Boolean;
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    var od = o.I64;
+    if (!v.HasNulls)
+    {
+      Array.Fill(od, not ? 1 : 0, 0, count);
+      return o;
+    }
+    for (var i = 0; i < count; ++i)
+      od[i] = v.IsNull(i) != not ? 1 : 0;
+    return o;
+  }
+}
+
+/// <summary>Makes an Integer usable as a condition: x &lt;&gt; 0.</summary>
+internal sealed class VTruth(VExpr operand) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    Type = SqlType.Boolean;
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    var physical = v.Type.Physical();
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      o.I64[i] = physical switch
+      {
+        PhysicalType.Double => v.F64[i] != 0 ? 1 : 0,
+        PhysicalType.Decimal => v.Dec[i] != 0 ? 1 : 0,
+        PhysicalType.Bytes => Conversions.TextToReal(v.Bytes[i].ToUtf16()) != 0 ? 1 : 0,
+        _ => v.I64[i] != 0 ? 1 : 0,
+      };
+    }
+    return o;
+  }
+}
+
+internal sealed class VNegate : VExpr
+{
+  readonly VExpr operand;
+
+  public VNegate(VExpr operand)
+  {
+    this.operand = operand;
+    Type = operand.Type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      switch (Type.Physical())
+      {
+        case PhysicalType.Double:
+          o.F64[i] = -v.F64[i];
+          break;
+        case PhysicalType.Decimal:
+          o.Dec[i] = -v.Dec[i];
+          break;
+        default:
+          if (v.I64[i] == long.MinValue)
+            throw AddInt64.Overflow();
+          o.I64[i] = -v.I64[i];
+          break;
+      }
+    }
+    return o;
+  }
+}
+
+internal sealed class VBitwiseNot : VExpr
+{
+  readonly VExpr operand;
+
+  public VBitwiseNot(VExpr operand)
+  {
+    this.operand = operand;
+    Type = SqlType.Integer;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i))
+        o.SetNull(i);
+      else
+        o.I64[i] = ~v.I64[i];
+    }
+    return o;
+  }
+}
+
+internal sealed class VConcat : VExpr
+{
+  readonly VExpr left;
+
+  readonly VExpr right;
+
+  public VConcat(VExpr left, VExpr right)
+  {
+    this.left = left;
+    this.right = right;
+    Type = SqlType.Text;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var l = left.Evaluate(input, context);
+    var r = right.Evaluate(input, context);
+    var constant = l.IsConstant && r.IsConstant;
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (l.IsNull(i) || r.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      var a = l.Bytes[l.IsConstant ? 0 : i].Span;
+      var b = r.Bytes[r.IsConstant ? 0 : i].Span;
+      var bytes = new byte[a.Length + b.Length];
+      a.CopyTo(bytes);
+      b.CopyTo(bytes.AsSpan(a.Length));
+      o.Bytes[i] = new BytesRef(bytes);
+    }
+    return o;
+  }
+}
+
+internal sealed class VCast : VExpr
+{
+  readonly VExpr operand;
+
+  readonly bool implicitConversion;
+
+  public VCast(VExpr operand, SqlType target, bool implicitConversion)
+  {
+    this.operand = operand;
+    Type = target;
+    this.implicitConversion = implicitConversion;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    var source = v.Type;
+    // Fast paths for the common widenings.
+    if (source.Physical() == PhysicalType.Int64 && Type == SqlType.Real)
+    {
+      for (var i = 0; i < count; ++i)
+      {
+        if (v.IsNull(i))
+          o.SetNull(i);
+        else
+          o.F64[i] = v.I64[i];
+      }
+      return o;
+    }
+    if (source.Physical() == PhysicalType.Int64 && Type.Physical() == PhysicalType.Int64 && (source == SqlType.Boolean || Type == SqlType.Integer || Type == SqlType.Boolean && source == SqlType.Integer && implicitConversion))
+    {
+      if (Type == SqlType.Boolean)
+      {
+        for (var i = 0; i < count; ++i)
+        {
+          if (v.IsNull(i))
+            o.SetNull(i);
+          else
+            o.I64[i] = v.I64[i] != 0 ? 1 : 0;
+        }
+        return o;
+      }
+      Array.Copy(v.I64, o.I64, count);
+      if (v.HasNulls)
+      {
+        Array.Copy(v.Nulls, o.Nulls, count);
+        o.HasNulls = true;
+      }
+      return o;
+    }
+    for (var i = 0; i < count; ++i)
+    {
+      var value = v.Get(i);
+      var converted = implicitConversion ? Conversions.ConvertImplicit(in value, Type) : Conversions.Cast(in value, Type);
+      o.Set(i, in converted);
+    }
+    return o;
+  }
+}
+
+internal sealed class VCase : VExpr
+{
+  readonly VExpr operand;
+
+  readonly VExpr[] whens;
+
+  readonly VExpr[] thens;
+
+  readonly VExpr otherwise;
+
+  readonly Collation collation;
+
+  public VCase(VExpr operand, VExpr[] whens, VExpr[] thens, VExpr otherwise, SqlType type, Collation collation)
+  {
+    this.operand = operand;
+    this.whens = whens;
+    this.thens = thens;
+    this.otherwise = otherwise;
+    this.collation = collation;
+    Type = type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var count = input.Count;
+    var o = Result(Math.Max(count, 1));
+    var operandVector = operand?.Evaluate(input, context);
+    var whenVectors = new Vector[whens.Length];
+    var thenVectors = new Vector[thens.Length];
+    for (var w = 0; w < whens.Length; ++w)
+    {
+      whenVectors[w] = whens[w].Evaluate(input, context);
+      thenVectors[w] = thens[w].Evaluate(input, context);
+    }
+    var elseVector = otherwise?.Evaluate(input, context);
+    var allConstant = (operandVector?.IsConstant ?? true) && whenVectors.All(x => x.IsConstant) && thenVectors.All(x => x.IsConstant) && (elseVector?.IsConstant ?? true);
+    if (allConstant)
+    {
+      count = 1;
+      o.IsConstant = true;
+    }
+    for (var i = 0; i < count; ++i)
+    {
+      var matched = -1;
+      for (var w = 0; w < whenVectors.Length; ++w)
+      {
+        var wv = whenVectors[w];
+        if (operandVector != null)
+        {
+          if (operandVector.IsNull(i) || wv.IsNull(i))
+            continue;
+          var a = operandVector.Get(i);
+          var b = wv.Get(i);
+          if (Comparison.Compare(in a, in b, collation) == 0)
+          {
+            matched = w;
+            break;
+          }
+        }
+        else if (!wv.IsNull(i) && wv.I64[wv.IsConstant ? 0 : i] != 0)
+        {
+          matched = w;
+          break;
+        }
+      }
+      if (matched >= 0)
+        o.CopyRow(thenVectors[matched], i, i);
+      else if (elseVector != null)
+        o.CopyRow(elseVector, i, i);
+      else
+        o.SetNull(i);
+    }
+    return o;
+  }
+}
+
+internal sealed class VFunction : VExpr
+{
+  readonly ScalarFunction function;
+
+  readonly VExpr[] arguments;
+
+  readonly SqlValue[] values;
+
+  readonly Vector[] vectors;
+
+  public VFunction(ScalarFunction function, VExpr[] arguments)
+  {
+    this.function = function;
+    this.arguments = arguments;
+    values = new SqlValue[arguments.Length];
+    vectors = new Vector[arguments.Length];
+    Type = function.ReturnType;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var constant = function.Deterministic;
+    for (var a = 0; a < arguments.Length; ++a)
+    {
+      vectors[a] = arguments[a].Evaluate(input, context);
+      constant &= vectors[a].IsConstant;
+    }
+    if (arguments.Length == 0 && !function.Deterministic)
+      constant = false;
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      var hasNull = false;
+      for (var a = 0; a < vectors.Length; ++a)
+      {
+        values[a] = vectors[a].Get(i);
+        hasNull |= values[a].IsNull;
+      }
+      if (hasNull && function.PropagatesNull)
+      {
+        o.SetNull(i);
+        continue;
+      }
+      var r = function.Invoke(values, context);
+      if (r.IsNull)
+        o.SetNull(i);
+      else if (r.Type != Type && Type != SqlType.Null)
+        o.Set(i, Conversions.Cast(in r, Type));
+      else
+        o.Set(i, in r);
+    }
+    return o;
+  }
+}
+
+internal sealed class VInList : VExpr
+{
+  readonly VExpr operand;
+
+  readonly VExpr[] values;
+
+  readonly bool not;
+
+  readonly Collation collation;
+
+  HashSet<long> longSet;
+
+  bool setHasNull;
+
+  public VInList(VExpr operand, VExpr[] values, bool not, Collation collation, bool constantList)
+  {
+    this.operand = operand;
+    this.values = values;
+    this.not = not;
+    this.collation = collation;
+    Type = SqlType.Boolean;
+    ConstantList = constantList;
+  }
+
+  bool ConstantList { get; }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = operand.Evaluate(input, context);
+    var count = v.IsConstant ? 1 : input.Count;
+    var o = v.IsConstant ? ConstantResult() : Result(count);
+    if (ConstantList && v.Type.Physical() == PhysicalType.Int64)
+    {
+      // Constant lists of integers: one hash lookup per row. Parameters can change between executions.
+      longSet ??= [];
+      longSet.Clear();
+      setHasNull = false;
+      foreach (var e in values)
+      {
+        var ev = e.Evaluate(input, context);
+        if (ev.IsNull(0))
+          setHasNull = true;
+        else
+          longSet.Add(ev.I64[0]);
+      }
+      for (var i = 0; i < count; ++i)
+      {
+        if (v.IsNull(i))
+        {
+          o.SetNull(i);
+          continue;
+        }
+        if (longSet.Contains(v.I64[i]))
+          o.I64[i] = not ? 0 : 1;
+        else if (setHasNull)
+          o.SetNull(i);
+        else
+          o.I64[i] = not ? 1 : 0;
+      }
+      return o;
+    }
+    var lists = new Vector[values.Length];
+    for (var e = 0; e < values.Length; ++e)
+      lists[e] = values[e].Evaluate(input, context);
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      var x = v.Get(i);
+      var found = false;
+      var sawNull = false;
+      foreach (var list in lists)
+      {
+        if (list.IsNull(i))
+        {
+          sawNull = true;
+          continue;
+        }
+        var y = list.Get(i);
+        if (Comparison.Compare(in x, in y, collation) == 0)
+        {
+          found = true;
+          break;
+        }
+      }
+      if (found)
+        o.I64[i] = not ? 0 : 1;
+      else if (sawNull)
+        o.SetNull(i);
+      else
+        o.I64[i] = not ? 1 : 0;
+    }
+    return o;
+  }
+}
+
+internal sealed class VLike : VExpr
+{
+  readonly VExpr operand;
+
+  readonly VExpr pattern;
+
+  readonly VExpr escape;
+
+  readonly Parsing.LikeKind kind;
+
+  readonly bool not;
+
+  readonly bool caseSensitive;
+
+  string cachedPattern;
+
+  int cachedEscape = -2;
+
+  LikeMatcher matcher;
+
+  public VLike(VExpr operand, VExpr pattern, VExpr escape, Parsing.LikeKind kind, bool not, bool caseSensitive)
+  {
+    this.operand = operand;
+    this.pattern = pattern;
+    this.escape = escape;
+    this.kind = kind;
+    this.not = not;
+    this.caseSensitive = caseSensitive;
+    Type = SqlType.Boolean;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var v = operand.Evaluate(input, context);
+    var p = pattern.Evaluate(input, context);
+    var e = escape?.Evaluate(input, context);
+    var constant = v.IsConstant && p.IsConstant && (e?.IsConstant ?? true);
+    var count = constant ? 1 : input.Count;
+    var o = constant ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (v.IsNull(i) || p.IsNull(i) || (e != null && e.IsNull(i)))
+      {
+        o.SetNull(i);
+        continue;
+      }
+      var patternText = p.Get(i).TextValue;
+      var escapeChar = -1;
+      if (e != null)
+      {
+        var es = e.Get(i).TextValue;
+        if (es.Length != 1)
+          throw ZoneSqlException.Error("ESCAPE expression must be a single character");
+        escapeChar = es[0];
+      }
+      if (matcher == null || cachedPattern != patternText || cachedEscape != escapeChar)
+      {
+        matcher = LikeMatcher.Create(kind, patternText, escapeChar, caseSensitive);
+        cachedPattern = patternText;
+        cachedEscape = escapeChar;
+      }
+      var text = v.Type is SqlType.Text or SqlType.Blob ? v.Bytes[v.IsConstant ? 0 : i].Span : System.Text.Encoding.UTF8.GetBytes(v.Get(i).ToString());
+      o.I64[i] = matcher.IsMatch(text) != not ? 1 : 0;
+    }
+    return o;
+  }
+}

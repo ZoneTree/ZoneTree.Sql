@@ -1,0 +1,415 @@
+using System.Text;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Catalog;
+
+/// <summary>
+/// Persists the catalog in the transactional tree, under storage id 0:
+/// (0, 1, objectId) object descriptors and (0, 3) the database record.
+/// </summary>
+/// <remarks>
+/// Descriptors are a versioned binary format. Expressions (DEFAULT, CHECK, partial
+/// index WHERE, views) are kept as SQL text and parsed when the database opens.
+/// </remarks>
+internal static class CatalogStore
+{
+  const byte FormatVersion = 1;
+
+  const byte TableKind = 1;
+
+  const byte IndexKind = 2;
+
+  const byte ViewKind = 3;
+
+  public const int FirstStorageId = 16;
+
+  public sealed class DatabaseRecord
+  {
+    public int Format = 1;
+    public int NextObjectId = 1;
+    public int NextStorageId = FirstStorageId;
+  }
+
+  static StoreKey ObjectKey(int objectId)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(0);
+    b.WriteInt64(1);
+    b.WriteInt64(objectId);
+    return b.ToKey();
+  }
+
+  static StoreKey ObjectPrefix(out StoreKey upper)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(0);
+    b.WriteInt64(1);
+    var lower = b.ToKey();
+    b.AppendPrefixEnd();
+    upper = b.ToKey();
+    return lower;
+  }
+
+  static readonly StoreKey DatabaseKey = MakeDatabaseKey();
+
+  static StoreKey MakeDatabaseKey()
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(0);
+    b.WriteInt64(3);
+    return b.ToKey();
+  }
+
+  public static DatabaseRecord ReadDatabaseRecord(Transaction tx, bool forUpdate)
+  {
+    var found = forUpdate ? tx.TryGetForUpdate(DatabaseKey, out var value) : tx.TryGet(DatabaseKey, out value);
+    var record = new DatabaseRecord();
+    if (!found)
+      return record;
+    using var reader = new BinaryReader(new MemoryStream(value));
+    record.Format = reader.ReadInt32();
+    record.NextObjectId = reader.ReadInt32();
+    record.NextStorageId = reader.ReadInt32();
+    return record;
+  }
+
+  public static void WriteDatabaseRecord(Transaction tx, DatabaseRecord record)
+  {
+    tx.TryGet(DatabaseKey, out var before);
+    var ms = new MemoryStream();
+    using (var w = new BinaryWriter(ms))
+    {
+      w.Write(record.Format);
+      w.Write(record.NextObjectId);
+      w.Write(record.NextStorageId);
+    }
+    tx.Put(DatabaseKey, ms.ToArray(), before);
+  }
+
+  public static void Delete(Transaction tx, int objectId)
+  {
+    var key = ObjectKey(objectId);
+    if (tx.TryGet(key, out var before))
+      tx.Delete(key, before);
+  }
+
+  public static void WriteTable(Transaction tx, TableDef table)
+  {
+    var ms = new MemoryStream();
+    using (var w = new BinaryWriter(ms, Encoding.UTF8))
+    {
+      w.Write(FormatVersion);
+      w.Write(TableKind);
+      w.Write(table.Name);
+      w.Write(table.ObjectId);
+      w.Write(table.StorageId);
+      w.Write(table.Sql ?? "");
+      w.Write(table.IsRowidTable);
+      w.Write(table.RowidColumn);
+      w.Write(table.AutoIncrement);
+      w.Write(table.NextColumnId);
+      w.Write(table.Version);
+      w.Write(table.Columns.Length);
+      foreach (var c in table.Columns)
+      {
+        w.Write(c.Name);
+        w.Write(c.ColumnId);
+        w.Write((byte)c.Type);
+        w.Write(c.DeclaredType ?? "");
+        w.Write(c.NotNull);
+        w.Write((byte)c.Collation);
+        WriteExpr(w, c.Default, c.DefaultSql);
+        w.Write(c.PrimaryKeyPosition);
+        w.Write(c.DecimalPrecision);
+        w.Write(c.DecimalScale);
+        WriteExpr(w, c.Generated, c.GeneratedSql);
+        w.Write(c.GeneratedStored);
+      }
+      w.Write(table.Key.Length);
+      foreach (var k in table.Key)
+      {
+        w.Write(k.Ordinal);
+        w.Write(k.Descending);
+        w.Write((byte)k.Collation);
+      }
+      w.Write(table.Checks.Count);
+      foreach (var c in table.Checks)
+      {
+        w.Write(c.Name ?? "");
+        w.Write(c.Sql);
+      }
+      w.Write(table.ForeignKeys.Count);
+      foreach (var f in table.ForeignKeys)
+      {
+        w.Write(f.Name ?? "");
+        w.Write(f.Columns.Length);
+        foreach (var c in f.Columns)
+          w.Write(c);
+        w.Write(f.ParentTable);
+        w.Write(f.ParentColumns?.Count ?? -1);
+        if (f.ParentColumns != null)
+        {
+          foreach (var c in f.ParentColumns)
+            w.Write(c);
+        }
+        w.Write((byte)f.OnDelete);
+        w.Write((byte)f.OnUpdate);
+        w.Write(f.Deferred);
+      }
+      w.Write(table.Layouts.Count);
+      foreach (var layout in table.Layouts.Values.OrderBy(l => l.Version))
+      {
+        w.Write(layout.Version);
+        w.Write(layout.ColumnIds.Length);
+        for (var i = 0; i < layout.ColumnIds.Length; ++i)
+        {
+          w.Write(layout.ColumnIds[i]);
+          w.Write((byte)layout.Types[i]);
+        }
+      }
+      w.Write(table.Layout.Version);
+    }
+    Put(tx, table.ObjectId, ms.ToArray());
+  }
+
+  static void Put(Transaction tx, int objectId, byte[] value)
+  {
+    var key = ObjectKey(objectId);
+    tx.TryGet(key, out var before);
+    tx.Put(key, value, before);
+  }
+
+  static void WriteExpr(BinaryWriter w, Expr e, string sql)
+  {
+    w.Write(e != null);
+    if (e != null)
+      w.Write(sql);
+  }
+
+  static Expr ReadExpr(BinaryReader r, out string sql)
+  {
+    sql = null;
+    if (!r.ReadBoolean())
+      return null;
+    sql = r.ReadString();
+    return ParseExpression(sql);
+  }
+
+  public static Expr ParseExpression(string sql)
+  {
+    var statement = (SelectStatement)SqlParser.ParseOne("SELECT " + sql);
+    var core = (SelectCore)statement.Query.Body;
+    return core.Columns[0].Expression;
+  }
+
+  public static void WriteIndex(Transaction tx, IndexDef index)
+  {
+    var ms = new MemoryStream();
+    using (var w = new BinaryWriter(ms, Encoding.UTF8))
+    {
+      w.Write(FormatVersion);
+      w.Write(IndexKind);
+      w.Write(index.Name);
+      w.Write(index.ObjectId);
+      w.Write(index.StorageId);
+      w.Write(index.Table.Name);
+      w.Write(index.Sql ?? "");
+      w.Write(index.Unique);
+      w.Write(index.IsAutoIndex);
+      w.Write(index.Columns.Length);
+      foreach (var c in index.Columns)
+      {
+        w.Write(c.Ordinal);
+        w.Write(c.Descending);
+        w.Write((byte)c.Collation);
+      }
+      WriteExpr(w, index.Where, index.WhereSql);
+      w.Write(index.Include.Length);
+      foreach (var i in index.Include)
+        w.Write(i);
+    }
+    Put(tx, index.ObjectId, ms.ToArray());
+  }
+
+  public static void WriteView(Transaction tx, ViewDef view)
+  {
+    var ms = new MemoryStream();
+    using (var w = new BinaryWriter(ms, Encoding.UTF8))
+    {
+      w.Write(FormatVersion);
+      w.Write(ViewKind);
+      w.Write(view.Name);
+      w.Write(view.ObjectId);
+      w.Write(view.Sql);
+    }
+    Put(tx, view.ObjectId, ms.ToArray());
+  }
+
+  /// <summary>Reads every descriptor and builds the catalog snapshot.</summary>
+  public static CatalogSnapshot Load(Transaction tx)
+  {
+    var tables = new Dictionary<string, TableDef>(StringComparer.OrdinalIgnoreCase);
+    var indexes = new Dictionary<string, IndexDef>(StringComparer.OrdinalIgnoreCase);
+    var views = new Dictionary<string, ViewDef>(StringComparer.OrdinalIgnoreCase);
+    var pendingIndexes = new List<(IndexDef Index, string Table)>();
+    var lower = ObjectPrefix(out var upper);
+    using var it = tx.CreateIterator(false, 0, true);
+    it.Seek(lower);
+    while (it.Next())
+    {
+      var key = it.CurrentKey;
+      if (StoreKey.Compare(in key, in upper) >= 0)
+        break;
+      using var r = new BinaryReader(new MemoryStream(it.CurrentValue), Encoding.UTF8);
+      var format = r.ReadByte();
+      if (format != FormatVersion)
+        throw new ZoneSqlException(ZoneSqlErrorCode.Corrupt, $"unsupported catalog format {format}");
+      switch (r.ReadByte())
+      {
+        case TableKind:
+          {
+            var t = ReadTable(r);
+            tables[t.Name] = t;
+            break;
+          }
+        case IndexKind:
+          {
+            var index = new IndexDef
+            {
+              Name = r.ReadString(),
+              ObjectId = r.ReadInt32(),
+              StorageId = r.ReadInt32(),
+            };
+            var tableName = r.ReadString();
+            index.Sql = NullIfEmpty(r.ReadString());
+            index.Unique = r.ReadBoolean();
+            index.IsAutoIndex = r.ReadBoolean();
+            var n = r.ReadInt32();
+            index.Columns = new KeyColumn[n];
+            for (var i = 0; i < n; ++i)
+              index.Columns[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), (Collation)r.ReadByte());
+            index.Where = ReadExpr(r, out var whereSql);
+            index.WhereSql = whereSql;
+            var includes = r.ReadInt32();
+            index.Include = new int[includes];
+            for (var i = 0; i < includes; ++i)
+              index.Include[i] = r.ReadInt32();
+            pendingIndexes.Add((index, tableName));
+            break;
+          }
+        case ViewKind:
+          {
+            var view = new ViewDef { Name = r.ReadString(), ObjectId = r.ReadInt32(), Sql = r.ReadString() };
+            var statement = (CreateViewStatement)SqlParser.ParseOne(view.Sql);
+            view.Query = statement.Query;
+            view.Columns = statement.Columns;
+            views[view.Name] = view;
+            break;
+          }
+      }
+    }
+    foreach (var (index, tableName) in pendingIndexes)
+    {
+      if (!tables.TryGetValue(tableName, out var table))
+        continue;
+      index.Table = table;
+      table.Indexes.Add(index);
+      indexes[index.Name] = index;
+    }
+    foreach (var t in tables.Values)
+      t.Indexes.Sort((a, b) => a.ObjectId.CompareTo(b.ObjectId));
+    return new CatalogSnapshot(tables, indexes, views, 1);
+  }
+
+  static string NullIfEmpty(string s) => s.Length == 0 ? null : s;
+
+  static TableDef ReadTable(BinaryReader r)
+  {
+    var t = new TableDef
+    {
+      Name = r.ReadString(),
+      ObjectId = r.ReadInt32(),
+      StorageId = r.ReadInt32(),
+    };
+    t.Sql = NullIfEmpty(r.ReadString());
+    t.IsRowidTable = r.ReadBoolean();
+    t.RowidColumn = r.ReadInt32();
+    t.AutoIncrement = r.ReadBoolean();
+    t.NextColumnId = r.ReadInt32();
+    t.Version = r.ReadInt64();
+    var columns = new ColumnDef[r.ReadInt32()];
+    for (var i = 0; i < columns.Length; ++i)
+    {
+      var c = new ColumnDef
+      {
+        Name = r.ReadString(),
+        Ordinal = i,
+        ColumnId = r.ReadInt32(),
+        Type = (SqlType)r.ReadByte(),
+      };
+      c.DeclaredType = NullIfEmpty(r.ReadString());
+      c.NotNull = r.ReadBoolean();
+      c.Collation = (Collation)r.ReadByte();
+      c.Default = ReadExpr(r, out var defaultSql);
+      c.DefaultSql = defaultSql;
+      c.PrimaryKeyPosition = r.ReadInt32();
+      c.DecimalPrecision = r.ReadInt32();
+      c.DecimalScale = r.ReadInt32();
+      c.Generated = ReadExpr(r, out var generatedSql);
+      c.GeneratedSql = generatedSql;
+      c.GeneratedStored = r.ReadBoolean();
+      columns[i] = c;
+    }
+    t.Columns = columns;
+    t.Key = new KeyColumn[r.ReadInt32()];
+    for (var i = 0; i < t.Key.Length; ++i)
+      t.Key[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), (Collation)r.ReadByte());
+    var checks = r.ReadInt32();
+    for (var i = 0; i < checks; ++i)
+    {
+      var name = NullIfEmpty(r.ReadString());
+      var sql = r.ReadString();
+      t.Checks.Add(new CheckDef { Name = name, Sql = sql, Expression = ParseExpression(sql) });
+    }
+    var fks = r.ReadInt32();
+    for (var i = 0; i < fks; ++i)
+    {
+      var f = new ForeignKeyDef { Name = NullIfEmpty(r.ReadString()) };
+      f.Columns = new int[r.ReadInt32()];
+      for (var c = 0; c < f.Columns.Length; ++c)
+        f.Columns[c] = r.ReadInt32();
+      f.ParentTable = r.ReadString();
+      var parentCount = r.ReadInt32();
+      if (parentCount >= 0)
+      {
+        f.ParentColumns = [];
+        for (var c = 0; c < parentCount; ++c)
+          f.ParentColumns.Add(r.ReadString());
+      }
+      f.OnDelete = (ForeignKeyAction)r.ReadByte();
+      f.OnUpdate = (ForeignKeyAction)r.ReadByte();
+      f.Deferred = r.ReadBoolean();
+      t.ForeignKeys.Add(f);
+    }
+    var layouts = r.ReadInt32();
+    for (var i = 0; i < layouts; ++i)
+    {
+      var version = r.ReadInt32();
+      var n = r.ReadInt32();
+      var ids = new int[n];
+      var types = new SqlType[n];
+      for (var c = 0; c < n; ++c)
+      {
+        ids[c] = r.ReadInt32();
+        types[c] = (SqlType)r.ReadByte();
+      }
+      t.Layouts[version] = new RowLayout(version, ids, types);
+    }
+    var current = r.ReadInt32();
+    t.BuildDerived(current);
+    return t;
+  }
+}

@@ -1,0 +1,758 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Expressions;
+
+internal delegate SqlValue ScalarInvoke(ReadOnlySpan<SqlValue> args, ExecContext context);
+
+/// <summary>
+/// A scalar function resolved for its argument types.
+/// </summary>
+internal sealed class ScalarFunction
+{
+  public string Name { get; init; }
+
+  public SqlType ReturnType { get; init; }
+
+  /// <summary>The type each argument is converted to; Null keeps the argument's type.</summary>
+  public SqlType[] ArgumentTypes { get; init; }
+
+  public bool Deterministic { get; init; } = true;
+
+  /// <summary>When true, a NULL argument gives a NULL result without calling Invoke.</summary>
+  public bool PropagatesNull { get; init; } = true;
+
+  public ScalarInvoke Invoke { get; init; }
+}
+
+/// <summary>
+/// Resolves a function for its argument types, or returns null when they do not fit.
+/// </summary>
+internal delegate ScalarFunction ScalarResolver(SqlType[] argumentTypes);
+
+internal static class Functions
+{
+  static readonly Dictionary<string, ScalarResolver> Scalars = new(StringComparer.OrdinalIgnoreCase);
+
+  static readonly Dictionary<string, (int Min, int Max)> Arity = new(StringComparer.OrdinalIgnoreCase);
+
+  static Functions()
+  {
+    RegisterBuiltIns();
+    DateTimeFunctions.Register();
+  }
+
+  public static void Register(string name, int minArgs, int maxArgs, ScalarResolver resolver)
+  {
+    Scalars[name] = resolver;
+    Arity[name] = (minArgs, maxArgs);
+  }
+
+  public static bool Exists(string name) => Scalars.ContainsKey(name);
+
+  public static ScalarFunction Resolve(string name, SqlType[] argumentTypes)
+  {
+    if (!Scalars.TryGetValue(name, out var resolver))
+      return null;
+    var (min, max) = Arity[name];
+    if (argumentTypes.Length < min || argumentTypes.Length > max)
+      throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+    var function = resolver(argumentTypes);
+    if (function == null)
+      throw ZoneSqlException.Error($"no such function: {name}({string.Join(", ", argumentTypes.Select(t => t.DeclaredName()))})");
+    return function;
+  }
+
+  static ScalarFunction Make(string name, SqlType returnType, SqlType[] args, ScalarInvoke invoke, bool propagatesNull = true, bool deterministic = true) =>
+      new()
+      {
+        Name = name,
+        ReturnType = returnType,
+        ArgumentTypes = args,
+        Invoke = invoke,
+        PropagatesNull = propagatesNull,
+        Deterministic = deterministic,
+      };
+
+  static SqlType[] Repeat(SqlType type, int n)
+  {
+    var a = new SqlType[n];
+    Array.Fill(a, type);
+    return a;
+  }
+
+  /// <summary>The common type of several arguments, ignoring NULL literals.</summary>
+  public static SqlType CommonType(ReadOnlySpan<SqlType> types)
+  {
+    var result = SqlType.Null;
+    foreach (var t in types)
+    {
+      if (t == SqlType.Null)
+        continue;
+      if (result == SqlType.Null)
+      {
+        result = t;
+        continue;
+      }
+      if (result == t)
+        continue;
+      var common = Conversions.CommonNumericType(result, t);
+      if (common == SqlType.Null)
+      {
+        // Mixed non-numeric types: SQLite would compare across storage classes; strict typing
+        // takes text as the common representation.
+        if (result == SqlType.Text || t == SqlType.Text)
+          return SqlType.Text;
+        return SqlType.Null;
+      }
+      result = common;
+    }
+    return result;
+  }
+
+  static bool IsTextLike(SqlType t) => t is SqlType.Text or SqlType.Blob or SqlType.Null;
+
+  static void RegisterBuiltIns()
+  {
+    Register("abs", 1, 1, t => t[0] switch
+    {
+      SqlType.Integer or SqlType.Boolean => Make("abs", SqlType.Integer, [SqlType.Integer], static (a, _) =>
+      {
+        var v = a[0].Int64;
+        if (v == long.MinValue)
+          throw new ZoneSqlException(ZoneSqlErrorCode.Range, "integer overflow");
+        return SqlValue.Integer(Math.Abs(v));
+      }),
+      SqlType.Real or SqlType.Null => Make("abs", SqlType.Real, [SqlType.Real], static (a, _) => SqlValue.Real(Math.Abs(a[0].Double))),
+      SqlType.Decimal => Make("abs", SqlType.Decimal, [SqlType.Decimal], static (a, _) => SqlValue.Decimal(Math.Abs(a[0].DecimalValue))),
+      SqlType.Text => Make("abs", SqlType.Real, [SqlType.Real], static (a, _) => SqlValue.Real(Math.Abs(a[0].Double))),
+      _ => null,
+    });
+
+    Register("sign", 1, 1, t => t[0] switch
+    {
+      SqlType.Integer or SqlType.Boolean => Make("sign", SqlType.Integer, [SqlType.Integer], static (a, _) => SqlValue.Integer(Math.Sign(a[0].Int64))),
+      SqlType.Real or SqlType.Null => Make("sign", SqlType.Integer, [SqlType.Real], static (a, _) => SqlValue.Integer(Math.Sign(a[0].Double))),
+      SqlType.Decimal => Make("sign", SqlType.Integer, [SqlType.Decimal], static (a, _) => SqlValue.Integer(Math.Sign(a[0].DecimalValue))),
+      _ => null,
+    });
+
+    foreach (var name in new[] { "coalesce", "ifnull" })
+    {
+      var n = name;
+      Register(n, n == "ifnull" ? 2 : 2, n == "ifnull" ? 2 : int.MaxValue, t =>
+      {
+        var common = CommonType(t);
+        return Make(n, common, Repeat(common, t.Length), static (a, _) =>
+        {
+          foreach (var v in a)
+          {
+            if (!v.IsNull)
+              return v;
+          }
+          return a[^1];
+        }, propagatesNull: false);
+      });
+    }
+
+    Register("nullif", 2, 2, t =>
+    {
+      var common = CommonType(t);
+      return Make("nullif", t[0] == SqlType.Null ? common : t[0], [common, common], static (a, _) =>
+      {
+        if (a[0].IsNull)
+          return a[0];
+        if (!a[1].IsNull && Comparison.Compare(in a[0], in a[1], Catalog.Collation.Binary) == 0)
+          return SqlValue.NullOf(a[0].Type);
+        return a[0];
+      }, propagatesNull: false);
+    });
+
+    Register("iif", 3, 3, t =>
+    {
+      var common = CommonType(t[1..]);
+      return Make("iif", common, [SqlType.Boolean, common, common], static (a, _) =>
+          !a[0].IsNull && a[0].Int64 != 0 ? a[1] : a[2], propagatesNull: false);
+    });
+
+    Register("typeof", 1, 1, t => Make("typeof", SqlType.Text, [SqlType.Null], static (a, _) =>
+        SqlValue.Text(a[0].IsNull ? "null" : a[0].Type.Name()), propagatesNull: false));
+
+    Register("length", 1, 1, t => t[0] switch
+    {
+      SqlType.Blob => Make("length", SqlType.Integer, [SqlType.Blob], static (a, _) => SqlValue.Integer(a[0].Span.Length)),
+      _ => Make("length", SqlType.Integer, [SqlType.Text], static (a, _) => SqlValue.Integer(Utf8.CharCount(a[0].Span))),
+    });
+
+    Register("octet_length", 1, 1, t => Make("octet_length", SqlType.Integer, [t[0] == SqlType.Blob ? SqlType.Blob : SqlType.Text], static (a, _) => SqlValue.Integer(a[0].Span.Length)));
+
+    Register("lower", 1, 1, t => Make("lower", SqlType.Text, [SqlType.Text], static (a, _) => SqlValue.Text(Utf8.AsciiLower(a[0].Span))));
+    Register("upper", 1, 1, t => Make("upper", SqlType.Text, [SqlType.Text], static (a, _) => SqlValue.Text(Utf8.AsciiUpper(a[0].Span))));
+
+    foreach (var name in new[] { "substr", "substring" })
+    {
+      Register(name, 2, 3, t =>
+      {
+        var blob = t[0] == SqlType.Blob;
+        return Make("substr", blob ? SqlType.Blob : SqlType.Text, t.Length == 2 ? [blob ? SqlType.Blob : SqlType.Text, SqlType.Integer] : [blob ? SqlType.Blob : SqlType.Text, SqlType.Integer, SqlType.Integer],
+            blob
+                ? static (a, _) => SqlValue.Blob(Utf8.Substring(a[0].Bytes, a[1].Int64, a.Length > 2 ? a[2].Int64 : (long?)null, bytes: true))
+                : static (a, _) => SqlValue.Text(Utf8.Substring(a[0].Bytes, a[1].Int64, a.Length > 2 ? a[2].Int64 : (long?)null, bytes: false)));
+      });
+    }
+
+    foreach (var (name, mode) in new[] { ("trim", 3), ("ltrim", 1), ("rtrim", 2) })
+    {
+      var m = mode;
+      Register(name, 1, 2, t => Make(name, SqlType.Text, t.Length == 1 ? [SqlType.Text] : [SqlType.Text, SqlType.Text], (a, _) =>
+          SqlValue.Text(Utf8.Trim(a[0].Bytes, a.Length > 1 ? a[1].Span : " "u8, (m & 1) != 0, (m & 2) != 0))));
+    }
+
+    Register("replace", 3, 3, t => Make("replace", SqlType.Text, [SqlType.Text, SqlType.Text, SqlType.Text], static (a, _) =>
+        SqlValue.Text(Utf8.Replace(a[0].Bytes, a[1].Span, a[2].Span))));
+
+    Register("instr", 2, 2, t =>
+    {
+      var blob = t[0] == SqlType.Blob;
+      return Make("instr", SqlType.Integer, [blob ? SqlType.Blob : SqlType.Text, blob ? SqlType.Blob : SqlType.Text], blob
+          ? static (a, _) =>
+          {
+            var i = a[0].Span.IndexOf(a[1].Span);
+            return SqlValue.Integer(i + 1);
+          }
+          : static (a, _) =>
+          {
+            var span = a[0].Span;
+            var i = span.IndexOf(a[1].Span);
+            return SqlValue.Integer(i < 0 ? 0 : Utf8.CharCount(span[..i]) + 1);
+          });
+    });
+
+    Register("hex", 1, 1, t => Make("hex", SqlType.Text, [t[0] == SqlType.Blob ? SqlType.Blob : SqlType.Text], static (a, _) =>
+        SqlValue.Text(Convert.ToHexString(a[0].Span))));
+
+    Register("unhex", 1, 2, t => Make("unhex", SqlType.Blob, t.Length == 1 ? [SqlType.Text] : [SqlType.Text, SqlType.Text], static (a, _) =>
+    {
+      var s = a[0].TextValue;
+      if (a.Length > 1)
+      {
+        var ignore = a[1].TextValue;
+        s = new string(s.Where(c => !ignore.Contains(c)).ToArray());
+      }
+      try
+      {
+        return SqlValue.Blob(Convert.FromHexString(s));
+      }
+      catch (FormatException)
+      {
+        return SqlValue.NullOf(SqlType.Blob);
+      }
+    }));
+
+    Register("quote", 1, 1, t => Make("quote", SqlType.Text, [SqlType.Null], static (a, _) =>
+    {
+      var v = a[0];
+      if (v.IsNull)
+        return SqlValue.Text("NULL");
+      return v.Type switch
+      {
+        SqlType.Text => SqlValue.Text("'" + v.TextValue.Replace("'", "''") + "'"),
+        SqlType.Blob => SqlValue.Text("X'" + Convert.ToHexString(v.Span) + "'"),
+        SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean => SqlValue.Text(v.ToString()),
+        _ => SqlValue.Text("'" + v.ToString() + "'"),
+      };
+    }, propagatesNull: false));
+
+    Register("round", 1, 2, t =>
+    {
+      if (t[0] == SqlType.Decimal)
+        return Make("round", SqlType.Decimal, t.Length == 1 ? [SqlType.Decimal] : [SqlType.Decimal, SqlType.Integer], static (a, _) =>
+            SqlValue.Decimal(Math.Round(a[0].DecimalValue, a.Length > 1 ? (int)Math.Clamp(a[1].Int64, 0, 28) : 0, MidpointRounding.AwayFromZero)));
+      return Make("round", SqlType.Real, t.Length == 1 ? [SqlType.Real] : [SqlType.Real, SqlType.Integer], static (a, _) =>
+      {
+        var digits = a.Length > 1 ? (int)Math.Clamp(a[1].Int64, 0, 30) : 0;
+        var x = a[0].Double;
+        if (digits > 15)
+          return SqlValue.Real(x);
+        return SqlValue.Real(Math.Round(x, digits, MidpointRounding.AwayFromZero));
+      });
+    });
+
+    foreach (var name in new[] { "max", "min" })
+    {
+      var isMax = name == "max";
+      Register(name, 2, int.MaxValue, t =>
+      {
+        var common = CommonType(t);
+        return Make(name, common, Repeat(common, t.Length), (a, _) =>
+        {
+          var best = a[0];
+          for (var i = 1; i < a.Length; ++i)
+          {
+            var c = Comparison.Compare(in a[i], in best, Catalog.Collation.Binary);
+            if (isMax ? c > 0 : c < 0)
+              best = a[i];
+          }
+          return best;
+        });
+      });
+    }
+
+    Register("random", 0, 0, t => Make("random", SqlType.Integer, [], static (_, _) => SqlValue.Integer(Random.Shared.NextInt64(long.MinValue, long.MaxValue)), deterministic: false));
+    Register("randomblob", 1, 1, t => Make("randomblob", SqlType.Blob, [SqlType.Integer], static (a, _) =>
+    {
+      var b = new byte[Math.Max(1, (int)Math.Min(a[0].Int64, 1 << 30))];
+      Random.Shared.NextBytes(b);
+      return SqlValue.Blob(b);
+    }, deterministic: false));
+    Register("zeroblob", 1, 1, t => Make("zeroblob", SqlType.Blob, [SqlType.Integer], static (a, _) =>
+        SqlValue.Blob(new byte[Math.Max(0, (int)Math.Min(a[0].Int64, 1 << 30))])));
+
+    Register("char", 0, int.MaxValue, t => Make("char", SqlType.Text, Repeat(SqlType.Integer, t.Length), static (a, _) =>
+    {
+      var sb = new StringBuilder();
+      foreach (var v in a)
+      {
+        if (v.IsNull)
+          continue;
+        var cp = v.Int64;
+        if (cp is >= 0 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF))
+          sb.Append(char.ConvertFromUtf32((int)cp));
+        else
+          sb.Append('�');
+      }
+      return SqlValue.Text(sb.ToString());
+    }, propagatesNull: false));
+
+    Register("unicode", 1, 1, t => Make("unicode", SqlType.Integer, [SqlType.Text], static (a, _) =>
+    {
+      var span = a[0].Span;
+      if (span.IsEmpty)
+        return SqlValue.NullOf(SqlType.Integer);
+      Rune.DecodeFromUtf8(span, out var rune, out var consumed);
+      return SqlValue.Integer(rune.Value);
+    }));
+
+    Register("concat", 1, int.MaxValue, t => Make("concat", SqlType.Text, Repeat(SqlType.Text, t.Length), static (a, _) =>
+    {
+      var total = 0;
+      foreach (var v in a)
+      {
+        if (!v.IsNull)
+          total += v.Span.Length;
+      }
+      var result = new byte[total];
+      var p = 0;
+      foreach (var v in a)
+      {
+        if (v.IsNull)
+          continue;
+        v.Span.CopyTo(result.AsSpan(p));
+        p += v.Span.Length;
+      }
+      return SqlValue.Text(result);
+    }, propagatesNull: false));
+
+    Register("concat_ws", 2, int.MaxValue, t => Make("concat_ws", SqlType.Text, Repeat(SqlType.Text, t.Length), static (a, _) =>
+    {
+      if (a[0].IsNull)
+        return SqlValue.NullOf(SqlType.Text);
+      var sep = a[0].TextValue;
+      return SqlValue.Text(string.Join(sep, a[1..].ToArray().Where(x => !x.IsNull).Select(x => x.TextValue)));
+    }, propagatesNull: false));
+
+    foreach (var name in new[] { "likely", "unlikely" })
+      Register(name, 1, 1, t => Make(name, t[0], [t[0]], static (a, _) => a[0], propagatesNull: false));
+    Register("likelihood", 2, 2, t => Make("likelihood", t[0], [t[0], SqlType.Real], static (a, _) => a[0], propagatesNull: false));
+
+    Register("last_insert_rowid", 0, 0, t => Make("last_insert_rowid", SqlType.Integer, [], static (_, c) => SqlValue.Integer(c.Session.LastInsertRowid), deterministic: false));
+    Register("changes", 0, 0, t => Make("changes", SqlType.Integer, [], static (_, c) => SqlValue.Integer(c.Session.Changes), deterministic: false));
+    Register("total_changes", 0, 0, t => Make("total_changes", SqlType.Integer, [], static (_, c) => SqlValue.Integer(c.Session.TotalChanges), deterministic: false));
+    Register("sqlite_version", 0, 0, t => Make("sqlite_version", SqlType.Text, [], static (_, _) => SqlValue.Text("3.46.0")));
+    Register("zonetree_sql_version", 0, 0, t => Make("zonetree_sql_version", SqlType.Text, [], static (_, _) => SqlValue.Text(typeof(Functions).Assembly.GetName().Version?.ToString() ?? "0")));
+
+    Register("printf", 1, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));
+    Register("format", 1, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));
+
+    RegisterMath();
+  }
+
+  static void RegisterMath()
+  {
+    void Unary(string name, Func<double, double> f)
+    {
+      Register(name, 1, 1, _ => Make(name, SqlType.Real, [SqlType.Real], (a, _) =>
+      {
+        var r = f(a[0].Double);
+        return SqlValue.Real(r);
+      }));
+    }
+
+    Unary("acos", Math.Acos);
+    Unary("acosh", Math.Acosh);
+    Unary("asin", Math.Asin);
+    Unary("asinh", Math.Asinh);
+    Unary("atan", Math.Atan);
+    Unary("atanh", Math.Atanh);
+    Unary("cos", Math.Cos);
+    Unary("cosh", Math.Cosh);
+    Unary("sin", Math.Sin);
+    Unary("sinh", Math.Sinh);
+    Unary("tan", Math.Tan);
+    Unary("tanh", Math.Tanh);
+    Unary("exp", Math.Exp);
+    Unary("ln", Math.Log);
+    Unary("log10", Math.Log10);
+    Unary("log2", Math.Log2);
+    Unary("sqrt", Math.Sqrt);
+    Unary("degrees", x => x * 180.0 / Math.PI);
+    Unary("radians", x => x * Math.PI / 180.0);
+
+    foreach (var name in new[] { "ceil", "ceiling", "floor", "trunc" })
+    {
+      Func<double, double> f = name switch { "floor" => Math.Floor, "trunc" => Math.Truncate, _ => Math.Ceiling };
+      Func<decimal, decimal> fd = name switch { "floor" => decimal.Floor, "trunc" => decimal.Truncate, _ => decimal.Ceiling };
+      Register(name, 1, 1, t => t[0] switch
+      {
+        SqlType.Integer or SqlType.Boolean => Make(name, SqlType.Integer, [SqlType.Integer], static (a, _) => a[0]),
+        SqlType.Decimal => Make(name, SqlType.Decimal, [SqlType.Decimal], (a, _) => SqlValue.Decimal(fd(a[0].DecimalValue))),
+        _ => Make(name, SqlType.Real, [SqlType.Real], (a, _) => SqlValue.Real(f(a[0].Double))),
+      });
+    }
+
+    Register("log", 1, 2, t => t.Length == 1
+        ? Make("log", SqlType.Real, [SqlType.Real], static (a, _) => SqlValue.Real(Math.Log10(a[0].Double)))
+        : Make("log", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Log(a[1].Double) / Math.Log(a[0].Double))));
+    foreach (var name in new[] { "pow", "power" })
+      Register(name, 2, 2, _ => Make(name, SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Pow(a[0].Double, a[1].Double))));
+    Register("atan2", 2, 2, _ => Make("atan2", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Atan2(a[0].Double, a[1].Double))));
+    Register("mod", 2, 2, t => Make("mod", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) =>
+        a[1].Double == 0 ? SqlValue.NullOf(SqlType.Real) : SqlValue.Real(Math.IEEERemainder(a[0].Double, a[1].Double) is var r && Math.Sign(r) != Math.Sign(a[0].Double) && r != 0 ? r + Math.Abs(a[1].Double) * Math.Sign(a[0].Double) : r)));
+    Register("pi", 0, 0, _ => Make("pi", SqlType.Real, [], static (_, _) => SqlValue.Real(Math.PI)));
+  }
+}
+
+/// <summary>
+/// UTF-8 helpers with SQLite's semantics: case folding is ASCII only.
+/// </summary>
+internal static class Utf8
+{
+  public static int CharCount(ReadOnlySpan<byte> s)
+  {
+    var count = 0;
+    foreach (var b in s)
+    {
+      if ((b & 0xC0) != 0x80)
+        ++count;
+    }
+    return count;
+  }
+
+  public static byte[] AsciiLower(ReadOnlySpan<byte> s)
+  {
+    var r = s.ToArray();
+    for (var i = 0; i < r.Length; ++i)
+    {
+      var b = r[i];
+      if (b is >= (byte)'A' and <= (byte)'Z')
+        r[i] = (byte)(b | 0x20);
+    }
+    return r;
+  }
+
+  public static byte[] AsciiUpper(ReadOnlySpan<byte> s)
+  {
+    var r = s.ToArray();
+    for (var i = 0; i < r.Length; ++i)
+    {
+      var b = r[i];
+      if (b is >= (byte)'a' and <= (byte)'z')
+        r[i] = (byte)(b & ~0x20);
+    }
+    return r;
+  }
+
+  /// <summary>The byte offset of the character at a 0-based index, or the length.</summary>
+  static int ByteOffset(ReadOnlySpan<byte> s, long index)
+  {
+    var chars = 0L;
+    for (var i = 0; i < s.Length; ++i)
+    {
+      if ((s[i] & 0xC0) != 0x80)
+      {
+        if (chars == index)
+          return i;
+        ++chars;
+      }
+    }
+    return s.Length;
+  }
+
+  /// <summary>SQLite's substr(X, Y, Z), counting characters for text and bytes for blobs.</summary>
+  public static BytesRef Substring(BytesRef value, long start, long? length, bool bytes)
+  {
+    var s = value.Span;
+    long total = bytes ? s.Length : CharCount(s);
+    long p1 = start;
+    long p2;
+    var negativeLength = false;
+    if (length.HasValue)
+    {
+      p2 = length.Value;
+      if (p2 < 0)
+      {
+        p2 = -p2;
+        negativeLength = true;
+      }
+    }
+    else
+      p2 = long.MaxValue / 2;
+    if (p1 < 0)
+    {
+      p1 += total;
+      if (p1 < 0)
+      {
+        p2 += p1;
+        if (p2 < 0)
+          p2 = 0;
+        p1 = 0;
+      }
+    }
+    else if (p1 > 0)
+      --p1;
+    else if (p2 > 0)
+      --p2;
+    if (negativeLength)
+    {
+      p1 -= p2;
+      if (p1 < 0)
+      {
+        p2 += p1;
+        p1 = 0;
+      }
+    }
+    if (p1 + p2 > total)
+      p2 = Math.Max(0, total - p1);
+    if (p2 <= 0 || p1 >= total)
+      return BytesRef.Empty;
+    if (bytes)
+      return new BytesRef(value.Array, value.Offset + (int)p1, (int)p2);
+    var from = ByteOffset(s, p1);
+    var to = ByteOffset(s, p1 + p2);
+    return new BytesRef(value.Array, value.Offset + from, to - from);
+  }
+
+  public static BytesRef Trim(BytesRef value, ReadOnlySpan<byte> characters, bool left, bool right)
+  {
+    var s = value.Span;
+    var start = 0;
+    var end = s.Length;
+    if (characters.Length == 1)
+    {
+      var c = characters[0];
+      if (left)
+        while (start < end && s[start] == c)
+          ++start;
+      if (right)
+        while (end > start && s[end - 1] == c)
+          --end;
+    }
+    else
+    {
+      var set = Encoding.UTF8.GetString(characters);
+      var text = Encoding.UTF8.GetString(s);
+      var t = left && right ? text.Trim(set.ToCharArray()) : left ? text.TrimStart(set.ToCharArray()) : text.TrimEnd(set.ToCharArray());
+      return BytesRef.FromString(t);
+    }
+    return new BytesRef(value.Array, value.Offset + start, end - start);
+  }
+
+  public static byte[] Replace(BytesRef value, ReadOnlySpan<byte> find, ReadOnlySpan<byte> replacement)
+  {
+    var s = value.Span;
+    if (find.IsEmpty)
+      return s.ToArray();
+    var writer = new ArrayBufferWriter<byte>(s.Length);
+    while (true)
+    {
+      var i = s.IndexOf(find);
+      if (i < 0)
+      {
+        writer.Write(s);
+        break;
+      }
+      writer.Write(s[..i]);
+      writer.Write(replacement);
+      s = s[(i + find.Length)..];
+    }
+    return writer.WrittenSpan.ToArray();
+  }
+}
+
+/// <summary>
+/// SQLite's printf(): %d %i %u %f %e %g %s %q %Q %x %X %o %c %%, with flags, width and precision.
+/// </summary>
+internal static class Printf
+{
+  public static string Format(ReadOnlySpan<SqlValue> args)
+  {
+    if (args.Length == 0 || args[0].IsNull)
+      return null;
+    var format = args[0].TextValue ?? args[0].ToString();
+    var sb = new StringBuilder();
+    var next = 1;
+    var i = 0;
+    while (i < format.Length)
+    {
+      var c = format[i++];
+      if (c != '%')
+      {
+        sb.Append(c);
+        continue;
+      }
+      if (i >= format.Length)
+        break;
+      var leftAlign = false;
+      var plus = false;
+      var zero = false;
+      var space = false;
+      while (i < format.Length && "-+0 #,!".Contains(format[i]))
+      {
+        switch (format[i])
+        {
+          case '-':
+            leftAlign = true;
+            break;
+          case '+':
+            plus = true;
+            break;
+          case '0':
+            zero = true;
+            break;
+          case ' ':
+            space = true;
+            break;
+        }
+        ++i;
+      }
+      var width = 0;
+      while (i < format.Length && char.IsAsciiDigit(format[i]))
+        width = width * 10 + (format[i++] - '0');
+      var precision = -1;
+      if (i < format.Length && format[i] == '.')
+      {
+        ++i;
+        precision = 0;
+        while (i < format.Length && char.IsAsciiDigit(format[i]))
+          precision = precision * 10 + (format[i++] - '0');
+      }
+      while (i < format.Length && format[i] == 'l')
+        ++i;
+      if (i >= format.Length)
+        break;
+      var conversion = format[i++];
+      if (conversion == '%')
+      {
+        sb.Append('%');
+        continue;
+      }
+      var arg = next < args.Length ? args[next++] : SqlValue.Null;
+      string text;
+      switch (conversion)
+      {
+        case 'd':
+        case 'i':
+          {
+            var v = arg.IsNull ? 0 : ToInteger(arg);
+            text = v.ToString(CultureInfo.InvariantCulture);
+            if (plus && v >= 0)
+              text = "+" + text;
+            else if (space && v >= 0)
+              text = " " + text;
+            break;
+          }
+        case 'u':
+          text = ((ulong)(arg.IsNull ? 0 : ToInteger(arg))).ToString(CultureInfo.InvariantCulture);
+          break;
+        case 'f':
+        case 'F':
+          text = (arg.IsNull ? 0 : ToReal(arg)).ToString("F" + (precision < 0 ? 6 : precision), CultureInfo.InvariantCulture);
+          if (plus && !text.StartsWith('-'))
+            text = "+" + text;
+          break;
+        case 'e':
+        case 'E':
+          text = (arg.IsNull ? 0 : ToReal(arg)).ToString((conversion == 'e' ? "e" : "E") + (precision < 0 ? 6 : precision), CultureInfo.InvariantCulture);
+          break;
+        case 'g':
+        case 'G':
+          text = (arg.IsNull ? 0 : ToReal(arg)).ToString("G" + (precision < 0 ? 6 : Math.Max(precision, 1)), CultureInfo.InvariantCulture);
+          break;
+        case 'x':
+          text = (arg.IsNull ? 0 : ToInteger(arg)).ToString("x", CultureInfo.InvariantCulture);
+          break;
+        case 'X':
+          text = (arg.IsNull ? 0 : ToInteger(arg)).ToString("X", CultureInfo.InvariantCulture);
+          break;
+        case 'o':
+          text = Convert.ToString(arg.IsNull ? 0 : ToInteger(arg), 8);
+          break;
+        case 'c':
+          {
+            var s = arg.IsNull ? "" : arg.ToString();
+            text = s.Length > 0 ? s[..1] : "";
+            break;
+          }
+        case 'q':
+          text = arg.IsNull ? "(NULL)" : arg.ToString().Replace("'", "''");
+          break;
+        case 'Q':
+          text = arg.IsNull ? "NULL" : "'" + arg.ToString().Replace("'", "''") + "'";
+          break;
+        case 'w':
+          text = arg.IsNull ? "" : arg.ToString().Replace("\"", "\"\"");
+          break;
+        case 's':
+        case 'z':
+        default:
+          text = arg.IsNull ? "" : arg.ToString();
+          if (precision >= 0 && text.Length > precision)
+            text = text[..precision];
+          break;
+      }
+      if (text.Length < width)
+      {
+        if (leftAlign)
+          text = text.PadRight(width);
+        else if (zero && conversion is 'd' or 'i' or 'f' or 'F' or 'e' or 'E' or 'g' or 'G' or 'x' or 'X' or 'u' or 'o')
+        {
+          var negative = text.StartsWith('-') || text.StartsWith('+');
+          text = negative ? text[0] + text[1..].PadLeft(width - 1, '0') : text.PadLeft(width, '0');
+        }
+        else
+          text = text.PadLeft(width);
+      }
+      sb.Append(text);
+    }
+    return sb.ToString();
+  }
+
+  static long ToInteger(in SqlValue v) => v.Type switch
+  {
+    SqlType.Integer or SqlType.Boolean => v.Int64,
+    SqlType.Real => Conversions.RealToInteger(v.Double),
+    SqlType.Decimal => (long)v.DecimalValue,
+    _ => Conversions.TextToInteger(v.ToString()),
+  };
+
+  static double ToReal(in SqlValue v) => v.Type switch
+  {
+    SqlType.Integer or SqlType.Boolean => v.Int64,
+    SqlType.Real => v.Double,
+    SqlType.Decimal => (double)v.DecimalValue,
+    _ => Conversions.TextToReal(v.ToString()),
+  };
+}

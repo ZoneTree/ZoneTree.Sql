@@ -1,0 +1,687 @@
+# ZoneTree.Sql design
+
+This is the technical design that [plan.md](plan.md) implements. Each section states what is decided and why.
+Where the right value can only come from a measurement, the section says which phase measures it.
+
+## 1. Database, files and lifecycle
+
+A database is a directory:
+
+```text
+<dir>/
+  LOCK      held open with FileShare.None while the database is open, so a second process fails at once
+  data/     the transactional tree: rows, index entries, catalog
+  system/   the plain tree: rowid reservations, statistics, reaper progress
+```
+
+**Opening:**
+
+1. Take the lock.
+2. Open the system tree.
+3. Open the transactional tree. ZoneTree recovers its WAL.
+4. Read the catalog in one read-only transaction and build the catalog snapshot (§4).
+5. Resume the reaper for pending drops (§5.8).
+6. Start one ZoneTree maintainer per tree.
+
+Rowid counters are set up lazily, on each table's first insert (§5.7), so opening does no per-table work.
+
+**Sharing:** a process-wide registry keyed by full path makes every open of a path return the same database
+object, counted by reference. Sessions (connections) are cheap views over it, so there is no connection pool
+to tune.
+
+**`:memory:`:** a private database per connection, on ZoneTree's in-memory file stream provider with WAL mode
+`None`. `Data Source=name;Mode=Memory;Cache=Shared` gives a named in-memory database shared within the
+process, as in SQLite.
+
+**Closing:** end the sessions, wait for the maintainers, dispose the trees, release the lock.
+
+**Defaults:** the mutable segment size, caches and prefetch are chosen in phase 0 from the floor
+measurements, for SQL-shaped rows rather than ZoneTree's generic defaults. Server GC is the documented
+recommendation.
+
+## 2. Storage layout
+
+### 2.1 Two trees
+
+| Tree | Type | Holds | Why |
+| --- | --- | --- | --- |
+| Transactional | `ITransactionalZoneTree<byte[], byte[]>`, comparer `BytesLexicographicComparerAscending` | The catalog, rows, index entries | One commit covers every table, index and catalog change, so DML and DDL are atomic together |
+| System | `IZoneTree<byte[], byte[]>` | Rowid reservations, statistics, reaper progress | These change in nearly every transaction. Inside the transactional tree they would be hot conflict keys. Every value here is monotonic or can be recomputed, so it needs no atomicity with user transactions. |
+
+The transactional tree keeps every version under `VersionedKey<byte[]>`, so the SQL layer never stores a
+version of its own.
+
+### 2.2 Key spaces and storage ids
+
+Every key starts with a **storage id**, an integer element:
+
+- `0` is the catalog: `(0, 1, objectId)` object records, `(0, 2, storageId)` pending drops, and `(0, 3)` the
+  database record (format version, id counters).
+- `1` and above are storage objects. Each table and each index has its own id, and `TRUNCATE` gives a table
+  new ones.
+
+Ids are never reused, so keys a dropped object leaves behind can never reach a new object. That is what makes
+a constant-time `DROP` safe (§5.8). DDL is serialized by metadata locks (§5.6), so the id counters in the
+database record never become hot keys.
+
+### 2.3 Key codec
+
+Keys use ZoneTree's documented `CompositeKey` byte format: elements in order, each a tag and a payload that
+sort as their values. The SQL layer writes this format directly into spans, because ZoneTree's own writer is
+internal. Tests check that every key round-trips through `CompositeKey.Decode` and passes
+`CompositeKey.IsValid`, so `CompositeKey.Format` prints any key for diagnostics.
+
+| Column | Element |
+| --- | --- |
+| `INTEGER` | Integer (minimal big-endian; small values take 2 bytes) |
+| `REAL` | Floating. `-0.0` equals `0.0`; NaN is never stored (§6). |
+| `TEXT`, collation `BINARY` | String: UTF-8, so code-point order, which is SQLite's `BINARY` order |
+| `TEXT`, collation `NOCASE` | String of the ASCII-case-folded text, which is what SQLite's `NOCASE` folds |
+| `TEXT`, collation `RTRIM` | String without trailing spaces |
+| `TEXT`, culture collation (extension) | Bytes of `CompareInfo.GetSortKey`. The original text is not recoverable from the key, so the index does not cover the column. |
+| `BLOB` | Bytes |
+| `BOOLEAN` | False or true |
+| `DECIMAL` | Decimal. The element normalizes the scale; the column's declared scale restores it. |
+| `DATE`, `TIME`, `TIMESTAMP`, `UUID` | DateOnly, TimeOnly, DateTime, Guid |
+| `DESC` column | The descending form of the element (its bytes complemented) |
+| `NULL` | Null, tag `0x01`, which sorts first. NULLs therefore come first in ascending order and last in descending order, as in SQLite. |
+
+Strict typing guarantees one element type per column, so the order between types never matters.
+
+**Bounds**, over encoded bytes. No element starts with `0x00` or `0xFF`:
+
+| Predicate on the next column `c` after prefix `p` | Bound |
+| --- | --- |
+| `c = v` | from `p,v` through `p,v + 0xFF` |
+| `c >= v`, `c > v` | from `p,v`; from `p,v + 0xFF` |
+| `c <= v`, `c < v` | up to and including `p,v + 0xFF`; up to but excluding `p,v` |
+| Prefix only | from `p` through `p + 0xFF` |
+| `c LIKE 'abc%'` (`BINARY`, or `NOCASE` on a `NOCASE` index) | the string-prefix range, as `CompositeKey.BeginsWith` computes it |
+
+On a `DESC` column the encoded order is reversed, so value comparisons swap sides: `c > v` becomes an upper
+bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound with one `memcmp` per row.
+
+### 2.4 Table keys
+
+- **Rowid table** (no primary key, or an `INTEGER PRIMARY KEY` alias): key `(storageId, rowid)`.
+- **Table with another primary key:** key `(storageId, pk1, ..., pkn)` in the key's column order and
+  directions.
+- **Value:** the row (§3) without the key columns, which the key already holds.
+- `WITHOUT ROWID` is accepted and changes nothing: every table is clustered by its key.
+
+### 2.5 Index keys
+
+| Index | Key | Value |
+| --- | --- | --- |
+| Non-unique | `(indexId, c1..cn, pk1..pkm)` | Header, then any `INCLUDE` columns |
+| Unique, no NULL among `c1..cn` | `(indexId, c1..cn)` | Header, the primary-key elements, then `INCLUDE` columns |
+| Unique, some `ci` NULL | `(indexId, c1..cn, pk1..pkm)`: NULLs are distinct, as in SQLite | As above |
+
+- **Lookups:** equality on every column of a unique index is one `TryGet`, with no iterator. Everything else
+  scans a prefix range.
+- **Partial indexes** hold only the rows that match their predicate.
+- **Expression indexes** hold expression values. Only deterministic functions are allowed.
+- **Uniqueness:** before writing, read the unique key with `TryGetForUpdate`. ZoneTree protects keys read for
+  update like written keys, under both isolation levels, so two transactions that insert the same value
+  cannot both commit. Engine ask E3 makes the check and the write a single seek.
+- **On `UPDATE`:** compute the old and the new entry. If both the key and the payload are unchanged, write
+  nothing. If only the payload changed, upsert. If the key changed, delete the old entry, then check and
+  insert the new one.
+
+### 2.6 The storage seam
+
+Only `Storage/` and `Transactions/` reference ZoneTree types. Everything above them speaks to a narrow
+key-value seam: get, get for update, put, delete, a bounded scan in either direction, commit and roll back. In
+1.0 it is a sealed implementation over the one MVCC tree. After 1.0 a second implementation can sit on a
+ZoneTree.Cluster domain: per-table trees committed atomically, which scale writes in parallel and drop a
+table by dropping its column. The seam is a module boundary rather than an interface in hot paths. An
+interface is introduced when the second backend arrives.
+
+## 3. Row format
+
+```text
+byte    header: bits 0–3 format version; bits 4–5 offset width code (1, 2 or 4 bytes); bits 6–7 reserved
+varint  schema version of the table layout that wrote the row
+bytes   null bitmap: one bit per non-key column of that layout
+bytes   fixed section: every fixed-width column in layout order, at an offset known from the layout
+bytes   end offsets of the variable-width columns, in the offset width
+bytes   variable-width data
+```
+
+- **Fixed widths:** `INTEGER` 8, `REAL` 8, `BOOLEAN` 1, `DATE` 4, `TIME` 8, `TIMESTAMP` 8, `DECIMAL` 16,
+  `UUID` 16. A fixed slot exists even when the column is NULL. Reading a fixed column is then one offset from
+  the layout, with no prefix sums. Compression on disk recovers the space of NULL slots.
+- **Variable width:** `TEXT` (UTF-8), `BLOB`, `JSON`.
+- **Byte order:** little-endian, read unaligned with `BinaryPrimitives`.
+- **A row is never empty:** the header is always present.
+- **Not stored:** key columns, and virtual generated columns.
+- **Schema versions:**
+  - `ADD COLUMN` with a constant default creates a new layout version, and older rows read the default.
+  - `DROP COLUMN` creates a layout without the column, and older rows skip it.
+  - An updated row is written in the newest layout.
+  - The catalog keeps every layout that a stored row may use. `VACUUM` rewrites old rows so their layouts
+    can be removed.
+- **Column ids** are stable within a table and never reused, so layouts map slots to columns across renames
+  and drops.
+- **Large values** stay inline up to a configured maximum, which phase 1 sets from ZoneTree's measured
+  behavior with large values. Phase 7 adds out-of-row chunks under keys `(lobStorageId, rowKey, chunk)`, so
+  scans of other columns stop paying for large ones.
+
+## 4. Catalog
+
+- **Records:** one per object (table, index, view, trigger), stored as a `CompositeValue`:
+  `(kind, name, tableName, sql, storageIds, extra)`.
+  - `sql` is the canonical `CREATE` statement, as SQLite keeps it in `sqlite_schema`.
+  - `extra` holds what SQL does not express: column ids, the layout history, the creation commit timestamp
+    and the index state.
+  - `ALTER TABLE` rewrites `sql`, as SQLite does.
+- **Opening:** read every record, parse its `sql`, and build immutable descriptors. They form a
+  `CatalogSnapshot`: `FrozenDictionary` maps keyed case-insensitively by name. Parsing a few hundred
+  statements should take well under a millisecond; budget L1 checks it.
+- **Inside a transaction:** DDL lives in the session's catalog overlay. The binder looks there first, so a
+  transaction sees its own uncommitted objects. At commit, the database publishes a new snapshot with one
+  volatile write, before the metadata locks are released (§5.6).
+- **Descriptor versions:** each descriptor records the commit timestamp of its last DDL and has an `IsCurrent`
+  flag, cleared when it is replaced. A cached plan holds the descriptors it was built from, and stays valid
+  while each is current: one volatile read per descriptor.
+- **`sqlite_schema` view (tier 2):** `type`, `name`, `tbl_name`, `rootpage` (the storage id) and `sql`, for
+  tools that read it.
+
+## 5. Transactions
+
+### 5.1 Mapping SQL transactions to ZoneTree
+
+| SQL | ZoneTree |
+| --- | --- |
+| Autocommit `SELECT` | `BeginReadOnlyTransaction()` for the statement. It joins a shared snapshot bucket without a lock, keeps no read set and never conflicts. |
+| Autocommit DML | `BeginTransaction(Serializable)`, committed at the end of the statement, retried on conflict (§5.4) |
+| Autocommit DML whose reads are exactly its writes (single-row `INSERT`, `UPDATE` and `DELETE` by key) | `Snapshot`, with every constraint read through `TryGetForUpdate`. This gives the same guarantee without a read set. |
+| `BEGIN` / `BEGIN DEFERRED` | Starts lazily at the first statement: read-write, `Serializable` |
+| `BEGIN ... READ ONLY` (extension) | A read-only transaction |
+| `BEGIN IMMEDIATE` / `EXCLUSIVE` | In serialized-writer mode, take the writer gate first, then begin. In optimistic mode, the same as `BEGIN`. |
+| `BEGIN ... ISOLATION LEVEL SNAPSHOT` (extension) | `Snapshot`; `SELECT ... FOR UPDATE` reads through `TryGetForUpdate` |
+| `COMMIT` / `END` | `TryCommit`, or `TryCommitDurableAsync` under `synchronous=FULL` (§5.5) |
+| `ROLLBACK` | `Rollback` |
+
+`Serializable` is the default, as in SQLite, where one writer at a time makes every schedule serializable.
+
+### 5.2 Statement atomicity and the undo log
+
+ZoneTree stores a transaction's writes as it makes them and has no partial rollback. SQL needs both: a
+failing statement must undo only its own changes (SQLite's default, `ABORT`), and `ROLLBACK TO` must undo back
+to a savepoint.
+
+- **Recording:** in an explicit transaction, every write appends an undo entry `(key, before-image)`. The
+  before-image is the value this transaction saw before the write, including its own earlier writes, or
+  *absent*. The data is already at hand: `UPDATE` and `DELETE` read the row, index entries derive from it,
+  and `INSERT` has checked that the key is absent.
+- **Undoing** writes the before-images back in reverse order, in the same ZoneTree transaction: `Upsert` for
+  a value, `Delete` for *absent*.
+- **Memory:** before-images are references to stored arrays, which are immutable by ZoneTree's ownership
+  rules, so recording copies nothing. The log is cleared at the end of each statement unless a savepoint
+  holds it.
+- **Autocommit statements keep no log:** a failure rolls the ZoneTree transaction back.
+- **Limit:** an undone key stays in ZoneTree's write set, so it can still conflict with another transaction.
+  This is rare. Engine ask E5 removes it.
+- **A conflict cannot be undone.** After `HasConflict`, ZoneTree stores no more writes and the commit must
+  fail. The SQL transaction becomes *failed*: every statement except `ROLLBACK` reports that the transaction
+  was aborted by a conflict.
+
+### 5.3 Savepoints and conflict clauses
+
+- `SAVEPOINT` pushes a mark at the current undo position, and starts a transaction if none is active.
+- `ROLLBACK TO` undoes back to the mark and keeps the savepoint.
+- `RELEASE` pops the mark. Releasing the outermost savepoint that started the transaction commits it.
+
+These are SQLite's semantics.
+
+| Clause | Effect |
+| --- | --- |
+| `ABORT` (default) | Undo the statement; the transaction continues |
+| `FAIL` | Keep the rows the statement changed before the violation |
+| `IGNORE` | Skip the violating row |
+| `REPLACE` | Delete the conflicting rows (with index maintenance, foreign-key and trigger rules), then write |
+| `ROLLBACK` | Roll back the transaction |
+
+Each row is checked in this order: `NOT NULL`, `CHECK`, `PRIMARY KEY` and `UNIQUE`, then foreign keys.
+Deferred foreign keys keep a violation counter, checked at commit, as SQLite does.
+
+### 5.4 Conflicts, retry and serialized-writer mode
+
+- **Detection:** ZoneTree reports a conflict when the commit fails, or earlier, on a write, through
+  `HasConflict`. The SQL layer checks `HasConflict` after every DML statement, so a conflict fails the
+  statement that caused it.
+- **Error:** `ZoneSqlException` with code `Busy` and extended code `BusySnapshot`, and
+  `DbException.IsTransient` set to true.
+- **Autocommit retry:** an autocommit statement retries with a new snapshot until `busy_timeout` passes
+  (default 5 seconds), with jittered backoff from the third attempt. The retry is invisible: DML with
+  `RETURNING` buffers its rows until the commit succeeds, and `SELECT` never conflicts.
+- **Explicit transactions** do not retry by themselves, because the application owns their side effects. The
+  native API offers `session.Execute(tx => ..., maxAttempts)`, shaped like ZoneTree's `Execute`.
+- **Serialized-writer mode** (`PRAGMA write_concurrency = serialized`, or the connection string) uses one
+  database-wide writer gate: ZoneTree's public `HybridLock`, which serves sync and async callers.
+  - A writer takes the gate before its snapshot: at `BEGIN IMMEDIATE`, and in autocommit DML.
+  - A deferred transaction takes it at its first write.
+  - Waiting honors `busy_timeout`.
+
+  Immediate transactions and autocommit DML then never conflict. A deferred transaction can still get `Busy`
+  if a commit after its snapshot touched what it read or writes, as SQLite reports `SQLITE_BUSY_SNAPSHOT`.
+  This mode is for applications that expect SQLite's single-writer behavior, and for hot-row workloads (O11).
+
+### 5.5 Durability
+
+| `synchronous` | ZoneTree WAL mode | Commit | Survives |
+| --- | --- | --- | --- |
+| `OFF` | `AsyncShared` | `TryCommit` | A process crash can lose queued commits, always as a suffix |
+| `NORMAL` (default) | `Shared` | `TryCommit` | A process crash: every returned commit. A power loss: a prefix of commits, including every commit covered by a sync. |
+| `FULL`, `EXTRA` | `Shared` | `TryCommitDurableAsync` | A power loss: every returned commit. Concurrent commits share syncs. |
+
+- ZoneTree records the shared WAL mode in the journal when the database opens, so `OFF` is an open-time
+  option. `NORMAL` and `FULL` can change per session at any time.
+- The `Auto Sync Interval` option sets ZoneTree's `AutoSyncInterval`, which bounds the power-loss window under
+  `NORMAL`.
+- **Benchmark pairs:** SQLite WAL with `NORMAL` against `NORMAL`, and SQLite WAL with `FULL` against `FULL`.
+
+### 5.6 Metadata locks and schema changes
+
+- **Metadata locks:** each table has one. Queries and DML hold it shared until their transaction ends (for
+  autocommit, until the statement ends). DDL holds it exclusive.
+- **Shared acquisition is cheap:** one interlocked operation when uncontended, taken once per table per
+  transaction.
+- **Waiting:** writers have preference, and waits honor `busy_timeout`. Multi-table DDL takes its locks in
+  object-id order. A wait that would deadlock ends at the timeout with `Locked`.
+- **The schema-change rule:** a transaction that touches a table whose descriptor changed after its snapshot
+  fails the statement with the retryable `SchemaChanged`, and autocommit statements retry it. Without the
+  rule, such a transaction could read through an index whose entries its snapshot cannot see. With it, every
+  transaction runs entirely before or entirely after each DDL on the tables it uses.
+- **DDL runs in a ZoneTree transaction:** the session's explicit transaction, or one of its own. DDL is
+  transactional: `CREATE TABLE` inside a rolled-back transaction leaves nothing behind.
+- **`CREATE INDEX`** fills the index inside the DDL transaction, under the exclusive lock. It uses `Snapshot`
+  isolation: the lock keeps writers out, so no read set is needed. The index becomes usable at commit.
+- **`ADD COLUMN`** changes only the catalog: a new layout version.
+- **`DROP COLUMN`** fails while an index, constraint, view or trigger uses the column, as in SQLite.
+  Otherwise it changes only the catalog.
+- **Online index builds,** which do not block writers, are tier 3.
+
+### 5.7 Rowids and `AUTOINCREMENT`
+
+- **Allocation:** a rowid table takes ids from an in-memory counter per table (`Interlocked.Increment`). No
+  insert reads a shared key to allocate, so concurrent inserts never conflict over ids.
+- **Start value:** after open, the counter starts at the largest existing rowid plus one, found with one
+  reverse seek on the table's first insert. `AUTOINCREMENT` tables also take the maximum with a high-water
+  mark in the system tree. The mark is reserved in blocks of 1,024 ids, written outside user transactions. It
+  only grows, so it never reuses an id, even after a crash.
+- **Explicit ids:** an explicit rowid above the counter moves the counter past it, with an atomic maximum.
+- **Blind writes:** an `INSERT` with an allocated rowid skips the existence check, because the id is new.
+  This is the fastest insert path.
+- **Gaps:** rollbacks and crashes leave gaps. SQLite does not promise dense rowids either.
+- **Per session:** `last_insert_rowid()`, `changes()` and `total_changes()`.
+
+### 5.8 Dropping and truncating
+
+- **`DROP TABLE` and `DROP INDEX`** delete the catalog record and add a pending-drop record for each storage
+  id, all inside the DDL transaction. After the commit, nothing can reach those ids.
+- **The reaper** is a background task. It deletes a dropped id's keys in transactions of 16K keys, under
+  `Snapshot` isolation: nobody else can reach those keys, so no conflict occurs. Then it removes the
+  pending-drop record. After a restart it resumes from the catalog. `DROP` therefore returns in constant time
+  (L4).
+- **`TRUNCATE` optimization:** `DELETE FROM t` with no `WHERE`, on a table without triggers, without foreign
+  keys referencing it and without `RETURNING`, gives the table and its indexes new storage ids, and drops the
+  old ones as above. `changes()` reports the deleted row count from a key-only scan of the smallest index.
+- **Engine ask E4** replaces the reaper's tombstones with a prefix drop during merges.
+
+## 6. Types and semantics
+
+| SQL type names | Type | .NET | Row slot |
+| --- | --- | --- | --- |
+| `INTEGER`, `INT`, `BIGINT`, `SMALLINT`, `TINYINT`, `MEDIUMINT`, `INT2`, `INT8` | `INTEGER` (64-bit) | `long` | fixed 8 |
+| `REAL`, `DOUBLE`, `DOUBLE PRECISION`, `FLOAT` | `REAL` | `double` | fixed 8 |
+| `TEXT`, `VARCHAR(n)`, `CHAR(n)`, `CHARACTER(n)`, `NCHAR(n)`, `NVARCHAR(n)`, `CLOB` | `TEXT` (UTF-8 inside) | `string` | variable |
+| `BLOB` | `BLOB` | `byte[]` | variable |
+| `BOOLEAN`, `BOOL` | `BOOLEAN` | `bool` | fixed 1 |
+| `NUMERIC`, `DECIMAL(p,s)` | `DECIMAL` | `decimal` | fixed 16 |
+| `DATE` | `DATE` | `DateOnly` | fixed 4 |
+| `TIME` | `TIME` | `TimeOnly` | fixed 8 |
+| `DATETIME`, `TIMESTAMP` | `TIMESTAMP` | `DateTime` | fixed 8 |
+| `UUID`, `GUID` | `UUID` | `Guid` | fixed 16 |
+| `JSON` | `JSON` (validated text) | `string` | variable |
+
+An unknown type name is an error. Lengths in `VARCHAR(n)` are accepted and ignored, as SQLite ignores them.
+`DECIMAL(p,s)` enforces its precision and scale. `DECIMAL` holds .NET's 28 to 29 significant digits.
+
+**The tie-break rule** decides everything below. Match SQLite where its behavior does not come from dynamic
+typing. Follow SQLite `STRICT` tables where it does. Where neither defines the behavior, follow the SQL
+standard, with PostgreSQL as the reference.
+
+- **Untyped literals and parameters adapt** to the type their context needs, so `WHERE id = '5'` works. The
+  conversion must be lossless or it fails, as a `STRICT` table raises `SQLITE_CONSTRAINT_DATATYPE`.
+- **Typed values of different types do not compare silently.** `text_column = integer_column` is an error
+  that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
+- **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`
+  are NULL, as in SQLite.
+- **`sum`** of `INTEGER` is `INTEGER`, and raises an error on overflow. **`avg` and `total`** are `REAL`.
+- **NaN becomes NULL,** as in SQLite.
+- **Text:** functions count code points, as SQLite counts characters. `||` concatenates and propagates NULL.
+- **Pattern matching:** `LIKE` is ASCII case-insensitive by default (`PRAGMA case_sensitive_like`). `GLOB` is
+  case-sensitive. `REGEXP` uses .NET `Regex` with `RegexOptions.NonBacktracking`, which is AOT-safe and safe
+  against catastrophic backtracking.
+- **Collation of a comparison** follows SQLite: an explicit `COLLATE`, then the column's collation, then
+  `BINARY`.
+- **Ordering:** NULLs first in ascending order and last in descending order. `NULLS FIRST` and `NULLS LAST`
+  override it.
+- **Booleans:** comparisons produce `BOOLEAN`. A boolean reads as `1` or `0` through integer accessors and in
+  the SLT runner, and as `bool` through `GetBoolean` and `GetValue`.
+- **Date and time functions:** `date`, `time`, `datetime`, `julianday`, `unixepoch`, `strftime` and
+  `timediff`, with SQLite's modifiers. They accept SQLite's text, integer and real forms as well as native
+  `DATE`, `TIME` and `TIMESTAMP` values, and return text as SQLite does. `CAST` converts ISO-8601 text to the
+  native types.
+- **`typeof()`** returns the lower-case type name: `integer`, `real`, `text`, `blob`, `null`, `boolean`,
+  `decimal`, `date`, `time`, `timestamp`, `uuid` or `json`.
+
+Every behavior that differs from SQLite goes into `docs/differences.md`, starting in phase 3, with a test for
+each entry.
+
+## 7. Front end
+
+- **Lexer:** reads a `ReadOnlySpan<char>` and allocates nothing for tokens. It recognizes:
+  - identifiers: bare, `"..."`, `[...]` and `` `...` ``;
+  - string literals, blob literals `X'..'`, and numbers;
+  - every SQLite parameter form: `?`, `?NNN`, `:a`, `@a`, `$a`;
+  - both comment forms.
+  Keywords are found by a length switch over SQLite's keyword list.
+- **Parser:** hand-written recursive descent, with precedence climbing over SQLite's operator precedence.
+  - **Keywords as names:** most keywords can be identifiers, by SQLite's fallback rules, which existing
+    schemas depend on.
+  - **Errors** are SQLite-shaped (`near "FROM": syntax error`), with the line, the column and the expected
+    tokens.
+  - **Command texts** may hold several statements. They run in order, and `NextResult` moves between their
+    results.
+- **AST:** sealed node classes with source spans. A printer turns any AST back into SQL, which the round-trip
+  tests and the stored catalog SQL use.
+- **Binder:** resolves names through a scope chain: CTEs, derived tables, correlated outer scopes. It follows
+  SQLite's resolution rules: output aliases in `ORDER BY` and `GROUP BY`, ambiguity errors. It infers and
+  coerces types (§6), applies collations, resolves function overloads by arity and argument types, expands
+  views, and types each parameter from its context. Its output is a logical plan.
+- **Function registry:** built-in and user functions (scalar, aggregate, window), each with a determinism
+  flag. Only deterministic functions may appear in indexes and in constant folding.
+
+## 8. Planner and optimizer
+
+### 8.1 Rewrites, in order
+
+1. Constant folding and predicate normalization.
+2. View and CTE inlining (a CTE marked `MATERIALIZED` stays).
+3. Subquery unnesting: dependent joins are removed (Neumann and Kemper, *Unnesting Arbitrary Queries*, BTW
+   2015). What cannot be unnested runs correlated, memoized per distinct outer value.
+4. Outer-join simplification when a predicate rejects NULLs.
+5. Predicate pushdown, including through joins and into scans.
+6. Projection pruning, down to the columns the row decoder reads.
+7. `LIMIT` pushdown, and early termination through order-preserving operators.
+
+### 8.2 Cardinality and cost
+
+- **Statistics** live in the system tree.
+  - Row counts per table are kept in memory, updated at commit by the committed insert and delete counts, and
+    persisted every few seconds and at close.
+  - `ANALYZE` computes exact counts, average rows per index prefix (as SQLite's `sqlite_stat1`), distinct
+    counts with HyperLogLog, most common values, equi-depth histograms and null fractions.
+  - Automatic analysis runs in the background, on a read-only snapshot, after 10% of a table's rows plus
+    1,000 have changed.
+- **Without statistics,** SQLite-like defaults apply: one row for equality on a unique index, a fixed
+  fraction for ranges.
+- **Cost units:** a seek, a row scanned from memory, a row scanned from disk, and per-operator CPU per row.
+  Phase 5 calibrates them from the benchmark suite.
+
+### 8.3 Access paths
+
+In order of preference, when the cost model agrees:
+
+1. `PointGet`: equality on the whole primary key.
+2. Unique index point: equality on every column of a unique index.
+3. Index range: equalities on a prefix and a range on the next column. `IN` lists on the prefix become
+   several seeks.
+4. Full scan.
+
+**Covering:** a query that needs only index columns, primary-key columns and `INCLUDE` columns reads the index
+alone. An index whose order satisfies `ORDER BY` removes the sort. Index union for `OR` and skip-scan come in
+phase 5.
+
+### 8.4 Joins
+
+- **Order:** dynamic programming over connected subgraphs (DPccp) up to 12 relations, greedy above.
+- **Algorithms:**
+  - index nested loop when the inner side has an index on the join key and the outer side is small (most
+    OLTP joins). Seeks are batched per chunk.
+  - hash join otherwise, building the smaller side. Its Bloom filter is pushed into the probe-side scan.
+  - merge join when both inputs arrive ordered on the key, which ordered LSM scans make cheap.
+  - nested loop for joins without an equality.
+
+### 8.5 Halloween protection
+
+A write can insert keys ahead of the scan that drives it. In those statements the planner puts a spool (a
+materialization of the target keys) between the scan and the write:
+
+- an `UPDATE` that changes the columns of the key it scans: the primary key when it scans the table, or the
+  index columns when it scans an index;
+- an `INSERT ... SELECT` that reads its target table.
+
+Other statements need no spool. ZoneTree's forward transaction iterator resolves a key's versions once, so
+rewriting the current key does not bring it back. Phase 4 tests this in both scan directions. Until the
+reverse direction is verified, a write driven by a reverse scan always spools.
+
+### 8.6 Plan cache
+
+- **One cache per database**, keyed by SQL text plus the session settings that change plans, such as
+  `case_sensitive_like`.
+- **An entry** holds the physical plan, the descriptors it used, and the parameter types it assumed. Each
+  execution takes a state object, pooled per statement.
+- **Effect:** Dapper creates a new command for every call, so the cache matters most there. From the second
+  call on, a statement is neither parsed, bound nor planned.
+- **Re-planning** happens when a descriptor changes, when a referenced table's row count has moved 10× since
+  planning, and after `ANALYZE`.
+
+## 9. Execution engine
+
+### 9.1 Two modes, one set of kernels
+
+1. **Direct paths** run single-row statements without a pipeline:
+   - `PointGet`, `BatchPointGet` (`IN` lists of keys) and `IndexPointGet`;
+   - `INSERT` of one row;
+   - `UPDATE` and `DELETE` by key.
+
+   The statement object runs them directly. They allocate only what the results need. The OLTP benchmarks
+   O1–O6 run here.
+2. **Vectorized pipelines** run everything else. They push data chunks from sources through operators into
+   sinks, which are pipeline breakers: hash build, sort, aggregate, materialize. The root sink feeds the API,
+   which pulls one chunk at a time, so results stream with bounded memory.
+
+### 9.2 Data chunks and vectors
+
+- **A chunk** holds up to 2,048 rows. The size is tunable; tests also run with 1 and 7 to expose edge cases.
+  It has one vector per column and an optional selection vector.
+- **Vectors** are typed arrays from pools, each with a validity bitmap: `long`, `double`, `decimal`, `int`
+  (days), `Guid` and `bool`. Text and blobs are `StringRef` values, `(byte[] array, int offset, int length)`,
+  that point into the stored row arrays. Those arrays are immutable and kept alive by the GC, so text is
+  never copied inside the engine. A .NET `string` is created only when the API is asked for one.
+
+### 9.3 Expression kernels
+
+- **Generic kernels:** written once over struct operators with static abstract members, such as
+  `IBinaryOperator<TLeft, TRight, TResult>`. The JIT and NativeAOT specialize them for each value type, and
+  every closed type is known at compile time, so AOT needs no runtime code generation.
+- **Variants:** for constant operands, inputs without NULLs, and inputs with a selection vector.
+- **SIMD** through `Vector128`, `Vector256` and `Vector512` from the base library. System.Numerics.Tensors is
+  a separate package and is not used.
+- **Scalar mode:** the direct paths run the same kernels over one row.
+
+### 9.4 Operators
+
+| Operator | Notes |
+| --- | --- |
+| `TableScan`, `IndexScan`, `IndexOnlyScan` | Bounds and direction. Decodes only the referenced columns, and filters on key bytes and early columns before decoding the rest (late materialization). Uses `DiskSegmentPrefetchSize`. Large scans do not contribute to the block cache; OLTP reads do. |
+| `PointGet`, `BatchPointGet`, `IndexPointGet` | Direct paths (§9.1) |
+| `Filter`, `Project` | Selection vectors; no copying |
+| `HashAggregate`, `StreamingAggregate`, `UngroupedAggregate` | Open addressing with linear probing and in-house hash functions. Streaming when the input is ordered by the group keys. |
+| `Sort`, `TopN` | Normalized sort keys from the key codec, compared with `memcmp`. A heap for `ORDER BY ... LIMIT`. |
+| `HashJoin` | Inner, left, right, full, semi, anti and mark joins; Bloom filter pushdown |
+| `IndexNestedLoopJoin` | Batched seeks per chunk |
+| `MergeJoin`, `NestedLoopJoin` | §8.4 |
+| `Union`, `Intersect`, `Except`, `Distinct` | Hash-based |
+| `Window` | Partition and sort, with segment trees for frames |
+| `Limit`, `Offset` | Termination propagates upstream and stops the scans |
+| `Spool`, `Materialize`, `RecursiveCte` | CTE reuse, Halloween protection (§8.5), the working table of a recursive CTE |
+| `Insert`, `Update`, `Delete` sinks | Constraints (§5.3), index maintenance (§2.5), the undo log (§5.2), `RETURNING` |
+
+### 9.5 Memory and spilling
+
+- **Budget:** each query has a memory budget, counted by its hash tables, sorts and spools. Until phase 7, a
+  query over its budget fails cleanly.
+- **Spilling (phase 7):** external merge sort, and partitioned hash join and hash aggregate, to temporary
+  files under the database directory.
+
+### 9.6 Parallel query (phase 7)
+
+Morsel-driven: pipelines split their sources into key ranges and run on worker threads. The split points come
+from engine ask E6. Parallel scans inside a read-write transaction need E8.
+
+### 9.7 Cancellation and timeouts
+
+`DbCommand.Cancel`, cancellation tokens and `CommandTimeout` are checked at chunk boundaries and between seeks
+of direct paths. A cancelled statement fails with `Interrupt` and is undone (§5.2).
+
+## 10. APIs
+
+### 10.1 Native API
+
+```csharp
+using ZoneTree.Sql;
+
+using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = "data/app" });
+using var session = db.OpenSession();
+
+session.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, score REAL)");
+
+using var insert = session.Prepare("INSERT INTO users (email, score) VALUES (?1, ?2)");
+insert.Bind(1, "ada@example.com");
+insert.Bind(2, 9.5);
+insert.Execute();
+
+using var query = session.Prepare("SELECT email, score FROM users WHERE id = ?1");
+query.Bind(1, 1L);
+while (query.Step())
+{
+    ReadOnlySpan<byte> email = query.GetUtf8(0);  // No string is created.
+    double score = query.GetDouble(1);
+}
+query.Reset();
+```
+
+- **Binding and reading:** typed `Bind` overloads and typed getters, so execution does not box.
+- **Bulk loading:** `session.BulkInsert(table, rows)` encodes rows in parallel and writes them in one
+  transaction.
+- **Retrying transactions:** `session.Execute(tx => ..., maxAttempts)` runs a transaction body and retries it
+  on conflict.
+- **User code:** user functions (scalar, aggregate, window, vectorized or per row) and collations are
+  registered on the database.
+
+### 10.2 ADO.NET provider
+
+**Types:** `ZoneSqlConnection`, `ZoneSqlCommand`, `ZoneSqlParameter`, `ZoneSqlDataReader`,
+`ZoneSqlTransaction`, `ZoneSqlFactory` (a `DbProviderFactory`), `ZoneSqlDataSource` (a `DbDataSource`) and
+`ZoneSqlBatch` (a `DbBatch`, tier 2), plus `GetSchema` collections (tier 2).
+
+**Connection string keys:**
+
+| Key | Values |
+| --- | --- |
+| `Data Source` | A directory path, or `:memory:` |
+| `Mode` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly`, `Memory` |
+| `Cache` | `Private` or `Shared` (in-memory databases) |
+| `Synchronous` | `Off`, `Normal`, `Full` |
+| `Write Concurrency` | `Optimistic`, `Serialized` |
+| `Busy Timeout` | Seconds; default 5 |
+| `Foreign Keys` | Default `true` |
+| `Auto Sync Interval` | Milliseconds; default 0 (off) |
+
+**Behavior:**
+
+- **Statements in flight:** a connection allows several statements at once. Each has its own iterator in the
+  same transaction, as SQLite allows.
+- **Async methods** complete synchronously, as Microsoft.Data.Sqlite's do, except commits under
+  `synchronous=FULL`, which truly await the shared sync.
+- **Parameters:** names with the `@`, `:` and `$` prefixes, and positional `?`. The SQL type is inferred from
+  the .NET value, or taken from `DbType` when it is set.
+
+**Reading values:**
+
+| SQL type | `GetValue` returns | Also readable as |
+| --- | --- | --- |
+| `INTEGER` | `long` | `int`, `short`, `byte`, `bool`, `decimal`, `double`, with lossless checks |
+| `REAL` | `double` | `float`, `decimal` |
+| `TEXT` | `string` | `ReadOnlyMemory<byte>` (UTF-8, no copy), `GetChars`, `GetTextReader` |
+| `BLOB` | `byte[]` | `GetBytes`, `GetStream` |
+| `BOOLEAN` | `bool` | `long` (1 or 0) |
+| `DECIMAL` | `decimal` | `double` |
+| `DATE` | `DateOnly` | `DateTime` |
+| `TIME` | `TimeOnly` | `TimeSpan` |
+| `TIMESTAMP` | `DateTime` | `DateTimeOffset` |
+| `UUID` | `Guid` | `string` |
+| `JSON` | `string` | `ReadOnlyMemory<byte>` |
+| NULL | `DBNull.Value` | |
+
+### 10.3 Errors
+
+`ZoneSqlException` derives from `DbException`. It carries an error code shaped like SQLite's, so error
+handling ports easily:
+
+- `Error`, `Internal`, `Misuse`, `Range`, `TooBig`, `Mismatch`;
+- `Busy` (`BusySnapshot`, `BusyTimeout`), `Locked`, `Schema` (`SchemaChanged`);
+- `ReadOnly`, `Interrupt`, `IoErr`, `Corrupt`, `Full`, `CantOpen`;
+- `Constraint`, with `PrimaryKey`, `Unique`, `NotNull`, `Check`, `ForeignKey` and `DataType`.
+
+`IsTransient` is true for `Busy` and `Schema`. Messages name the object and the constraint, for example
+`UNIQUE constraint failed: users.email`, as SQLite's do.
+
+### 10.4 CLI shell
+
+`zt-sql <dir>`: a read-eval loop, dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode`,
+`.import` for CSV, `.dump`), and `EXPLAIN` output. It is the everyday tool for working on the engine.
+
+## 11. Observability
+
+- **Plans:** `EXPLAIN` shows the physical plan. `EXPLAIN QUERY PLAN` shows SQLite-shaped plan lines.
+  `EXPLAIN ANALYZE` adds rows, time and memory per operator.
+- **Metrics:** a `System.Diagnostics.Metrics` meter named `ZoneTree.Sql` counts statements, rows read and
+  written, conflicts, retries, plan cache hits and misses, metadata-lock waits and reaper progress.
+- **Logging:** passes through ZoneTree's `IZoneTreeLogger`.
+
+## 12. Code layout
+
+```text
+ZoneTree.Sql.slnx
+Directory.Build.props  Directory.Packages.props  .editorconfig
+src/ZoneTree.Sql/
+  Api/            Database, Session, Statement, options, function registration
+  Data/           the ADO.NET provider
+  Parsing/        lexer, parser, AST, printer
+  Binding/        binder, scopes, type inference, function resolution
+  Planning/       logical plan, rewrites, cost model, physical planning, plan cache
+  Execution/      direct paths, pipelines, operators, chunks
+  Expressions/    kernels (scalar, vectorized), the function library
+  Types/          SQL types, values, conversions, collations
+  Catalog/        descriptors, snapshots, persistence
+  Transactions/   session transactions, undo log, metadata locks, writer gate, retry
+  Storage/        key codec, row codec, table and index access, the seam over ZoneTree
+  Statistics/     counters, ANALYZE, sketches
+src/ZoneTree.Sql.Cli/
+tests/ZoneTree.Sql.UnitTests/         NUnit
+tests/ZoneTree.Sql.LogicTests/        the SLT runner; tests/sql/**/*.test; the corpus fetch script
+tests/ZoneTree.Sql.Differential/      against SQLite; metamorphic oracles; plan diversity
+tests/ZoneTree.Sql.CrashTests/        kill-and-restart harness and worker; fault-injecting file provider
+benchmarks/ZoneTree.Sql.Benchmarks/   the scenario harness and reports against SQLite
+benchmarks/ZoneTree.Sql.Micro/        BenchmarkDotNet
+docs/                                 plan.md, design.md, perf.md (phase 0), differences.md (phase 3)
+```
+
+Only `Storage/` and `Transactions/` reference ZoneTree types (§2.6). Only the test and benchmark projects
+reference Microsoft.Data.Sqlite.

@@ -1,0 +1,517 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql;
+
+/// <summary>
+/// A connection to a database: its transaction state and settings. Not thread-safe:
+/// use one session per thread at a time.
+/// </summary>
+public sealed class ZoneSqlSession : IDisposable
+{
+  bool explicitActive;
+
+  bool explicitReadOnly;
+
+  bool explicitSnapshot;
+
+  Transaction explicitTx;
+
+  CatalogBuilder pendingCatalog;
+
+  CatalogSnapshot pendingSnapshot;
+
+  List<TableDef> pendingChanged;
+
+  bool holdsDdlGate;
+
+  bool holdsWriterGate;
+
+  readonly List<(string Name, int Mark, bool Started)> savepoints = [];
+
+  readonly Dictionary<string, Stack<ZoneSqlStatement>> statementCache = new(StringComparer.Ordinal);
+
+  int cachedStatements;
+
+  bool disposed;
+
+  internal ZoneSqlSession(ZoneSqlDatabase database)
+  {
+    Database = database;
+    Synchronous = database.Options.Synchronous;
+    ForeignKeys = database.Options.ForeignKeys;
+    BusyTimeout = database.Options.BusyTimeout;
+  }
+
+  public ZoneSqlDatabase Database { get; }
+
+  /// <summary>NORMAL or FULL. OFF is chosen when the database opens.</summary>
+  public SynchronousMode Synchronous { get; set; }
+
+  public bool CaseSensitiveLike { get; set; }
+
+  public bool ForeignKeys { get; set; }
+
+  public TimeSpan BusyTimeout { get; set; }
+
+  public long LastInsertRowid { get; internal set; }
+
+  public long Changes { get; internal set; }
+
+  public long TotalChanges { get; internal set; }
+
+  public bool InTransaction => explicitActive;
+
+  internal CatalogSnapshot Catalog => pendingSnapshot ?? Database.Catalog;
+
+  internal bool Durable => Synchronous == SynchronousMode.Full;
+
+  /// <summary>Prepares one statement.</summary>
+  public ZoneSqlStatement Prepare(string sql)
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    var statements = Database.Parse(sql);
+    if (statements.Count != 1)
+      throw ZoneSqlException.Error(statements.Count == 0 ? "no statement to prepare" : "Prepare takes one statement; use Execute for several");
+    return new ZoneSqlStatement(this, sql, statements[0]);
+  }
+
+  /// <summary>Runs every statement of the text; returns the rows the last DML statement changed.</summary>
+  public long Execute(string sql, params object[] parameters)
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    long changes = 0;
+    foreach (var statement in Database.Parse(sql))
+    {
+      var s = RentStatement(sql, statement);
+      try
+      {
+        s.BindAll(parameters);
+        changes = s.Execute();
+      }
+      finally
+      {
+        ReturnStatement(s);
+      }
+    }
+    return changes;
+  }
+
+  /// <summary>Runs a query and returns the first column of the first row, or null.</summary>
+  public object ExecuteScalar(string sql, params object[] parameters)
+  {
+    object result = null;
+    var statements = Database.Parse(sql);
+    for (var i = 0; i < statements.Count; ++i)
+    {
+      var s = RentStatement(sql, statements[i]);
+      try
+      {
+        s.BindAll(parameters);
+        if (i == statements.Count - 1)
+        {
+          if (s.Step() && s.ColumnCount > 0)
+            result = s.GetValue(0).ToObject();
+          s.Reset();
+        }
+        else
+          s.Execute();
+      }
+      finally
+      {
+        ReturnStatement(s);
+      }
+    }
+    return result is DBNull ? null : result;
+  }
+
+  /// <summary>A prepared statement for this SQL from the session's cache, or a new one.</summary>
+  internal ZoneSqlStatement RentStatement(string sql, Statement statement)
+  {
+    if (statementCache.TryGetValue(sql, out var stack))
+    {
+      while (stack.Count > 0)
+      {
+        var cached = stack.Pop();
+        --cachedStatements;
+        if (ReferenceEquals(cached.Syntax, statement))
+          return cached;
+        cached.Dispose();
+      }
+    }
+    return new ZoneSqlStatement(this, sql, statement);
+  }
+
+  internal void ReturnStatement(ZoneSqlStatement statement)
+  {
+    statement.Reset();
+    if (cachedStatements >= 256 || statement.IsBroken)
+    {
+      statement.Dispose();
+      return;
+    }
+    if (!statementCache.TryGetValue(statement.Sql, out var stack))
+      statementCache[statement.Sql] = stack = new Stack<ZoneSqlStatement>();
+    stack.Push(statement);
+    ++cachedStatements;
+  }
+
+  // ───────────────────────────── Transactions ─────────────────────────────
+
+  /// <summary>The explicit transaction, started lazily at its first statement; null in autocommit mode.</summary>
+  internal Transaction ExplicitTransaction(bool write)
+  {
+    if (!explicitActive)
+      return null;
+    if (explicitTx == null)
+    {
+      if (write && explicitReadOnly)
+        throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
+      if (!explicitReadOnly && write && Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
+        AcquireWriterGate();
+      explicitTx = new Transaction(Database.Store.Tree, explicitReadOnly, explicitSnapshot, recordUndo: true);
+      return explicitTx;
+    }
+    if (write)
+    {
+      if (explicitTx.IsReadOnly)
+        throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
+      if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized && !holdsWriterGate)
+        AcquireWriterGate();
+    }
+    return explicitTx;
+  }
+
+  void AcquireWriterGate()
+  {
+    if (holdsWriterGate)
+      return;
+    if (!Database.WriterGate.Wait(BusyTimeout))
+      throw new ZoneSqlException(ZoneSqlErrorCode.Busy, "database is locked");
+    holdsWriterGate = true;
+  }
+
+  void ReleaseWriterGate()
+  {
+    if (!holdsWriterGate)
+      return;
+    holdsWriterGate = false;
+    Database.WriterGate.Release();
+  }
+
+  void AcquireDdlGate()
+  {
+    if (holdsDdlGate)
+      return;
+    if (!Database.DdlGate.Wait(BusyTimeout))
+      throw new ZoneSqlException(ZoneSqlErrorCode.Locked, "database schema is locked");
+    holdsDdlGate = true;
+  }
+
+  void ReleaseDdlGate()
+  {
+    if (!holdsDdlGate)
+      return;
+    holdsDdlGate = false;
+    Database.DdlGate.Release();
+  }
+
+  internal void Begin(BeginStatement statement)
+  {
+    if (explicitActive)
+      throw ZoneSqlException.Error("cannot start a transaction within a transaction");
+    explicitActive = true;
+    explicitReadOnly = statement.ReadOnly;
+    explicitSnapshot = statement.Snapshot;
+    if (statement.Mode != TransactionMode.Deferred && !explicitReadOnly)
+    {
+      try
+      {
+        // IMMEDIATE takes the writer gate before the snapshot, so the transaction cannot conflict.
+        if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
+          AcquireWriterGate();
+        explicitTx = new Transaction(Database.Store.Tree, false, explicitSnapshot, recordUndo: true);
+      }
+      catch
+      {
+        EndExplicit();
+        throw;
+      }
+    }
+  }
+
+  public void BeginTransaction() => Begin(new BeginStatement());
+
+  public void Commit()
+  {
+    if (!explicitActive)
+      throw ZoneSqlException.Error("cannot commit - no transaction is active");
+    try
+    {
+      CommitExplicit();
+    }
+    finally
+    {
+      EndExplicit();
+    }
+  }
+
+  void CommitExplicit()
+  {
+    var tx = explicitTx;
+    if (tx == null)
+      return;
+    if (tx.Failed)
+    {
+      tx.Rollback();
+      throw ZoneSqlException.Conflict();
+    }
+    bool committed;
+    if (pendingCatalog != null)
+    {
+      Database.SchemaLock.EnterWriteLock();
+      try
+      {
+        committed = tx.TryCommit(Durable);
+        if (committed)
+          Database.Publish(pendingSnapshot, pendingChanged, tx.CommitTimestamp);
+      }
+      finally
+      {
+        Database.SchemaLock.ExitWriteLock();
+      }
+    }
+    else
+      committed = CommitWrite(tx);
+    if (!committed)
+      throw ZoneSqlException.Conflict();
+  }
+
+  /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
+  internal bool CommitWrite(Transaction tx)
+  {
+    if (tx.IsReadOnly || !tx.HasWrites)
+      return tx.TryCommit(false);
+    Database.SchemaLock.EnterReadLock();
+    try
+    {
+      if (tx.WrittenTables != null)
+      {
+        foreach (var t in tx.WrittenTables)
+        {
+          if (!t.IsCurrent)
+          {
+            tx.Rollback();
+            throw new ZoneSqlException(ZoneSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
+          }
+        }
+      }
+      return tx.TryCommit(Durable);
+    }
+    finally
+    {
+      Database.SchemaLock.ExitReadLock();
+    }
+  }
+
+  public void Rollback()
+  {
+    if (!explicitActive)
+      throw ZoneSqlException.Error("cannot rollback - no transaction is active");
+    explicitTx?.Rollback();
+    EndExplicit();
+  }
+
+  void EndExplicit()
+  {
+    explicitActive = false;
+    explicitTx = null;
+    pendingCatalog = null;
+    pendingSnapshot = null;
+    pendingChanged = null;
+    savepoints.Clear();
+    ReleaseDdlGate();
+    ReleaseWriterGate();
+  }
+
+  internal void Savepoint(string name)
+  {
+    var started = false;
+    if (!explicitActive)
+    {
+      Begin(new BeginStatement());
+      started = true;
+    }
+    var tx = ExplicitTransaction(write: true);
+    savepoints.Add((name, tx.UndoMark, started));
+  }
+
+  internal void Release(string name)
+  {
+    var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+    if (i < 0)
+      throw ZoneSqlException.Error($"no such savepoint: {name}");
+    var started = savepoints[i].Started;
+    savepoints.RemoveRange(i, savepoints.Count - i);
+    if (started)
+      Commit();
+  }
+
+  internal void RollbackTo(string name)
+  {
+    var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+    if (i < 0)
+      throw ZoneSqlException.Error($"no such savepoint: {name}");
+    var mark = savepoints[i].Mark;
+    explicitTx?.UndoTo(mark);
+    savepoints.RemoveRange(i + 1, savepoints.Count - i - 1);
+  }
+
+  /// <summary>Statements in an explicit transaction keep their undo entries while a savepoint needs them.</summary>
+  internal bool KeepsUndo => savepoints.Count > 0;
+
+  // ───────────────────────────── DDL ─────────────────────────────
+
+  internal void ExecuteDdl(Statement statement, string sql)
+  {
+    if (explicitActive)
+    {
+      AcquireDdlGate();
+      var tx = ExplicitTransaction(write: true);
+      pendingCatalog ??= Database.Catalog.ToBuilder();
+      pendingChanged ??= [];
+      var mark = tx.UndoMark;
+      try
+      {
+        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged).Execute(statement);
+        pendingSnapshot = pendingCatalog.Build();
+        pendingCatalog = pendingSnapshot.ToBuilder();
+      }
+      catch
+      {
+        tx.UndoTo(mark);
+        pendingCatalog = (pendingSnapshot ?? Database.Catalog).ToBuilder();
+        throw;
+      }
+      finally
+      {
+        if (!KeepsUndo)
+          tx.ReleaseUndo(mark);
+      }
+      return;
+    }
+    AcquireDdlGate();
+    try
+    {
+      var deadline = DateTime.UtcNow + BusyTimeout;
+      while (true)
+      {
+        var tx = new Transaction(Database.Store.Tree, false, false, recordUndo: false);
+        var committed = false;
+        try
+        {
+          var builder = Database.Catalog.ToBuilder();
+          var changed = new List<TableDef>();
+          new DdlExecutor(Database, tx, builder, sql, changed).Execute(statement);
+          var snapshot = builder.Build();
+          Database.SchemaLock.EnterWriteLock();
+          try
+          {
+            committed = tx.TryCommit(Durable);
+            if (committed)
+              Database.Publish(snapshot, changed, tx.CommitTimestamp);
+          }
+          finally
+          {
+            Database.SchemaLock.ExitWriteLock();
+          }
+        }
+        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        {
+          tx.Rollback();
+        }
+        catch
+        {
+          tx.Rollback();
+          throw;
+        }
+        if (committed)
+          return;
+        if (DateTime.UtcNow > deadline)
+          throw ZoneSqlException.Conflict();
+        Thread.Sleep(Random.Shared.Next(1, 5));
+      }
+    }
+    finally
+    {
+      ReleaseDdlGate();
+    }
+  }
+
+  // ───────────────────────────── Autocommit ─────────────────────────────
+
+  /// <summary>
+  /// Runs a writing statement in its own transaction, retrying conflicts with a new
+  /// snapshot until the busy timeout passes.
+  /// </summary>
+  internal DmlResult RunAutocommit(Func<Transaction, DmlResult> run)
+  {
+    var deadline = DateTime.UtcNow + BusyTimeout;
+    var attempt = 0;
+    while (true)
+    {
+      var serialized = Database.Options.WriteConcurrency == WriteConcurrency.Serialized;
+      if (serialized)
+        AcquireWriterGate();
+      try
+      {
+        var tx = new Transaction(Database.Store.Tree, false, false, recordUndo: false);
+        try
+        {
+          var result = run(tx);
+          if (CommitWrite(tx))
+            return result;
+        }
+        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        {
+          tx.Rollback();
+        }
+        catch
+        {
+          tx.Rollback();
+          throw;
+        }
+      }
+      finally
+      {
+        if (serialized)
+          ReleaseWriterGate();
+      }
+      if (DateTime.UtcNow > deadline)
+        throw ZoneSqlException.Conflict();
+      if (++attempt >= 3)
+        Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt, 10)));
+    }
+  }
+
+  public void Dispose()
+  {
+    if (disposed)
+      return;
+    disposed = true;
+    if (explicitActive)
+    {
+      explicitTx?.Rollback();
+      EndExplicit();
+    }
+    foreach (var stack in statementCache.Values)
+    {
+      foreach (var s in stack)
+        s.Dispose();
+    }
+    statementCache.Clear();
+  }
+}

@@ -1,0 +1,763 @@
+using System.Text;
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql;
+
+/// <summary>
+/// A prepared statement: bind parameters, step through rows, read typed columns, reset.
+/// Not thread-safe.
+/// </summary>
+/// <remarks>
+/// Binding and planning happen at the first execution and are reused until the schema
+/// changes. Readers of text can take UTF-8 spans that point into stored rows, without
+/// creating strings.
+/// </remarks>
+public sealed class ZoneSqlStatement : IDisposable
+{
+  enum Kind
+  {
+    Query,
+    Insert,
+    Update,
+    Delete,
+    Ddl,
+    Begin,
+    Commit,
+    Rollback,
+    Savepoint,
+    Release,
+    Pragma,
+    Explain,
+    NoOp,
+  }
+
+  readonly ZoneSqlSession session;
+
+  readonly Kind kind;
+
+  SqlValue[] parameters;
+
+  readonly Dictionary<string, int> names;
+
+  CatalogSnapshot boundCatalog;
+
+  SqlType[] boundHints;
+
+  BoundStatement bound;
+
+  ExecutablePlan plan;
+
+  DmlExecutor dml;
+
+  ExecContext context;
+
+  bool started;
+
+  bool done;
+
+  Transaction ownTransaction;
+
+  Operator root;
+
+  DataChunk chunk;
+
+  int row = -1;
+
+  List<OutputColumn> columns;
+
+  SqlValue[] converted;
+
+  internal ZoneSqlStatement(ZoneSqlSession session, string sql, Statement syntax)
+  {
+    this.session = session;
+    Sql = sql;
+    Syntax = syntax;
+    kind = syntax switch
+    {
+      SelectStatement => Kind.Query,
+      InsertStatement => Kind.Insert,
+      UpdateStatement => Kind.Update,
+      DeleteStatement => Kind.Delete,
+      CreateTableStatement or CreateIndexStatement or CreateViewStatement or DropStatement or AlterTableStatement => Kind.Ddl,
+      BeginStatement => Kind.Begin,
+      CommitStatement => Kind.Commit,
+      RollbackStatement => Kind.Rollback,
+      SavepointStatement => Kind.Savepoint,
+      ReleaseStatement => Kind.Release,
+      PragmaStatement => Kind.Pragma,
+      ExplainStatement => Kind.Explain,
+      AnalyzeStatement or VacuumStatement or ReindexStatement => Kind.NoOp,
+      CreateTriggerStatement => throw ZoneSqlException.Error("triggers are not supported yet"),
+      _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
+    };
+    var count = 0;
+    foreach (var p in syntax.Parameters)
+    {
+      count = Math.Max(count, p.Index);
+      if (p.Name != null)
+      {
+        names ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        names.TryAdd(p.Name, p.Index);
+        names.TryAdd(p.Name[1..], p.Index);
+      }
+    }
+    // A statement of a script numbers its parameters after the earlier statements': keep slots up to the largest.
+    ParameterCount = count;
+    parameters = new SqlValue[count];
+    for (var i = 0; i < count; ++i)
+      parameters[i] = SqlValue.Null;
+  }
+
+  public string Sql { get; }
+
+  internal Statement Syntax { get; }
+
+  internal bool IsBroken { get; private set; }
+
+  public ZoneSqlSession Session => session;
+
+  /// <summary>The largest parameter number.</summary>
+  public int ParameterCount { get; }
+
+  /// <summary>The number of a named parameter (":a", "@a", "$a" or just "a"), or 0.</summary>
+  public int ParameterIndex(string name) =>
+      names != null && names.TryGetValue(name, out var index) ? index : 0;
+
+  public IEnumerable<string> ParameterNames => names?.Keys.Where(k => k.Length > 0 && k[0] is ':' or '@' or '$') ?? [];
+
+  // ───────────────────────────── Binding ─────────────────────────────
+
+  void CheckIndex(int index)
+  {
+    if (index < 1 || index > ParameterCount)
+      throw new ZoneSqlException(ZoneSqlErrorCode.Range, $"parameter index {index} out of range 1..{ParameterCount}");
+    if (started)
+      Reset();
+  }
+
+  public void Bind(int index, in SqlValue value)
+  {
+    CheckIndex(index);
+    parameters[index - 1] = value;
+  }
+
+  public void Bind(int index, long value) => Bind(index, SqlValue.Integer(value));
+
+  public void Bind(int index, int value) => Bind(index, SqlValue.Integer(value));
+
+  public void Bind(int index, double value) => Bind(index, SqlValue.Real(value));
+
+  public void Bind(int index, bool value) => Bind(index, SqlValue.Boolean(value));
+
+  public void Bind(int index, decimal value) => Bind(index, SqlValue.Decimal(value));
+
+  public void Bind(int index, Guid value) => Bind(index, SqlValue.Uuid(value));
+
+  public void Bind(int index, DateTime value) => Bind(index, SqlValue.Timestamp(value));
+
+  public void Bind(int index, DateOnly value) => Bind(index, SqlValue.Date(value));
+
+  public void Bind(int index, TimeOnly value) => Bind(index, SqlValue.Time(value));
+
+  public void Bind(int index, string value) => Bind(index, value == null ? SqlValue.Null : SqlValue.Text(value));
+
+  /// <summary>Binds UTF-8 text without converting it.</summary>
+  public void BindUtf8(int index, byte[] utf8) => Bind(index, utf8 == null ? SqlValue.Null : SqlValue.Text(utf8));
+
+  public void Bind(int index, byte[] value) => Bind(index, value == null ? SqlValue.Null : SqlValue.Blob(value));
+
+  public void BindNull(int index) => Bind(index, SqlValue.Null);
+
+  public void Bind(int index, object value) => Bind(index, SqlValue.FromObject(value));
+
+  public void Bind(string name, object value)
+  {
+    var index = ParameterIndex(name);
+    if (index == 0)
+      throw new ZoneSqlException(ZoneSqlErrorCode.Range, $"no such parameter: {name}");
+    Bind(index, value);
+  }
+
+  /// <summary>Binds values to ?1, ?2, ... in order.</summary>
+  public void BindAll(object[] values)
+  {
+    if (values == null)
+      return;
+    for (var i = 0; i < values.Length && i < ParameterCount; ++i)
+      Bind(i + 1, values[i]);
+  }
+
+  public void ClearBindings()
+  {
+    if (started)
+      Reset();
+    for (var i = 0; i < parameters.Length; ++i)
+      parameters[i] = SqlValue.Null;
+  }
+
+  // ───────────────────────────── Columns ─────────────────────────────
+
+  public int ColumnCount
+  {
+    get
+    {
+      EnsureColumns();
+      return columns?.Count(c => !c.Hidden) ?? 0;
+    }
+  }
+
+  void EnsureColumns()
+  {
+    if (columns != null)
+      return;
+    if (kind is Kind.Query or Kind.Insert or Kind.Update or Kind.Delete)
+    {
+      EnsurePlan();
+      columns = plan switch
+      {
+        QueryPlan q => q.Columns,
+        InsertPlan i => i.Returning?.Columns ?? [],
+        UpdatePlan u => u.Returning?.Columns ?? [],
+        DeletePlan d => d.Returning?.Columns ?? [],
+        _ => [],
+      };
+    }
+  }
+
+  public string GetName(int column)
+  {
+    EnsureColumns();
+    return columns[column].Name;
+  }
+
+  public SqlType GetColumnType(int column)
+  {
+    EnsureColumns();
+    return columns[column].Type;
+  }
+
+  /// <summary>The declared type of a column read from a table, or the type name.</summary>
+  public string GetDeclaredType(int column)
+  {
+    EnsureColumns();
+    var c = columns[column];
+    return c.Source?.DeclaredType ?? c.Type.DeclaredName();
+  }
+
+  internal OutputColumn Column(int column)
+  {
+    EnsureColumns();
+    return columns[column];
+  }
+
+  Vector Current(int column)
+  {
+    if (chunk == null || row < 0)
+      throw new ZoneSqlException(ZoneSqlErrorCode.Misuse, "no current row");
+    return chunk.Columns[column];
+  }
+
+  public bool IsNull(int column) => Current(column).IsNull(row);
+
+  public SqlValue GetValue(int column) => Current(column).Get(row);
+
+  public long GetInt64(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return 0;
+    switch (v.Type.Physical())
+    {
+      case PhysicalType.Int64:
+        return v.I64[r];
+      case PhysicalType.Double:
+        return Conversions.RealToInteger(v.F64[r]);
+      case PhysicalType.Decimal:
+        return (long)v.Dec[r];
+      default:
+        return Conversions.TextToInteger(v.Get(row).ToString());
+    }
+  }
+
+  public int GetInt32(int column) => checked((int)GetInt64(column));
+
+  public double GetDouble(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return 0;
+    return v.Type.Physical() switch
+    {
+      PhysicalType.Double => v.F64[r],
+      PhysicalType.Int64 => v.I64[r],
+      PhysicalType.Decimal => (double)v.Dec[r],
+      _ => Conversions.TextToReal(v.Get(row).ToString()),
+    };
+  }
+
+  public decimal GetDecimal(int column)
+  {
+    var value = GetValue(column);
+    return value.IsNull ? 0 : Comparison.ToDecimal(Conversions.Cast(value, SqlType.Decimal));
+  }
+
+  public bool GetBoolean(int column) => GetInt64(column) != 0;
+
+  /// <summary>The text of a column as UTF-8, pointing into the stored row: no copy.</summary>
+  public ReadOnlySpan<byte> GetUtf8(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return default;
+    if (v.Type.Physical() == PhysicalType.Bytes)
+      return v.Bytes[r].Span;
+    return Encoding.UTF8.GetBytes(v.Get(row).ToString());
+  }
+
+  public string GetString(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return null;
+    if (v.Type == SqlType.Text)
+    {
+      var b = v.Bytes[r];
+      return Encoding.UTF8.GetString(b.Array, b.Offset, b.Length);
+    }
+    return v.Get(row).ToString();
+  }
+
+  public byte[] GetBlob(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return null;
+    if (v.Type.Physical() == PhysicalType.Bytes)
+      return v.Bytes[r].ToArray();
+    return Encoding.UTF8.GetBytes(v.Get(row).ToString());
+  }
+
+  // ───────────────────────────── Execution ─────────────────────────────
+
+  void EnsurePlan()
+  {
+    if (kind is not (Kind.Query or Kind.Insert or Kind.Update or Kind.Delete))
+      return;
+    var catalog = session.Catalog;
+    if (plan != null && ReferenceEquals(boundCatalog, catalog) && HintsMatch())
+      return;
+    var hints = new SqlType[parameters.Length];
+    for (var i = 0; i < hints.Length; ++i)
+      hints[i] = parameters[i].IsNull ? SqlType.Null : parameters[i].Type;
+    var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
+    try
+    {
+      bound = binder.Bind(Syntax);
+    }
+    catch
+    {
+      plan = null;
+      throw;
+    }
+    boundHints = hints;
+    hinted = binder.HintedParameters;
+    var planner = new Planner(session.Database, catalog);
+    plan = planner.Build(bound);
+    dml ??= new DmlExecutor(session.Database);
+    boundCatalog = catalog;
+    columns = null;
+    root = (plan as QueryPlan)?.Root;
+    converted = new SqlValue[parameters.Length];
+  }
+
+  int[] hinted;
+
+  bool HintsMatch()
+  {
+    if (hinted == null)
+      return true;
+    foreach (var i in hinted)
+    {
+      var v = parameters[i];
+      if (!v.IsNull && v.Type != boundHints[i])
+        return false;
+    }
+    return true;
+  }
+
+  void ConvertParameters()
+  {
+    var types = bound.ParameterTypes;
+    for (var i = 0; i < parameters.Length; ++i)
+    {
+      var v = parameters[i];
+      var target = i < types.Length ? types[i] : SqlType.Null;
+      if (target == SqlType.Null || (!v.IsNull && v.Type == target))
+        converted[i] = v;
+      else if (v.IsNull)
+        converted[i] = SqlValue.NullOf(target);
+      else
+        converted[i] = Conversions.ConvertImplicit(in v, target);
+    }
+  }
+
+  ExecContext Context()
+  {
+    context ??= new ExecContext { Database = session.Database, Session = session };
+    context.ExecutionId = session.Database.NextExecutionId();
+    context.StatementTime = DateTime.UtcNow;
+    context.Parameters = converted ?? [];
+    return context;
+  }
+
+  /// <summary>Advances to the next row. Returns false when there are no more rows.</summary>
+  public bool Step()
+  {
+    if (!started)
+    {
+      started = true;
+      try
+      {
+        Start();
+      }
+      catch
+      {
+        Finish(failed: true);
+        throw;
+      }
+    }
+    if (done)
+      return false;
+    try
+    {
+      while (true)
+      {
+        if (chunk != null && ++row < chunk.Count)
+          return true;
+        if (root == null)
+        {
+          Finish(failed: false);
+          return false;
+        }
+        chunk = root.Next(context);
+        row = -1;
+        if (chunk == null)
+        {
+          Finish(failed: false);
+          return false;
+        }
+      }
+    }
+    catch
+    {
+      Finish(failed: true);
+      throw;
+    }
+  }
+
+  /// <summary>Runs the statement to the end; returns the number of rows a DML statement changed.</summary>
+  public long Execute()
+  {
+    if (started)
+      Reset();
+    var before = session.TotalChanges;
+    while (Step())
+    {
+    }
+    var changes = kind is Kind.Insert or Kind.Update or Kind.Delete ? session.Changes : 0;
+    Reset();
+    _ = before;
+    return changes;
+  }
+
+  void Start()
+  {
+    switch (kind)
+    {
+      case Kind.Query:
+        StartQuery();
+        break;
+      case Kind.Insert:
+      case Kind.Update:
+      case Kind.Delete:
+        RunDml();
+        break;
+      case Kind.Ddl:
+        session.ExecuteDdl(Syntax, Sql);
+        Done();
+        break;
+      case Kind.Begin:
+        session.Begin((BeginStatement)Syntax);
+        Done();
+        break;
+      case Kind.Commit:
+        session.Commit();
+        Done();
+        break;
+      case Kind.Rollback:
+        {
+          var r = (RollbackStatement)Syntax;
+          if (r.Savepoint != null)
+            session.RollbackTo(r.Savepoint);
+          else
+            session.Rollback();
+          Done();
+          break;
+        }
+      case Kind.Savepoint:
+        session.Savepoint(((SavepointStatement)Syntax).Name);
+        Done();
+        break;
+      case Kind.Release:
+        session.Release(((ReleaseStatement)Syntax).Name);
+        Done();
+        break;
+      case Kind.Pragma:
+        SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql));
+        break;
+      case Kind.Explain:
+        SetBuffered(Explain((ExplainStatement)Syntax));
+        break;
+      case Kind.NoOp:
+        Done();
+        break;
+    }
+  }
+
+  void Done()
+  {
+    root = null;
+    chunk = null;
+    done = true;
+  }
+
+  void SetBuffered((List<OutputColumn> Columns, ColumnStore Rows) result)
+  {
+    columns = result.Columns;
+    root = null;
+    if (result.Rows == null || result.Rows.Count == 0)
+    {
+      chunk = null;
+      done = result.Rows == null;
+      if (result.Rows != null)
+        done = true;
+      return;
+    }
+    chunk = new DataChunk(result.Rows.Columns, result.Rows.Count);
+    row = -1;
+  }
+
+  void StartQuery()
+  {
+    for (var attempt = 0; ; ++attempt)
+    {
+      EnsurePlan();
+      ConvertParameters();
+      var ctx = Context();
+      var tx = session.ExplicitTransaction(write: false);
+      if (tx == null)
+      {
+        ownTransaction = new Transaction(session.Database.Store.Tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+        tx = ownTransaction;
+      }
+      ctx.Transaction = tx;
+      if (!SchemaCurrent(tx))
+      {
+        EndOwnTransaction();
+        if (session.InTransaction)
+          throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed after the transaction began");
+        plan = null;
+        if (attempt < 10)
+          continue;
+        throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema keeps changing");
+      }
+      root = ((QueryPlan)plan).Root;
+      root.Open(ctx);
+      return;
+    }
+  }
+
+  bool SchemaCurrent(Transaction tx)
+  {
+    foreach (var t in bound.Tables)
+    {
+      if (!t.IsCurrent && session.Catalog.FindTable(t.Name) != t)
+        return false;
+      if (session.InTransaction && t.Version > tx.SnapshotTimestamp)
+        return false;
+    }
+    return true;
+  }
+
+  void RunDml()
+  {
+    for (var attempt = 0; ; ++attempt)
+    {
+      EnsurePlan();
+      ConvertParameters();
+      var ctx = Context();
+      DmlResult result;
+      try
+      {
+        var explicitTx = session.ExplicitTransaction(write: true);
+        if (explicitTx != null)
+        {
+          if (!SchemaCurrent(explicitTx))
+            throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed after the transaction began");
+          var mark = explicitTx.UndoMark;
+          try
+          {
+            result = RunPlan(explicitTx, ctx);
+          }
+          catch
+          {
+            explicitTx.UndoTo(mark);
+            throw;
+          }
+          finally
+          {
+            if (!session.KeepsUndo)
+              explicitTx.ReleaseUndo(mark);
+          }
+        }
+        else
+          result = session.RunAutocommit(tx => RunPlan(tx, ctx));
+      }
+      catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Schema && !session.InTransaction && attempt < 10)
+      {
+        plan = null;
+        continue;
+      }
+      session.Changes = result.Changes;
+      session.TotalChanges += result.Changes;
+      if (result.Returning != null)
+      {
+        EnsureColumns();
+        chunk = result.Returning.Count == 0 ? null : new DataChunk(result.Returning.Columns, result.Returning.Count);
+        row = -1;
+        root = null;
+        if (chunk == null)
+          done = true;
+      }
+      else
+        Done();
+      return;
+    }
+  }
+
+  DmlResult RunPlan(Transaction tx, ExecContext ctx)
+  {
+    ctx.Transaction = tx;
+    if (!SchemaCurrent(tx))
+      throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed");
+    return plan switch
+    {
+      InsertPlan p => dml.Insert(p, ctx),
+      UpdatePlan p => dml.Update(p, ctx),
+      DeletePlan p => dml.Delete(p, ctx),
+      _ => throw new InvalidOperationException(),
+    };
+  }
+
+  (List<OutputColumn>, ColumnStore) Explain(ExplainStatement explain)
+  {
+    var inner = explain.Statement;
+    var binder = new Binder(session.Catalog, Sql, null, session.CaseSensitiveLike);
+    var boundInner = binder.Bind(inner);
+    var planner = new Planner(session.Database, session.Catalog);
+    var built = planner.Build(boundInner);
+    var cols = new List<OutputColumn>
+    {
+      new("id", SqlType.Integer),
+      new("parent", SqlType.Integer),
+      new("notused", SqlType.Integer),
+      new("detail", SqlType.Text),
+    };
+    var store = new ColumnStore([SqlType.Integer, SqlType.Integer, SqlType.Integer, SqlType.Text]);
+    var oneRow = new DataChunk([SqlType.Integer, SqlType.Integer, SqlType.Integer, SqlType.Text], 1);
+    var id = 0;
+    void Add(Operator op, int parent)
+    {
+      var me = ++id;
+      oneRow.Columns[0].Set(0, SqlValue.Integer(me));
+      oneRow.Columns[1].Set(0, SqlValue.Integer(parent));
+      oneRow.Columns[2].Set(0, SqlValue.Integer(0));
+      oneRow.Columns[3].Set(0, SqlValue.Text(op.Describe()));
+      oneRow.Count = 1;
+      store.AppendRow(oneRow, 0);
+      foreach (var child in op.Children)
+        Add(child, me);
+    }
+    var top = built switch
+    {
+      QueryPlan q => q.Root,
+      InsertPlan i => i.Source,
+      UpdatePlan u => u.Source,
+      DeletePlan d => d.Source,
+      _ => null,
+    };
+    if (top != null)
+      Add(top, 0);
+    return (cols, store);
+  }
+
+  void EndOwnTransaction()
+  {
+    if (ownTransaction == null)
+      return;
+    ownTransaction.TryCommit(false);
+    ownTransaction = null;
+  }
+
+  void Finish(bool failed)
+  {
+    if (root != null)
+    {
+      try
+      {
+        root.Close();
+      }
+      catch
+      {
+        IsBroken = true;
+      }
+    }
+    EndOwnTransaction();
+    done = true;
+    chunk = null;
+    if (failed)
+      IsBroken = IsBroken || false;
+  }
+
+  /// <summary>Ends the current execution so the statement can run again; bindings stay.</summary>
+  public void Reset()
+  {
+    if (started && !done)
+      Finish(failed: false);
+    started = false;
+    done = false;
+    chunk = null;
+    row = -1;
+    if (kind is Kind.Pragma or Kind.Explain)
+      columns = null;
+  }
+
+  public void Dispose()
+  {
+    Reset();
+    root = null;
+    plan = null;
+  }
+}

@@ -1,0 +1,368 @@
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Expressions;
+
+/// <summary>
+/// Compiles bound expressions into vectorized expressions.
+/// </summary>
+internal sealed class ExpressionCompiler
+{
+  readonly Planner planner;
+
+  public ExpressionCompiler(Planner planner)
+  {
+    this.planner = planner;
+  }
+
+  public VExpr Compile(BoundExpr e)
+  {
+    switch (e)
+    {
+      case BoundColumn c:
+        return new VColumn(c.Index) { Type = c.Type };
+      case BoundConstant c:
+        return new VConstant(c.Value, c.Type);
+      case BoundParameter p:
+        return new VParameter(p.Index, p.Type);
+      case BoundOuterColumn o:
+        return new VOuterColumn(o.Depth, o.Index, o.Type);
+      case BoundUnary u:
+        return u.Op switch
+        {
+          UnaryOp.Negate => new VNegate(Compile(u.Operand)),
+          UnaryOp.Not => new VNot(Compile(u.Operand)) { Type = SqlType.Boolean },
+          _ => new VBitwiseNot(Compile(u.Operand)),
+        };
+      case BoundBinary b:
+        return CompileBinary(b);
+      case BoundIsNull n:
+        return new VIsNull(Compile(n.Operand), n.Not) { Type = SqlType.Boolean };
+      case BoundCast c:
+        if (c.Truth || (c.Type == SqlType.Boolean && c.Operand.Type != SqlType.Boolean && !c.Implicit))
+          return new VTruth(Compile(c.Operand)) { Type = SqlType.Boolean };
+        return new VCast(Compile(c.Operand), c.Type, c.Implicit);
+      case BoundCase c:
+        return new VCase(
+            c.Operand == null ? null : Compile(c.Operand),
+            c.Whens.Select(Compile).ToArray(),
+            c.Thens.Select(Compile).ToArray(),
+            c.Else == null ? null : Compile(c.Else),
+            c.Type,
+            c.Collation);
+      case BoundInList i:
+        return new VInList(Compile(i.Operand), i.Values.Select(Compile).ToArray(), i.Not, i.Collation, i.Values.All(v => v.IsConstant));
+      case BoundLike l:
+        return new VLike(Compile(l.Operand), Compile(l.Pattern), l.Escape == null ? null : Compile(l.Escape), l.Kind, l.Not, l.CaseSensitive);
+      case BoundFunction f:
+        return new VFunction(f.Function, f.Arguments.Select(Compile).ToArray());
+      case BoundSubquery s:
+        return new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
+      case BoundAggregate:
+        throw new InvalidOperationException("aggregate outside an aggregate node");
+      default:
+        throw new InvalidOperationException($"cannot compile {e.GetType().Name}");
+    }
+  }
+
+  VExpr CompileBinary(BoundBinary b)
+  {
+    var left = Compile(b.Left);
+    var right = Compile(b.Right);
+    switch (b.Op)
+    {
+      case BinaryOp.And:
+        return new VAnd(left, right) { Type = SqlType.Boolean };
+      case BinaryOp.Or:
+        return new VOr(left, right) { Type = SqlType.Boolean };
+      case BinaryOp.Concat:
+        return new VConcat(left, right);
+    }
+    if (b.Op.IsArithmetic() || b.Op is BinaryOp.BitwiseAnd or BinaryOp.BitwiseOr or BinaryOp.ShiftLeft or BinaryOp.ShiftRight)
+    {
+      switch (b.Type)
+      {
+        case SqlType.Integer:
+          return b.Op switch
+          {
+            BinaryOp.Add => new VInt64Binary<AddInt64>(left, right, SqlType.Integer),
+            BinaryOp.Subtract => new VInt64Binary<SubtractInt64>(left, right, SqlType.Integer),
+            BinaryOp.Multiply => new VInt64Binary<MultiplyInt64>(left, right, SqlType.Integer),
+            BinaryOp.Divide => new VInt64Binary<DivideInt64>(left, right, SqlType.Integer),
+            BinaryOp.Modulo => new VInt64Binary<ModuloInt64>(left, right, SqlType.Integer),
+            BinaryOp.BitwiseAnd => new VInt64Binary<BitAndInt64>(left, right, SqlType.Integer),
+            BinaryOp.BitwiseOr => new VInt64Binary<BitOrInt64>(left, right, SqlType.Integer),
+            BinaryOp.ShiftLeft => new VInt64Binary<ShiftLeftInt64>(left, right, SqlType.Integer),
+            _ => new VInt64Binary<ShiftRightInt64>(left, right, SqlType.Integer),
+          };
+        case SqlType.Real:
+          return b.Op switch
+          {
+            BinaryOp.Add => new VDoubleBinary<AddDouble>(left, right),
+            BinaryOp.Subtract => new VDoubleBinary<SubtractDouble>(left, right),
+            BinaryOp.Multiply => new VDoubleBinary<MultiplyDouble>(left, right),
+            BinaryOp.Divide => new VDoubleBinary<DivideDouble>(left, right),
+            _ => new VDoubleBinary<ModuloDouble>(left, right),
+          };
+        case SqlType.Decimal:
+          return new VDecimalBinary(left, right, b.Op);
+        default:
+          throw ZoneSqlException.Error($"cannot apply {b.Op.Symbol()} to {b.Type.DeclaredName()}");
+      }
+    }
+    // Comparisons.
+    var operandType = b.Left.Type == SqlType.Null ? b.Right.Type : b.Left.Type;
+    var nullSafe = b.Op is BinaryOp.Is or BinaryOp.IsNot;
+    if (!nullSafe && operandType.Physical() == PhysicalType.Int64)
+    {
+      return b.Op switch
+      {
+        BinaryOp.Equal => new VInt64Compare<EqualOp>(left, right),
+        BinaryOp.NotEqual => new VInt64Compare<NotEqualOp>(left, right),
+        BinaryOp.Less => new VInt64Compare<LessOp>(left, right),
+        BinaryOp.LessOrEqual => new VInt64Compare<LessOrEqualOp>(left, right),
+        BinaryOp.Greater => new VInt64Compare<GreaterOp>(left, right),
+        _ => new VInt64Compare<GreaterOrEqualOp>(left, right),
+      };
+    }
+    var collation = b.Collation;
+    return b.Op switch
+    {
+      BinaryOp.Equal or BinaryOp.Is => new VGenericCompare<EqualOp>(left, right, collation, nullSafe),
+      BinaryOp.NotEqual or BinaryOp.IsNot => new VGenericCompare<NotEqualOp>(left, right, collation, nullSafe),
+      BinaryOp.Less => new VGenericCompare<LessOp>(left, right, collation),
+      BinaryOp.LessOrEqual => new VGenericCompare<LessOrEqualOp>(left, right, collation),
+      BinaryOp.Greater => new VGenericCompare<GreaterOp>(left, right, collation),
+      _ => new VGenericCompare<GreaterOrEqualOp>(left, right, collation),
+    };
+  }
+}
+
+/// <summary>
+/// A scalar, EXISTS or IN subquery. An uncorrelated subquery runs once per execution;
+/// a correlated one runs per row with the row pushed as the outer row.
+/// </summary>
+internal sealed class VSubquery : VExpr
+{
+  readonly BoundSubquery subquery;
+
+  readonly Planner planner;
+
+  readonly VExpr operand;
+
+  Operator plan;
+
+  long cachedExecution = -1;
+
+  SqlValue cachedScalar;
+
+  bool cachedExists;
+
+  HashSet<ByteKey> cachedSet;
+
+  bool cachedSetHasNull;
+
+  List<SqlValue> cachedValues;
+
+  readonly Storage.KeyBuilder builder = new();
+
+  public VSubquery(BoundSubquery subquery, Planner planner, VExpr operand)
+  {
+    this.subquery = subquery;
+    this.planner = planner;
+    this.operand = operand;
+    Type = subquery.Type;
+  }
+
+  Operator Plan => plan ??= planner.BuildOperator(subquery.Plan);
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var operandVector = operand?.Evaluate(input, context);
+    if (!subquery.Correlated)
+    {
+      if (cachedExecution != context.ExecutionId)
+      {
+        Run(context);
+        cachedExecution = context.ExecutionId;
+      }
+      if (subquery.Kind != SubqueryKind.In)
+      {
+        var c = ConstantResult();
+        if (subquery.Kind == SubqueryKind.Exists)
+          c.I64[0] = cachedExists != subquery.Not ? 1 : 0;
+        else
+          c.Set(0, in cachedScalar);
+        return c;
+      }
+    }
+    var count = operandVector != null && operandVector.IsConstant && !subquery.Correlated ? 1 : Math.Max(input.Count, 1);
+    var o = count == 1 && (operandVector?.IsConstant ?? false) ? ConstantResult() : Result(count);
+    for (var i = 0; i < count; ++i)
+    {
+      if (subquery.Correlated)
+      {
+        context.PushOuter(input, i);
+        try
+        {
+          Run(context);
+        }
+        finally
+        {
+          context.PopOuter();
+        }
+      }
+      switch (subquery.Kind)
+      {
+        case SubqueryKind.Scalar:
+          o.Set(i, in cachedScalar);
+          break;
+        case SubqueryKind.Exists:
+          o.I64[i] = cachedExists != subquery.Not ? 1 : 0;
+          break;
+        default:
+          {
+            if (operandVector.IsNull(i))
+            {
+              if (cachedValues.Count == 0 && !cachedSetHasNull && cachedSet.Count == 0)
+                o.I64[i] = subquery.Not ? 1 : 0;
+              else
+                o.SetNull(i);
+              break;
+            }
+            builder.Clear();
+            builder.Write(operandVector.Get(i), operandVector.Type, false);
+            var found = subquery.Collation == Collation.Binary
+                ? cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(builder.Span)
+                : ContainsCollated(operandVector.Get(i));
+            if (found)
+              o.I64[i] = subquery.Not ? 0 : 1;
+            else if (cachedSetHasNull)
+              o.SetNull(i);
+            else
+              o.I64[i] = subquery.Not ? 1 : 0;
+            break;
+          }
+      }
+    }
+    return o;
+  }
+
+  bool ContainsCollated(in SqlValue value)
+  {
+    foreach (var v in cachedValues)
+    {
+      if (Comparison.Compare(in value, v, subquery.Collation) == 0)
+        return true;
+    }
+    return false;
+  }
+
+  void Run(ExecContext context)
+  {
+    var op = Plan;
+    op.Open(context);
+    try
+    {
+      switch (subquery.Kind)
+      {
+        case SubqueryKind.Scalar:
+          {
+            cachedScalar = SqlValue.NullOf(Type);
+            var chunk = op.Next(context);
+            while (chunk != null && chunk.Count == 0)
+              chunk = op.Next(context);
+            if (chunk != null)
+              cachedScalar = chunk.Columns[0].Get(0);
+            break;
+          }
+        case SubqueryKind.Exists:
+          {
+            cachedExists = false;
+            DataChunk chunk;
+            while ((chunk = op.Next(context)) != null)
+            {
+              if (chunk.Count > 0)
+              {
+                cachedExists = true;
+                break;
+              }
+            }
+            break;
+          }
+        default:
+          {
+            cachedSet ??= new HashSet<ByteKey>(ByteKeyComparer.Instance);
+            cachedSet.Clear();
+            cachedValues ??= [];
+            cachedValues.Clear();
+            cachedSetHasNull = false;
+            DataChunk chunk;
+            while ((chunk = op.Next(context)) != null)
+            {
+              var v = chunk.Columns[0];
+              for (var r = 0; r < chunk.Count; ++r)
+              {
+                if (v.IsNull(r))
+                {
+                  cachedSetHasNull = true;
+                  continue;
+                }
+                var value = v.Get(r);
+                builder.Clear();
+                builder.Write(in value, v.Type, false);
+                cachedSet.Add(new ByteKey(builder.ToArray()));
+                if (subquery.Collation != Collation.Binary)
+                  cachedValues.Add(value);
+              }
+            }
+            break;
+          }
+      }
+    }
+    finally
+    {
+      op.Close();
+    }
+  }
+}
+
+/// <summary>Compares byte keys by value, with span lookups that do not allocate.</summary>
+internal sealed class ByteKeyComparer : IEqualityComparer<ByteKey>, IAlternateEqualityComparer<ReadOnlySpan<byte>, ByteKey>
+{
+  public static readonly ByteKeyComparer Instance = new();
+
+  public bool Equals(ByteKey x, ByteKey y) => x.Bytes.AsSpan().SequenceEqual(y.Bytes);
+
+  public int GetHashCode(ByteKey obj) => Hash(obj.Bytes);
+
+  public bool Equals(ReadOnlySpan<byte> alternate, ByteKey other) => alternate.SequenceEqual(other.Bytes);
+
+  public int GetHashCode(ReadOnlySpan<byte> alternate) => Hash(alternate);
+
+  public ByteKey Create(ReadOnlySpan<byte> alternate) => new(alternate.ToArray());
+
+  public static int Hash(ReadOnlySpan<byte> bytes)
+  {
+    var h = new HashCode();
+    h.AddBytes(bytes);
+    return h.ToHashCode();
+  }
+}
+
+/// <summary>Evaluates constant expressions at bind time.</summary>
+internal static class ConstantEvaluator
+{
+  static readonly DataChunk OneRow = new(Array.Empty<SqlType>(), 1);
+
+  public static SqlValue Evaluate(BoundExpr e)
+  {
+    var compiled = new ExpressionCompiler(null).Compile(e);
+    var context = new ExecContext { StatementTime = DateTime.UtcNow };
+    var v = compiled.Evaluate(OneRow, context);
+    return v.Get(0);
+  }
+}

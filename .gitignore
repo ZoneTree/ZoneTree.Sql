@@ -1,0 +1,12 @@
+.vs/
+.idea/
+bin/
+obj/
+*.user
+.tmp/
+TestResults/
+BenchmarkDotNet.Artifacts/
+# Benchmark run output and data; curated reference results live under benchmarks/reference/.
+benchmarks/**/out/
+# The sqllogictest corpus is fetched by script, not committed.
+tests/corpus/

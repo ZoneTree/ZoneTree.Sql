@@ -1,0 +1,716 @@
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// Executes DDL inside a transaction, changing a catalog builder that is published
+/// when the transaction commits (docs/design.md §5.6).
+/// </summary>
+internal sealed class DdlExecutor
+{
+  readonly ZoneSqlDatabase database;
+
+  readonly Transaction tx;
+
+  readonly CatalogBuilder catalog;
+
+  readonly string sql;
+
+  /// <summary>The tables this DDL replaced or created, whose versions are set at commit.</summary>
+  public readonly List<TableDef> Changed;
+
+  public DdlExecutor(ZoneSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed)
+  {
+    this.database = database;
+    this.tx = tx;
+    this.catalog = catalog;
+    this.sql = sql;
+    Changed = changed;
+  }
+
+  string Text(SqlNode node) => sql[node.Start..node.End];
+
+  bool NameTaken(string name) =>
+      catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name);
+
+  CatalogStore.DatabaseRecord record;
+
+  CatalogStore.DatabaseRecord Record => record ??= CatalogStore.ReadDatabaseRecord(tx, forUpdate: true);
+
+  int NextObjectId() => Record.NextObjectId++;
+
+  int NextStorageId() => Record.NextStorageId++;
+
+  void SaveRecord()
+  {
+    if (record != null)
+      CatalogStore.WriteDatabaseRecord(tx, record);
+  }
+
+  public void Execute(Statement statement)
+  {
+    switch (statement)
+    {
+      case CreateTableStatement s:
+        CreateTable(s);
+        break;
+      case CreateIndexStatement s:
+        CreateIndex(s);
+        break;
+      case CreateViewStatement s:
+        CreateView(s);
+        break;
+      case DropStatement s:
+        Drop(s);
+        break;
+      case AlterTableStatement s:
+        Alter(s);
+        break;
+      default:
+        throw ZoneSqlException.Error($"unsupported DDL statement {statement.GetType().Name}");
+    }
+    SaveRecord();
+  }
+
+  // ───────────────────────────── CREATE TABLE ─────────────────────────────
+
+  void CreateTable(CreateTableStatement s)
+  {
+    var name = s.Name.Name;
+    if (NameTaken(name))
+    {
+      if (s.IfNotExists && catalog.Tables.ContainsKey(name))
+        return;
+      throw ZoneSqlException.Error(catalog.Tables.ContainsKey(name) ? $"table {name} already exists" : $"there is already another table or index with this name: {name}");
+    }
+    if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
+      throw ZoneSqlException.Error($"object name reserved for internal use: {name}");
+    TableDef table;
+    if (s.AsSelect != null)
+      table = CreateTableAs(s);
+    else
+      table = BuildTable(s);
+    table.ObjectId = NextObjectId();
+    table.StorageId = NextStorageId();
+    table.Sql = Text(s);
+    foreach (var index in table.Indexes)
+    {
+      index.ObjectId = NextObjectId();
+      index.StorageId = NextStorageId();
+      index.Table = table;
+    }
+    catalog.Tables[table.Name] = table;
+    foreach (var index in table.Indexes)
+      catalog.Indexes[index.Name] = index;
+    CatalogStore.WriteTable(tx, table);
+    foreach (var index in table.Indexes)
+      CatalogStore.WriteIndex(tx, index);
+    Changed.Add(table);
+    if (s.AsSelect != null)
+      PopulateFromSelect(table, s.AsSelect);
+  }
+
+  TableDef BuildTable(CreateTableStatement s)
+  {
+    var table = new TableDef { Name = s.Name.Name };
+    var columns = new List<ColumnDef>();
+    var primaryKey = new List<KeyColumn>();
+    var primaryAutoIncrement = false;
+    var uniqueSets = new List<(List<KeyColumn> Columns, string Name)>();
+    var primaryDeclared = false;
+    var primaryIsDescending = false;
+    var primaryTypeName = (string)null;
+    foreach (var cd in s.Columns)
+    {
+      if (columns.Any(c => string.Equals(c.Name, cd.Name, StringComparison.OrdinalIgnoreCase)))
+        throw ZoneSqlException.Error($"duplicate column name: {cd.Name}");
+      var column = BuildColumn(cd, columns.Count, table.Name);
+      columns.Add(column);
+      foreach (var cc in cd.Constraints)
+      {
+        switch (cc.Kind)
+        {
+          case ColumnConstraintKind.PrimaryKey:
+            if (primaryDeclared)
+              throw ZoneSqlException.Error($"table \"{table.Name}\" has more than one primary key");
+            primaryDeclared = true;
+            primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.Collation));
+            primaryAutoIncrement = cc.AutoIncrement;
+            primaryIsDescending = cc.Descending;
+            primaryTypeName = cd.Type?.Name;
+            break;
+          case ColumnConstraintKind.Unique:
+            uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.Collation)], cc.Name));
+            break;
+          case ColumnConstraintKind.Check:
+            table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
+            break;
+          case ColumnConstraintKind.References:
+            table.ForeignKeys.Add(new ForeignKeyDef
+            {
+              Name = cc.Name,
+              Columns = [column.Ordinal],
+              ParentTable = cc.ForeignKey.Table,
+              ParentColumns = cc.ForeignKey.Columns,
+              OnDelete = cc.ForeignKey.OnDelete,
+              OnUpdate = cc.ForeignKey.OnUpdate,
+              Deferred = cc.ForeignKey.InitiallyDeferred,
+            });
+            break;
+        }
+      }
+    }
+    table.Columns = [.. columns];
+    foreach (var tc in s.Constraints)
+    {
+      switch (tc.Kind)
+      {
+        case TableConstraintKind.PrimaryKey:
+          if (primaryDeclared)
+            throw ZoneSqlException.Error($"table \"{table.Name}\" has more than one primary key");
+          primaryDeclared = true;
+          primaryKey = tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList();
+          primaryAutoIncrement = tc.AutoIncrement;
+          if (primaryKey.Count == 1)
+          {
+            primaryIsDescending = primaryKey[0].Descending;
+            primaryTypeName = s.Columns[primaryKey[0].Ordinal].Type?.Name;
+          }
+          break;
+        case TableConstraintKind.Unique:
+          uniqueSets.Add((tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList(), tc.Name));
+          break;
+        case TableConstraintKind.Check:
+          table.Checks.Add(new CheckDef { Name = tc.Name, Expression = tc.Check, Sql = Text(tc.Check) });
+          break;
+        case TableConstraintKind.ForeignKey:
+          table.ForeignKeys.Add(new ForeignKeyDef
+          {
+            Name = tc.Name,
+            Columns = tc.ForeignKeyColumns.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"unknown column \"{c}\" in foreign key definition")).ToArray(),
+            ParentTable = tc.ForeignKey.Table,
+            ParentColumns = tc.ForeignKey.Columns,
+            OnDelete = tc.ForeignKey.OnDelete,
+            OnUpdate = tc.ForeignKey.OnUpdate,
+            Deferred = tc.ForeignKey.InitiallyDeferred,
+          });
+          break;
+      }
+    }
+    // INTEGER PRIMARY KEY, exactly that type name and ascending, is the rowid, as in SQLite.
+    var isRowidAlias = primaryKey.Count == 1 &&
+        string.Equals(primaryTypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) &&
+        !primaryIsDescending;
+    if (primaryAutoIncrement && !isRowidAlias)
+      throw ZoneSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+    if (primaryKey.Count == 0 || isRowidAlias)
+    {
+      table.IsRowidTable = true;
+      table.RowidColumn = isRowidAlias ? primaryKey[0].Ordinal : -1;
+      table.AutoIncrement = primaryAutoIncrement;
+      table.Key = [new KeyColumn(isRowidAlias ? primaryKey[0].Ordinal : -1, false, Collation.Binary)];
+      if (isRowidAlias)
+        table.Columns[primaryKey[0].Ordinal].PrimaryKeyPosition = 0;
+    }
+    else
+    {
+      if (s.WithoutRowid == false && primaryKey.Count > 0)
+      {
+        // A declared PRIMARY KEY other than the rowid: the table is keyed by it.
+      }
+      table.Key = [.. primaryKey];
+      for (var i = 0; i < primaryKey.Count; ++i)
+      {
+        table.Columns[primaryKey[i].Ordinal].PrimaryKeyPosition = i;
+        // Primary key columns are NOT NULL, as in WITHOUT ROWID and STRICT tables.
+        table.Columns[primaryKey[i].Ordinal].NotNull = true;
+      }
+    }
+    if (s.WithoutRowid && table.IsRowidTable && table.RowidColumn < 0)
+      throw ZoneSqlException.Error($"PRIMARY KEY missing on table {table.Name}");
+    var autoIndexNumber = 0;
+    foreach (var (keyColumns, constraintName) in uniqueSets)
+    {
+      // A UNIQUE constraint that repeats the primary key needs no index.
+      if (!table.IsRowidTable && keyColumns.Select(k => k.Ordinal).SequenceEqual(table.Key.Select(k => k.Ordinal)))
+        continue;
+      if (table.IsRowidTable && table.RowidColumn >= 0 && keyColumns.Count == 1 && keyColumns[0].Ordinal == table.RowidColumn)
+        continue;
+      table.Indexes.Add(new IndexDef
+      {
+        Name = $"sqlite_autoindex_{table.Name}_{++autoIndexNumber}",
+        Columns = [.. keyColumns],
+        Unique = true,
+        IsAutoIndex = true,
+      });
+    }
+    table.NextColumnId = table.Columns.Length;
+    table.BuildLayout(1);
+    return table;
+  }
+
+  static KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
+  {
+    if (ic.Expression is not ColumnExpr ce)
+      throw ZoneSqlException.Error("expressions prohibited in PRIMARY KEY and UNIQUE constraints");
+    var column = table.FindColumn(ce.Column) ?? throw ZoneSqlException.Error($"no such column: {ce.Column}");
+    var collation = column.Collation;
+    if (ic.Collation != null && !Collations.TryParse(ic.Collation, out collation))
+      throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+    return new KeyColumn(column.Ordinal, ic.Descending, collation);
+  }
+
+  ColumnDef BuildColumn(ColumnDefinition cd, int ordinal, string tableName)
+  {
+    if (cd.Type == null)
+      throw ZoneSqlException.Error($"missing datatype for {tableName}.{cd.Name}");
+    var type = Binder.ParseType(cd.Type, out var precision, out var scale);
+    var column = new ColumnDef
+    {
+      Name = cd.Name,
+      Ordinal = ordinal,
+      ColumnId = ordinal,
+      Type = type,
+      DeclaredType = Text(cd.Type),
+      DecimalPrecision = precision,
+      DecimalScale = scale,
+    };
+    foreach (var cc in cd.Constraints)
+    {
+      switch (cc.Kind)
+      {
+        case ColumnConstraintKind.NotNull:
+          column.NotNull = true;
+          break;
+        case ColumnConstraintKind.Default:
+          column.Default = cc.Expression;
+          column.DefaultSql = Text(cc.Expression);
+          break;
+        case ColumnConstraintKind.Collate:
+          if (!Collations.TryParse(cc.Collation, out var collation))
+            throw ZoneSqlException.Error($"no such collation sequence: {cc.Collation}");
+          if (type != SqlType.Text)
+            collation = Collation.Binary;
+          column.Collation = collation;
+          break;
+        case ColumnConstraintKind.Generated:
+          column.Generated = cc.Expression;
+          column.GeneratedSql = Text(cc.Expression);
+          column.GeneratedStored = cc.Stored;
+          break;
+      }
+    }
+    if (column.Default != null)
+    {
+      // The default must be a valid value of the column's type.
+      var binder = new Binder(CatalogSnapshot.Empty, sql, null, false);
+      binder.BindStandalone(column.Default, type);
+    }
+    return column;
+  }
+
+  TableDef CreateTableAs(CreateTableStatement s)
+  {
+    var binder = new Binder(catalog.Build(), sql, null, false);
+    var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = s.AsSelect, Start = s.AsSelect.Start, End = s.AsSelect.End });
+    var table = new TableDef { Name = s.Name.Name, IsRowidTable = true, RowidColumn = -1, Key = [new KeyColumn(-1, false, Collation.Binary)] };
+    var visible = bound.Columns.Where(c => !c.Hidden).ToList();
+    var columns = new List<ColumnDef>();
+    foreach (var c in visible)
+    {
+      var name = c.Name;
+      var n = 1;
+      while (columns.Any(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)))
+        name = c.Name + ":" + n++;
+      var type = c.Type == SqlType.Null ? SqlType.Text : c.Type;
+      columns.Add(new ColumnDef { Name = name, Ordinal = columns.Count, ColumnId = columns.Count, Type = type, DeclaredType = type.DeclaredName(), Collation = c.Collation });
+    }
+    table.Columns = [.. columns];
+    table.NextColumnId = columns.Count;
+    table.BuildLayout(1);
+    return table;
+  }
+
+  void PopulateFromSelect(TableDef table, SelectQuery query)
+  {
+    var snapshot = catalog.Build();
+    var binder = new Binder(snapshot, sql, null, false);
+    var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
+    var planner = new Planner(database, snapshot);
+    var plan = (QueryPlan)planner.Build(bound);
+    var context = new ExecContext { Database = database, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId() };
+    var writer = new TableWriter(database, table);
+    var row = new SqlValue[writer.Codec.RowWidth];
+    plan.Root.Open(context);
+    try
+    {
+      DataChunk chunk;
+      while ((chunk = plan.Root.Next(context)) != null)
+      {
+        for (var r = 0; r < chunk.Count; ++r)
+        {
+          Array.Clear(row);
+          for (var c = 0; c < table.Columns.Length; ++c)
+          {
+            var v = chunk.Columns[c].Get(r);
+            row[c] = v.IsNull || v.Type == table.Columns[c].Type ? (v.IsNull ? SqlValue.NullOf(table.Columns[c].Type) : v) : Expressions.Conversions.ConvertImplicit(in v, table.Columns[c].Type);
+          }
+          row[writer.Codec.RowidSlot] = SqlValue.NullOf(SqlType.Integer);
+          writer.Insert(tx, row, ConflictAction.Abort);
+        }
+      }
+    }
+    finally
+    {
+      plan.Root.Close();
+    }
+  }
+
+  // ───────────────────────────── CREATE INDEX ─────────────────────────────
+
+  void CreateIndex(CreateIndexStatement s)
+  {
+    var name = s.Name.Name;
+    if (NameTaken(name))
+    {
+      if (s.IfNotExists && catalog.Indexes.ContainsKey(name))
+        return;
+      throw ZoneSqlException.Error(catalog.Indexes.ContainsKey(name) ? $"index {name} already exists" : $"there is already a table named {name}");
+    }
+    if (!catalog.Tables.TryGetValue(s.Table, out var original))
+      throw ZoneSqlException.Error($"no such table: main.{s.Table}");
+    var table = Replace(original);
+    var columns = new List<KeyColumn>();
+    foreach (var ic in s.Columns)
+    {
+      if (ic.Expression is not ColumnExpr ce)
+        throw ZoneSqlException.Error("expression indexes are not supported yet");
+      var column = table.FindColumn(ce.Column);
+      int ordinal;
+      var collation = Collation.Binary;
+      if (column == null)
+      {
+        if (table.IsRowidTable && ce.Column.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
+          ordinal = table.Columns.Length;
+        else
+          throw ZoneSqlException.Error($"no such column: {ce.Column}");
+      }
+      else
+      {
+        ordinal = column.Ordinal;
+        collation = column.Collation;
+      }
+      if (ic.Collation != null)
+      {
+        if (!Collations.TryParse(ic.Collation, out collation))
+          throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+        if (column != null && column.Type != SqlType.Text)
+          collation = Collation.Binary;
+      }
+      columns.Add(new KeyColumn(ordinal, ic.Descending, collation));
+    }
+    var index = new IndexDef
+    {
+      Name = name,
+      ObjectId = NextObjectId(),
+      StorageId = NextStorageId(),
+      Table = table,
+      Columns = [.. columns],
+      Unique = s.Unique,
+      Sql = Text(s),
+      Where = s.Where,
+      WhereSql = s.Where == null ? null : Text(s.Where),
+      Include = s.Include?.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"no such column: {c}")).ToArray() ?? [],
+    };
+    if (s.Where != null)
+    {
+      var binder = new Binder(catalog.Build(), sql, null, false);
+      binder.BindOverTable(s.Where, table, SqlType.Boolean);
+    }
+    table.Indexes.Add(index);
+    catalog.Indexes[name] = index;
+    CatalogStore.WriteIndex(tx, index);
+    Backfill(table, index);
+  }
+
+  /// <summary>Writes the entries of a new index for every row, checking uniqueness.</summary>
+  void Backfill(TableDef table, IndexDef index)
+  {
+    var codec = new TableCodec(table);
+    var row = new SqlValue[codec.RowWidth];
+    var keys = new KeyBuilder();
+    var prefix = new KeyBuilder();
+    prefix.WriteInt64(table.StorageId);
+    var lower = prefix.ToKey();
+    var prefixLength = prefix.Length;
+    prefix.AppendPrefixEnd();
+    var upper = prefix.ToKey();
+    var seen = index.Unique ? new HashSet<ByteKey>(Expressions.ByteKeyComparer.Instance) : null;
+    using var it = tx.CreateIterator(false, 64, false);
+    it.Seek(lower);
+    while (it.Next())
+    {
+      var key = it.CurrentKey;
+      if (StoreKey.Compare(in key, in upper) >= 0)
+        break;
+      var value = it.CurrentValue;
+      Array.Clear(row);
+      codec.DecodeRow(in key, value, row);
+      if (index.Where != null && !database.PartialIndexMatches(index, row))
+        continue;
+      var rowKeyBytes = key.ToArray();
+      var suffix = rowKeyBytes.AsSpan(prefixLength);
+      codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
+      if (seen != null && !codec.HasNullIn(index, row) && !seen.Add(new ByteKey(entryKey.ToArray())))
+        throw new ZoneSqlException(ZoneSqlConstraint.Unique,
+            $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
+      tx.Put(in entryKey, entryValue, null);
+    }
+  }
+
+  /// <summary>A copy of a table definition for this DDL to change; the old one becomes stale at publish.</summary>
+  TableDef Replace(TableDef table)
+  {
+    if (Changed.Contains(table))
+      return table;
+    var copy = table.Clone();
+    catalog.Tables[copy.Name] = copy;
+    foreach (var index in copy.Indexes)
+      catalog.Indexes[index.Name] = index;
+    Changed.Add(copy);
+    return copy;
+  }
+
+  // ───────────────────────────── CREATE VIEW ─────────────────────────────
+
+  void CreateView(CreateViewStatement s)
+  {
+    var name = s.Name.Name;
+    if (NameTaken(name))
+    {
+      if (s.IfNotExists && catalog.Views.ContainsKey(name))
+        return;
+      throw ZoneSqlException.Error($"view {name} already exists");
+    }
+    // Bind once to validate the query.
+    var binder = new Binder(catalog.Build(), sql, null, false);
+    binder.Bind(new SelectStatement { Query = s.Query, Start = s.Query.Start, End = s.Query.End });
+    var view = new ViewDef { Name = name, ObjectId = NextObjectId(), Columns = s.Columns, Query = s.Query, Sql = Text(s) };
+    // The stored statement is reparsed on open; keep positions consistent by reparsing now.
+    var reparsed = (CreateViewStatement)SqlParser.ParseOne(view.Sql);
+    view.Query = reparsed.Query;
+    catalog.Views[name] = view;
+    CatalogStore.WriteView(tx, view);
+  }
+
+  // ───────────────────────────── DROP ─────────────────────────────
+
+  void Drop(DropStatement s)
+  {
+    var name = s.Name.Name;
+    switch (s.Kind)
+    {
+      case ObjectKind.Table:
+        {
+          if (!catalog.Tables.TryGetValue(name, out var table))
+          {
+            if (s.IfExists)
+              return;
+            throw ZoneSqlException.Error($"no such table: {name}");
+          }
+          catalog.Tables.Remove(name);
+          foreach (var index in table.Indexes)
+          {
+            catalog.Indexes.Remove(index.Name);
+            CatalogStore.Delete(tx, index.ObjectId);
+            DeleteStorage(index.StorageId);
+          }
+          CatalogStore.Delete(tx, table.ObjectId);
+          DeleteStorage(table.StorageId);
+          Changed.Add(table);
+          break;
+        }
+      case ObjectKind.Index:
+        {
+          if (!catalog.Indexes.TryGetValue(name, out var index))
+          {
+            if (s.IfExists)
+              return;
+            throw ZoneSqlException.Error($"no such index: {name}");
+          }
+          if (index.IsAutoIndex)
+            throw ZoneSqlException.Error("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped");
+          var table = Replace(index.Table);
+          table.Indexes.RemoveAll(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+          catalog.Indexes.Remove(name);
+          CatalogStore.Delete(tx, index.ObjectId);
+          DeleteStorage(index.StorageId);
+          break;
+        }
+      case ObjectKind.View:
+        {
+          if (!catalog.Views.TryGetValue(name, out var view))
+          {
+            if (s.IfExists)
+              return;
+            throw ZoneSqlException.Error($"no such view: {name}");
+          }
+          catalog.Views.Remove(name);
+          CatalogStore.Delete(tx, view.ObjectId);
+          break;
+        }
+      default:
+        if (s.IfExists)
+          return;
+        throw ZoneSqlException.Error($"no such trigger: {name}");
+    }
+  }
+
+  /// <summary>Deletes every key of a storage object. Storage ids are never reused.</summary>
+  void DeleteStorage(int storageId)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(storageId);
+    var lower = b.ToKey();
+    b.AppendPrefixEnd();
+    var upper = b.ToKey();
+    var keys = new List<(StoreKey, byte[])>();
+    using (var it = tx.CreateIterator(false, 64, false))
+    {
+      it.Seek(lower);
+      while (it.Next())
+      {
+        var key = it.CurrentKey;
+        if (StoreKey.Compare(in key, in upper) >= 0)
+          break;
+        keys.Add((key, it.CurrentValue));
+      }
+    }
+    foreach (var (key, value) in keys)
+      tx.Delete(in key, value);
+  }
+
+  // ───────────────────────────── ALTER TABLE ─────────────────────────────
+
+  void Alter(AlterTableStatement s)
+  {
+    if (!catalog.Tables.TryGetValue(s.Table.Name, out var original))
+      throw ZoneSqlException.Error($"no such table: {s.Table.Name}");
+    switch (s.Action)
+    {
+      case AlterTableAction.RenameTable:
+        {
+          if (NameTaken(s.NewName))
+            throw ZoneSqlException.Error($"there is already another table or index with this name: {s.NewName}");
+          var table = Replace(original);
+          catalog.Tables.Remove(original.Name);
+          table.Name = s.NewName;
+          table.Sql = RewriteName(table.Sql, s.NewName);
+          catalog.Tables[table.Name] = table;
+          CatalogStore.WriteTable(tx, table);
+          foreach (var index in table.Indexes)
+            CatalogStore.WriteIndex(tx, index);
+          break;
+        }
+      case AlterTableAction.AddColumn:
+        {
+          var table = Replace(original);
+          var cd = s.AddedColumn;
+          if (table.FindColumn(cd.Name) != null)
+            throw ZoneSqlException.Error($"duplicate column name: {cd.Name}");
+          if (cd.Constraints.Any(c => c.Kind is ColumnConstraintKind.PrimaryKey or ColumnConstraintKind.Unique))
+            throw ZoneSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
+          var column = BuildColumn(cd, table.Columns.Length, table.Name);
+          column.ColumnId = table.NextColumnId++;
+          if (column.NotNull && column.Default == null)
+            throw ZoneSqlException.Error("Cannot add a NOT NULL column with default value NULL");
+          if (column.Default != null && column.Default is not LiteralExpr && !(column.Default is UnaryExpr { Operand: LiteralExpr }))
+            throw ZoneSqlException.Error("Cannot add a column with non-constant default");
+          foreach (var cc in cd.Constraints)
+          {
+            if (cc.Kind == ColumnConstraintKind.Check)
+              table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
+          }
+          table.Columns = [.. table.Columns, column];
+          var version = table.Layouts.Keys.Max() + 1;
+          table.BuildLayout(version);
+          table.Sql = AppendColumnSql(table.Sql, Text(cd));
+          CatalogStore.WriteTable(tx, table);
+          break;
+        }
+      case AlterTableAction.DropColumn:
+        {
+          var table = Replace(original);
+          var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
+          if (column.IsPrimaryKey)
+            throw ZoneSqlException.Error($"cannot drop PRIMARY KEY column: \"{column.Name}\"");
+          if (table.Indexes.Any(i => i.Columns.Any(c => c.Ordinal == column.Ordinal)))
+            throw ZoneSqlException.Error($"cannot drop UNIQUE or indexed column: \"{column.Name}\"");
+          if (table.Columns.Length == 1)
+            throw ZoneSqlException.Error($"cannot drop column \"{column.Name}\": no other columns exist");
+          var remaining = table.Columns.Where(c => c != column).ToArray();
+          var map = new int[table.Columns.Length + 1];
+          for (var i = 0; i < table.Columns.Length; ++i)
+            map[i] = Array.IndexOf(remaining, table.Columns[i]);
+          map[table.Columns.Length] = remaining.Length;
+          for (var i = 0; i < remaining.Length; ++i)
+            remaining[i].Ordinal = i;
+          table.Columns = remaining;
+          table.Key = table.Key.Select(k => k.Ordinal < 0 ? k : k with { Ordinal = map[k.Ordinal] }).ToArray();
+          if (table.RowidColumn >= 0)
+            table.RowidColumn = map[table.RowidColumn];
+          foreach (var index in table.Indexes)
+            index.Columns = index.Columns.Select(c => c with { Ordinal = map[c.Ordinal] }).ToArray();
+          var version = table.Layouts.Keys.Max() + 1;
+          table.BuildLayout(version);
+          CatalogStore.WriteTable(tx, table);
+          foreach (var index in table.Indexes)
+            CatalogStore.WriteIndex(tx, index);
+          break;
+        }
+      case AlterTableAction.RenameColumn:
+        {
+          var table = Replace(original);
+          var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
+          if (table.FindColumn(s.NewName) != null)
+            throw ZoneSqlException.Error($"duplicate column name: {s.NewName}");
+          column.Name = s.NewName;
+          CatalogStore.WriteTable(tx, table);
+          break;
+        }
+    }
+  }
+
+  static string RewriteName(string createSql, string newName)
+  {
+    if (createSql == null)
+      return null;
+    try
+    {
+      var statement = (CreateTableStatement)SqlParser.ParseOne(createSql);
+      return createSql[..statement.Name.Start] + Quote(newName) + createSql[statement.Name.End..];
+    }
+    catch (SqlSyntaxException)
+    {
+      return createSql;
+    }
+  }
+
+  static string AppendColumnSql(string createSql, string columnSql)
+  {
+    if (createSql == null)
+      return null;
+    var close = createSql.LastIndexOf(')');
+    return close < 0 ? createSql : createSql[..close] + ", " + columnSql + createSql[close..];
+  }
+
+  static string Quote(string name) =>
+      name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(name[0]) ? name : "\"" + name.Replace("\"", "\"\"") + "\"";
+}

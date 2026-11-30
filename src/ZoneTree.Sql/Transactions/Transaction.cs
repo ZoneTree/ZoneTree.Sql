@@ -1,0 +1,242 @@
+using System.Runtime.CompilerServices;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Transactional;
+
+namespace ZoneTree.Sql.Transactions;
+
+/// <summary>
+/// A SQL transaction over one ZoneTree transaction.
+/// </summary>
+/// <remarks>
+/// ZoneTree stores a transaction's writes as it makes them and has no partial rollback.
+/// A failing statement must undo only its own writes, and ROLLBACK TO must undo back to
+/// a savepoint, so an explicit transaction records the value each write replaced and
+/// writes those values back to undo (docs/design.md §5.2). Before-images are references
+/// to stored arrays, which never change, so recording copies nothing. Autocommit
+/// statements record nothing: their failure rolls back the ZoneTree transaction.
+/// </remarks>
+internal sealed class Transaction : IDisposable
+{
+  readonly record struct UndoEntry(StoreKey Key, byte[] Before);
+
+  readonly ITransactionalZoneTree<StoreKey, byte[]> tree;
+
+  IReadTransaction<StoreKey, byte[]> reader;
+
+  ITransaction<StoreKey, byte[]> writer;
+
+  List<UndoEntry> undo;
+
+  public Transaction(
+      ITransactionalZoneTree<StoreKey, byte[]> tree,
+      bool readOnly,
+      bool snapshotIsolation,
+      bool recordUndo)
+  {
+    this.tree = tree;
+    IsReadOnly = readOnly;
+    SnapshotIsolation = snapshotIsolation;
+    RecordUndo = recordUndo;
+    if (readOnly)
+      reader = tree.BeginReadOnlyTransaction();
+    else
+    {
+      writer = tree.BeginTransaction(snapshotIsolation ? TransactionIsolationLevel.Snapshot : TransactionIsolationLevel.Serializable);
+      reader = writer;
+    }
+  }
+
+  public bool IsReadOnly { get; }
+
+  public bool SnapshotIsolation { get; }
+
+  /// <summary>True in explicit transactions: every write records its before-image.</summary>
+  public bool RecordUndo { get; set; }
+
+  /// <summary>Set once a conflict was detected: the transaction can only roll back.</summary>
+  public bool Failed { get; private set; }
+
+  public bool IsEnded { get; private set; }
+
+  public long SnapshotTimestamp => reader.SnapshotTimestamp;
+
+  public IReadTransaction<StoreKey, byte[]> Reader => reader;
+
+  public ITransaction<StoreKey, byte[]> Writer => writer;
+
+  public bool HasWrites { get; private set; }
+
+  /// <summary>The commit timestamp after a successful commit.</summary>
+  public long CommitTimestamp => writer?.CommitTimestamp ?? 0;
+
+  /// <summary>The tables this transaction wrote, checked against schema changes at commit.</summary>
+  public HashSet<Catalog.TableDef> WrittenTables { get; private set; }
+
+  public void MarkWritten(Catalog.TableDef table) => (WrittenTables ??= []).Add(table);
+
+  public int UndoMark => undo?.Count ?? 0;
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool TryGet(in StoreKey key, out byte[] value) => reader.TryGet(in key, out value);
+
+  /// <summary>
+  /// Reads a key and protects it like a written key: a later commit of it by another
+  /// transaction makes this transaction conflict, under both isolation levels.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool TryGetForUpdate(in StoreKey key, out byte[] value)
+  {
+    EnsureWritable();
+    return writer.TryGetForUpdate(in key, out value);
+  }
+
+  /// <summary>Writes a key. before is the value this write replaces, or null if the key was absent.</summary>
+  public void Put(in StoreKey key, byte[] value, byte[] before)
+  {
+    EnsureWritable();
+    if (RecordUndo)
+      (undo ??= []).Add(new UndoEntry(key, before));
+    writer.Upsert(in key, in value);
+    HasWrites = true;
+    if (writer.HasConflict)
+      FailWithConflict();
+  }
+
+  /// <summary>Deletes a key. before is its current value.</summary>
+  public void Delete(in StoreKey key, byte[] before)
+  {
+    EnsureWritable();
+    if (RecordUndo)
+      (undo ??= []).Add(new UndoEntry(key, before));
+    writer.Delete(in key);
+    HasWrites = true;
+    if (writer.HasConflict)
+      FailWithConflict();
+  }
+
+  void FailWithConflict()
+  {
+    Failed = true;
+    throw ZoneSqlException.Conflict();
+  }
+
+  void EnsureWritable()
+  {
+    if (writer == null)
+      throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "Cannot write in a read-only transaction.");
+    if (Failed)
+      throw new ZoneSqlException(ZoneSqlErrorCode.Busy, "The transaction was aborted by a conflict. Roll it back.");
+  }
+
+  /// <summary>
+  /// Writes the before-images recorded after the mark back, newest first.
+  /// </summary>
+  public void UndoTo(int mark)
+  {
+    if (undo == null || Failed)
+      return;
+    for (var i = undo.Count - 1; i >= mark; --i)
+    {
+      var entry = undo[i];
+      var key = entry.Key;
+      var before = entry.Before;
+      if (before == null)
+        writer.Delete(in key);
+      else
+        writer.Upsert(in key, in before);
+    }
+    undo.RemoveRange(mark, undo.Count - mark);
+    if (writer.HasConflict)
+      Failed = true;
+  }
+
+  /// <summary>Forgets the undo entries after the mark: the statement completed.</summary>
+  public void ReleaseUndo(int mark)
+  {
+    if (undo == null || undo.Count == mark)
+      return;
+    undo.RemoveRange(mark, undo.Count - mark);
+  }
+
+  public ITransactionIterator<StoreKey, byte[]> CreateIterator(bool reverse, int prefetch, bool contributeToCache)
+  {
+    var options = new TransactionIteratorOptions
+    {
+      DiskSegmentPrefetchSize = prefetch,
+      ContributeToTheBlockCache = contributeToCache,
+    };
+    return reverse ? reader.CreateReverseIterator(options) : reader.CreateIterator(options);
+  }
+
+  /// <summary>
+  /// Commits. Returns false on a conflict; the transaction is then rolled back.
+  /// </summary>
+  public bool TryCommit(bool durable)
+  {
+    if (IsEnded)
+      return true;
+    IsEnded = true;
+    if (writer == null)
+    {
+      reader.Dispose();
+      return true;
+    }
+    if (Failed)
+    {
+      writer.Rollback();
+      writer.Dispose();
+      return false;
+    }
+    try
+    {
+      if (!HasWrites)
+      {
+        writer.Rollback();
+        return true;
+      }
+      return durable
+          ? writer.TryCommitDurableAsync().GetAwaiter().GetResult()
+          : writer.TryCommit();
+    }
+    finally
+    {
+      writer.Dispose();
+    }
+  }
+
+  public Task<bool> TryCommitAsync(bool durable)
+  {
+    if (!durable || writer == null || !HasWrites || Failed)
+      return Task.FromResult(TryCommit(durable));
+    IsEnded = true;
+    return CommitDurable();
+
+    async Task<bool> CommitDurable()
+    {
+      try
+      {
+        return await writer.TryCommitDurableAsync().ConfigureAwait(false);
+      }
+      finally
+      {
+        writer.Dispose();
+      }
+    }
+  }
+
+  public void Rollback()
+  {
+    if (IsEnded)
+      return;
+    IsEnded = true;
+    if (writer != null)
+    {
+      writer.Rollback();
+      writer.Dispose();
+    }
+    else
+      reader.Dispose();
+  }
+
+  public void Dispose() => Rollback();
+}

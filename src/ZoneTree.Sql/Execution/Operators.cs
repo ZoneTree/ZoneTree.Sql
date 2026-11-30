@@ -1,0 +1,1818 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// A physical operator: pulls chunks from its inputs and returns chunks.
+/// </summary>
+internal abstract class Operator
+{
+  public SqlType[] Types { get; protected set; }
+
+  /// <summary>Prepares a new run; may be called again to restart (correlated subqueries).</summary>
+  public abstract void Open(ExecContext context);
+
+  /// <summary>The next chunk, or null at the end. The chunk stays valid until the next call.</summary>
+  public abstract DataChunk Next(ExecContext context);
+
+  public virtual void Close()
+  {
+  }
+
+  /// <summary>For EXPLAIN.</summary>
+  public abstract string Describe();
+
+  public virtual IEnumerable<Operator> Children => [];
+
+  protected static DataChunk NewChunk(SqlType[] types, int capacity = DataChunk.DefaultCapacity) => new(types, capacity);
+
+  protected static void ResetNulls(DataChunk chunk)
+  {
+    foreach (var v in chunk.Columns)
+    {
+      if (v.HasNulls)
+      {
+        Array.Clear(v.Nulls);
+        v.HasNulls = false;
+      }
+      v.IsConstant = false;
+    }
+  }
+}
+
+internal sealed class ValuesOp : Operator
+{
+  readonly VExpr[][] rows;
+
+  DataChunk chunk;
+
+  bool done;
+
+  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
+
+  public ValuesOp(VExpr[][] rows, SqlType[] types)
+  {
+    this.rows = rows;
+    Types = types;
+  }
+
+  public override void Open(ExecContext context) => done = false;
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (done)
+      return null;
+    done = true;
+    chunk ??= NewChunk(Types, Math.Max(rows.Length, 1));
+    ResetNulls(chunk);
+    foreach (var c in chunk.Columns)
+      c.EnsureCapacity(rows.Length);
+    for (var r = 0; r < rows.Length; ++r)
+    {
+      for (var c = 0; c < Types.Length; ++c)
+      {
+        var v = rows[r][c].Evaluate(Empty, context);
+        chunk.Columns[c].CopyRow(v, 0, r);
+      }
+    }
+    chunk.Count = rows.Length;
+    return chunk;
+  }
+
+  public override string Describe() => $"VALUES ({rows.Length} rows)";
+}
+
+internal sealed class FilterOp : Operator
+{
+  readonly Operator input;
+
+  readonly VExpr predicate;
+
+  DataChunk output;
+
+  int[] selection = new int[DataChunk.DefaultCapacity];
+
+  public FilterOp(Operator input, VExpr predicate)
+  {
+    this.input = input;
+    this.predicate = predicate;
+    Types = input.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context) => input.Open(context);
+
+  public override void Close() => input.Close();
+
+  public override DataChunk Next(ExecContext context)
+  {
+    while (true)
+    {
+      var chunk = input.Next(context);
+      if (chunk == null)
+        return null;
+      var n = chunk.Count;
+      if (n == 0)
+        continue;
+      var mask = predicate.Evaluate(chunk, context);
+      if (mask.IsConstant)
+      {
+        if (!mask.IsNull(0) && mask.I64[0] != 0)
+          return chunk;
+        continue;
+      }
+      if (selection.Length < n)
+        selection = new int[n];
+      var count = 0;
+      var values = mask.I64;
+      if (mask.HasNulls)
+      {
+        var nulls = mask.Nulls;
+        for (var i = 0; i < n; ++i)
+        {
+          if (values[i] != 0 && nulls[i] == 0)
+            selection[count++] = i;
+        }
+      }
+      else
+      {
+        for (var i = 0; i < n; ++i)
+        {
+          if (values[i] != 0)
+            selection[count++] = i;
+        }
+      }
+      if (count == 0)
+        continue;
+      if (count == n)
+        return chunk;
+      output ??= NewChunk(Types, Math.Max(n, DataChunk.DefaultCapacity));
+      var sel = selection.AsSpan(0, count);
+      for (var c = 0; c < chunk.Columns.Length; ++c)
+        output.Columns[c].Gather(chunk.Columns[c], sel);
+      output.Count = count;
+      GatherRowRefs(chunk, output, sel);
+      return output;
+    }
+  }
+
+  internal static void GatherRowRefs(DataChunk from, DataChunk to, ReadOnlySpan<int> selection)
+  {
+    if (from.RowKeys == null)
+    {
+      to.RowKeys = null;
+      to.RowValues = null;
+      return;
+    }
+    if (to.RowKeys == null || to.RowKeys.Length < selection.Length)
+    {
+      to.RowKeys = new StoreKey[Math.Max(selection.Length, DataChunk.DefaultCapacity)];
+      to.RowValues = new byte[to.RowKeys.Length][];
+    }
+    for (var i = 0; i < selection.Length; ++i)
+    {
+      to.RowKeys[i] = from.RowKeys[selection[i]];
+      to.RowValues[i] = from.RowValues[selection[i]];
+    }
+  }
+
+  public override string Describe() => "FILTER";
+}
+
+internal sealed class ProjectOp : Operator
+{
+  readonly Operator input;
+
+  readonly VExpr[] expressions;
+
+  readonly DataChunk output;
+
+  public ProjectOp(Operator input, VExpr[] expressions, SqlType[] types)
+  {
+    this.input = input;
+    this.expressions = expressions;
+    Types = types;
+    output = new DataChunk(new Vector[expressions.Length], 0);
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context) => input.Open(context);
+
+  public override void Close() => input.Close();
+
+  public override DataChunk Next(ExecContext context)
+  {
+    var chunk = input.Next(context);
+    if (chunk == null)
+      return null;
+    for (var i = 0; i < expressions.Length; ++i)
+    {
+      var v = expressions[i].Evaluate(chunk, context);
+      if (v.IsConstant && chunk.Count > 1)
+      {
+        // Downstream operators index every row; give them a full vector.
+        var copy = output.Columns[i];
+        if (copy == null || copy == v || copy.Type != v.Type)
+          copy = new Vector(v.Type, Math.Max(chunk.Count, DataChunk.DefaultCapacity));
+        copy.IsConstant = true;
+        copy.HasNulls = false;
+        copy.CopyRow(v, 0, 0);
+        copy.Flatten(chunk.Count);
+        v = copy;
+      }
+      output.Columns[i] = v;
+    }
+    output.Count = chunk.Count;
+    return output;
+  }
+
+  public override string Describe() => $"PROJECT ({expressions.Length} columns)";
+}
+
+internal sealed class TrimOp : Operator
+{
+  readonly Operator input;
+
+  readonly DataChunk output;
+
+  public TrimOp(Operator input, int count)
+  {
+    this.input = input;
+    Types = input.Types[..count];
+    output = new DataChunk(new Vector[count], 0);
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context) => input.Open(context);
+
+  public override void Close() => input.Close();
+
+  public override DataChunk Next(ExecContext context)
+  {
+    var chunk = input.Next(context);
+    if (chunk == null)
+      return null;
+    Array.Copy(chunk.Columns, output.Columns, output.Columns.Length);
+    output.Count = chunk.Count;
+    return output;
+  }
+
+  public override string Describe() => "TRIM";
+}
+
+internal sealed class LimitOp : Operator
+{
+  readonly Operator input;
+
+  readonly VExpr limit;
+
+  readonly VExpr offset;
+
+  long remaining;
+
+  long toSkip;
+
+  DataChunk output;
+
+  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
+
+  public LimitOp(Operator input, VExpr limit, VExpr offset)
+  {
+    this.input = input;
+    this.limit = limit;
+    this.offset = offset;
+    Types = input.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public static long Evaluate(VExpr e, ExecContext context, long fallback)
+  {
+    if (e == null)
+      return fallback;
+    var v = e.Evaluate(Empty, context);
+    if (v.IsNull(0))
+      throw ZoneSqlException.Error("datatype mismatch");
+    return v.I64[0];
+  }
+
+  public override void Open(ExecContext context)
+  {
+    remaining = Evaluate(limit, context, long.MaxValue);
+    if (remaining < 0)
+      remaining = long.MaxValue;
+    toSkip = Math.Max(0, Evaluate(offset, context, 0));
+    input.Open(context);
+  }
+
+  public override void Close() => input.Close();
+
+  public override DataChunk Next(ExecContext context)
+  {
+    while (remaining > 0)
+    {
+      var chunk = input.Next(context);
+      if (chunk == null)
+        return null;
+      var n = chunk.Count;
+      var start = 0;
+      if (toSkip > 0)
+      {
+        if (toSkip >= n)
+        {
+          toSkip -= n;
+          continue;
+        }
+        start = (int)toSkip;
+        toSkip = 0;
+      }
+      var take = (int)Math.Min(remaining, n - start);
+      remaining -= take;
+      if (start == 0 && take == n)
+        return chunk;
+      output ??= NewChunk(Types);
+      Span<int> selection = take <= 2048 ? stackalloc int[take] : new int[take];
+      for (var i = 0; i < take; ++i)
+        selection[i] = start + i;
+      for (var c = 0; c < chunk.Columns.Length; ++c)
+        output.Columns[c].Gather(chunk.Columns[c], selection);
+      output.Count = take;
+      FilterOp.GatherRowRefs(chunk, output, selection);
+      return output;
+    }
+    return null;
+  }
+
+  public override string Describe() => "LIMIT";
+}
+
+/// <summary>Sorts its whole input; with a limit, keeps only the best rows in a heap.</summary>
+internal sealed class SortOp : Operator
+{
+  readonly Operator input;
+
+  readonly VExpr[] keys;
+
+  readonly bool[] descending;
+
+  readonly bool[] nullsFirst;
+
+  readonly Collation[] collations;
+
+  readonly VExpr limit;
+
+  readonly VExpr offset;
+
+  ColumnStore store;
+
+  int[] order;
+
+  int position;
+
+  int end;
+
+  DataChunk output;
+
+  public SortOp(Operator input, VExpr[] keys, bool[] descending, bool[] nullsFirst, Collation[] collations, VExpr limit = null, VExpr offset = null)
+  {
+    this.input = input;
+    this.keys = keys;
+    this.descending = descending;
+    this.nullsFirst = nullsFirst;
+    this.collations = collations;
+    this.limit = limit;
+    this.offset = offset;
+    Types = input.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context)
+  {
+    input.Open(context);
+    var width = Types.Length;
+    store ??= new ColumnStore([.. Types, .. keys.Select(k => k.Type)]);
+    store.Clear();
+    var keyVectors = new Vector[keys.Length];
+    var take = long.MaxValue;
+    long skip = 0;
+    if (limit != null)
+    {
+      take = LimitOp.Evaluate(limit, context, long.MaxValue);
+      if (take < 0)
+        take = long.MaxValue;
+      skip = Math.Max(0, LimitOp.Evaluate(offset, context, 0));
+    }
+    var heapSize = take == long.MaxValue ? long.MaxValue : take + skip;
+    var comparer = new RowComparer(store.Columns[width..], descending, nullsFirst, collations);
+    if (heapSize <= 100_000)
+    {
+      TopN(context, (int)heapSize, keyVectors, comparer);
+      skip = Math.Min(skip, store.Count);
+      position = (int)skip;
+      end = store.Count;
+      return;
+    }
+    DataChunk chunk;
+    while ((chunk = input.Next(context)) != null)
+    {
+      if (chunk.Count == 0)
+        continue;
+      for (var k = 0; k < keys.Length; ++k)
+        keyVectors[k] = keys[k].Evaluate(chunk, context);
+      store.Append(chunk, keyVectors);
+    }
+    order = new int[store.Count];
+    for (var i = 0; i < order.Length; ++i)
+      order[i] = i;
+    // A stable sort: ties keep their input order.
+    Array.Sort(order, (a, b) =>
+    {
+      var c = comparer.Compare(a, b);
+      return c != 0 ? c : a.CompareTo(b);
+    });
+    position = (int)Math.Min(skip, order.Length);
+    end = take == long.MaxValue ? order.Length : (int)Math.Min(order.Length, position + take);
+  }
+
+  void TopN(ExecContext context, int n, Vector[] keyVectors, RowComparer comparer)
+  {
+    // A max-heap over store slots by sort order: the worst kept row is at the top.
+    // Slot n is scratch for the incoming row. Sequence numbers keep the sort stable.
+    var heap = new List<int>(n);
+    var sequence = new List<long>();
+    long seq = 0;
+    int Cmp(int a, int b)
+    {
+      var c = comparer.Compare(a, b);
+      return c != 0 ? c : sequence[a].CompareTo(sequence[b]);
+    }
+    DataChunk chunk;
+    while ((chunk = input.Next(context)) != null)
+    {
+      if (chunk.Count == 0)
+        continue;
+      for (var k = 0; k < keys.Length; ++k)
+        keyVectors[k] = keys[k].Evaluate(chunk, context);
+      for (var r = 0; r < chunk.Count; ++r)
+      {
+        if (n == 0)
+          break;
+        if (heap.Count < n)
+        {
+          var slot = store.Count;
+          store.AppendRow(chunk, r, keyVectors);
+          sequence.Add(seq++);
+          heap.Add(slot);
+          SiftUp(heap, heap.Count - 1, Cmp);
+          continue;
+        }
+        // Compare the incoming row with the worst kept row through a scratch slot.
+        var scratch = n;
+        if (store.Count <= scratch)
+        {
+          store.AppendRow(chunk, r, keyVectors);
+          sequence.Add(seq++);
+        }
+        else
+        {
+          store.SetRow(scratch, chunk, r, keyVectors);
+          sequence[scratch] = seq++;
+        }
+        var top = heap[0];
+        if (Cmp(scratch, top) < 0)
+        {
+          store.CopyStoredRow(scratch, top);
+          sequence[top] = sequence[scratch];
+          SiftDown(heap, 0, Cmp);
+        }
+      }
+    }
+    var kept = heap.ToArray();
+    Array.Sort(kept, (a, b) => Cmp(a, b));
+    order = kept;
+    store.Count = Math.Min(store.Count, store.Count);
+    end = kept.Length;
+    store.Count = Math.Max(store.Count, 0);
+    // order indexes slots; the logical count is the number of kept rows.
+    Kept = kept.Length;
+  }
+
+  int Kept;
+
+  static void SiftUp(List<int> heap, int i, Func<int, int, int> cmp)
+  {
+    while (i > 0)
+    {
+      var parent = (i - 1) / 2;
+      if (cmp(heap[i], heap[parent]) <= 0)
+        break;
+      (heap[i], heap[parent]) = (heap[parent], heap[i]);
+      i = parent;
+    }
+  }
+
+  static void SiftDown(List<int> heap, int i, Func<int, int, int> cmp)
+  {
+    var n = heap.Count;
+    while (true)
+    {
+      var l = 2 * i + 1;
+      var r = l + 1;
+      var largest = i;
+      if (l < n && cmp(heap[l], heap[largest]) > 0)
+        largest = l;
+      if (r < n && cmp(heap[r], heap[largest]) > 0)
+        largest = r;
+      if (largest == i)
+        return;
+      (heap[i], heap[largest]) = (heap[largest], heap[i]);
+      i = largest;
+    }
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    var stop = Math.Min(end, order.Length);
+    if (position >= stop)
+      return null;
+    var n = Math.Min(DataChunk.DefaultCapacity, stop - position);
+    output ??= NewChunk(Types);
+    store.Gather(order.AsSpan(position, n), output, Types.Length);
+    position += n;
+    return output;
+  }
+
+  public override void Close() => input.Close();
+
+  public override string Describe() => limit == null ? "SORT" : "TOP-N SORT";
+}
+
+/// <summary>Assigns group ids to rows by their key values.</summary>
+internal sealed class GroupTable
+{
+  readonly SqlType[] keyTypes;
+
+  readonly Collation[] collations;
+
+  readonly bool singleInt64;
+
+  readonly Dictionary<long, int> longGroups = [];
+
+  int nullGroup = -1;
+
+  readonly Dictionary<ByteKey, int> byteGroups = new(ByteKeyComparer.Instance);
+
+  readonly KeyBuilder builder = new();
+
+  byte[] collateScratch;
+
+  public readonly ColumnStore Keys;
+
+  public int Count;
+
+  public GroupTable(SqlType[] keyTypes, Collation[] collations)
+  {
+    this.keyTypes = keyTypes;
+    this.collations = collations;
+    singleInt64 = keyTypes.Length == 1 && keyTypes[0].Physical() == PhysicalType.Int64;
+    Keys = new ColumnStore(keyTypes);
+  }
+
+  public void Clear()
+  {
+    longGroups.Clear();
+    byteGroups.Clear();
+    nullGroup = -1;
+    Count = 0;
+    Keys.Clear();
+  }
+
+  /// <summary>Fills groups[i] with the group id of each row.</summary>
+  public void Assign(Vector[] keyVectors, int count, int[] groups)
+  {
+    if (keyVectors.Length == 0)
+    {
+      if (Count == 0)
+      {
+        Count = 1;
+        Keys.Count = 1;
+      }
+      Array.Clear(groups, 0, count);
+      return;
+    }
+    var keyChunk = new DataChunk(keyVectors, count);
+    if (singleInt64)
+    {
+      var v = keyVectors[0];
+      for (var i = 0; i < count; ++i)
+      {
+        if (v.IsNull(i))
+        {
+          if (nullGroup < 0)
+          {
+            nullGroup = Count++;
+            Keys.AppendRow(keyChunk, i);
+          }
+          groups[i] = nullGroup;
+          continue;
+        }
+        var key = v.I64[v.IsConstant ? 0 : i];
+        if (!longGroups.TryGetValue(key, out var g))
+        {
+          g = Count++;
+          longGroups.Add(key, g);
+          Keys.AppendRow(keyChunk, i);
+        }
+        groups[i] = g;
+      }
+      return;
+    }
+    var lookup = byteGroups.GetAlternateLookup<ReadOnlySpan<byte>>();
+    for (var i = 0; i < count; ++i)
+    {
+      builder.Clear();
+      for (var k = 0; k < keyVectors.Length; ++k)
+      {
+        var value = keyVectors[k].Get(i);
+        if (keyTypes[k] == SqlType.Text && collations[k] != Collation.Binary && !value.IsNull)
+          builder.WriteText(Comparison.Collate(value.Span, collations[k], ref collateScratch));
+        else if (value.IsNull)
+          builder.WriteNull();
+        else
+          builder.Write(in value, keyTypes[k] == SqlType.Null ? value.Type : keyTypes[k], false);
+      }
+      if (!lookup.TryGetValue(builder.Span, out var g))
+      {
+        g = Count++;
+        lookup[builder.Span] = g;
+        Keys.AppendRow(keyChunk, i);
+      }
+      groups[i] = g;
+    }
+  }
+}
+
+internal sealed class HashAggregateOp : Operator
+{
+  readonly Operator input;
+
+  readonly VExpr[] groupBy;
+
+  readonly AggregateSpec[] aggregates;
+
+  readonly bool ungrouped;
+
+  GroupTable groups;
+
+  AggregateState[] states;
+
+  int position;
+
+  DataChunk output;
+
+  internal sealed class AggregateSpec
+  {
+    public AggregateFunction Function;
+    public VExpr[] Arguments;
+    public VExpr Filter;
+    public bool Distinct;
+    public Collation Collation;
+  }
+
+  public HashAggregateOp(Operator input, VExpr[] groupBy, AggregateSpec[] aggregates, SqlType[] types, Collation[] groupCollations)
+  {
+    this.input = input;
+    this.groupBy = groupBy;
+    this.aggregates = aggregates;
+    ungrouped = groupBy.Length == 0;
+    Types = types;
+    groups = new GroupTable(groupBy.Select(g => g.Type).ToArray(), groupCollations);
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context)
+  {
+    input.Open(context);
+    groups.Clear();
+    states = aggregates.Select(a =>
+    {
+      var s = a.Function.CreateState(a.Collation);
+      return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray()) : s;
+    }).ToArray();
+    var groupIds = new int[DataChunk.DefaultCapacity];
+    var keyVectors = new Vector[groupBy.Length];
+    var argumentVectors = aggregates.Select(a => new Vector[a.Arguments.Length]).ToArray();
+    int[] filteredGroups = null;
+    Vector[][] filteredArguments = null;
+    if (ungrouped)
+    {
+      groups.Assign(keyVectors, 0, groupIds);
+      foreach (var s in states)
+        s.EnsureGroups(1);
+    }
+    DataChunk chunk;
+    while ((chunk = input.Next(context)) != null)
+    {
+      var n = chunk.Count;
+      if (n == 0)
+        continue;
+      if (groupIds.Length < n)
+        groupIds = new int[n];
+      for (var k = 0; k < groupBy.Length; ++k)
+        keyVectors[k] = groupBy[k].Evaluate(chunk, context);
+      groups.Assign(keyVectors, n, groupIds);
+      for (var a = 0; a < aggregates.Length; ++a)
+      {
+        var spec = aggregates[a];
+        var args = argumentVectors[a];
+        for (var i = 0; i < args.Length; ++i)
+          args[i] = spec.Arguments[i].Evaluate(chunk, context);
+        states[a].EnsureGroups(groups.Count);
+        if (spec.Filter == null)
+        {
+          foreach (var v in args)
+          {
+            if (v.IsConstant)
+              v.Flatten(n);
+          }
+          states[a].Update(groupIds, args, n);
+          continue;
+        }
+        var mask = spec.Filter.Evaluate(chunk, context);
+        filteredGroups ??= new int[DataChunk.DefaultCapacity];
+        if (filteredGroups.Length < n)
+          filteredGroups = new int[n];
+        filteredArguments ??= aggregates.Select(x => x.Arguments.Select(y => new Vector(y.Type, DataChunk.DefaultCapacity)).ToArray()).ToArray();
+        var selection = new List<int>();
+        for (var i = 0; i < n; ++i)
+        {
+          if (!mask.IsNull(i) && mask.I64[mask.IsConstant ? 0 : i] != 0)
+            selection.Add(i);
+        }
+        var sel = selection.ToArray();
+        for (var i = 0; i < sel.Length; ++i)
+          filteredGroups[i] = groupIds[sel[i]];
+        var filtered = filteredArguments[a];
+        for (var i = 0; i < args.Length; ++i)
+          filtered[i].Gather(args[i], sel);
+        states[a].Update(filteredGroups, filtered, sel.Length);
+      }
+    }
+    position = 0;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (position >= groups.Count)
+      return null;
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    var n = Math.Min(DataChunk.DefaultCapacity, groups.Count - position);
+    for (var r = 0; r < n; ++r)
+    {
+      var g = position + r;
+      if (!ungrouped)
+        groups.Keys.CopyRowTo(g, output, r);
+      for (var a = 0; a < states.Length; ++a)
+      {
+        var v = states[a].Result(g);
+        output.Columns[groupBy.Length + a].Set(r, in v);
+      }
+    }
+    output.Count = n;
+    position += n;
+    return output;
+  }
+
+  public override void Close() => input.Close();
+
+  public override string Describe() => ungrouped ? "AGGREGATE" : $"HASH AGGREGATE ({groupBy.Length} keys)";
+}
+
+/// <summary>Removes duplicate rows, streaming the first occurrence of each.</summary>
+internal sealed class DistinctOp : Operator
+{
+  readonly Operator input;
+
+  readonly Collation[] collations;
+
+  GroupTable seen;
+
+  DataChunk output;
+
+  int[] groups = new int[DataChunk.DefaultCapacity];
+
+  public DistinctOp(Operator input, Collation[] collations)
+  {
+    this.input = input;
+    this.collations = collations;
+    Types = input.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override void Open(ExecContext context)
+  {
+    input.Open(context);
+    seen ??= new GroupTable(Types, collations);
+    seen.Clear();
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    while (true)
+    {
+      var chunk = input.Next(context);
+      if (chunk == null)
+        return null;
+      var n = chunk.Count;
+      if (n == 0)
+        continue;
+      if (groups.Length < n)
+        groups = new int[n];
+      var before = seen.Count;
+      seen.Assign(chunk.Columns, n, groups);
+      if (seen.Count == before)
+        continue;
+      var selection = new List<int>();
+      var next = before;
+      for (var i = 0; i < n; ++i)
+      {
+        if (groups[i] == next)
+        {
+          selection.Add(i);
+          ++next;
+        }
+      }
+      output ??= NewChunk(Types);
+      var sel = selection.ToArray();
+      for (var c = 0; c < Types.Length; ++c)
+        output.Columns[c].Gather(chunk.Columns[c], sel);
+      output.Count = sel.Length;
+      return output;
+    }
+  }
+
+  public override void Close() => input.Close();
+
+  public override string Describe() => "DISTINCT";
+}
+
+/// <summary>
+/// A hash join on equality keys, with an optional residual condition over the joined row.
+/// The right side is built into a hash table; the left side streams.
+/// </summary>
+internal sealed class HashJoinOp : Operator
+{
+  readonly Operator left;
+
+  readonly Operator right;
+
+  readonly VExpr[] leftKeys;
+
+  readonly VExpr[] rightKeys;
+
+  readonly VExpr residual;
+
+  readonly Parsing.JoinKind kind;
+
+  readonly int leftWidth;
+
+  ColumnStore build;
+
+  readonly Dictionary<long, int> longHeads = [];
+
+  readonly Dictionary<ByteKey, int> byteHeads = new(ByteKeyComparer.Instance);
+
+  int[] next = [];
+
+  bool[] rightMatched;
+
+  readonly bool singleInt64;
+
+  readonly KeyBuilder builder = new();
+
+  readonly Collation[] keyCollations;
+
+  byte[] collateScratch;
+
+  DataChunk output;
+
+  readonly Queue<DataChunk> pending = new();
+
+  readonly Stack<DataChunk> free = new();
+
+  bool leftDone;
+
+  bool unmatchedEmitted;
+
+  public HashJoinOp(Operator left, Operator right, VExpr[] leftKeys, VExpr[] rightKeys, Collation[] keyCollations, VExpr residual, Parsing.JoinKind kind)
+  {
+    this.left = left;
+    this.right = right;
+    this.leftKeys = leftKeys;
+    this.rightKeys = rightKeys;
+    this.keyCollations = keyCollations;
+    this.residual = residual;
+    this.kind = kind;
+    leftWidth = left.Types.Length;
+    Types = [.. left.Types, .. right.Types];
+    singleInt64 = leftKeys.Length == 1 && leftKeys[0].Type.Physical() == PhysicalType.Int64 && rightKeys[0].Type.Physical() == PhysicalType.Int64;
+  }
+
+  public override IEnumerable<Operator> Children => [left, right];
+
+  bool EncodeKey(Vector[] keys, int row)
+  {
+    builder.Clear();
+    for (var k = 0; k < keys.Length; ++k)
+    {
+      var v = keys[k].Get(row);
+      if (v.IsNull)
+        return false;
+      if (v.Type == SqlType.Text && keyCollations[k] != Collation.Binary)
+        builder.WriteText(Comparison.Collate(v.Span, keyCollations[k], ref collateScratch));
+      else
+        builder.Write(in v, v.Type, false);
+    }
+    return true;
+  }
+
+  public override void Open(ExecContext context)
+  {
+    right.Open(context);
+    build ??= new ColumnStore(right.Types);
+    build.Clear();
+    longHeads.Clear();
+    byteHeads.Clear();
+    var rightKeyVectors = new Vector[rightKeys.Length];
+    var lookup = byteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
+    DataChunk chunk;
+    while ((chunk = right.Next(context)) != null)
+    {
+      var n = chunk.Count;
+      if (n == 0)
+        continue;
+      for (var k = 0; k < rightKeys.Length; ++k)
+        rightKeyVectors[k] = rightKeys[k].Evaluate(chunk, context);
+      var start = build.Count;
+      build.Append(chunk);
+      if (next.Length < build.Count)
+        Array.Resize(ref next, Math.Max(build.Count, next.Length * 2));
+      for (var r = 0; r < n; ++r)
+      {
+        var row = start + r;
+        next[row] = -1;
+        if (singleInt64)
+        {
+          var v = rightKeyVectors[0];
+          if (v.IsNull(r))
+            continue;
+          var key = v.I64[v.IsConstant ? 0 : r];
+          if (longHeads.TryGetValue(key, out var head))
+            next[row] = head;
+          longHeads[key] = row;
+          continue;
+        }
+        if (!EncodeKey(rightKeyVectors, r))
+          continue;
+        if (lookup.TryGetValue(builder.Span, out var h))
+          next[row] = h;
+        lookup[builder.Span] = row;
+      }
+    }
+    right.Close();
+    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+    left.Open(context);
+    leftDone = false;
+    unmatchedEmitted = false;
+    pending.Clear();
+  }
+
+  DataChunk Rent()
+  {
+    var c = free.Count > 0 ? free.Pop() : NewChunk(Types);
+    ResetNulls(c);
+    c.Count = 0;
+    return c;
+  }
+
+  void Flush(ref DataChunk current)
+  {
+    if (current != null && current.Count > 0)
+    {
+      pending.Enqueue(current);
+      current = null;
+    }
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (output != null)
+    {
+      free.Push(output);
+      output = null;
+    }
+    while (pending.Count == 0)
+    {
+      if (leftDone)
+      {
+        if (rightMatched != null && !unmatchedEmitted)
+        {
+          unmatchedEmitted = true;
+          EmitUnmatchedRight();
+          continue;
+        }
+        return null;
+      }
+      var chunk = left.Next(context);
+      if (chunk == null)
+      {
+        leftDone = true;
+        continue;
+      }
+      if (chunk.Count > 0)
+        Probe(chunk, context);
+    }
+    output = pending.Dequeue();
+    return output;
+  }
+
+  void Probe(DataChunk chunk, ExecContext context)
+  {
+    var n = chunk.Count;
+    var keys = new Vector[leftKeys.Length];
+    for (var k = 0; k < leftKeys.Length; ++k)
+      keys[k] = leftKeys[k].Evaluate(chunk, context);
+    var lookup = byteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
+    var leftMatched = kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full ? new bool[n] : null;
+    DataChunk current = null;
+    var pairLeft = new List<int>();
+    var pairRight = new List<int>();
+    void EmitPairs()
+    {
+      if (pairLeft.Count == 0)
+        return;
+      var c = Rent();
+      for (var p = 0; p < pairLeft.Count; ++p)
+      {
+        for (var col = 0; col < leftWidth; ++col)
+          c.Columns[col].CopyRow(chunk.Columns[col], pairLeft[p], p);
+        build.CopyRowTo(pairRight[p], c, p, leftWidth);
+      }
+      c.Count = pairLeft.Count;
+      if (residual != null)
+      {
+        var mask = residual.Evaluate(c, context);
+        var selection = new List<int>();
+        for (var p = 0; p < c.Count; ++p)
+        {
+          if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
+            selection.Add(p);
+        }
+        if (selection.Count < c.Count)
+        {
+          var filtered = Rent();
+          var sel = selection.ToArray();
+          for (var col = 0; col < Types.Length; ++col)
+            filtered.Columns[col].Gather(c.Columns[col], sel);
+          filtered.Count = sel.Length;
+          foreach (var p in sel)
+          {
+            if (leftMatched != null)
+              leftMatched[pairLeft[p]] = true;
+            if (rightMatched != null)
+              rightMatched[pairRight[p]] = true;
+          }
+          free.Push(c);
+          c = filtered;
+        }
+        else
+          MarkAll();
+      }
+      else
+        MarkAll();
+      if (c.Count > 0)
+        pending.Enqueue(c);
+      else
+        free.Push(c);
+      pairLeft.Clear();
+      pairRight.Clear();
+
+      void MarkAll()
+      {
+        for (var p = 0; p < pairLeft.Count; ++p)
+        {
+          if (leftMatched != null)
+            leftMatched[pairLeft[p]] = true;
+          if (rightMatched != null)
+            rightMatched[pairRight[p]] = true;
+        }
+      }
+    }
+    for (var r = 0; r < n; ++r)
+    {
+      int head;
+      if (singleInt64)
+      {
+        var v = keys[0];
+        if (v.IsNull(r) || !longHeads.TryGetValue(v.I64[v.IsConstant ? 0 : r], out head))
+          continue;
+      }
+      else
+      {
+        if (!EncodeKey(keys, r) || !lookup.TryGetValue(builder.Span, out head))
+          continue;
+      }
+      for (var m = head; m >= 0; m = next[m])
+      {
+        pairLeft.Add(r);
+        pairRight.Add(m);
+        if (pairLeft.Count == DataChunk.DefaultCapacity)
+          EmitPairs();
+      }
+    }
+    EmitPairs();
+    if (leftMatched != null)
+    {
+      for (var r = 0; r < n; ++r)
+      {
+        if (leftMatched[r])
+          continue;
+        current ??= Rent();
+        var p = current.Count;
+        for (var col = 0; col < leftWidth; ++col)
+          current.Columns[col].CopyRow(chunk.Columns[col], r, p);
+        for (var col = leftWidth; col < Types.Length; ++col)
+          current.Columns[col].SetNull(p);
+        current.Count = p + 1;
+        if (current.Count == DataChunk.DefaultCapacity)
+          Flush(ref current);
+      }
+      Flush(ref current);
+    }
+  }
+
+  void EmitUnmatchedRight()
+  {
+    DataChunk current = null;
+    for (var r = 0; r < build.Count; ++r)
+    {
+      if (rightMatched[r])
+        continue;
+      current ??= Rent();
+      var p = current.Count;
+      for (var col = 0; col < leftWidth; ++col)
+        current.Columns[col].SetNull(p);
+      build.CopyRowTo(r, current, p, leftWidth);
+      current.Count = p + 1;
+      if (current.Count == DataChunk.DefaultCapacity)
+        Flush(ref current);
+    }
+    Flush(ref current);
+  }
+
+  public override void Close() => left.Close();
+
+  public override string Describe() => $"HASH JOIN {kind.ToString().ToUpperInvariant()} ({leftKeys.Length} keys)";
+}
+
+/// <summary>
+/// A nested-loop join: the right side is materialized, and every pair is tested.
+/// </summary>
+internal sealed class NestedLoopJoinOp : Operator
+{
+  readonly Operator left;
+
+  readonly Operator right;
+
+  readonly VExpr condition;
+
+  readonly Parsing.JoinKind kind;
+
+  readonly int leftWidth;
+
+  ColumnStore build;
+
+  bool[] rightMatched;
+
+  readonly Queue<DataChunk> pending = new();
+
+  readonly Stack<DataChunk> free = new();
+
+  DataChunk output;
+
+  bool leftDone;
+
+  bool unmatchedEmitted;
+
+  public NestedLoopJoinOp(Operator left, Operator right, VExpr condition, Parsing.JoinKind kind)
+  {
+    this.left = left;
+    this.right = right;
+    this.condition = condition;
+    this.kind = kind;
+    leftWidth = left.Types.Length;
+    Types = [.. left.Types, .. right.Types];
+  }
+
+  public override IEnumerable<Operator> Children => [left, right];
+
+  public override void Open(ExecContext context)
+  {
+    right.Open(context);
+    build ??= new ColumnStore(right.Types);
+    build.Clear();
+    DataChunk chunk;
+    while ((chunk = right.Next(context)) != null)
+      build.Append(chunk);
+    right.Close();
+    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+    left.Open(context);
+    leftDone = false;
+    unmatchedEmitted = false;
+    pending.Clear();
+  }
+
+  DataChunk Rent()
+  {
+    var c = free.Count > 0 ? free.Pop() : NewChunk(Types);
+    ResetNulls(c);
+    c.Count = 0;
+    return c;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (output != null)
+    {
+      free.Push(output);
+      output = null;
+    }
+    while (pending.Count == 0)
+    {
+      if (leftDone)
+      {
+        if (rightMatched != null && !unmatchedEmitted)
+        {
+          unmatchedEmitted = true;
+          DataChunk current = null;
+          for (var r = 0; r < build.Count; ++r)
+          {
+            if (rightMatched[r])
+              continue;
+            current ??= Rent();
+            var p = current.Count;
+            for (var col = 0; col < leftWidth; ++col)
+              current.Columns[col].SetNull(p);
+            build.CopyRowTo(r, current, p, leftWidth);
+            current.Count = p + 1;
+            if (current.Count == DataChunk.DefaultCapacity)
+            {
+              pending.Enqueue(current);
+              current = null;
+            }
+          }
+          if (current != null && current.Count > 0)
+            pending.Enqueue(current);
+          continue;
+        }
+        return null;
+      }
+      var chunk = left.Next(context);
+      if (chunk == null)
+      {
+        leftDone = true;
+        continue;
+      }
+      if (chunk.Count > 0)
+        Process(chunk, context);
+    }
+    output = pending.Dequeue();
+    return output;
+  }
+
+  void Process(DataChunk chunk, ExecContext context)
+  {
+    var n = chunk.Count;
+    var leftMatched = kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full ? new bool[n] : null;
+    var pairLeft = new List<int>();
+    var pairRight = new List<int>();
+    void Emit()
+    {
+      if (pairLeft.Count == 0)
+        return;
+      var c = Rent();
+      for (var p = 0; p < pairLeft.Count; ++p)
+      {
+        for (var col = 0; col < leftWidth; ++col)
+          c.Columns[col].CopyRow(chunk.Columns[col], pairLeft[p], p);
+        build.CopyRowTo(pairRight[p], c, p, leftWidth);
+      }
+      c.Count = pairLeft.Count;
+      if (condition != null)
+      {
+        var mask = condition.Evaluate(c, context);
+        var selection = new List<int>();
+        for (var p = 0; p < c.Count; ++p)
+        {
+          if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
+            selection.Add(p);
+        }
+        var sel = selection.ToArray();
+        foreach (var p in sel)
+        {
+          if (leftMatched != null)
+            leftMatched[pairLeft[p]] = true;
+          if (rightMatched != null)
+            rightMatched[pairRight[p]] = true;
+        }
+        if (sel.Length < c.Count)
+        {
+          var filtered = Rent();
+          for (var col = 0; col < Types.Length; ++col)
+            filtered.Columns[col].Gather(c.Columns[col], sel);
+          filtered.Count = sel.Length;
+          free.Push(c);
+          c = filtered;
+        }
+      }
+      else
+      {
+        for (var p = 0; p < pairLeft.Count; ++p)
+        {
+          if (leftMatched != null)
+            leftMatched[pairLeft[p]] = true;
+          if (rightMatched != null)
+            rightMatched[pairRight[p]] = true;
+        }
+      }
+      if (c.Count > 0)
+        pending.Enqueue(c);
+      else
+        free.Push(c);
+      pairLeft.Clear();
+      pairRight.Clear();
+    }
+    for (var r = 0; r < n; ++r)
+    {
+      for (var m = 0; m < build.Count; ++m)
+      {
+        pairLeft.Add(r);
+        pairRight.Add(m);
+        if (pairLeft.Count == DataChunk.DefaultCapacity)
+          Emit();
+      }
+    }
+    Emit();
+    if (leftMatched != null)
+    {
+      DataChunk current = null;
+      for (var r = 0; r < n; ++r)
+      {
+        if (leftMatched[r])
+          continue;
+        current ??= Rent();
+        var p = current.Count;
+        for (var col = 0; col < leftWidth; ++col)
+          current.Columns[col].CopyRow(chunk.Columns[col], r, p);
+        for (var col = leftWidth; col < Types.Length; ++col)
+          current.Columns[col].SetNull(p);
+        current.Count = p + 1;
+        if (current.Count == DataChunk.DefaultCapacity)
+        {
+          pending.Enqueue(current);
+          current = null;
+        }
+      }
+      if (current != null && current.Count > 0)
+        pending.Enqueue(current);
+    }
+  }
+
+  public override void Close() => left.Close();
+
+  public override string Describe() => $"NESTED LOOP JOIN {kind.ToString().ToUpperInvariant()}";
+}
+
+/// <summary>UNION [ALL], INTERSECT and EXCEPT.</summary>
+internal sealed class SetOperationOp : Operator
+{
+  readonly Operator left;
+
+  readonly Operator right;
+
+  readonly Parsing.CompoundOperator op;
+
+  readonly Collation[] collations;
+
+  GroupTable seen;
+
+  GroupTable rightRows;
+
+  bool onRight;
+
+  DataChunk output;
+
+  int[] groups = new int[DataChunk.DefaultCapacity];
+
+  int[] probe = new int[DataChunk.DefaultCapacity];
+
+  public SetOperationOp(Operator left, Operator right, Parsing.CompoundOperator op, Collation[] collations)
+  {
+    this.left = left;
+    this.right = right;
+    this.op = op;
+    this.collations = collations;
+    Types = left.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [left, right];
+
+  public override void Open(ExecContext context)
+  {
+    left.Open(context);
+    onRight = false;
+    seen ??= new GroupTable(Types, collations);
+    seen.Clear();
+    if (op is Parsing.CompoundOperator.Intersect or Parsing.CompoundOperator.Except)
+    {
+      rightRows ??= new GroupTable(Types, collations);
+      rightRows.Clear();
+      right.Open(context);
+      DataChunk chunk;
+      while ((chunk = right.Next(context)) != null)
+      {
+        if (chunk.Count == 0)
+          continue;
+        if (groups.Length < chunk.Count)
+          groups = new int[chunk.Count];
+        rightRows.Assign(chunk.Columns, chunk.Count, groups);
+      }
+      right.Close();
+    }
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    while (true)
+    {
+      DataChunk chunk;
+      if (!onRight)
+      {
+        chunk = left.Next(context);
+        if (chunk == null)
+        {
+          left.Close();
+          if (op is Parsing.CompoundOperator.Union or Parsing.CompoundOperator.UnionAll)
+          {
+            onRight = true;
+            right.Open(context);
+            continue;
+          }
+          return null;
+        }
+      }
+      else
+      {
+        chunk = right.Next(context);
+        if (chunk == null)
+        {
+          right.Close();
+          return null;
+        }
+      }
+      var n = chunk.Count;
+      if (n == 0)
+        continue;
+      if (op == Parsing.CompoundOperator.UnionAll)
+        return chunk;
+      if (groups.Length < n)
+      {
+        groups = new int[n];
+        probe = new int[n];
+      }
+      var selection = new List<int>();
+      if (op == Parsing.CompoundOperator.Union)
+      {
+        var before = seen.Count;
+        seen.Assign(chunk.Columns, n, groups);
+        var nextNew = before;
+        for (var i = 0; i < n; ++i)
+        {
+          if (groups[i] == nextNew)
+          {
+            selection.Add(i);
+            ++nextNew;
+          }
+        }
+      }
+      else
+      {
+        // INTERSECT keeps distinct left rows found on the right; EXCEPT the others.
+        var rightCount = rightRows.Count;
+        var probeTable = rightRows;
+        for (var i = 0; i < n; ++i)
+        {
+          var single = new DataChunk(chunk.Columns, n);
+          _ = single;
+        }
+        var before = seen.Count;
+        seen.Assign(chunk.Columns, n, groups);
+        var nextNew = before;
+        var beforeRight = probeTable.Count;
+        probeTable.Assign(chunk.Columns, n, probe);
+        for (var i = 0; i < n; ++i)
+        {
+          var isNew = groups[i] == nextNew;
+          if (isNew)
+            ++nextNew;
+          var inRight = probe[i] < rightCount;
+          if (isNew && (op == Parsing.CompoundOperator.Intersect ? inRight : !inRight))
+            selection.Add(i);
+        }
+        _ = beforeRight;
+      }
+      if (selection.Count == 0)
+        continue;
+      output ??= NewChunk(Types);
+      var sel = selection.ToArray();
+      for (var c = 0; c < Types.Length; ++c)
+        output.Columns[c].Gather(chunk.Columns[c], sel);
+      output.Count = sel.Length;
+      return output;
+    }
+  }
+
+  public override string Describe() => op.ToString().ToUpperInvariant();
+}
+
+/// <summary>Reads a materialized common table expression.</summary>
+internal sealed class CteScanOp : Operator
+{
+  readonly CteDefinition cte;
+
+  readonly Planner planner;
+
+  ColumnStore rows;
+
+  int position;
+
+  DataChunk output;
+
+  public CteScanOp(CteDefinition cte, Planner planner, SqlType[] types)
+  {
+    this.cte = cte;
+    this.planner = planner;
+    Types = types;
+  }
+
+  public override void Open(ExecContext context)
+  {
+    rows = planner.MaterializeCte(cte, context);
+    position = 0;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (position >= rows.Count)
+      return null;
+    var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
+    output ??= NewChunk(Types);
+    Span<int> sel = stackalloc int[n];
+    for (var i = 0; i < n; ++i)
+      sel[i] = position + i;
+    rows.Gather(sel, output, Types.Length);
+    position += n;
+    return output;
+  }
+
+  public override string Describe() => $"CTE SCAN {cte.Name}";
+}
+
+/// <summary>Reads the working table of a recursive CTE inside its recursive part.</summary>
+internal sealed class WorkingTableScanOp : Operator
+{
+  readonly CteDefinition cte;
+
+  int position;
+
+  DataChunk output;
+
+  public WorkingTableScanOp(CteDefinition cte, SqlType[] types)
+  {
+    this.cte = cte;
+    Types = types;
+  }
+
+  public override void Open(ExecContext context) => position = 0;
+
+  public override DataChunk Next(ExecContext context)
+  {
+    var rows = RecursiveCteOp.WorkingTable(context, cte);
+    if (rows == null || position >= rows.Count)
+      return null;
+    var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
+    output ??= NewChunk(Types);
+    Span<int> sel = stackalloc int[n];
+    for (var i = 0; i < n; ++i)
+      sel[i] = position + i;
+    rows.Gather(sel, output, Types.Length);
+    position += n;
+    return output;
+  }
+
+  public override string Describe() => $"WORKING TABLE {cte.Name}";
+}
+
+/// <summary>
+/// WITH RECURSIVE: runs the initial part, then the recursive part over the rows the
+/// previous step produced, until a step produces none. Rows stream out as they are made,
+/// so a LIMIT above stops the recursion.
+/// </summary>
+internal sealed class RecursiveCteOp : Operator
+{
+  readonly CteDefinition cte;
+
+  readonly Operator initial;
+
+  readonly Operator recursive;
+
+  GroupTable seen;
+
+  ColumnStore produced;
+
+  int position;
+
+  bool initialDone;
+
+  int[] groups = new int[DataChunk.DefaultCapacity];
+
+  DataChunk output;
+
+  public RecursiveCteOp(CteDefinition cte, Operator initial, Operator recursive)
+  {
+    this.cte = cte;
+    this.initial = initial;
+    this.recursive = recursive;
+    Types = cte.Columns.Select(c => c.Type).ToArray();
+  }
+
+  public static ColumnStore WorkingTable(ExecContext context, CteDefinition cte) =>
+      context.WorkingTables.TryGetValue(cte, out var rows) ? rows : null;
+
+  public override void Open(ExecContext context)
+  {
+    seen ??= new GroupTable(Types, Types.Select(_ => Collation.Binary).ToArray());
+    seen.Clear();
+    produced = new ColumnStore(Types);
+    context.WorkingTables[cte] = new ColumnStore(Types);
+    initial.Open(context);
+    initialDone = false;
+    position = 0;
+  }
+
+  void Add(DataChunk chunk, ColumnStore target)
+  {
+    if (!cte.RecursiveDistinct)
+    {
+      target.Append(chunk);
+      return;
+    }
+    if (groups.Length < chunk.Count)
+      groups = new int[chunk.Count];
+    var before = seen.Count;
+    seen.Assign(chunk.Columns, chunk.Count, groups);
+    var nextNew = before;
+    for (var i = 0; i < chunk.Count; ++i)
+    {
+      if (groups[i] == nextNew)
+      {
+        target.AppendRow(chunk, i);
+        ++nextNew;
+      }
+    }
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    while (true)
+    {
+      if (position < produced.Count)
+      {
+        var n = Math.Min(DataChunk.DefaultCapacity, produced.Count - position);
+        output ??= NewChunk(Types);
+        var sel = new int[n];
+        for (var i = 0; i < n; ++i)
+          sel[i] = position + i;
+        produced.Gather(sel, output, Types.Length);
+        position += n;
+        return output;
+      }
+      // Everything produced so far was returned: produce the next step.
+      var step = new ColumnStore(Types);
+      if (!initialDone)
+      {
+        DataChunk chunk;
+        while ((chunk = initial.Next(context)) != null)
+        {
+          if (chunk.Count > 0)
+            Add(chunk, step);
+        }
+        initial.Close();
+        initialDone = true;
+      }
+      else
+      {
+        var working = context.WorkingTables[cte];
+        if (working.Count == 0)
+          return null;
+        recursive.Open(context);
+        DataChunk chunk;
+        while ((chunk = recursive.Next(context)) != null)
+        {
+          if (chunk.Count > 0)
+            Add(chunk, step);
+        }
+        recursive.Close();
+      }
+      context.WorkingTables[cte] = step;
+      if (step.Count == 0)
+        return null;
+      produced = step;
+      position = 0;
+    }
+  }
+
+  public override string Describe() => $"RECURSIVE CTE {cte.Name}";
+}
+
+internal sealed class GenerateSeriesOp : Operator
+{
+  readonly VExpr[] arguments;
+
+  long current;
+
+  long stop;
+
+  long step;
+
+  bool done;
+
+  DataChunk output;
+
+  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
+
+  public GenerateSeriesOp(VExpr[] arguments)
+  {
+    this.arguments = arguments;
+    Types = [SqlType.Integer];
+  }
+
+  public override void Open(ExecContext context)
+  {
+    var start = arguments[0].Evaluate(Empty, context);
+    current = start.IsNull(0) ? 0 : start.I64[0];
+    stop = arguments.Length > 1 ? arguments[1].Evaluate(Empty, context).I64[0] : long.MaxValue;
+    step = arguments.Length > 2 ? arguments[2].Evaluate(Empty, context).I64[0] : 1;
+    done = step == 0 || start.IsNull(0);
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (done)
+      return null;
+    output ??= NewChunk(Types);
+    var n = 0;
+    var values = output.Columns[0].I64;
+    while (n < DataChunk.DefaultCapacity)
+    {
+      if (step > 0 ? current > stop : current < stop)
+      {
+        done = true;
+        break;
+      }
+      values[n++] = current;
+      var nextValue = current + step;
+      if ((step > 0 && nextValue < current) || (step < 0 && nextValue > current))
+      {
+        done = true;
+        break;
+      }
+      current = nextValue;
+    }
+    output.Count = n;
+    return n == 0 ? null : output;
+  }
+
+  public override string Describe() => "GENERATE_SERIES";
+}

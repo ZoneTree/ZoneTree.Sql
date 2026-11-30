@@ -1,0 +1,607 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Types;
+using ZoneTree.Transactional;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// One column of a seek: an equality value or IN list, or the range on the column after the equalities.
+/// </summary>
+internal sealed class SeekColumn
+{
+  public SqlType Type;
+
+  public bool Descending;
+
+  public Collation Collation;
+
+  /// <summary>Equality: one value, or several for IN.</summary>
+  public VExpr[] Values;
+
+  /// <summary>IS NULL.</summary>
+  public bool IsNull;
+
+  public VExpr Low;
+
+  public bool LowInclusive;
+
+  public VExpr High;
+
+  public bool HighInclusive;
+
+  public bool IsRange => Values == null && !IsNull;
+}
+
+/// <summary>
+/// How a scan seeks: a storage id, the equality columns of a key prefix, and an
+/// optional range on the next column. Ranges are half-open byte intervals [lower, upper).
+/// </summary>
+internal sealed class SeekSpec
+{
+  public int StorageId;
+
+  public List<SeekColumn> Columns = [];
+
+  public bool IsFullScan => Columns.Count == 0;
+
+  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
+
+  /// <summary>Builds the byte ranges for this execution's parameter values, in key order.</summary>
+  public List<(StoreKey Lower, StoreKey Upper)> Ranges(ExecContext context, TableCodec codec)
+  {
+    var builder = new KeyBuilder();
+    builder.WriteInt64(StorageId);
+    var prefixes = new List<byte[]> { builder.ToArray() };
+    var ranges = new List<(StoreKey, StoreKey)>();
+    foreach (var column in Columns)
+    {
+      if (column.IsNull)
+      {
+        for (var p = 0; p < prefixes.Count; ++p)
+        {
+          builder.Clear();
+          builder.AppendRaw(prefixes[p]);
+          builder.WriteNull(column.Descending);
+          prefixes[p] = builder.ToArray();
+        }
+        continue;
+      }
+      if (column.Values != null)
+      {
+        var values = new List<SqlValue>();
+        foreach (var e in column.Values)
+        {
+          var v = e.Evaluate(Empty, context).Get(0);
+          if (!v.IsNull)
+            values.Add(v);
+        }
+        if (values.Count == 0)
+          return ranges;
+        var next = new List<byte[]>();
+        foreach (var prefix in prefixes)
+        {
+          foreach (var v in values)
+          {
+            builder.Clear();
+            builder.AppendRaw(prefix);
+            codec.WriteKeyValue(builder, in v, column.Type, column.Descending, column.Collation);
+            next.Add(builder.ToArray());
+          }
+        }
+        // Keep the ranges in key order and without duplicates.
+        next.Sort((a, b) => a.AsSpan().SequenceCompareTo(b));
+        prefixes = next.Where((x, i) => i == 0 || !x.AsSpan().SequenceEqual(next[i - 1])).ToList();
+        continue;
+      }
+      // A range: the last seek column.
+      SqlValue low = default, high = default;
+      var hasLow = column.Low != null;
+      var hasHigh = column.High != null;
+      if (hasLow)
+      {
+        low = column.Low.Evaluate(Empty, context).Get(0);
+        if (low.IsNull)
+          return ranges;
+      }
+      if (hasHigh)
+      {
+        high = column.High.Evaluate(Empty, context).Get(0);
+        if (high.IsNull)
+          return ranges;
+      }
+      foreach (var prefix in prefixes)
+      {
+        // In value order: [low, high]. A descending column reverses the bytes.
+        StoreKey lower, upper;
+        if (!column.Descending)
+        {
+          builder.Clear();
+          builder.AppendRaw(prefix);
+          if (hasLow)
+          {
+            codec.WriteKeyValue(builder, in low, column.Type, false, column.Collation);
+            if (!column.LowInclusive)
+              builder.AppendPrefixEnd();
+          }
+          else
+            builder.AppendRaw([KeyTags.Bytes]);
+          lower = builder.ToKey();
+          builder.Clear();
+          builder.AppendRaw(prefix);
+          if (hasHigh)
+          {
+            codec.WriteKeyValue(builder, in high, column.Type, false, column.Collation);
+            if (column.HighInclusive)
+              builder.AppendPrefixEnd();
+          }
+          else
+            builder.AppendPrefixEnd();
+          upper = builder.ToKey();
+        }
+        else
+        {
+          builder.Clear();
+          builder.AppendRaw(prefix);
+          if (hasHigh)
+          {
+            codec.WriteKeyValue(builder, in high, column.Type, true, column.Collation);
+            if (!column.HighInclusive)
+              builder.AppendPrefixEnd();
+          }
+          lower = builder.ToKey();
+          builder.Clear();
+          builder.AppendRaw(prefix);
+          if (hasLow)
+          {
+            codec.WriteKeyValue(builder, in low, column.Type, true, column.Collation);
+            if (column.LowInclusive)
+              builder.AppendPrefixEnd();
+          }
+          else
+            builder.AppendRaw([unchecked((byte)~KeyTags.Null)]);
+          upper = builder.ToKey();
+        }
+        if (StoreKey.Compare(in lower, in upper) < 0)
+          ranges.Add((lower, upper));
+      }
+      return ranges;
+    }
+    foreach (var prefix in prefixes)
+    {
+      builder.Clear();
+      builder.AppendRaw(prefix);
+      var lower = builder.ToKey();
+      builder.AppendPrefixEnd();
+      ranges.Add((lower, builder.ToKey()));
+    }
+    return ranges;
+  }
+}
+
+/// <summary>
+/// Scans a table's rows in key order over seek ranges, decoding the needed columns.
+/// </summary>
+internal sealed class TableScanOp : Operator
+{
+  readonly TableDef table;
+
+  readonly SeekSpec seek;
+
+  readonly bool reverse;
+
+  readonly bool[] needed;
+
+  readonly bool anyStoredNeeded;
+
+  readonly bool emitRowRefs;
+
+  readonly bool expectLarge;
+
+  TableCodec codec;
+
+  List<(StoreKey Lower, StoreKey Upper)> ranges;
+
+  int rangeIndex;
+
+  ITransactionIterator<StoreKey, byte[]> iterator;
+
+  bool positioned;
+
+  DataChunk output;
+
+  public TableScanOp(TableDef table, SeekSpec seek, bool reverse, bool[] needed, bool emitRowRefs, bool expectLarge)
+  {
+    this.table = table;
+    this.seek = seek;
+    this.reverse = reverse;
+    this.needed = needed;
+    this.emitRowRefs = emitRowRefs;
+    this.expectLarge = expectLarge;
+    var types = table.Columns.Select(c => c.Type).ToList();
+    if (table.IsRowidTable)
+      types.Add(SqlType.Integer);
+    Types = [.. types];
+    anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
+  }
+
+  public TableDef Table => table;
+
+  public SeekSpec Seek => seek;
+
+  public override void Open(ExecContext context)
+  {
+    codec ??= new TableCodec(table);
+    ranges = seek.Ranges(context, codec);
+    rangeIndex = 0;
+    iterator?.Dispose();
+    iterator = context.Transaction.CreateIterator(reverse, expectLarge ? 64 : 0, !expectLarge);
+    positioned = false;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (rangeIndex >= ranges.Count)
+      return null;
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    if (emitRowRefs && output.RowKeys == null)
+    {
+      output.RowKeys = new StoreKey[DataChunk.DefaultCapacity];
+      output.RowValues = new byte[DataChunk.DefaultCapacity][];
+    }
+    var n = 0;
+    var it = iterator;
+    while (n < DataChunk.DefaultCapacity && rangeIndex < ranges.Count)
+    {
+      var (lower, upper) = ranges[rangeIndex];
+      if (!positioned)
+      {
+        it.Seek(reverse ? upper : lower);
+        positioned = true;
+      }
+      if (!it.Next())
+      {
+        NextRange();
+        continue;
+      }
+      var key = it.CurrentKey;
+      if (reverse)
+      {
+        if (StoreKey.Compare(in key, in upper) >= 0)
+          continue;
+        if (StoreKey.Compare(in key, in lower) < 0)
+        {
+          NextRange();
+          continue;
+        }
+      }
+      else if (StoreKey.Compare(in key, in upper) >= 0)
+      {
+        NextRange();
+        continue;
+      }
+      var value = it.CurrentValue;
+      codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
+      if (emitRowRefs)
+      {
+        output.RowKeys[n] = key;
+        output.RowValues[n] = value;
+      }
+      ++n;
+    }
+    output.Count = n;
+    if (n == 0)
+      return null;
+    if ((n & 0x3FF) == 0)
+      context.CheckCancellation();
+    return output;
+  }
+
+  void NextRange()
+  {
+    ++rangeIndex;
+    positioned = false;
+  }
+
+  public override void Close()
+  {
+    iterator?.Dispose();
+    iterator = null;
+  }
+
+  public override string Describe() =>
+      seek.IsFullScan ? $"SCAN {table.Name}" : $"SEARCH {table.Name} USING PRIMARY KEY ({seek.Columns.Count} columns)";
+}
+
+/// <summary>
+/// Scans an index in key order; fetches each row by its key, or reads the index alone
+/// when it covers the needed columns.
+/// </summary>
+internal sealed class IndexScanOp : Operator
+{
+  readonly TableDef table;
+
+  readonly IndexDef index;
+
+  readonly SeekSpec seek;
+
+  readonly bool reverse;
+
+  readonly bool[] needed;
+
+  readonly bool covering;
+
+  readonly bool emitRowRefs;
+
+  TableCodec codec;
+
+  List<(StoreKey Lower, StoreKey Upper)> ranges;
+
+  int rangeIndex;
+
+  ITransactionIterator<StoreKey, byte[]> iterator;
+
+  bool positioned;
+
+  DataChunk output;
+
+  readonly KeyBuilder builder = new();
+
+  readonly bool anyStoredNeeded;
+
+  public IndexScanOp(TableDef table, IndexDef index, SeekSpec seek, bool reverse, bool[] needed, bool covering, bool emitRowRefs)
+  {
+    this.table = table;
+    this.index = index;
+    this.seek = seek;
+    this.reverse = reverse;
+    this.needed = needed;
+    this.covering = covering && !emitRowRefs;
+    this.emitRowRefs = emitRowRefs;
+    var types = table.Columns.Select(c => c.Type).ToList();
+    if (table.IsRowidTable)
+      types.Add(SqlType.Integer);
+    Types = [.. types];
+    anyStoredNeeded = true;
+  }
+
+  public IndexDef Index => index;
+
+  public override void Open(ExecContext context)
+  {
+    codec ??= new TableCodec(table);
+    ranges = seek.Ranges(context, codec);
+    rangeIndex = 0;
+    iterator?.Dispose();
+    iterator = context.Transaction.CreateIterator(reverse, 0, true);
+    positioned = false;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (rangeIndex >= ranges.Count)
+      return null;
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    if (emitRowRefs && output.RowKeys == null)
+    {
+      output.RowKeys = new StoreKey[DataChunk.DefaultCapacity];
+      output.RowValues = new byte[DataChunk.DefaultCapacity][];
+    }
+    var n = 0;
+    var it = iterator;
+    var tx = context.Transaction;
+    while (n < DataChunk.DefaultCapacity && rangeIndex < ranges.Count)
+    {
+      var (lower, upper) = ranges[rangeIndex];
+      if (!positioned)
+      {
+        it.Seek(reverse ? upper : lower);
+        positioned = true;
+      }
+      if (!it.Next())
+      {
+        NextRange();
+        continue;
+      }
+      var key = it.CurrentKey;
+      if (reverse)
+      {
+        if (StoreKey.Compare(in key, in upper) >= 0)
+          continue;
+        if (StoreKey.Compare(in key, in lower) < 0)
+        {
+          NextRange();
+          continue;
+        }
+      }
+      else if (StoreKey.Compare(in key, in upper) >= 0)
+      {
+        NextRange();
+        continue;
+      }
+      var entryValue = it.CurrentValue;
+      if (covering)
+      {
+        DecodeCovering(in key, entryValue, n);
+        ++n;
+        continue;
+      }
+      var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
+      if (!tx.TryGet(in rowKey, out var rowValue))
+        continue;
+      codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded);
+      if (emitRowRefs)
+      {
+        output.RowKeys[n] = rowKey;
+        output.RowValues[n] = rowValue;
+      }
+      ++n;
+    }
+    output.Count = n;
+    if (n == 0)
+      return null;
+    return output;
+  }
+
+  /// <summary>Decodes the index columns and the row key columns from an entry.</summary>
+  void DecodeCovering(in StoreKey key, byte[] entryValue, int row)
+  {
+    var bytes = codec.KeyBytes(in key, out var length);
+    var shortKey = key.Long == null;
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    foreach (var c in index.Columns)
+    {
+      if (c.Ordinal == codec.RowidSlot || !needed[c.Ordinal])
+      {
+        reader.Skip();
+        continue;
+      }
+      var type = table.Columns[c.Ordinal].Type;
+      var v = reader.Read(type);
+      if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
+        v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      output.Columns[c.Ordinal].Set(row, in v);
+    }
+    // The row key's columns follow in the key, or sit in the value of a unique entry.
+    KeyReader suffix;
+    var suffixShort = shortKey;
+    if (entryValue.Length > 1)
+    {
+      suffix = new KeyReader(entryValue, 1, entryValue.Length - 1);
+      suffixShort = false;
+    }
+    else
+      suffix = reader;
+    if (table.IsRowidTable)
+    {
+      var rowid = suffix.ReadInt64();
+      if (needed[codec.RowidSlot])
+        output.Columns[codec.RowidSlot].I64[row] = rowid;
+      if (table.RowidColumn >= 0 && needed[table.RowidColumn])
+        output.Columns[table.RowidColumn].I64[row] = rowid;
+      return;
+    }
+    foreach (var k in table.Key)
+    {
+      if (!needed[k.Ordinal] || k.Collation != Collation.Binary)
+      {
+        suffix.Skip();
+        continue;
+      }
+      var type = table.Columns[k.Ordinal].Type;
+      var v = suffix.Read(type);
+      if (suffixShort && type is SqlType.Text or SqlType.Blob && !v.IsNull)
+        v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      output.Columns[k.Ordinal].Set(row, in v);
+    }
+  }
+
+  void NextRange()
+  {
+    ++rangeIndex;
+    positioned = false;
+  }
+
+  public override void Close()
+  {
+    iterator?.Dispose();
+    iterator = null;
+  }
+
+  public override string Describe() =>
+      $"SEARCH {table.Name} USING {(covering ? "COVERING " : "")}INDEX {index.Name} ({seek.Columns.Count} columns)";
+}
+
+/// <summary>
+/// Reads rows by full primary keys, or by full unique-index keys: no iterator.
+/// </summary>
+internal sealed class PointGetOp : Operator
+{
+  readonly TableDef table;
+
+  /// <summary>The unique index the key values are for, or null for the primary key.</summary>
+  readonly IndexDef index;
+
+  readonly SeekSpec seek;
+
+  readonly bool[] needed;
+
+  readonly bool emitRowRefs;
+
+  TableCodec codec;
+
+  List<(StoreKey Lower, StoreKey Upper)> keys;
+
+  bool done;
+
+  DataChunk output;
+
+  readonly KeyBuilder builder = new();
+
+  public PointGetOp(TableDef table, IndexDef index, SeekSpec seek, bool[] needed, bool emitRowRefs)
+  {
+    this.table = table;
+    this.index = index;
+    this.seek = seek;
+    this.needed = needed;
+    this.emitRowRefs = emitRowRefs;
+    var types = table.Columns.Select(c => c.Type).ToList();
+    if (table.IsRowidTable)
+      types.Add(SqlType.Integer);
+    Types = [.. types];
+  }
+
+  public override void Open(ExecContext context)
+  {
+    codec ??= new TableCodec(table);
+    keys = seek.Ranges(context, codec);
+    done = false;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (done)
+      return null;
+    done = true;
+    output ??= NewChunk(Types, Math.Max(1, Math.Min(keys.Count, DataChunk.DefaultCapacity)));
+    ResetNulls(output);
+    foreach (var c in output.Columns)
+      c.EnsureCapacity(keys.Count);
+    if (emitRowRefs && (output.RowKeys == null || output.RowKeys.Length < keys.Count))
+    {
+      output.RowKeys = new StoreKey[Math.Max(keys.Count, 1)];
+      output.RowValues = new byte[Math.Max(keys.Count, 1)][];
+    }
+    var tx = context.Transaction;
+    var n = 0;
+    foreach (var (lower, _) in keys)
+    {
+      var rowKey = lower;
+      byte[] value;
+      if (index != null)
+      {
+        if (!tx.TryGet(in lower, out var entry))
+          continue;
+        rowKey = codec.RowKeyFromIndexEntry(index, in lower, entry, builder);
+      }
+      if (!tx.TryGet(in rowKey, out value))
+        continue;
+      codec.DecodeInto(in rowKey, value, output, n, needed, true);
+      if (emitRowRefs)
+      {
+        output.RowKeys[n] = rowKey;
+        output.RowValues[n] = value;
+      }
+      ++n;
+    }
+    output.Count = n;
+    return n == 0 ? null : output;
+  }
+
+  public override string Describe() =>
+      index == null ? $"SEARCH {table.Name} USING PRIMARY KEY (point)" : $"SEARCH {table.Name} USING INDEX {index.Name} (point)";
+}

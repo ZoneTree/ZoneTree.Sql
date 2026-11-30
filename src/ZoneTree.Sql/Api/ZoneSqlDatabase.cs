@@ -1,0 +1,148 @@
+using System.Collections.Concurrent;
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Transactions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql;
+
+/// <summary>
+/// An open database. Thread-safe: sessions on any threads share it.
+/// </summary>
+public sealed class ZoneSqlDatabase : IDisposable
+{
+  volatile CatalogSnapshot catalog;
+
+  readonly ConcurrentDictionary<int, TableRuntime> runtimes = new();
+
+  readonly ConcurrentDictionary<string, List<Statement>> parseCache = new();
+
+  readonly ConcurrentDictionary<IndexDef, VExpr> partialIndexPredicates = new();
+
+  long executionId;
+
+  int disposed;
+
+  internal Store Store { get; }
+
+  internal CatalogSnapshot Catalog => catalog;
+
+  public ZoneSqlOptions Options { get; }
+
+  /// <summary>Serializes DDL transactions.</summary>
+  internal SemaphoreSlim DdlGate { get; } = new(1, 1);
+
+  /// <summary>One writer at a time in serialized-writer mode.</summary>
+  internal SemaphoreSlim WriterGate { get; } = new(1, 1);
+
+  /// <summary>DML commits hold it shared, DDL commit and publication exclusive.</summary>
+  internal ReaderWriterLockSlim SchemaLock { get; } = new(LockRecursionPolicy.NoRecursion);
+
+  ZoneSqlDatabase(ZoneSqlOptions options)
+  {
+    Options = options;
+    Store = Store.Open(options);
+    try
+    {
+      using var tx = new Transaction(Store.Tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+      catalog = CatalogStore.Load(tx);
+    }
+    catch
+    {
+      Store.Dispose();
+      throw;
+    }
+  }
+
+  /// <summary>Opens or creates the database in a directory.</summary>
+  public static ZoneSqlDatabase Open(string directory) => Open(new ZoneSqlOptions { DataDirectory = directory });
+
+  public static ZoneSqlDatabase Open(ZoneSqlOptions options)
+  {
+    ArgumentNullException.ThrowIfNull(options);
+    if (!options.InMemory && string.IsNullOrEmpty(options.DataDirectory))
+      throw new ArgumentException("A data directory is required for a database that is not in memory.", nameof(options));
+    return new ZoneSqlDatabase(options);
+  }
+
+  /// <summary>Creates a database that lives in memory only.</summary>
+  public static ZoneSqlDatabase OpenInMemory() => Open(new ZoneSqlOptions { InMemory = true });
+
+  public ZoneSqlSession OpenSession()
+  {
+    ObjectDisposedException.ThrowIf(disposed != 0, this);
+    return new ZoneSqlSession(this);
+  }
+
+  internal long NextExecutionId() => Interlocked.Increment(ref executionId);
+
+  internal List<Statement> Parse(string sql)
+  {
+    if (parseCache.TryGetValue(sql, out var statements))
+      return statements;
+    statements = SqlParser.Parse(sql);
+    if (parseCache.Count < 16_384)
+      parseCache.TryAdd(sql, statements);
+    return statements;
+  }
+
+  internal TableRuntime Runtime(TableDef table) => runtimes.GetOrAdd(table.StorageId, static _ => new TableRuntime());
+
+  internal long ReadRowidHighWater(int storageId) => 0;
+
+  internal bool PartialIndexMatches(IndexDef index, SqlValue[] row)
+  {
+    var predicate = partialIndexPredicates.GetOrAdd(index, i =>
+    {
+      var binder = new Binder(catalog, null, null, false);
+      var bound = binder.BindOverTable(i.Where, i.Table, SqlType.Boolean);
+      return new ExpressionCompiler(null).Compile(bound);
+    });
+    var types = index.Table.Columns.Select(c => c.Type).Append(SqlType.Integer).ToArray();
+    var chunk = new DataChunk(types, 1);
+    for (var c = 0; c < types.Length && c < row.Length; ++c)
+      chunk.Columns[c].Set(0, in row[c]);
+    chunk.Count = 1;
+    lock (predicate)
+    {
+      var v = predicate.Evaluate(chunk, new ExecContext { Database = this, StatementTime = DateTime.UtcNow });
+      return !v.IsNull(0) && v.I64[0] != 0;
+    }
+  }
+
+  /// <summary>
+  /// Publishes a catalog after the DDL transaction that made it committed. Called under
+  /// the schema lock held exclusive.
+  /// </summary>
+  internal void Publish(CatalogSnapshot snapshot, List<TableDef> changed, long commitTimestamp)
+  {
+    var previous = catalog;
+    foreach (var t in changed)
+      t.Version = commitTimestamp;
+    // Every definition the new snapshot no longer holds is stale.
+    foreach (var t in previous.Tables.Values)
+    {
+      if (!snapshot.Tables.TryGetValue(t.Name, out var current) || !ReferenceEquals(current, t))
+        t.IsCurrent = false;
+    }
+    foreach (var t in snapshot.Tables.Values)
+      t.IsCurrent = true;
+    partialIndexPredicates.Clear();
+    catalog = snapshot;
+  }
+
+  /// <summary>Moves memory segments to disk and waits for the merges.</summary>
+  public void Checkpoint() => Store.Checkpoint();
+
+  public void Dispose()
+  {
+    if (Interlocked.Exchange(ref disposed, 1) != 0)
+      return;
+    Store.Dispose();
+    SchemaLock.Dispose();
+  }
+}

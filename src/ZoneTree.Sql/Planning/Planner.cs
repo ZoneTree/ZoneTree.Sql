@@ -1,0 +1,1001 @@
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Planning;
+
+internal abstract class ExecutablePlan
+{
+  public BoundStatement Bound { get; init; }
+}
+
+internal sealed class QueryPlan : ExecutablePlan
+{
+  public Operator Root { get; init; }
+
+  public List<OutputColumn> Columns { get; init; }
+}
+
+internal sealed class ReturningPlan
+{
+  public VExpr[] Expressions { get; init; }
+
+  public List<OutputColumn> Columns { get; init; }
+}
+
+internal sealed class InsertPlan : ExecutablePlan
+{
+  public TableDef Table { get; init; }
+
+  public int[] Targets { get; init; }
+
+  public Operator Source { get; init; }
+
+  public VExpr[] Defaults { get; init; }
+
+  public ConflictAction Action { get; init; }
+
+  public VExpr[] Checks { get; init; }
+
+  public string[] CheckNames { get; init; }
+
+  public ReturningPlan Returning { get; init; }
+
+  public UpsertPlan Upsert { get; init; }
+}
+
+internal sealed class UpsertPlan
+{
+  public IndexDef TargetIndex { get; init; }
+
+  public bool TargetIsPrimaryKey { get; init; }
+
+  public bool DoNothing { get; init; }
+
+  public (int Ordinal, VExpr Value)[] Sets { get; init; }
+
+  public VExpr Where { get; init; }
+}
+
+internal sealed class UpdatePlan : ExecutablePlan
+{
+  public TableDef Table { get; init; }
+
+  public Operator Source { get; init; }
+
+  public (int Ordinal, VExpr Value)[] Sets { get; init; }
+
+  public ConflictAction Action { get; init; }
+
+  /// <summary>Collect every target row before writing: the scan's key is updated.</summary>
+  public bool Materialize { get; init; }
+
+  public VExpr[] Checks { get; init; }
+
+  public string[] CheckNames { get; init; }
+
+  public ReturningPlan Returning { get; init; }
+}
+
+internal sealed class DeletePlan : ExecutablePlan
+{
+  public TableDef Table { get; init; }
+
+  public Operator Source { get; init; }
+
+  public ReturningPlan Returning { get; init; }
+}
+
+/// <summary>
+/// Turns logical plans into operator trees: chooses access paths, pushes predicates
+/// down, and picks join algorithms.
+/// </summary>
+internal sealed class Planner
+{
+  readonly ZoneSqlDatabase database;
+
+  readonly CatalogSnapshot catalog;
+
+  readonly ExpressionCompiler compiler;
+
+  readonly Dictionary<LogicalScan, bool[]> needed = [];
+
+  readonly HashSet<LogicalScan> rowRefScans = [];
+
+  readonly Dictionary<CteDefinition, (long Execution, ColumnStore Rows)> cteResults = [];
+
+  public Planner(ZoneSqlDatabase database, CatalogSnapshot catalog)
+  {
+    this.database = database;
+    this.catalog = catalog;
+    compiler = new ExpressionCompiler(this);
+  }
+
+  public VExpr Compile(BoundExpr e) => compiler.Compile(e);
+
+  public ExecutablePlan Build(BoundStatement statement)
+  {
+    switch (statement)
+    {
+      case BoundQuery q:
+        {
+          Require(q.Plan, AllColumns(q.Plan));
+          return new QueryPlan { Bound = q, Root = BuildOperator(q.Plan), Columns = q.Columns };
+        }
+      case BoundInsert i:
+        return BuildInsert(i);
+      case BoundUpdate u:
+        return BuildUpdate(u);
+      case BoundDelete d:
+        return BuildDelete(d);
+      default:
+        throw new InvalidOperationException("unknown statement");
+    }
+  }
+
+  static HashSet<int> AllColumns(LogicalNode node) => [.. Enumerable.Range(0, node.Columns.Count)];
+
+  // ───────────────────────────── Required columns ─────────────────────────────
+
+  /// <summary>Records which output columns of each scan the plan reads.</summary>
+  void Require(LogicalNode node, HashSet<int> required)
+  {
+    switch (node)
+    {
+      case LogicalScan scan:
+        {
+          if (!needed.TryGetValue(scan, out var flags))
+            needed[scan] = flags = new bool[scan.Columns.Count];
+          foreach (var i in required)
+          {
+            if (i < flags.Length)
+              flags[i] = true;
+          }
+          break;
+        }
+      case LogicalFilter f:
+        {
+          var r = new HashSet<int>(required);
+          ColumnsWithOuter(f.Predicate, r);
+          Require(f.Input, r);
+          RequireSubqueries(f.Predicate);
+          break;
+        }
+      case LogicalProject p:
+        {
+          var r = new HashSet<int>();
+          foreach (var e in p.Expressions)
+          {
+            ColumnsWithOuter(e, r);
+            RequireSubqueries(e);
+          }
+          Require(p.Input, r);
+          break;
+        }
+      case LogicalJoin j:
+        {
+          var all = new HashSet<int>(required);
+          ColumnsWithOuter(j.Condition, all);
+          RequireSubqueries(j.Condition);
+          var width = j.Left.Columns.Count;
+          Require(j.Left, [.. all.Where(i => i < width)]);
+          Require(j.Right, [.. all.Where(i => i >= width).Select(i => i - width)]);
+          break;
+        }
+      case LogicalAggregate a:
+        {
+          var r = new HashSet<int>();
+          foreach (var g in a.GroupBy)
+            ColumnsWithOuter(g, r);
+          foreach (var agg in a.Aggregates)
+          {
+            foreach (var arg in agg.Arguments)
+              ColumnsWithOuter(arg, r);
+            ColumnsWithOuter(agg.Filter, r);
+          }
+          Require(a.Input, r);
+          break;
+        }
+      case LogicalSort s:
+        {
+          var r = new HashSet<int>(required);
+          foreach (var k in s.Keys)
+            ColumnsWithOuter(k.Expression, r);
+          Require(s.Input, r);
+          break;
+        }
+      case LogicalLimit l:
+        Require(l.Input, required);
+        break;
+      case LogicalTrim t:
+        Require(t.Input, AllColumns(t.Input));
+        break;
+      case LogicalDistinct d:
+        Require(d.Input, AllColumns(d.Input));
+        break;
+      case LogicalSetOperation s:
+        Require(s.Left, AllColumns(s.Left));
+        Require(s.Right, AllColumns(s.Right));
+        break;
+      case LogicalValues v:
+        foreach (var row in v.Rows)
+        {
+          foreach (var e in row)
+            RequireSubqueries(e);
+        }
+        break;
+      case LogicalCteRef c:
+        RequireCte(c.Cte);
+        break;
+    }
+  }
+
+  readonly HashSet<CteDefinition> requiredCtes = [];
+
+  void RequireCte(CteDefinition cte)
+  {
+    if (!requiredCtes.Add(cte))
+      return;
+    if (cte.Initial != null)
+      Require(cte.Initial, AllColumns(cte.Initial));
+    if (cte.Plan != null)
+      Require(cte.Plan, AllColumns(cte.Plan));
+  }
+
+  void RequireSubqueries(BoundExpr e)
+  {
+    BoundExprs.Any(e, x =>
+    {
+      if (x is BoundSubquery s)
+        Require(s.Plan, AllColumns(s.Plan));
+      return false;
+    });
+  }
+
+  /// <summary>
+  /// The input columns an expression reads, including those correlated subqueries inside
+  /// it read as outer columns.
+  /// </summary>
+  static void ColumnsWithOuter(BoundExpr e, HashSet<int> result)
+  {
+    BoundExprs.Columns(e, result);
+    BoundExprs.Any(e, x =>
+    {
+      if (x is BoundSubquery { Correlated: true } s)
+        OuterReferences(s.Plan, 1, result);
+      return false;
+    });
+  }
+
+  /// <summary>Collects the indexes of outer columns at a depth that a plan's expressions read.</summary>
+  static void OuterReferences(LogicalNode node, int depth, HashSet<int> result)
+  {
+    void Visit(BoundExpr e)
+    {
+      BoundExprs.Any(e, x =>
+      {
+        if (x is BoundOuterColumn o && o.Depth == depth)
+          result.Add(o.Index);
+        if (x is BoundSubquery s)
+          OuterReferences(s.Plan, depth + 1, result);
+        return false;
+      });
+    }
+    switch (node)
+    {
+      case LogicalFilter f:
+        Visit(f.Predicate);
+        break;
+      case LogicalProject p:
+        p.Expressions.ForEach(Visit);
+        break;
+      case LogicalJoin j:
+        Visit(j.Condition);
+        break;
+      case LogicalAggregate a:
+        a.GroupBy.ForEach(Visit);
+        foreach (var agg in a.Aggregates)
+        {
+          agg.Arguments.ForEach(Visit);
+          Visit(agg.Filter);
+        }
+        break;
+      case LogicalSort s:
+        foreach (var k in s.Keys)
+          Visit(k.Expression);
+        break;
+      case LogicalLimit l:
+        Visit(l.Limit);
+        Visit(l.Offset);
+        break;
+      case LogicalValues v:
+        foreach (var r in v.Rows)
+          r.ForEach(Visit);
+        break;
+    }
+    foreach (var input in node.Inputs)
+      OuterReferences(input, depth, result);
+  }
+
+  bool[] NeededOf(LogicalScan scan)
+  {
+    if (!needed.TryGetValue(scan, out var flags))
+    {
+      // A scan reached without analysis (subqueries planned lazily): read every column.
+      flags = new bool[scan.Columns.Count];
+      Array.Fill(flags, true);
+    }
+    return flags;
+  }
+
+  // ───────────────────────────── Operators ─────────────────────────────
+
+  public Operator BuildOperator(LogicalNode node)
+  {
+    switch (node)
+    {
+      case LogicalScan scan:
+        return BuildAccess(scan, null, out _);
+      case LogicalFilter f:
+        return BuildFilter(f);
+      case LogicalProject p:
+        {
+          var input = BuildOperator(p.Input);
+          return new ProjectOp(input, p.Expressions.Select(Compile).ToArray(), p.Types);
+        }
+      case LogicalJoin j:
+        return BuildJoin(j, null);
+      case LogicalAggregate a:
+        {
+          var input = BuildOperator(a.Input);
+          var specs = a.Aggregates.Select(x => new HashAggregateOp.AggregateSpec
+          {
+            Function = x.Function,
+            Arguments = x.Arguments.Select(Compile).ToArray(),
+            Filter = x.Filter == null ? null : Compile(x.Filter),
+            Distinct = x.Distinct,
+            Collation = x.Collation,
+          }).ToArray();
+          return new HashAggregateOp(input, a.GroupBy.Select(Compile).ToArray(), specs, a.Types, a.GroupBy.Select(g => g.Collation).ToArray());
+        }
+      case LogicalSort s:
+        return BuildSort(s, null, null);
+      case LogicalLimit l:
+        {
+          if (l.Input is LogicalSort sort && l.Limit != null)
+            return BuildSort(sort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
+          if (l.Input is LogicalTrim { Input: LogicalSort trimmedSort } trim && l.Limit != null)
+            return new TrimOp(BuildSort(trimmedSort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset)), trim.Count);
+          return new LimitOp(BuildOperator(l.Input), l.Limit == null ? null : Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
+        }
+      case LogicalDistinct d:
+        return new DistinctOp(BuildOperator(d.Input), d.Columns.Select(c => c.Collation).ToArray());
+      case LogicalValues v:
+        return new ValuesOp(v.Rows.Select(r => r.Select(Compile).ToArray()).ToArray(), v.Types);
+      case LogicalSetOperation s:
+        return new SetOperationOp(BuildOperator(s.Left), BuildOperator(s.Right), s.Operator, s.Columns.Select(c => c.Collation).ToArray());
+      case LogicalTrim t:
+        return new TrimOp(BuildOperator(t.Input), t.Count);
+      case LogicalCteRef c:
+        return new CteScanOp(c.Cte, this, c.Types);
+      case LogicalRecursiveRef r:
+        return new WorkingTableScanOp(r.Cte, r.Types);
+      case LogicalGenerateSeries g:
+        return new GenerateSeriesOp(g.Arguments.Select(Compile).ToArray());
+      default:
+        throw new InvalidOperationException($"cannot plan {node.GetType().Name}");
+    }
+  }
+
+  Operator BuildSort(LogicalSort s, VExpr limit, VExpr offset)
+  {
+    var input = TryOrderedAccess(s, out var ordered);
+    if (ordered)
+    {
+      if (limit == null)
+        return input;
+      return new LimitOp(input, limit, offset);
+    }
+    return new SortOp(
+        input,
+        s.Keys.Select(k => Compile(k.Expression)).ToArray(),
+        s.Keys.Select(k => k.Descending).ToArray(),
+        s.Keys.Select(k => k.NullsFirst).ToArray(),
+        s.Keys.Select(k => k.Expression.Collation).ToArray(),
+        limit,
+        offset);
+  }
+
+  /// <summary>
+  /// Builds the sort's input; when an access path returns rows already in the sort's
+  /// order (a key prefix fixed by equalities, then the sort columns), the sort is not needed.
+  /// </summary>
+  Operator TryOrderedAccess(LogicalSort s, out bool ordered)
+  {
+    ordered = false;
+    // The shapes: Sort(Project(Filter?(Scan))) and Sort(Filter?(Scan)).
+    var node = s.Input;
+    LogicalProject project = null;
+    if (node is LogicalProject p)
+    {
+      project = p;
+      node = p.Input;
+    }
+    LogicalFilter filter = null;
+    if (node is LogicalFilter f)
+    {
+      filter = f;
+      node = f.Input;
+    }
+    if (node is not LogicalScan scan)
+      return BuildOperator(s.Input);
+    var wanted = new List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)>();
+    foreach (var key in s.Keys)
+    {
+      if (key.Expression is not BoundColumn c)
+        return BuildOperator(s.Input);
+      var expr = project == null ? c : project.Expressions[c.Index];
+      if (expr is not BoundColumn source || source.Index >= scan.Table.Columns.Length && !(scan.Table.IsRowidTable && source.Index == scan.Table.Columns.Length))
+        return BuildOperator(s.Input);
+      var ordinal = source.Index == scan.Table.Columns.Length ? scan.Table.RowidColumn >= 0 ? scan.Table.RowidColumn : source.Index : source.Index;
+      wanted.Add((ordinal, key.Descending, key.NullsFirst, key.Expression.Collation));
+    }
+    var access = BuildAccess(scan, filter?.Predicate, out var residual, wanted);
+    if (access is OrderedAccess oa)
+    {
+      ordered = true;
+      Operator op = oa.Operator;
+      if (residual != null)
+        op = new FilterOp(op, Compile(residual));
+      if (project != null)
+        op = new ProjectOp(op, project.Expressions.Select(Compile).ToArray(), project.Types);
+      return op;
+    }
+    Operator result = access;
+    if (residual != null)
+      result = new FilterOp(result, Compile(residual));
+    if (project != null)
+      result = new ProjectOp(result, project.Expressions.Select(Compile).ToArray(), project.Types);
+    return result;
+  }
+
+  /// <summary>Marks an access operator that returns rows in the wanted order.</summary>
+  sealed class OrderedAccess(Operator op) : Operator
+  {
+    public readonly Operator Operator = op;
+
+    public override void Open(ExecContext context) => throw new InvalidOperationException();
+
+    public override DataChunk Next(ExecContext context) => throw new InvalidOperationException();
+
+    public override string Describe() => Operator.Describe();
+  }
+
+  Operator BuildFilter(LogicalFilter f)
+  {
+    if (f.Input is LogicalScan scan)
+    {
+      var access = BuildAccess(scan, f.Predicate, out var residual);
+      if (access is OrderedAccess oa)
+        access = oa.Operator;
+      return residual == null ? access : new FilterOp(access, Compile(residual));
+    }
+    if (f.Input is LogicalJoin join)
+      return BuildJoin(join, f.Predicate);
+    return new FilterOp(BuildOperator(f.Input), Compile(f.Predicate));
+  }
+
+  // ───────────────────────────── Access paths ─────────────────────────────
+
+  sealed class Sargable
+  {
+    public BoundExpr Conjunct;
+    public int Column;
+    public BinaryOp Op;
+    public BoundExpr Value;
+    public List<BoundExpr> Values;
+    public bool IsNull;
+    public Collation Collation;
+  }
+
+  static int ScanOrdinal(LogicalScan scan, int index)
+  {
+    if (index == scan.Table.Columns.Length && scan.Table.IsRowidTable)
+      return scan.Table.RowidColumn >= 0 ? scan.Table.RowidColumn : index;
+    return index;
+  }
+
+  static List<Sargable> FindSargable(LogicalScan scan, List<BoundExpr> conjuncts)
+  {
+    var result = new List<Sargable>();
+    foreach (var c in conjuncts)
+    {
+      switch (c)
+      {
+        case BoundBinary b when b.Op is BinaryOp.Equal or BinaryOp.Less or BinaryOp.LessOrEqual or BinaryOp.Greater or BinaryOp.GreaterOrEqual or BinaryOp.Is:
+          {
+            if (b.Left is BoundColumn lc && IsSeekValue(b.Right))
+              result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, lc.Index), Op = b.Op, Value = b.Right, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Right) });
+            else if (b.Right is BoundColumn rc && IsSeekValue(b.Left))
+              result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, rc.Index), Op = b.Op.Flip(), Value = b.Left, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Left) });
+            break;
+          }
+        case BoundInList { Not: false } i when i.Operand is BoundColumn ic && i.Values.All(IsSeekValue):
+          result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, ic.Index), Op = BinaryOp.Equal, Values = i.Values, Collation = i.Collation });
+          break;
+        case BoundIsNull { Not: false } n when n.Operand is BoundColumn nc:
+          result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, nc.Index), Op = BinaryOp.Is, IsNull = true });
+          break;
+      }
+    }
+    return result;
+  }
+
+  static bool IsNullConstant(BoundExpr e) => e is BoundConstant { Value.IsNull: true };
+
+  static bool IsSeekValue(BoundExpr e) => e.IsConstant && !BoundExprs.Any(e, x => x is BoundSubquery);
+
+  sealed class PathMatch
+  {
+    public IndexDef Index;
+    public KeyColumn[] Key;
+    public List<SeekColumn> Seek = [];
+    public HashSet<BoundExpr> Used = [];
+    public int Equalities;
+    public bool HasRange;
+    public bool IsPoint;
+    public bool Reverse;
+    public bool ProvidesOrder;
+    public int Score;
+  }
+
+  PathMatch Match(LogicalScan scan, KeyColumn[] key, IndexDef index, List<Sargable> sargables, bool unique, List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order)
+  {
+    var m = new PathMatch { Index = index, Key = key };
+    var table = scan.Table;
+    var k = 0;
+    var multiPoint = false;
+    for (; k < key.Length; ++k)
+    {
+      var column = key[k];
+      var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
+      var eq = sargables.FirstOrDefault(s => s.Column == column.Ordinal && (s.Op == BinaryOp.Equal || s.Op == BinaryOp.Is) && CollationFits(s, column, type));
+      if (eq == null)
+        break;
+      m.Used.Add(eq.Conjunct);
+      if (eq.IsNull)
+      {
+        if (index == null)
+          break;
+        m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, IsNull = true });
+      }
+      else if (eq.Op == BinaryOp.Is)
+      {
+        m.Used.Remove(eq.Conjunct);
+        break;
+      }
+      else
+      {
+        var values = eq.Values ?? [eq.Value];
+        multiPoint |= values.Count > 1;
+        m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, Values = values.Select(Compile).ToArray() });
+      }
+      ++m.Equalities;
+    }
+    if (k < key.Length)
+    {
+      var column = key[k];
+      var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
+      var lows = sargables.Where(s => s.Column == column.Ordinal && s.Op is BinaryOp.Greater or BinaryOp.GreaterOrEqual && CollationFits(s, column, type)).ToList();
+      var highs = sargables.Where(s => s.Column == column.Ordinal && s.Op is BinaryOp.Less or BinaryOp.LessOrEqual && CollationFits(s, column, type)).ToList();
+      if (lows.Count > 0 || highs.Count > 0)
+      {
+        var seek = new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation };
+        if (lows.Count > 0)
+        {
+          seek.Low = Compile(lows[0].Value);
+          seek.LowInclusive = lows[0].Op == BinaryOp.GreaterOrEqual;
+          m.Used.Add(lows[0].Conjunct);
+        }
+        if (highs.Count > 0)
+        {
+          seek.High = Compile(highs[0].Value);
+          seek.HighInclusive = highs[0].Op == BinaryOp.LessOrEqual;
+          m.Used.Add(highs[0].Conjunct);
+        }
+        m.Seek.Add(seek);
+        m.HasRange = true;
+      }
+    }
+    m.IsPoint = unique && m.Equalities == key.Length && !m.HasRange;
+    // Order: after the equality prefix, the key columns must match the wanted columns,
+    // all in the key's direction or all reversed.
+    if (order != null && !multiPoint)
+    {
+      var ok = true;
+      bool? reverse = null;
+      for (var i = 0; i < order.Count; ++i)
+      {
+        var position = m.Equalities + i;
+        if (position >= key.Length)
+        {
+          // Past the key: the row key makes index entries unique, so ordering is complete
+          // only if the key was exhausted by unique columns. Be conservative.
+          ok = false;
+          break;
+        }
+        var column = key[position];
+        var w = order[i];
+        if (column.Ordinal != w.Ordinal || column.Collation != w.Collation)
+        {
+          ok = false;
+          break;
+        }
+        var r = column.Descending != w.Descending;
+        // NULLs sort first in the key order: reversing puts them last.
+        var nullsFirstInScan = !r;
+        if (w.NullsFirst != nullsFirstInScan)
+        {
+          var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
+          if (!(column.Ordinal == table.RowidColumn || column.Ordinal == table.Columns.Length || table.Columns[column.Ordinal].NotNull))
+          {
+            ok = false;
+            break;
+          }
+          _ = type;
+        }
+        if (reverse != null && reverse != r)
+        {
+          ok = false;
+          break;
+        }
+        reverse = r;
+      }
+      if (ok)
+      {
+        m.ProvidesOrder = true;
+        m.Reverse = reverse ?? false;
+      }
+    }
+    m.Score = (m.IsPoint ? 1000 : 0) + m.Equalities * 10 + (m.HasRange ? 5 : 0) + (m.ProvidesOrder ? 3 : 0) + (index == null ? 1 : 0);
+    return m;
+  }
+
+  static bool CollationFits(Sargable s, KeyColumn column, SqlType type) =>
+      type != SqlType.Text || s.IsNull || s.Collation == column.Collation;
+
+  /// <summary>
+  /// Chooses how to read a table under a predicate. Returns the operator; the residual
+  /// is what the access path does not apply. An OrderedAccess wrapper means the rows come
+  /// out in the wanted order.
+  /// </summary>
+  Operator BuildAccess(LogicalScan scan, BoundExpr predicate, out BoundExpr residual, List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order = null)
+  {
+    var table = scan.Table;
+    var flags = NeededOf(scan);
+    var emitRowRefs = rowRefScans.Contains(scan);
+    var conjuncts = new List<BoundExpr>();
+    BoundExprs.Conjuncts(predicate, conjuncts);
+    var sargables = FindSargable(scan, conjuncts);
+    var tableKey = table.IsRowidTable
+        ? [new KeyColumn(table.RowidColumn >= 0 ? table.RowidColumn : table.Columns.Length, false, Collation.Binary)]
+        : table.Key;
+    var best = Match(scan, tableKey, null, sargables, true, order);
+    foreach (var index in table.Indexes)
+    {
+      if (index.Where != null)
+        continue;
+      var key = index.Unique ? index.Columns : [.. index.Columns, .. tableKey];
+      var m = Match(scan, key, index, sargables, index.Unique, order);
+      if (index.Unique && m.Equalities == index.Columns.Length && !m.HasRange && index.Columns.All(c => c.Ordinal < table.Columns.Length && table.Columns[c.Ordinal].NotNull))
+        m.IsPoint = true;
+      else if (index.Unique)
+        m.IsPoint = false;
+      m.Score = (m.IsPoint ? 1000 : 0) + m.Equalities * 10 + (m.HasRange ? 5 : 0) + (m.ProvidesOrder ? 3 : 0);
+      if (m.Score > best.Score)
+        best = m;
+    }
+    var remaining = conjuncts.Where(c => !best.Used.Contains(c)).ToList();
+    residual = remaining.Count == 0 ? null : remaining.Aggregate((a, b) => BoundExprs.And(a, b));
+    var seek = new SeekSpec { StorageId = best.Index?.StorageId ?? table.StorageId, Columns = best.Seek };
+    Operator op;
+    if (best.Index == null)
+    {
+      if (best.IsPoint)
+        op = new PointGetOp(table, null, seek, flags, emitRowRefs);
+      else
+        op = new TableScanOp(table, seek, best.ProvidesOrder && best.Reverse, flags, emitRowRefs, best.Seek.Count == 0);
+    }
+    else if (best.IsPoint && best.Index.Unique)
+      op = new PointGetOp(table, best.Index, seek, flags, emitRowRefs);
+    else
+    {
+      var covering = Covers(table, best.Index, flags);
+      op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, flags, covering, emitRowRefs);
+    }
+    if (best.ProvidesOrder || (order != null && order.Count == 0))
+      return new OrderedAccess(op);
+    return op;
+  }
+
+  static bool Covers(TableDef table, IndexDef index, bool[] flags)
+  {
+    for (var o = 0; o < flags.Length; ++o)
+    {
+      if (!flags[o])
+        continue;
+      if (o == table.Columns.Length)
+        continue;
+      if (index.Columns.Any(c => c.Ordinal == o && c.Collation == Collation.Binary))
+        continue;
+      if (table.KeyPositionOfOrdinal[o] >= 0 && table.Key[table.KeyPositionOfOrdinal[o]].Collation == Collation.Binary)
+        continue;
+      if (table.IsRowidTable && o == table.RowidColumn)
+        continue;
+      return false;
+    }
+    return true;
+  }
+
+  // ───────────────────────────── Joins ─────────────────────────────
+
+  Operator BuildJoin(LogicalJoin join, BoundExpr wherePredicate)
+  {
+    var leftWidth = join.Left.Columns.Count;
+    var where = new List<BoundExpr>();
+    BoundExprs.Conjuncts(wherePredicate, where);
+    var on = new List<BoundExpr>();
+    BoundExprs.Conjuncts(join.Condition, on);
+    var leftOnly = new List<BoundExpr>();
+    var rightOnly = new List<BoundExpr>();
+    var above = new List<BoundExpr>();
+    var joinConjuncts = new List<BoundExpr>();
+    var kind = join.Kind;
+    // WHERE conjuncts: push to a side when they read only it and the join does not null-extend it.
+    foreach (var c in where)
+    {
+      var side = Side(c, leftWidth);
+      if (side == 1 && kind is JoinKind.Inner or JoinKind.Left)
+        leftOnly.Add(c);
+      else if (side == 2 && kind is JoinKind.Inner or JoinKind.Right)
+        rightOnly.Add(BoundExprs.MapColumns(c, x => Shift(x, leftWidth)));
+      else if (kind == JoinKind.Inner && side != 0)
+        joinConjuncts.Add(c);
+      else
+        above.Add(c);
+    }
+    // ON conjuncts: a side-only conjunct filters the side the join does not preserve.
+    foreach (var c in on)
+    {
+      var side = Side(c, leftWidth);
+      if (side == 1 && kind is JoinKind.Inner or JoinKind.Right)
+        leftOnly.Add(c);
+      else if (side == 2 && kind is JoinKind.Inner or JoinKind.Left)
+        rightOnly.Add(BoundExprs.MapColumns(c, x => Shift(x, leftWidth)));
+      else
+        joinConjuncts.Add(c);
+    }
+    var left = BuildSide(join.Left, leftOnly);
+    var right = BuildSide(join.Right, rightOnly);
+    // Equality conjuncts with one side's columns on each side become hash keys.
+    var leftKeys = new List<BoundExpr>();
+    var rightKeys = new List<BoundExpr>();
+    var collations = new List<Collation>();
+    var residual = new List<BoundExpr>();
+    foreach (var c in joinConjuncts)
+    {
+      if (c is BoundBinary { Op: BinaryOp.Equal } b)
+      {
+        var ls = Side(b.Left, leftWidth);
+        var rs = Side(b.Right, leftWidth);
+        if (ls == 1 && rs == 2)
+        {
+          leftKeys.Add(b.Left);
+          rightKeys.Add(BoundExprs.MapColumns(b.Right, x => Shift(x, leftWidth)));
+          collations.Add(b.Collation);
+          continue;
+        }
+        if (ls == 2 && rs == 1)
+        {
+          leftKeys.Add(b.Right);
+          rightKeys.Add(BoundExprs.MapColumns(b.Left, x => Shift(x, leftWidth)));
+          collations.Add(b.Collation);
+          continue;
+        }
+      }
+      residual.Add(c);
+    }
+    var residualExpr = residual.Count == 0 ? null : residual.Aggregate(BoundExprs.And);
+    Operator op;
+    if (leftKeys.Count > 0)
+    {
+      op = new HashJoinOp(left, right,
+          leftKeys.Select(Compile).ToArray(),
+          rightKeys.Select(Compile).ToArray(),
+          [.. collations],
+          residualExpr == null ? null : Compile(residualExpr),
+          kind);
+    }
+    else
+      op = new NestedLoopJoinOp(left, right, residualExpr == null ? null : Compile(residualExpr), kind);
+    if (above.Count > 0)
+      op = new FilterOp(op, Compile(above.Aggregate(BoundExprs.And)));
+    return op;
+  }
+
+  Operator BuildSide(LogicalNode node, List<BoundExpr> predicates)
+  {
+    if (predicates.Count == 0)
+      return BuildOperator(node);
+    var predicate = predicates.Aggregate(BoundExprs.And);
+    if (node is LogicalFilter f)
+      return BuildFilter(new LogicalFilter { Input = f.Input, Predicate = BoundExprs.And(f.Predicate, predicate), Columns = f.Columns });
+    if (node is LogicalJoin j)
+      return BuildJoin(j, predicate);
+    return BuildFilter(new LogicalFilter { Input = node, Predicate = predicate, Columns = node.Columns });
+  }
+
+  static BoundExpr Shift(BoundColumn c, int offset) =>
+      new BoundColumn { Index = c.Index - offset, Type = c.Type, Name = c.Name, Source = c.Source, Collation = c.Collation };
+
+  /// <summary>0: no columns or both sides; 1: left only; 2: right only.</summary>
+  static int Side(BoundExpr e, int leftWidth)
+  {
+    var columns = new HashSet<int>();
+    BoundExprs.Columns(e, columns);
+    if (BoundExprs.Any(e, x => x is BoundSubquery { Correlated: true }))
+      return 0;
+    if (columns.Count == 0)
+      return 0;
+    var left = columns.Any(c => c < leftWidth);
+    var right = columns.Any(c => c >= leftWidth);
+    return left && right ? 0 : left ? 1 : 2;
+  }
+
+  // ───────────────────────────── CTEs ─────────────────────────────
+
+  readonly Dictionary<CteDefinition, Operator> cteOperators = [];
+
+  public ColumnStore MaterializeCte(CteDefinition cte, ExecContext context)
+  {
+    if (cteResults.TryGetValue(cte, out var cached) && cached.Execution == context.ExecutionId)
+      return cached.Rows;
+    if (!cteOperators.TryGetValue(cte, out var op))
+    {
+      op = cte.Recursive
+          ? new RecursiveCteOp(cte, BuildOperator(cte.Initial), BuildOperator(cte.Plan))
+          : BuildOperator(cte.Plan);
+      cteOperators[cte] = op;
+    }
+    var rows = new ColumnStore(cte.Columns.Select(c => c.Type).ToArray());
+    op.Open(context);
+    try
+    {
+      DataChunk chunk;
+      while ((chunk = op.Next(context)) != null)
+      {
+        if (chunk.Count > 0)
+          rows.Append(chunk);
+      }
+    }
+    finally
+    {
+      op.Close();
+    }
+    cteResults[cte] = (context.ExecutionId, rows);
+    return rows;
+  }
+
+  // ───────────────────────────── DML ─────────────────────────────
+
+  (VExpr[] Checks, string[] Names) CompileChecks(TableDef table)
+  {
+    if (table.Checks.Count == 0)
+      return ([], []);
+    var binder = new Binder(catalog, null, null, false);
+    var checks = table.Checks.Select(c => Compile(binder.BindOverTable(c.Expression, table))).ToArray();
+    var names = table.Checks.Select(c => c.Name ?? SqlTextOf(c.Expression, table)).ToArray();
+    return (checks, names);
+  }
+
+  static string SqlTextOf(Expr e, TableDef table)
+  {
+    if (table.Sql != null && e.End > e.Start && e.End <= table.Sql.Length)
+      return table.Sql[e.Start..e.End];
+    return "CHECK";
+  }
+
+  ReturningPlan BuildReturning(BoundReturning returning) =>
+      returning == null ? null : new ReturningPlan { Expressions = returning.Expressions.Select(Compile).ToArray(), Columns = returning.Columns };
+
+  InsertPlan BuildInsert(BoundInsert i)
+  {
+    Require(i.Source, AllColumns(i.Source));
+    var (checks, names) = CompileChecks(i.Table);
+    UpsertPlan upsert = null;
+    if (i.Upsert != null)
+    {
+      upsert = new UpsertPlan
+      {
+        TargetIndex = i.Upsert.TargetIndex,
+        TargetIsPrimaryKey = i.Upsert.TargetIsPrimaryKey,
+        DoNothing = i.Upsert.DoNothing,
+        Sets = i.Upsert.Sets?.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+        Where = i.Upsert.Where == null ? null : Compile(i.Upsert.Where),
+      };
+    }
+    return new InsertPlan
+    {
+      Bound = i,
+      Table = i.Table,
+      Targets = i.TargetOrdinals,
+      Source = BuildOperator(i.Source),
+      Defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray(),
+      Action = i.Action,
+      Checks = checks,
+      CheckNames = names,
+      Returning = BuildReturning(i.Returning),
+      Upsert = upsert,
+    };
+  }
+
+  static LogicalScan FindScan(LogicalNode node) => node switch
+  {
+    LogicalScan s => s,
+    LogicalFilter f => FindScan(f.Input),
+    LogicalSort s => FindScan(s.Input),
+    LogicalLimit l => FindScan(l.Input),
+    _ => null,
+  };
+
+  UpdatePlan BuildUpdate(BoundUpdate u)
+  {
+    Require(u.Source, AllColumns(u.Source));
+    var scan = FindScan(u.Source);
+    if (scan != null)
+      rowRefScans.Add(scan);
+    var source = BuildOperator(u.Source);
+    var (checks, names) = CompileChecks(u.Table);
+    // Halloween protection: when the scan's key columns change, collect the rows first.
+    var updated = u.Sets.Select(s => s.Ordinal).ToHashSet();
+    var table = u.Table;
+    var keyOrdinals = new HashSet<int>(table.Key.Select(k => k.Ordinal));
+    if (table.IsRowidTable)
+      keyOrdinals.Add(table.Columns.Length);
+    foreach (var index in table.Indexes)
+    {
+      foreach (var c in index.Columns)
+        keyOrdinals.Add(c.Ordinal);
+    }
+    return new UpdatePlan
+    {
+      Bound = u,
+      Table = table,
+      Source = source,
+      Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+      Action = u.Action,
+      Materialize = updated.Overlaps(keyOrdinals),
+      Checks = checks,
+      CheckNames = names,
+      Returning = BuildReturning(u.Returning),
+    };
+  }
+
+  DeletePlan BuildDelete(BoundDelete d)
+  {
+    Require(d.Source, AllColumns(d.Source));
+    var scan = FindScan(d.Source);
+    if (scan != null)
+      rowRefScans.Add(scan);
+    return new DeletePlan
+    {
+      Bound = d,
+      Table = d.Table,
+      Source = BuildOperator(d.Source),
+      Returning = BuildReturning(d.Returning),
+    };
+  }
+}

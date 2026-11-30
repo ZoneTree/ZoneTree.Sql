@@ -1,0 +1,178 @@
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Planning;
+
+/// <summary>A column of a plan node's output.</summary>
+internal sealed record OutputColumn(string Name, SqlType Type, string Table = null, ColumnDef Source = null, Collation Collation = Collation.Binary)
+{
+  /// <summary>A hidden column: rowid, or an ORDER BY key not in the select list.</summary>
+  public bool Hidden { get; init; }
+}
+
+internal sealed class SortKey
+{
+  public BoundExpr Expression { get; set; }
+
+  public bool Descending { get; set; }
+
+  public NullsOrder Nulls { get; set; }
+
+  /// <summary>NULLs sort first: by default in ascending order, as in SQLite.</summary>
+  public bool NullsFirst => Nulls == NullsOrder.Default ? !Descending : Nulls == NullsOrder.First;
+}
+
+internal abstract class LogicalNode
+{
+  public List<OutputColumn> Columns { get; set; } = [];
+
+  public SqlType[] Types => Columns.Select(c => c.Type).ToArray();
+
+  public abstract IEnumerable<LogicalNode> Inputs { get; }
+}
+
+/// <summary>Reads a table: its columns in ordinal order, then its rowid.</summary>
+internal sealed class LogicalScan : LogicalNode
+{
+  public TableDef Table { get; set; }
+
+  public string Alias { get; set; }
+
+  /// <summary>The output position of the rowid (a hidden column).</summary>
+  public int RowidIndex => Table.Columns.Length;
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+internal sealed class LogicalFilter : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public BoundExpr Predicate { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalProject : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public List<BoundExpr> Expressions { get; set; } = [];
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalJoin : LogicalNode
+{
+  public LogicalNode Left { get; set; }
+
+  public LogicalNode Right { get; set; }
+
+  public JoinKind Kind { get; set; }
+
+  /// <summary>The ON condition over left columns then right columns, or null.</summary>
+  public BoundExpr Condition { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Left, Right];
+}
+
+internal sealed class LogicalAggregate : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public List<BoundExpr> GroupBy { get; set; } = [];
+
+  public List<BoundAggregate> Aggregates { get; set; } = [];
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalSort : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public List<SortKey> Keys { get; set; } = [];
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalLimit : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public BoundExpr Limit { get; set; }
+
+  public BoundExpr Offset { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalDistinct : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+internal sealed class LogicalValues : LogicalNode
+{
+  public List<List<BoundExpr>> Rows { get; set; } = [];
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+internal sealed class LogicalSetOperation : LogicalNode
+{
+  public LogicalNode Left { get; set; }
+
+  public LogicalNode Right { get; set; }
+
+  public CompoundOperator Operator { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Left, Right];
+}
+
+/// <summary>Drops the hidden columns a projection carried for ORDER BY.</summary>
+internal sealed class LogicalTrim : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public int Count { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
+/// <summary>A common table expression referenced by a query, materialized once.</summary>
+internal sealed class LogicalCteRef : LogicalNode
+{
+  public CteDefinition Cte { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+/// <summary>The working table of a recursive CTE, inside its recursive part.</summary>
+internal sealed class LogicalRecursiveRef : LogicalNode
+{
+  public CteDefinition Cte { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+internal sealed class CteDefinition
+{
+  public string Name { get; set; }
+
+  public List<OutputColumn> Columns { get; set; }
+
+  public LogicalNode Plan { get; set; }
+
+  /// <summary>For WITH RECURSIVE: the non-recursive part; Plan is then the recursive part.</summary>
+  public LogicalNode Initial { get; set; }
+
+  public bool Recursive { get; set; }
+
+  /// <summary>UNION (true) or UNION ALL (false) between the parts of a recursive CTE.</summary>
+  public bool RecursiveDistinct { get; set; }
+}

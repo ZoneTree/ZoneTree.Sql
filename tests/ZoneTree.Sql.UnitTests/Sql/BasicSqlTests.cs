@@ -1,0 +1,174 @@
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+public sealed class BasicSqlTests : SqlTestBase
+{
+  [Test]
+  public void SelectWithoutFrom()
+  {
+    Assert.That(Query("SELECT 1, 'a', 2.5, NULL"), Is.EqualTo("1|a|2.5|NULL"));
+    Assert.That(Query("SELECT 1 + 2 * 3, 7 / 2, 7 % 3, -5"), Is.EqualTo("7|3|1|-5"));
+    Assert.That(Query("SELECT 'a' || 'b', 1 = 1, 1 < 0"), Is.EqualTo("ab|1|0"));
+  }
+
+  [Test]
+  public void CreateInsertSelect()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL)");
+    Exec("INSERT INTO t (name, score) VALUES ('ada', 9.5), ('grace', 8.0), ('linus', NULL)");
+    Assert.That(Query("SELECT id, name, score FROM t"), Is.EqualTo("1|ada|9.5\n2|grace|8\n3|linus|NULL"));
+    Assert.That(Query("SELECT name FROM t WHERE id = 2"), Is.EqualTo("grace"));
+    Assert.That(Query("SELECT name FROM t WHERE id = ?", 3L), Is.EqualTo("linus"));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT last_insert_rowid()"), Is.EqualTo("3"));
+  }
+
+  [Test]
+  public void UpdateAndDelete()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    for (var i = 1; i <= 10; ++i)
+      Exec("INSERT INTO t VALUES (?, ?)", i, i * 10);
+    Assert.That(Exec("UPDATE t SET v = v + 1 WHERE id <= 3"), Is.EqualTo(3));
+    Assert.That(Query("SELECT v FROM t WHERE id IN (1, 2, 3, 4) ORDER BY id"), Is.EqualTo("11\n21\n31\n40"));
+    Assert.That(Exec("DELETE FROM t WHERE v > 50"), Is.EqualTo(5));
+    Assert.That(Query("SELECT count(*), sum(v), min(v), max(v) FROM t"), Is.EqualTo("5|153|11|50"));
+    Exec("UPDATE t SET id = id + 100");
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("101\n102\n103\n104\n105"));
+  }
+
+  [Test]
+  public void SecondaryIndexes()
+  {
+    Exec("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, country TEXT, age INTEGER)");
+    Exec("CREATE INDEX users_country_age ON users (country, age)");
+    Exec("INSERT INTO users (email, country, age) VALUES ('a@x', 'tr', 30), ('b@x', 'us', 25), ('c@x', 'tr', 41), ('d@x', 'de', 30)");
+    Assert.That(Query("SELECT id FROM users WHERE email = 'c@x'"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT email FROM users WHERE country = 'tr' AND age > 35"), Is.EqualTo("c@x"));
+    Assert.That(Query("SELECT email FROM users WHERE country = 'tr' ORDER BY age DESC"), Is.EqualTo("c@x\na@x"));
+    var e = Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO users (email, country, age) VALUES ('a@x', 'fr', 1)"));
+    Assert.That(e.Message, Does.Contain("UNIQUE constraint failed: users.email"));
+    Exec("UPDATE users SET country = 'fr' WHERE email = 'a@x'");
+    Assert.That(Query("SELECT email FROM users WHERE country = 'fr'"), Is.EqualTo("a@x"));
+    Assert.That(Query("SELECT email FROM users WHERE country = 'tr'"), Is.EqualTo("c@x"));
+  }
+
+  [Test]
+  public void CompositePrimaryKey()
+  {
+    Exec("CREATE TABLE kv (a TEXT, b INTEGER, v TEXT, PRIMARY KEY (a, b))");
+    Exec("INSERT INTO kv VALUES ('x', 2, 'x2'), ('x', 1, 'x1'), ('y', 1, 'y1')");
+    Assert.That(Query("SELECT a, b, v FROM kv"), Is.EqualTo("x|1|x1\nx|2|x2\ny|1|y1"));
+    Assert.That(Query("SELECT v FROM kv WHERE a = 'x' AND b = 2"), Is.EqualTo("x2"));
+    Assert.That(Query("SELECT v FROM kv WHERE a = 'x' ORDER BY b DESC"), Is.EqualTo("x2\nx1"));
+    Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO kv VALUES ('x', 1, 'dup')"));
+  }
+
+  [Test]
+  public void GroupByAndHaving()
+  {
+    Exec("CREATE TABLE s (k TEXT, v INTEGER)");
+    Exec("INSERT INTO s VALUES ('a', 1), ('b', 2), ('a', 3), ('c', 4), ('b', 5)");
+    Assert.That(Query("SELECT k, sum(v), count(*) FROM s GROUP BY k ORDER BY k"), Is.EqualTo("a|4|2\nb|7|2\nc|4|1"));
+    Assert.That(Query("SELECT k FROM s GROUP BY k HAVING sum(v) > 4 ORDER BY 1"), Is.EqualTo("b"));
+    Assert.That(Query("SELECT avg(v) FROM s"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT count(DISTINCT k) FROM s"), Is.EqualTo("3"));
+  }
+
+  [Test]
+  public void Joins()
+  {
+    Exec("CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER, v INTEGER)");
+    Exec("INSERT INTO a VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+    Exec("INSERT INTO b VALUES (10, 1, 100), (11, 1, 101), (12, 2, 200)");
+    Assert.That(Query("SELECT a.name, b.v FROM a JOIN b ON a.id = b.a_id ORDER BY b.v"), Is.EqualTo("one|100\none|101\ntwo|200"));
+    Assert.That(Query("SELECT a.name, b.v FROM a LEFT JOIN b ON a.id = b.a_id ORDER BY a.id, b.v"), Is.EqualTo("one|100\none|101\ntwo|200\nthree|NULL"));
+    Assert.That(Query("SELECT count(*) FROM a, b"), Is.EqualTo("9"));
+    Assert.That(Query("SELECT a.name FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.a_id = a.id) ORDER BY 1"), Is.EqualTo("one\ntwo"));
+    Assert.That(Query("SELECT name FROM a WHERE id IN (SELECT a_id FROM b) ORDER BY 1"), Is.EqualTo("one\ntwo"));
+    Assert.That(Query("SELECT name, (SELECT count(*) FROM b WHERE b.a_id = a.id) FROM a ORDER BY id"), Is.EqualTo("one|2\ntwo|1\nthree|0"));
+  }
+
+  [Test]
+  public void OrderLimitOffsetDistinct()
+  {
+    Exec("CREATE TABLE n (x INTEGER)");
+    for (var i = 0; i < 100; ++i)
+      Exec("INSERT INTO n VALUES (?)", i % 10);
+    Assert.That(Query("SELECT DISTINCT x FROM n ORDER BY x DESC LIMIT 3"), Is.EqualTo("9\n8\n7"));
+    Assert.That(Query("SELECT x FROM n ORDER BY x LIMIT 2 OFFSET 19"), Is.EqualTo("1\n2"));
+    Assert.That(Query("SELECT x FROM n UNION SELECT x + 100 FROM n WHERE x < 2 ORDER BY 1 DESC LIMIT 3"), Is.EqualTo("101\n100\n9"));
+  }
+
+  [Test]
+  public void Transactions()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    Exec("BEGIN");
+    Exec("INSERT INTO t VALUES (1, 'a')");
+    Assert.That(Query("SELECT v FROM t"), Is.EqualTo("a"));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
+    Exec("BEGIN");
+    Exec("INSERT INTO t VALUES (1, 'a')");
+    Exec("SAVEPOINT s1");
+    Exec("INSERT INTO t VALUES (2, 'b')");
+    Exec("ROLLBACK TO s1");
+    Exec("INSERT INTO t VALUES (3, 'c')");
+    Exec("COMMIT");
+    Assert.That(Query("SELECT id FROM t"), Is.EqualTo("1\n3"));
+    // A failing statement in a transaction undoes only itself.
+    Exec("BEGIN");
+    Exec("INSERT INTO t VALUES (4, 'd')");
+    Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO t VALUES (5, 'e'), (1, 'dup')"));
+    Exec("COMMIT");
+    Assert.That(Query("SELECT id FROM t"), Is.EqualTo("1\n3\n4"));
+  }
+
+  [Test]
+  public void ConflictClauses()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT UNIQUE)");
+    Exec("INSERT INTO t VALUES (1, 'a'), (2, 'b')");
+    Exec("INSERT OR IGNORE INTO t VALUES (1, 'x')");
+    Assert.That(Query("SELECT v FROM t WHERE id = 1"), Is.EqualTo("a"));
+    Exec("INSERT OR REPLACE INTO t VALUES (3, 'a')");
+    Assert.That(Query("SELECT id, v FROM t"), Is.EqualTo("2|b\n3|a"));
+    Exec("INSERT INTO t VALUES (2, 'z') ON CONFLICT (id) DO UPDATE SET v = excluded.v || '!'");
+    Assert.That(Query("SELECT v FROM t WHERE id = 2"), Is.EqualTo("z!"));
+    Assert.That(Query("INSERT INTO t VALUES (9, 'q') RETURNING id, v"), Is.EqualTo("9|q"));
+  }
+
+  [Test]
+  public void CaseCastCoalesce()
+  {
+    Assert.That(Query("SELECT CASE WHEN 1 > 2 THEN 'a' ELSE 'b' END, CAST('12' AS INTEGER) + 1, coalesce(NULL, 3)"), Is.EqualTo("b|13|3"));
+    Assert.That(Query("SELECT upper('abc'), length('héllo'), substr('hello', 2, 3), abs(-4)"), Is.EqualTo("ABC|5|ell|4"));
+    Assert.That(Query("SELECT 'abc' LIKE 'A%', 'abc' GLOB 'A*', 5 BETWEEN 1 AND 10"), Is.EqualTo("1|0|1"));
+  }
+
+  [Test]
+  public void CommonTableExpressions()
+  {
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT sum(x) FROM c"), Is.EqualTo("15"));
+    Assert.That(Query("WITH t(a, b) AS (VALUES (1, 2), (3, 4)) SELECT b FROM t WHERE a = 3"), Is.EqualTo("4"));
+  }
+
+  [Test]
+  public void DdlChanges()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)");
+    Exec("INSERT INTO t VALUES (1, 'x')");
+    Exec("ALTER TABLE t ADD COLUMN b INTEGER DEFAULT 7");
+    Assert.That(Query("SELECT id, a, b FROM t"), Is.EqualTo("1|x|7"));
+    Exec("INSERT INTO t VALUES (2, 'y', 8)");
+    Assert.That(Query("SELECT b FROM t ORDER BY id"), Is.EqualTo("7\n8"));
+    Exec("CREATE INDEX t_b ON t (b)");
+    Assert.That(Query("SELECT id FROM t WHERE b = 8"), Is.EqualTo("2"));
+    Exec("DROP INDEX t_b");
+    Exec("ALTER TABLE t RENAME TO u");
+    Assert.That(Query("SELECT count(*) FROM u"), Is.EqualTo("2"));
+    Exec("DROP TABLE u");
+    Assert.Throws<ZoneSqlException>(() => Query("SELECT * FROM u"));
+  }
+}

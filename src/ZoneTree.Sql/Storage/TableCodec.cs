@@ -1,0 +1,366 @@
+using System.Runtime.CompilerServices;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Storage;
+
+/// <summary>
+/// Encodes and decodes the keys and rows of one table and its index entries.
+/// </summary>
+/// <remarks>
+/// A row's values are an array by column ordinal, then the rowid for a rowid table.
+/// Not thread-safe: each executor owns its codecs.
+/// </remarks>
+internal sealed class TableCodec
+{
+  public readonly TableDef Table;
+
+  readonly KeyBuilder keys = new();
+
+  readonly SqlValue[] layoutValues;
+
+  byte[] collateScratch;
+
+  readonly byte[] keyScratch = new byte[16];
+
+  /// <summary>For each stored layout version, its position for each ordinal, or -1.</summary>
+  readonly Dictionary<int, int[]> layoutMaps = [];
+
+  /// <summary>The value of an index entry whose row key is in the entry's key.</summary>
+  public static readonly byte[] PlainIndexValue = [1];
+
+  public TableCodec(TableDef table)
+  {
+    Table = table;
+    layoutValues = new SqlValue[table.Layout.Count];
+  }
+
+  public int RowWidth => Table.Columns.Length + (Table.IsRowidTable ? 1 : 0);
+
+  public int RowidSlot => Table.Columns.Length;
+
+  // ───────────────────────────── Keys ─────────────────────────────
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public void WriteKeyValue(KeyBuilder builder, in SqlValue value, SqlType type, bool descending, Collation collation)
+  {
+    if (type == SqlType.Text && collation != Collation.Binary && !value.IsNull)
+    {
+      builder.WriteText(Comparison.Collate(value.Span, collation, ref collateScratch), descending);
+      return;
+    }
+    builder.Write(in value, type, descending);
+  }
+
+  /// <summary>Writes the row key of a row into the builder; returns the length of the storage-id prefix.</summary>
+  public int WriteRowKey(KeyBuilder builder, ReadOnlySpan<SqlValue> row)
+  {
+    builder.Clear();
+    builder.WriteInt64(Table.StorageId);
+    var prefix = builder.Length;
+    if (Table.IsRowidTable)
+    {
+      builder.WriteInt64(row[RowidSlot].Int64);
+      return prefix;
+    }
+    foreach (var k in Table.Key)
+    {
+      var c = Table.Columns[k.Ordinal];
+      WriteKeyValue(builder, in row[k.Ordinal], c.Type, k.Descending, k.Collation);
+    }
+    return prefix;
+  }
+
+  public StoreKey RowKey(ReadOnlySpan<SqlValue> row)
+  {
+    WriteRowKey(keys, row);
+    return keys.ToKey();
+  }
+
+  public static StoreKey RowidKey(KeyBuilder builder, int storageId, long rowid)
+  {
+    builder.Clear();
+    builder.WriteInt64(storageId);
+    builder.WriteInt64(rowid);
+    return builder.ToKey();
+  }
+
+  /// <summary>
+  /// Builds an index entry for a row: its key, and its value. The row key's bytes
+  /// after the table's storage id identify the row.
+  /// </summary>
+  public void IndexEntry(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix, out StoreKey key, out byte[] value)
+  {
+    var b = keys;
+    b.Clear();
+    b.WriteInt64(index.StorageId);
+    var hasNull = false;
+    foreach (var c in index.Columns)
+    {
+      var type = c.Ordinal == RowidSlot ? SqlType.Integer : Table.Columns[c.Ordinal].Type;
+      ref readonly var v = ref row[c.Ordinal];
+      hasNull |= v.IsNull;
+      WriteKeyValue(b, in v, type, c.Descending, c.Collation);
+    }
+    if (index.Unique && !hasNull)
+    {
+      key = b.ToKey();
+      value = new byte[1 + rowKeySuffix.Length];
+      value[0] = 1;
+      rowKeySuffix.CopyTo(value.AsSpan(1));
+      return;
+    }
+    b.AppendRaw(rowKeySuffix);
+    key = b.ToKey();
+    value = PlainIndexValue;
+  }
+
+  /// <summary>True when a unique index entry exists for these values (no NULL), with its value.</summary>
+  public bool HasNullIn(IndexDef index, ReadOnlySpan<SqlValue> row)
+  {
+    foreach (var c in index.Columns)
+    {
+      if (row[c.Ordinal].IsNull)
+        return true;
+    }
+    return false;
+  }
+
+  /// <summary>
+  /// The row key an index entry points to: the table's storage id, then the suffix kept
+  /// in the entry's value (unique entries) or at the end of the entry's key.
+  /// </summary>
+  public StoreKey RowKeyFromIndexEntry(IndexDef index, in StoreKey entryKey, byte[] entryValue, KeyBuilder builder)
+  {
+    builder.Clear();
+    builder.WriteInt64(Table.StorageId);
+    if (entryValue.Length > 1)
+    {
+      builder.AppendRaw(entryValue.AsSpan(1));
+      return builder.ToKey();
+    }
+    var bytes = KeyBytes(in entryKey, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    for (var i = 0; i < index.Columns.Length; ++i)
+      reader.Skip();
+    builder.AppendRaw(bytes.AsSpan(reader.Position, length - reader.Position));
+    return builder.ToKey();
+  }
+
+  /// <summary>The bytes of a key: the long key's array, or a scratch copy of a short key.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public byte[] KeyBytes(in StoreKey key, out int length)
+  {
+    if (key.Long != null)
+    {
+      length = key.Long.Length;
+      return key.Long;
+    }
+    length = key.CopyTo(keyScratch);
+    return keyScratch;
+  }
+
+  // ───────────────────────────── Rows ─────────────────────────────
+
+  public byte[] EncodeRow(ReadOnlySpan<SqlValue> row)
+  {
+    var ordinals = Table.StoredOrdinals;
+    for (var p = 0; p < ordinals.Length; ++p)
+      layoutValues[p] = row[ordinals[p]];
+    return Table.Layout.Encode(layoutValues);
+  }
+
+  int[] LayoutMap(RowLayout layout)
+  {
+    if (layoutMaps.TryGetValue(layout.Version, out var map))
+      return map;
+    map = new int[Table.Columns.Length];
+    for (var o = 0; o < map.Length; ++o)
+      map[o] = layout.PositionOf(Table.Columns[o].ColumnId);
+    layoutMaps[layout.Version] = map;
+    return map;
+  }
+
+  RowLayout LayoutOf(byte[] value, out int headerLength)
+  {
+    var version = RowLayout.ReadVersion(value, out headerLength);
+    if (version == Table.Layout.Version)
+      return Table.Layout;
+    if (!Table.Layouts.TryGetValue(version, out var layout))
+      throw new ZoneSqlException(ZoneSqlErrorCode.Corrupt, $"row of table {Table.Name} has unknown layout version {version}");
+    return layout;
+  }
+
+  /// <summary>Decodes a whole row into values by ordinal (and the rowid).</summary>
+  public void DecodeRow(in StoreKey key, byte[] value, Span<SqlValue> row)
+  {
+    DecodeKey(in key, row, null);
+    var layout = LayoutOf(value, out var header);
+    var reader = new RowReader(value, layout, header);
+    if (layout == Table.Layout)
+    {
+      var ordinals = Table.StoredOrdinals;
+      for (var p = 0; p < ordinals.Length; ++p)
+        row[ordinals[p]] = reader.Get(p);
+      return;
+    }
+    var map = LayoutMap(layout);
+    foreach (var c in Table.Columns)
+    {
+      if (Table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && Table.LayoutPositionOfOrdinal[c.Ordinal] < 0)
+        continue;
+      var p = map[c.Ordinal];
+      row[c.Ordinal] = p >= 0 ? reader.Get(p) : MissingValue(c);
+    }
+  }
+
+  /// <summary>The value of a column a row's older layout does not store: its constant default.</summary>
+  public SqlValue MissingValue(ColumnDef column)
+  {
+    if (column.Default is Parsing.LiteralExpr lit)
+    {
+      var v = lit.Kind switch
+      {
+        Parsing.LiteralKind.Integer => SqlValue.Integer(lit.Integer),
+        Parsing.LiteralKind.Real => SqlValue.Real(lit.Real),
+        Parsing.LiteralKind.String => SqlValue.Text(lit.Text),
+        Parsing.LiteralKind.True => SqlValue.Boolean(true),
+        Parsing.LiteralKind.False => SqlValue.Boolean(false),
+        _ => SqlValue.NullOf(column.Type),
+      };
+      return Conversions.TryConvertImplicit(in v, column.Type, out var converted) ? converted : SqlValue.NullOf(column.Type);
+    }
+    return SqlValue.NullOf(column.Type);
+  }
+
+  /// <summary>Decodes the key columns into values; when needed is given, only those ordinals.</summary>
+  public void DecodeKey(in StoreKey key, Span<SqlValue> row, bool[] needed)
+  {
+    var bytes = KeyBytes(in key, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    if (Table.IsRowidTable)
+    {
+      var rowid = reader.ReadInt64();
+      row[RowidSlot] = SqlValue.Integer(rowid);
+      if (Table.RowidColumn >= 0)
+        row[Table.RowidColumn] = SqlValue.Integer(rowid);
+      return;
+    }
+    var shortKey = key.Long == null;
+    for (var k = 0; k < Table.Key.Length; ++k)
+    {
+      var ordinal = Table.Key[k].Ordinal;
+      var column = Table.Columns[ordinal];
+      // A collated key column keeps its original value in the row.
+      if (Table.Key[k].Collation != Collation.Binary || (needed != null && !needed[ordinal]))
+      {
+        reader.Skip();
+        continue;
+      }
+      var v = reader.Read(column.Type);
+      if (shortKey && column.Type is SqlType.Text or SqlType.Blob && !v.IsNull)
+        v = column.Type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      row[ordinal] = v;
+    }
+  }
+
+  /// <summary>
+  /// Decodes the needed output columns of a stored row into row `row` of the chunk:
+  /// the table's columns by ordinal, then the rowid.
+  /// </summary>
+  public void DecodeInto(in StoreKey key, byte[] value, DataChunk chunk, int row, bool[] needed, bool anyStoredNeeded)
+  {
+    var columns = chunk.Columns;
+    var bytes = KeyBytes(in key, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    if (Table.IsRowidTable)
+    {
+      var rowid = reader.ReadInt64();
+      if (needed[RowidSlot])
+        columns[RowidSlot].I64[row] = rowid;
+      if (Table.RowidColumn >= 0 && needed[Table.RowidColumn])
+        columns[Table.RowidColumn].I64[row] = rowid;
+    }
+    else
+    {
+      var shortKey = key.Long == null;
+      var keyColumns = Table.Key;
+      for (var k = 0; k < keyColumns.Length; ++k)
+      {
+        var ordinal = keyColumns[k].Ordinal;
+        if (!needed[ordinal] || keyColumns[k].Collation != Collation.Binary)
+        {
+          reader.Skip();
+          continue;
+        }
+        var type = Table.Columns[ordinal].Type;
+        var v = reader.Read(type);
+        if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
+          v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+        columns[ordinal].Set(row, in v);
+      }
+    }
+    if (!anyStoredNeeded)
+      return;
+    var layout = LayoutOf(value, out var header);
+    var rr = new RowReader(value, layout, header);
+    if (layout == Table.Layout)
+    {
+      var ordinals = Table.StoredOrdinals;
+      var types = layout.Types;
+      for (var p = 0; p < ordinals.Length; ++p)
+      {
+        var ordinal = ordinals[p];
+        if (!needed[ordinal])
+          continue;
+        var vector = columns[ordinal];
+        if (rr.IsNull(p))
+        {
+          vector.SetNull(row);
+          continue;
+        }
+        switch (types[p])
+        {
+          case SqlType.Real:
+            vector.F64[row] = rr.GetDouble(p);
+            break;
+          case SqlType.Text:
+          case SqlType.Blob:
+            vector.Bytes[row] = rr.GetBytes(p);
+            break;
+          case SqlType.Decimal:
+            vector.Dec[row] = rr.GetDecimal(p);
+            break;
+          case SqlType.Uuid:
+            vector.Guids[row] = rr.GetGuid(p);
+            break;
+          default:
+            vector.I64[row] = rr.GetInt64(p);
+            break;
+        }
+      }
+      return;
+    }
+    var map = LayoutMap(layout);
+    foreach (var c in Table.Columns)
+    {
+      if (!needed[c.Ordinal] || Table.LayoutPositionOfOrdinal[c.Ordinal] < 0 && Table.KeyPositionOfOrdinal[c.Ordinal] >= 0)
+        continue;
+      var p = map[c.Ordinal];
+      var v = p >= 0 ? rr.Get(p) : MissingValue(c);
+      columns[c.Ordinal].Set(row, in v);
+    }
+  }
+
+  /// <summary>Reads one row's values back out of a chunk into an array by ordinal.</summary>
+  public static void ReadRow(DataChunk chunk, int row, Span<SqlValue> values)
+  {
+    for (var c = 0; c < values.Length && c < chunk.Columns.Length; ++c)
+      values[c] = chunk.Columns[c].Get(row);
+  }
+}

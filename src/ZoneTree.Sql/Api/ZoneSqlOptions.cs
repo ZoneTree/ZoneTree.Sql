@@ -1,0 +1,62 @@
+using ZoneTree.Logging;
+
+namespace ZoneTree.Sql;
+
+/// <summary>
+/// How commits wait for the disk. See docs/design.md §5.5.
+/// </summary>
+public enum SynchronousMode : byte
+{
+  /// <summary>The WAL is written by a background writer. A process crash can lose the latest commits.</summary>
+  Off,
+  /// <summary>Every returned commit survives a process crash. A power loss keeps a prefix of commits.</summary>
+  Normal,
+  /// <summary>Every returned commit survives a power loss. Concurrent commits share disk syncs.</summary>
+  Full,
+}
+
+/// <summary>
+/// How writing transactions run concurrently.
+/// </summary>
+public enum WriteConcurrency : byte
+{
+  /// <summary>Writers run in parallel; a conflict is reported as a retryable error.</summary>
+  Optimistic,
+  /// <summary>One writer at a time, as in SQLite: immediate transactions never conflict.</summary>
+  Serialized,
+}
+
+/// <summary>
+/// The options of a database.
+/// </summary>
+public sealed class ZoneSqlOptions
+{
+  /// <summary>The database directory. Ignored for an in-memory database.</summary>
+  public string DataDirectory { get; set; }
+
+  /// <summary>Keeps the database in memory only.</summary>
+  public bool InMemory { get; set; }
+
+  public bool ReadOnly { get; set; }
+
+  public SynchronousMode Synchronous { get; set; } = SynchronousMode.Normal;
+
+  public WriteConcurrency WriteConcurrency { get; set; } = WriteConcurrency.Optimistic;
+
+  /// <summary>How long a statement retries conflicts or waits for locks before it fails.</summary>
+  public TimeSpan BusyTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+  /// <summary>Records in the active memory segment before it moves toward disk.</summary>
+  public int MutableSegmentMaxItemCount { get; set; } = 1_000_000;
+
+  /// <summary>Periodic WAL syncs, bounding what a power loss can take under Normal. Zero disables them.</summary>
+  public TimeSpan AutoSyncInterval { get; set; }
+
+  /// <summary>Enforce foreign keys.</summary>
+  public bool ForeignKeys { get; set; } = true;
+
+  public IZoneTreeLogger Logger { get; set; }
+
+  /// <summary>Statements kept in the database-wide plan cache.</summary>
+  public int PlanCacheCapacity { get; set; } = 4096;
+}

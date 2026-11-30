@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>ZoneTree.Sql</PackageId>
+    <RootNamespace>ZoneTree.Sql</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Description>ZoneTree.Sql is an embedded SQL database for .NET built on ZoneTree: SQLite syntax with strict types, serializable MVCC transactions, an ADO.NET provider and a zero-allocation native API.</Description>
+    <PackageTags>sql, database, embedded, sqlite, ado.net, zonetree, lsm-tree, mvcc, transactions</PackageTags>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(ZoneTreeSource)' != 'local'">
+    <PackageReference Include="ZoneTree" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ZoneTreeSource)' == 'local'">
+    <ProjectReference Include="$(ZoneTreeLocalPath)/src/ZoneTree/ZoneTree.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZoneTree.Sql.UnitTests" />
+    <InternalsVisibleTo Include="ZoneTree.Sql.Benchmarks" />
+  </ItemGroup>
+
+</Project>

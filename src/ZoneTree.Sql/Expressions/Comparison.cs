@@ -1,0 +1,147 @@
+using System.Runtime.CompilerServices;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Expressions;
+
+internal static class Comparison
+{
+  /// <summary>
+  /// Compares two non-null values of one type, or of numeric types. NULL sorts first.
+  /// </summary>
+  public static int Compare(in SqlValue a, in SqlValue b, Collation collation)
+  {
+    if (a.IsNull || b.IsNull)
+      return a.IsNull ? (b.IsNull ? 0 : -1) : 1;
+    var ta = a.Type;
+    var tb = b.Type;
+    if (ta != tb)
+    {
+      var common = Conversions.CommonNumericType(ta, tb);
+      if (common == SqlType.Integer)
+        return a.Int64.CompareTo(b.Int64);
+      if (common == SqlType.Real)
+        return ToDouble(in a).CompareTo(ToDouble(in b));
+      if (common == SqlType.Decimal)
+        return ToDecimal(in a).CompareTo(ToDecimal(in b));
+      // Different storage classes order as SQLite orders them: numbers, text, blob.
+      return Rank(ta).CompareTo(Rank(tb));
+    }
+    switch (ta.Physical())
+    {
+      case PhysicalType.Int64:
+        return a.Int64.CompareTo(b.Int64);
+      case PhysicalType.Double:
+        return a.Double.CompareTo(b.Double);
+      case PhysicalType.Decimal:
+        return a.DecimalValue.CompareTo(b.DecimalValue);
+      case PhysicalType.Guid:
+        return CompareGuid(a.Guid, b.Guid);
+      default:
+        return ta == SqlType.Text ? CompareText(a.Span, b.Span, collation) : a.Span.SequenceCompareTo(b.Span);
+    }
+  }
+
+  static int Rank(SqlType t) => t switch
+  {
+    SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean => 1,
+    SqlType.Text => 2,
+    SqlType.Blob => 3,
+    _ => 4,
+  };
+
+  public static double ToDouble(in SqlValue v) => v.Type switch
+  {
+    SqlType.Real => v.Double,
+    SqlType.Decimal => (double)v.DecimalValue,
+    _ => v.Int64,
+  };
+
+  public static decimal ToDecimal(in SqlValue v) => v.Type switch
+  {
+    SqlType.Real => (decimal)v.Double,
+    SqlType.Decimal => v.DecimalValue,
+    _ => v.Int64,
+  };
+
+  /// <summary>Guids compare in the order of their text form, as keys sort them.</summary>
+  public static int CompareGuid(Guid a, Guid b)
+  {
+    Span<byte> x = stackalloc byte[16];
+    Span<byte> y = stackalloc byte[16];
+    a.TryWriteBytes(x, bigEndian: true, out _);
+    b.TryWriteBytes(y, bigEndian: true, out _);
+    return x.SequenceCompareTo(y);
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static int CompareText(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, Collation collation)
+  {
+    switch (collation)
+    {
+      case Collation.Binary:
+        return a.SequenceCompareTo(b);
+      case Collation.NoCase:
+        return CompareNoCase(a, b);
+      default:
+        return a.TrimEnd((byte)' ').SequenceCompareTo(b.TrimEnd((byte)' '));
+    }
+  }
+
+  static int CompareNoCase(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+  {
+    var n = Math.Min(a.Length, b.Length);
+    for (var i = 0; i < n; ++i)
+    {
+      var x = a[i];
+      var y = b[i];
+      if (x == y)
+        continue;
+      if (x is >= (byte)'A' and <= (byte)'Z')
+        x |= 0x20;
+      if (y is >= (byte)'A' and <= (byte)'Z')
+        y |= 0x20;
+      if (x != y)
+        return x - y;
+    }
+    return a.Length - b.Length;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool TextEquals(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, Collation collation) =>
+      collation == Collation.Binary ? a.SequenceEqual(b) : CompareText(a, b, collation) == 0;
+
+  /// <summary>The collated form of text, as index keys store it.</summary>
+  public static ReadOnlySpan<byte> Collate(ReadOnlySpan<byte> text, Collation collation, ref byte[] scratch)
+  {
+    switch (collation)
+    {
+      case Collation.NoCase:
+        {
+          var hasUpper = false;
+          foreach (var b in text)
+          {
+            if (b is >= (byte)'A' and <= (byte)'Z')
+            {
+              hasUpper = true;
+              break;
+            }
+          }
+          if (!hasUpper)
+            return text;
+          if (scratch == null || scratch.Length < text.Length)
+            scratch = new byte[Math.Max(text.Length, 64)];
+          for (var i = 0; i < text.Length; ++i)
+          {
+            var b = text[i];
+            scratch[i] = b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
+          }
+          return scratch.AsSpan(0, text.Length);
+        }
+      case Collation.RTrim:
+        return text.TrimEnd((byte)' ');
+      default:
+        return text;
+    }
+  }
+}
