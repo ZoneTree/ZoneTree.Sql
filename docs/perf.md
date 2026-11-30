@@ -8,6 +8,13 @@ so it can be rerun.
 Intel Core Ultra 7 265KF (20 cores), 62 GB RAM, NVMe SSD, Linux, .NET 10, server GC,
 `DOTNET_TieredCompilation=0`.
 
+The OLTP, workload, analytics and TPC-H scale factor 1 tables below come from one pass on an
+idle machine on 2026-11-30, against ZoneTree's perf-backlog branch (e722215) and
+ZoneTree.Sql 069d135, with benchmark data on the NVMe disk. The CPU boosts and throttles
+(intel_pstate, performance governor, turbo on; P-cores up to 5.4 GHz, E-cores up to 4.6 GHz),
+so a query that takes tens of milliseconds can swing with the clocks of the cores it lands
+on; tables report the best of several runs.
+
 ## Engine floor (phase 0)
 
 `benchmarks/ZoneTree.Sql.Floor`: ZoneTree 2.2.0's MVCC tree used directly, with the
@@ -54,22 +61,26 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Floor.dll 100
   (`GetFirstGreaterOrEqualPosition`, `GetKey(index)`), which gives exact split points
   and row-count estimates through public API.
 
-## ZoneTree changes that would raise the ceiling
+## ZoneTree changes
 
-Work in this repository may not change ZoneTree, so these are proposals for the engine's
-author, each with the SQL-layer workaround in use:
+These began as proposals for the engine; the user, who maintains ZoneTree, opened its
+perf-backlog branch for them, and ZoneTree.Sql builds against that branch (the sibling source
+tree; `-p:ZoneTreeSource=package` once a ZoneTree release has them).
 
-| Change | Gain | Workaround in use |
+| Change | What it did | Status |
 | --- | --- | --- |
-| Batch `Next` on transaction iterators | Removes the per-row operation counter and read-range update; the 63–102 ns per row floor is the analytics ceiling | One `Next` per row |
-| Bounded transaction iterators | Exact read ranges, no read past the bound | Range checks per row on encoded keys |
-| `TryAdd` in transactions | One seek per insert with a caller-given key | `TryGetForUpdate` then `Upsert` |
-| Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | `DROP` returns at once and a background reaper tombstones the keys in batches (`Storage/StoragePurger.cs`) |
-| Savepoints in MVCC transactions | No undo log | Before-image undo log |
-| One WAL append per transaction batch, not per write | A transaction's writes serialize on `SharedWalStore.Append`'s lock at about 1 µs each, so one transaction tops out near 1M writes/s however many threads feed it: the bulk-load ceiling (O7) | Done in the engine's perf/bulk branch, not yet measured: `ITransaction.UpsertMany` and `DeleteMany` append a batch under one WAL lock acquisition and write a leaf's keys under one leaf lock. The write-behind workers apply their batches through them, sorted by key |
-| A compact sparse-array search (first key bytes in a `ulong[]`, Eytzinger order) | A cold point read costs about 1 µs, a hot one about 500 ns, mostly the binary search over sparse-array entries and the in-block search: O1 and O2 | Row cache for hot keys; sparse step 64 |
-| Value spans instead of a new `byte[]` per iterator `Next` | `BytesSerializer.Deserialize` is half of an index range's allocations | None |
-| Cheaper commit of large write sets | Sorting the read and written keys costs about 730 ns per bulk-loaded row at commit | Done in the engine's perf/bulk branch, not yet measured: a large key list sorts on several threads, before the commit lock |
+| Batched reads on transaction iterators (`ITransactionIterator.Read`), and runs read straight from a single disk segment's prefetch buffer | One call flag and stop check per batch instead of per row; table and index scans fill a chunk per call | On perf-backlog |
+| Bounded transaction iterators; per-iterator call flags instead of a per-row operation counter; read ranges published per seek | Exact read ranges with no read past the bound; no contended counter and no bookkeeping lock per row | On perf-backlog |
+| Key prefixes for disk-segment searches (`IKeyPrefixProvider`), and one record read per point read | O1 point select 0.86x to 1.43x SQLite, O2 0.65x to 1.13x | On perf-backlog |
+| Batched transaction writes (`UpsertMany`, `DeleteMany`): one WAL lock per batch, one leaf lock per run of keys | O7 bulk insert 0.51x to 0.98x SQLite (1.27x through ADO.NET) | On perf-backlog |
+| Large commit key lists sorted on several threads, before the commit lock | Commit cost per bulk-loaded row 730 to 160 ns | On perf-backlog |
+| Insert-if-absent (`TryAdd`), range protection, batched rollback | The last unique check of an insert is one call and no read-set entry; CREATE INDEX 0.47x to 1.29x SQLite with sorted batched writes | On perf-backlog |
+| Bottom segments merged size-tiered by the maintainer; disk record counts and split keys over every disk segment; a crash-safe order for a bottom merge's meta records | The policy this repository ran itself; a power loss during a bottom merge no longer revives deleted keys | On perf-backlog |
+| Open and close without durable work when nothing changed | L1 open of an empty database 15 ms to 0.7 ms | On perf-backlog |
+| A recovered mutable segment's B+tree built bottom-up, and WAL blocks hashed once on recovery | Replay without a tree search per record | On perf-backlog, not yet measured |
+| Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | Proposal; `DROP` returns at once and a background reaper deletes the keys (`Storage/StoragePurger.cs`) |
+| Savepoints in MVCC transactions | No undo log | Proposal; a before-image undo log |
+| Value spans instead of a new `byte[]` per row | Fewer allocations in scans | Proposal; single-record reads take values from the cache |
 
 ## SQL layer against the floor (phase 2)
 
@@ -104,15 +115,15 @@ engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
 
 | Workload | Native vs raw SQLite | ADO.NET vs Microsoft.Data.Sqlite | Dapper vs Dapper |
 | --- | ---: | ---: | ---: |
-| O7 bulk insert, one transaction | 0.51x | 0.69x | 1.38x |
-| O1 point select by primary key | 0.86x | 1.06x | 1.99x |
-| O2 point select by unique index | 0.65x | 0.79x | 1.20x |
-| O3 index range, `LIMIT 50` | 1.05x | 1.63x | 2.14x |
-| O1, 16 threads | 3.58x | 3.18x | 2.26x |
-| O3, 16 threads | 4.81x | 1.98x | 1.80x |
-| O4 autocommit insert, 3 indexes | 21.4x | 21.0x | 20.0x |
-| O5 autocommit update of an indexed column | 11.7x | 11.6x | 11.5x |
-| O6 autocommit delete by primary key | 20.5x | 19.1x | 18.0x |
+| O7 bulk insert, one transaction | 0.98x | 1.27x | 2.21x |
+| O1 point select by primary key | 1.43x | 1.86x | 2.78x |
+| O2 point select by unique index | 1.13x | 1.32x | 1.56x |
+| O3 index range, `LIMIT 50` | 2.24x | 3.26x | 3.18x |
+| O1, 16 threads | 4.94x | 4.75x | 3.23x |
+| O3, 16 threads | 8.32x | 5.97x | 2.56x |
+| O4 autocommit insert, 3 indexes | 21.38x | 22.37x | 19.72x |
+| O5 autocommit update of an indexed column | 12.99x | 13.32x | 12.33x |
+| O6 autocommit delete by primary key | 20.24x | 18.65x | 19.02x |
 
 Rerun, one pair of engines per process:
 
@@ -124,9 +135,9 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dl
 
 - **Writes that commit win by an order of magnitude**: ZoneTree's WAL appends, where SQLite
   syncs a journal per transaction (both at their default durability).
-- **Concurrent reads scale**; SQLite serializes on its connection-level locks.
-- **Single-threaded index reads trail**: each secondary-index hit is a second tree lookup
-  (index entry, then row), about 1 µs each in a cold-ish 1M-row tree.
+- **Reads scale with threads**; SQLite serializes on its connection-level locks.
+- **Single-threaded reads lead too**, since key-prefix searches and batched iterator reads:
+  an index hit is still two tree lookups (entry, then row), each cheaper.
 
 ### Where the time goes
 
@@ -153,15 +164,74 @@ O3, `SELECT id, name, reputation ... WHERE country = ? AND status = ? ORDER BY i
   writer counts, about 1 in 10,000 snapshots saw half a transfer. It samples its own hit
   rate and steps aside below 10%, so cold random reads (O1, O2) cost what they cost
   without it.
-- **A cold point read is about 1 µs in the engine** for every disk segment option tried:
+- **A cold point read was about 1 µs in the engine** before key prefixes, for every disk segment option tried:
   single or multi-part segments, compression on or off, 1 or 4 MB blocks, key, value and
   materialized-entry caches on or off, search hints on or off. Only a sparse step of 16
   helps (7–10%), for four times the sparse-array memory.
-- **The bulk load is bound by the engine's WAL lock.** Of 4.55 µs per row, 3.8 µs is
-  statements and 0.73 µs commit. The statement thread mostly waits on backpressure: the
-  write-behind workers spend their time in `SharedWalStore.Append`'s lock and B+tree
-  leaf locks, and 1, 2, 4 or 8 workers, routed by key hash or by table, all load at the
-  same rate. The unique-email check costs 700 ns of the 3.8 µs.
+- **The bulk load.** The `bulk` mode loads the O7 table alone on a fresh database, three
+  times: a median 487K rows/s, 1.9 µs per row in statements and 160 ns at commit (it was 3.8 µs
+  and 730 ns before batched transaction writes). SQLite loads 416K rows/s. ZoneTree's load
+  leaves its rows in memory segments: the checkpoint after it takes 2.4 s against SQLite's
+  10 ms, which O7 reports apart.
+
+## Transactions, durability, startup and DDL (O8–O11, L1–L4)
+
+`benchmarks/ZoneTree.Sql.Benchmarks workloads [rows] [ops]`, 1M rows and 100K operations:
+
+- **O8:** bank transfers that read two accounts and write both, and a TPC-C-like
+  new-order/payment mix on 16 warehouses (each of 16 threads has a home warehouse).
+- **O9:** autocommit inserts with `synchronous=FULL` on both engines.
+- **O10:** point reads mixed with autocommit updates.
+- **O11:** increments of 10 counter rows, in serialized-writer and optimistic modes.
+- **L1:** opening a database and running its first point query, and the same after a
+  process kill.
+- **L2:** a new process that opens a database, runs one point query and exits, under JIT
+  and NativeAOT (`benchmarks/ZoneTree.Sql.FirstQuery`).
+- **L3:** peak memory and disk size, each engine in its own process.
+- **L4:** CREATE INDEX, DELETE of every row, and DROP TABLE.
+
+SQLite runs in WAL mode with `synchronous=NORMAL` and writers take `BEGIN IMMEDIATE`.
+Every write workload checks itself after it runs: transfers conserve money, TPC-C's
+consistency conditions hold, counters count every increment, and a killed load recovers
+every row. All checks passed.
+
+| Workload | ZoneTree.Sql | SQLite | ZoneTree.Sql better by |
+| --- | ---: | ---: | ---: |
+| O8 bank transfer (read 2, update 2), 1 thread | 113,968 ops/s | 19,935 ops/s | 5.72x |
+| O8 bank transfer (read 2, update 2), 16 threads | 211,982 ops/s | 44,651 ops/s | 4.75x |
+| O10 mixed 95/5 reads/writes, 16 threads | 2,869,004 ops/s | 341,260 ops/s | 8.41x |
+| O10 mixed 50/50 reads/writes, 16 threads | 494,815 ops/s | 157,869 ops/s | 3.13x |
+| L1 open and first point query, empty | 0.7 ms | 0.1 ms | 0.08x |
+| L1 open and first point query, 1,000,000 rows | 27.2 ms | 0.1 ms | 0.00x |
+| L2 new process: open, one point query, exit (JIT) | 280.9 ms | 29.0 ms | 0.10x |
+| L2 new process: open, one point query, exit (NativeAOT) | 33.0 ms | 4.0 ms | 0.12x |
+| O8 TPC-C-like new-order/payment, 1 thread | 19,988 ops/s | 3,678 ops/s | 5.43x |
+| O8 TPC-C-like new-order/payment, 16 threads | 57,522 ops/s | 9,924 ops/s | 5.80x |
+| O9 durable autocommit insert (synchronous=FULL), 1 thread | 282 ops/s | 272 ops/s | 1.04x |
+| O9 durable autocommit insert (synchronous=FULL), 16 threads | 2,304 ops/s | 269 ops/s | 8.58x |
+| O11 hot-row counters (10 rows), 1 thread | 485,296 ops/s | 50,863 ops/s | 9.54x |
+| O11 hot-row counters (10 rows), 16 threads | 302,424 ops/s | 97,238 ops/s | 3.11x |
+| O11 hot-row counters (10 rows), 1 thread, optimistic | 429,285 ops/s | 50,863 ops/s | 8.44x |
+| O11 hot-row counters (10 rows), 16 threads, optimistic | 317,364 ops/s | 97,238 ops/s | 3.26x |
+| L1 open and first point query after a kill, 1,000,000 rows | 520.6 ms | 0.5 ms | 0.00x |
+| L3 peak memory, load of 1,000,000 profiles | 909.2 MB | 266.5 MB | 0.29x |
+| L3 disk after load of 1,000,000 profiles | 283.4 MB | 194.2 MB | 0.69x |
+| L3 disk after settling | 101.8 MB | 177.9 MB | 1.75x |
+| L3 peak memory, load of 1,000,000 profiles, workstation GC | 851.5 MB | - |  |
+| L4 CREATE INDEX on 1,000,000 rows | 386.0 ms | 496.4 ms | 1.29x |
+| L4 DELETE of all 1,000,000 rows, 3 indexes | 237.3 ms | 34.8 ms | 0.15x |
+| L4 DROP TABLE of 1,000,000 rows, 4 indexes | 9.3 ms | 34.4 ms | 3.71x |
+
+- **Every throughput target of the plan is met**: O8 ≥ 3x at 16 threads and ≥ 1.2x at 1,
+  O9 ≥ 1x at 1 thread (it waits for one sync, as SQLite does) and ≥ 3x at 16 (concurrent
+  commits share syncs), O10 ≥ 3x, O11 ≥ 1x.
+- **L4:** CREATE INDEX scans in parallel, sorts the entries and writes them in ordered batches.
+  DELETE without a WHERE swaps the table's storage, as SQLite's truncate optimization
+  does; most of its time is counting the deleted rows for `changes()`.
+- **One-time costs trail:** opening a loaded database, recovery after a kill (WAL replay
+  into the memory segment) and process start. Peak memory is the memory segment, which
+  holds 1M records by default (`MutableSegmentMaxItemCount`); after settling, the disk
+  footprint is smaller than SQLite's.
 
 ## Analytics (A1–A7)
 
@@ -173,16 +243,16 @@ checksums equal across engines. 2M fact rows:
 
 | Workload | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| A1 `count`, `sum`, `avg`, `min`, `max` | 13.7 ms | 103.3 ms | 7.5x |
-| A2 `GROUP BY`, 10 groups | 12.9 ms | 654.9 ms | 51x |
-| A2 `GROUP BY`, 200K groups | 46.6 ms | 977.7 ms | 21x |
-| A3 top 100 by a column | 13.9 ms | 51.6 ms | 3.7x |
-| A3 full sort of 1M rows | 175.5 ms | 541.1 ms | 3.1x |
-| A4 fact ⋈ dimension, filter, `GROUP BY` | 30.9 ms | 573.7 ms | 19x |
-| A6 `count(DISTINCT)` | 22.1 ms | 387.5 ms | 18x |
-| A6 `row_number() OVER (PARTITION BY ... ORDER BY ...)` | 430.2 ms | 1,541.5 ms | 3.6x |
-| A7 `LIKE 'prefix%'` | 16.6 ms | 57.6 ms | 3.5x |
-| A7 `LIKE '%infix%'` | 19.6 ms | 73.0 ms | 3.7x |
+| A1 `count`, `sum`, `avg`, `min`, `max` | 9.7 ms | 104.6 ms | 10.8x |
+| A2 `GROUP BY`, 10 groups | 10.1 ms | 684.8 ms | 68.1x |
+| A2 `GROUP BY`, 200K groups | 47.9 ms | 953.0 ms | 19.9x |
+| A3 top 100 by a column | 11.4 ms | 51.2 ms | 4.5x |
+| A3 full sort of 1M rows | 142.1 ms | 542.7 ms | 3.8x |
+| A4 fact ⋈ dimension, filter, `GROUP BY` | 26.6 ms | 576.9 ms | 21.7x |
+| A6 `count(DISTINCT)` | 22.1 ms | 384.9 ms | 17.4x |
+| A6 `row_number() OVER (PARTITION BY ... ORDER BY ...)` | 402.9 ms | 1,538.5 ms | 3.8x |
+| A7 `LIKE 'prefix%'` | 15.4 ms | 57.9 ms | 3.8x |
+| A7 `LIKE '%infix%'` | 16.9 ms | 73.2 ms | 4.3x |
 
 What got there, each step measured on the same data:
 
@@ -237,29 +307,29 @@ Scale factor 1 (6M `lineitem` rows):
 
 | Query | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| Q1 | 82.7 ms | 2,874.3 ms | 35x |
-| Q2 | 4.4 ms | 10.1 ms | 2.3x |
-| Q3 | 57.0 ms | 414.8 ms | 7.3x |
-| Q4 | 26.7 ms | 110.8 ms | 4.1x |
-| Q5 | 96.7 ms | 417.3 ms | 4.3x |
-| Q6 | 56.9 ms | 261.3 ms | 4.6x |
-| Q7 | 120.7 ms | 69,580.7 ms | 577x |
-| Q8 | 23.7 ms | 128.0 ms | 5.4x |
-| Q9 | 197.3 ms | 1,229.5 ms | 6.2x |
-| Q10 | 48.8 ms | 938.1 ms | 19x |
-| Q11 | 27.0 ms | 104.5 ms | 3.9x |
-| Q12 | 65.9 ms | 676.7 ms | 10x |
-| Q13 | 358.7 ms | 1,005.7 ms | 2.8x |
-| Q14 | 105.4 ms | 3,737.0 ms | 35x |
-| Q15 | 49.9 ms | 303.8 ms | 6.1x |
-| Q16 | 64.2 ms | 81.0 ms | 1.3x |
-| Q17 | 10.5 ms | 41.7 ms | 4.0x |
-| Q18 | 87.2 ms | 373.9 ms | 4.3x |
-| Q19 | 8.4 ms | 21.6 ms | 2.6x |
-| Q20 | 28.2 ms | 56.3 ms | 2.0x |
-| Q21 | 123.3 ms | 1,127.4 ms | 9.1x |
-| Q22 | 12.9 ms | 31.7 ms | 2.5x |
-| Total | 1,656.4 ms | 83,526.3 ms | 50x; 9.1x without Q7 |
+| Q1 | 76.1 ms | 2,922.4 ms | 38.4x |
+| Q2 | 4.6 ms | 10.1 ms | 2.20x |
+| Q3 | 65.4 ms | 394.7 ms | 6.04x |
+| Q4 | 22.4 ms | 108.9 ms | 4.86x |
+| Q5 | 103.2 ms | 425.8 ms | 4.13x |
+| Q6 | 45.5 ms | 268.2 ms | 5.89x |
+| Q7 | 68.9 ms | 71,117.6 ms | 1,032x |
+| Q8 | 16.1 ms | 131.1 ms | 8.14x |
+| Q9 | 175.8 ms | 1,246.3 ms | 7.09x |
+| Q10 | 31.9 ms | 952.3 ms | 29.9x |
+| Q11 | 23.8 ms | 105.4 ms | 4.43x |
+| Q12 | 54.4 ms | 679.6 ms | 12.5x |
+| Q13 | 383.8 ms | 1,026.2 ms | 2.67x |
+| Q14 | 64.8 ms | 3,714.0 ms | 57.3x |
+| Q15 | 44.6 ms | 303.5 ms | 6.80x |
+| Q16 | 66.5 ms | 83.1 ms | 1.25x |
+| Q17 | 7.3 ms | 41.7 ms | 5.71x |
+| Q18 | 84.3 ms | 374.7 ms | 4.44x |
+| Q19 | 6.2 ms | 22.6 ms | 3.65x |
+| Q20 | 19.1 ms | 55.9 ms | 2.93x |
+| Q21 | 132.9 ms | 1,127.0 ms | 8.48x |
+| Q22 | 9.8 ms | 32.1 ms | 3.28x |
+| Total | 1,507.4 ms | 85,143.2 ms | 56x; 9.8x without Q7 |
 
 Scale factor 10 (60M `lineitem` rows). SQLite's Q7 did not run: its nested loops took 70 s
 at SF 1. SQLite's times come from a run of the same build of the benchmark before the
@@ -291,8 +361,8 @@ bottom-segment fix below; its side did not change.
 | Q22 | 77.7 ms | 343.5 ms | 4.4x |
 | Total without Q7 | 18,314.4 ms | 1,307,269.9 ms | 71x; 16x without Q8 too |
 
-Loading takes 420.9 s against SQLite's 256.2 s, and 43.7 s against 21.0 s at SF 1: ZoneTree's WAL append lock serializes
-bulk writes (see the engine proposals above). SQLite's Q7 joins `nation` twice under an
+Loading takes 275.0 s against SQLite's 270.0 s, and 32.7 s against 21.6 s at SF 1 (it was
+420.9 s and 43.7 s before batched transaction writes). SQLite's Q7 joins `nation` twice under an
 `OR` and runs as nested loops over `lineitem`.
 
 What got there, each step measured on these queries:
