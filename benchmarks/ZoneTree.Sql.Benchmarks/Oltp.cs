@@ -26,6 +26,12 @@ public interface IOltpEngine : IDisposable
   void UpdateReputation(long id, long reputation);
 
   void Delete(long id);
+
+  /// <summary>Settles background work before reads, as ZoneTree's profile-store benchmark does.</summary>
+  void Stabilize();
+
+  /// <summary>An engine of the same database for another thread.</summary>
+  IOltpEngine OpenWorker();
 }
 
 public static class Schema
@@ -62,13 +68,30 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
 
   readonly ZoneSqlStatement insert, byId, byEmail, query, update, delete;
 
+  readonly bool owner;
+
   public ZoneTreeSqlEngine(string directory)
   {
-    database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory });
+    var compress = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0";
+    var block = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_BLOCK"), out var b) ? b : 4 << 20;
+    database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory, CompressDiskSegments = compress, CompressionBlockSize = block });
+    owner = true;
     session = database.OpenSession();
     session.Execute(Schema.Create);
     foreach (var index in Schema.Indexes)
       session.Execute(index);
+    insert = session.Prepare(Schema.Insert);
+    byId = session.Prepare(Schema.GetById);
+    byEmail = session.Prepare(Schema.GetByEmail);
+    query = session.Prepare(Schema.QueryCountryStatus);
+    update = session.Prepare(Schema.Update);
+    delete = session.Prepare(Schema.Delete);
+  }
+
+  ZoneTreeSqlEngine(ZoneSqlDatabase database)
+  {
+    this.database = database;
+    session = database.OpenSession();
     insert = session.Prepare(Schema.Insert);
     byId = session.Prepare(Schema.GetById);
     byEmail = session.Prepare(Schema.GetByEmail);
@@ -153,10 +176,15 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     delete.Execute();
   }
 
+  public void Stabilize() => database.Checkpoint();
+
+  public IOltpEngine OpenWorker() => new ZoneTreeSqlEngine(database);
+
   public void Dispose()
   {
     session.Dispose();
-    database.Dispose();
+    if (owner)
+      database.Dispose();
   }
 }
 
@@ -166,13 +194,23 @@ public sealed class SqliteRawEngine : IOltpEngine
 
   readonly sqlite3_stmt insert, byId, byEmail, query, update, delete;
 
-  public SqliteRawEngine(string path)
+  readonly string path;
+
+  public SqliteRawEngine(string path) : this(path, create: true)
   {
-    raw.sqlite3_open(path, out db);
+  }
+
+  SqliteRawEngine(string path, bool create)
+  {
+    this.path = path;
+    raw.sqlite3_open_v2(path, out db, raw.SQLITE_OPEN_READWRITE | raw.SQLITE_OPEN_CREATE | raw.SQLITE_OPEN_NOMUTEX, null);
     Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1048576; PRAGMA mmap_size=1073741824; PRAGMA temp_store=MEMORY;");
-    Exec(Schema.Create);
-    foreach (var index in Schema.Indexes)
-      Exec(index);
+    if (create)
+    {
+      Exec(Schema.Create);
+      foreach (var index in Schema.Indexes)
+        Exec(index);
+    }
     insert = Prepare(Schema.Insert);
     byId = Prepare(Schema.GetById);
     byEmail = Prepare(Schema.GetByEmail);
@@ -278,6 +316,10 @@ public sealed class SqliteRawEngine : IOltpEngine
     Run(delete);
   }
 
+  public void Stabilize() => Exec("PRAGMA wal_checkpoint(TRUNCATE)");
+
+  public IOltpEngine OpenWorker() => new SqliteRawEngine(path, create: false);
+
   public void Dispose()
   {
     foreach (var s in new[] { insert, byId, byEmail, query, update, delete })
@@ -289,6 +331,31 @@ public sealed class SqliteRawEngine : IOltpEngine
 public static class OltpBenchmark
 {
   static readonly string[] Countries = Enumerable.Range(0, 40).Select(i => "C" + i.ToString("00")).ToArray();
+
+  static TimeSpan Parallel(int threads, Action<int> body)
+  {
+    using var start = new ManualResetEventSlim(false);
+    using var ready = new CountdownEvent(threads);
+    var list = new List<Thread>();
+    for (var t = 0; t < threads; ++t)
+    {
+      var id = t;
+      var thread = new Thread(() =>
+      {
+        ready.Signal();
+        start.Wait();
+        body(id);
+      });
+      thread.Start();
+      list.Add(thread);
+    }
+    ready.Wait();
+    var sw = Stopwatch.StartNew();
+    start.Set();
+    foreach (var thread in list)
+      thread.Join();
+    return sw.Elapsed;
+  }
 
   public static Profile[] Generate(int count, int seed, long firstId = 1)
   {
@@ -324,8 +391,21 @@ public static class OltpBenchmark
     var sw = Stopwatch.StartNew();
     engine.BulkLoad(data);
     results["O7 bulk insert (one transaction)"] = (rows, sw.Elapsed, 0);
+    sw.Restart();
+    engine.Stabilize();
+    results["   stabilize after load (reported)"] = (1, sw.Elapsed, 0);
 
     long checksum = 0;
+    if (Environment.GetEnvironmentVariable("ZTSQL_REPEAT") == "1")
+    {
+      for (var pass = 0; pass < 3; ++pass)
+      {
+        sw.Restart();
+        for (var i = 0; i < ops; ++i)
+          engine.GetById(ids[i]);
+        Console.WriteLine($"O1 pass {pass}: {sw.Elapsed.TotalNanoseconds / ops:N0} ns, gen0 {GC.CollectionCount(0)} gen2 {GC.CollectionCount(2)} heap {GC.GetTotalMemory(false) / 1048576} MB");
+      }
+    }
     sw.Restart();
     for (var i = 0; i < ops; ++i)
       checksum += engine.GetById(ids[i]);
@@ -344,6 +424,31 @@ public static class OltpBenchmark
     for (var i = 0; i < queries; ++i)
       checksum += engine.QueryCountryStatus(Countries[i % Countries.Length], i % 5, 50);
     results["O3 index range, LIMIT 50"] = (queries, sw.Elapsed, checksum);
+
+    foreach (var threads in new[] { 16 })
+    {
+      var workers = Enumerable.Range(0, threads).Select(_ => engine.OpenWorker()).ToArray();
+      var per = ops / threads;
+      var sums = new long[threads];
+      var elapsed = Parallel(threads, t =>
+      {
+        long sum = 0;
+        for (var i = 0; i < per; ++i)
+          sum += workers[t].GetById(ids[(t * per + i) % ops]);
+        sums[t] = sum;
+      });
+      results[$"O1 point select by primary key, {threads} threads"] = (per * threads, elapsed, sums.Sum());
+      elapsed = Parallel(threads, t =>
+      {
+        long sum = 0;
+        for (var i = 0; i < per / 10; ++i)
+          sum += workers[t].QueryCountryStatus(Countries[(t * per + i) % Countries.Length], i % 5, 50);
+        sums[t] = sum;
+      });
+      results[$"O3 index range, LIMIT 50, {threads} threads"] = (per / 10 * threads, elapsed, sums.Sum());
+      foreach (var w in workers)
+        w.Dispose();
+    }
 
     var extra = Generate(ops, 43, rows + 1);
     sw.Restart();

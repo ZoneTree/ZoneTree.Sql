@@ -123,6 +123,13 @@ public sealed class ZoneSqlSession : IDisposable
     return new ZoneSqlStatement(this, sql, statements[0]);
   }
 
+  /// <summary>Prepares every statement of a script, in order. The caller disposes them.</summary>
+  public List<ZoneSqlStatement> PrepareScript(string sql)
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    return Database.Parse(sql).Select(s => new ZoneSqlStatement(this, sql, s)).ToList();
+  }
+
   /// <summary>Runs every statement of the text; returns the rows the last DML statement changed.</summary>
   public long Execute(string sql, params object[] parameters)
   {

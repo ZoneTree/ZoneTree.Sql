@@ -134,6 +134,16 @@ internal sealed class LogicalSetOperation : LogicalNode
   public override IEnumerable<LogicalNode> Inputs => [Left, Right];
 }
 
+/// <summary>Appends one column per window function to its input's rows.</summary>
+internal sealed class LogicalWindow : LogicalNode
+{
+  public LogicalNode Input { get; set; }
+
+  public List<BoundWindow> Windows { get; set; } = [];
+
+  public override IEnumerable<LogicalNode> Inputs => [Input];
+}
+
 /// <summary>Drops the hidden columns a projection carried for ORDER BY.</summary>
 internal sealed class LogicalTrim : LogicalNode
 {

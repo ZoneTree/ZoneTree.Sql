@@ -315,6 +315,44 @@ internal sealed class BoundAggregate : BoundExpr
   public override IEnumerable<BoundExpr> Children => Arguments;
 }
 
+internal sealed class BoundFrame
+{
+  public FrameUnit Unit { get; set; } = FrameUnit.Range;
+
+  public FrameBoundKind StartKind { get; set; } = FrameBoundKind.UnboundedPreceding;
+
+  public BoundExpr StartOffset { get; set; }
+
+  public FrameBoundKind EndKind { get; set; } = FrameBoundKind.CurrentRow;
+
+  public BoundExpr EndOffset { get; set; }
+
+  public FrameExclude Exclude { get; set; }
+}
+
+/// <summary>A window function call: evaluated by a window node over sorted partitions.</summary>
+internal sealed class BoundWindow : BoundExpr
+{
+  /// <summary>The function name, lower case.</summary>
+  public string Name { get; set; }
+
+  /// <summary>For aggregate functions used as window functions.</summary>
+  public AggregateFunction Aggregate { get; set; }
+
+  public List<BoundExpr> Arguments { get; set; } = [];
+
+  public List<BoundExpr> PartitionBy { get; set; } = [];
+
+  public List<SortKey> OrderBy { get; set; } = [];
+
+  public BoundFrame Frame { get; set; } = new();
+
+  public BoundExpr Filter { get; set; }
+
+  public override IEnumerable<BoundExpr> Children =>
+      [.. Arguments, .. PartitionBy, .. OrderBy.Select(k => k.Expression), .. (Filter == null ? [] : new[] { Filter })];
+}
+
 internal static class BoundExprs
 {
   public static BoundConstant Constant(in SqlValue value) => new() { Value = value, Type = value.Type };

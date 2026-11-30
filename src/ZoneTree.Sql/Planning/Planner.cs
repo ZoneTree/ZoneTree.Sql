@@ -216,6 +216,18 @@ internal sealed class Planner
       case LogicalLimit l:
         Require(l.Input, required);
         break;
+      case LogicalWindow w:
+        {
+          var width = w.Input.Columns.Count;
+          var r = new HashSet<int>(required.Where(i => i < width));
+          foreach (var window in w.Windows)
+          {
+            foreach (var e in window.Children)
+              ColumnsWithOuter(e, r);
+          }
+          Require(w.Input, r);
+          break;
+        }
       case LogicalTrim t:
         Require(t.Input, AllColumns(t.Input));
         break;
@@ -391,6 +403,28 @@ internal sealed class Planner
         return new WorkingTableScanOp(r.Cte, r.Types);
       case LogicalGenerateSeries g:
         return new GenerateSeriesOp(g.Arguments.Select(Compile).ToArray());
+      case LogicalWindow w:
+        return new WindowOp(BuildOperator(w.Input), w.Windows.Select(x => new WindowSpecPlan
+        {
+          Name = x.Name,
+          Aggregate = x.Aggregate,
+          Arguments = x.Arguments.Select(Compile).ToArray(),
+          Partition = x.PartitionBy.Select(Compile).ToArray(),
+          PartitionCollations = x.PartitionBy.Select(e => e.Collation).ToArray(),
+          Order = x.OrderBy.Select(k => Compile(k.Expression)).ToArray(),
+          Descending = x.OrderBy.Select(k => k.Descending).ToArray(),
+          NullsFirst = x.OrderBy.Select(k => k.NullsFirst).ToArray(),
+          Collations = x.OrderBy.Select(k => k.Expression.Collation).ToArray(),
+          Unit = x.Frame.Unit,
+          StartKind = x.Frame.StartKind,
+          StartOffset = x.Frame.StartOffset == null ? null : Compile(x.Frame.StartOffset),
+          EndKind = x.Frame.EndKind,
+          EndOffset = x.Frame.EndOffset == null ? null : Compile(x.Frame.EndOffset),
+          Exclude = x.Frame.Exclude,
+          Filter = x.Filter == null ? null : Compile(x.Filter),
+          Type = x.Type,
+          Collation = x.Collation,
+        }).ToArray());
       default:
         throw new InvalidOperationException($"cannot plan {node.GetType().Name}");
     }
@@ -749,6 +783,209 @@ internal sealed class Planner
   // ───────────────────────────── Joins ─────────────────────────────
 
   Operator BuildJoin(LogicalJoin join, BoundExpr wherePredicate)
+  {
+    if (join.Kind == JoinKind.Inner)
+      return BuildInnerJoins(join, wherePredicate);
+    return BuildBinaryJoin(join, wherePredicate);
+  }
+
+  sealed class Relation
+  {
+    public LogicalNode Node;
+    public int Offset;
+    public int Width;
+    public readonly List<BoundExpr> Local = [];
+  }
+
+  /// <summary>
+  /// Inner joins of any shape become one set of relations and predicates, joined in a
+  /// greedy order: start from the most constrained relation, then add a relation that an
+  /// equality connects to the joined ones, so no join is a cross product while a
+  /// connected relation remains.
+  /// </summary>
+  Operator BuildInnerJoins(LogicalJoin join, BoundExpr wherePredicate)
+  {
+    var relations = new List<Relation>();
+    var conjuncts = new List<BoundExpr>();
+    Flatten(join, 0, relations, conjuncts);
+    BoundExprs.Conjuncts(wherePredicate, conjuncts);
+    if (relations.Count > 64)
+      return BuildBinaryJoin(join, wherePredicate);
+    // Which relations each conjunct reads.
+    var masks = new List<ulong>();
+    var pending = new List<BoundExpr>();
+    foreach (var c in conjuncts)
+    {
+      if (BoundExprs.Any(c, x => x is BoundSubquery { Correlated: true }))
+      {
+        pending.Add(c);
+        masks.Add(ulong.MaxValue);
+        continue;
+      }
+      var columns = new HashSet<int>();
+      BoundExprs.Columns(c, columns);
+      ulong mask = 0;
+      foreach (var column in columns)
+      {
+        var r = relations.FindIndex(x => column >= x.Offset && column < x.Offset + x.Width);
+        mask |= 1UL << r;
+      }
+      if (mask != 0 && (mask & (mask - 1)) == 0)
+      {
+        var r = System.Numerics.BitOperations.TrailingZeroCount(mask);
+        relations[r].Local.Add(BoundExprs.MapColumns(c, x => Shift(x, relations[r].Offset)));
+        continue;
+      }
+      pending.Add(c);
+      masks.Add(mask);
+    }
+    // Pending conjuncts read several relations (or none): they apply once all are joined.
+    var pendingMasks = masks.Where((m, i) => true).ToList();
+    var remaining = new List<int>(Enumerable.Range(0, relations.Count));
+    int Score(int r) =>
+        relations[r].Local.Count(c => c is BoundBinary { Op: BinaryOp.Equal } || c is BoundInList) * 4 + relations[r].Local.Count;
+    var first = remaining.OrderByDescending(Score).ThenBy(r => r).First();
+    remaining.Remove(first);
+    var joined = 1UL << first;
+    var current = BuildSide(relations[first].Node, relations[first].Local);
+    // Where each original column now sits in the current output.
+    var position = new Dictionary<int, int>();
+    for (var c = 0; c < relations[first].Width; ++c)
+      position[relations[first].Offset + c] = c;
+    var width = relations[first].Width;
+    var applied = new bool[pending.Count];
+    while (remaining.Count > 0)
+    {
+      // Prefer a relation connected by an equality to what is joined; among them the most constrained.
+      var next = -1;
+      var best = int.MinValue;
+      foreach (var r in remaining)
+      {
+        var bit = 1UL << r;
+        var connected = false;
+        for (var i = 0; i < pending.Count; ++i)
+        {
+          if (!applied[i] && pendingMasks[i] != ulong.MaxValue && (pendingMasks[i] & bit) != 0 && (pendingMasks[i] & ~(joined | bit)) == 0 && IsEquality(pending[i]))
+          {
+            connected = true;
+            break;
+          }
+        }
+        var score = (connected ? 1_000_000 : 0) + Score(r);
+        if (score > best)
+        {
+          best = score;
+          next = r;
+        }
+      }
+      remaining.Remove(next);
+      var nextBit = 1UL << next;
+      var rel = relations[next];
+      var right = BuildSide(rel.Node, rel.Local);
+      var leftKeys = new List<BoundExpr>();
+      var rightKeys = new List<BoundExpr>();
+      var collations = new List<Collation>();
+      var residual = new List<BoundExpr>();
+      var newPosition = new Dictionary<int, int>(position);
+      for (var c = 0; c < rel.Width; ++c)
+        newPosition[rel.Offset + c] = width + c;
+      for (var i = 0; i < pending.Count; ++i)
+      {
+        if (applied[i] || pendingMasks[i] == ulong.MaxValue || (pendingMasks[i] & ~(joined | nextBit)) != 0 || (pendingMasks[i] & nextBit) == 0)
+          continue;
+        applied[i] = true;
+        var c = pending[i];
+        if (c is BoundBinary { Op: BinaryOp.Equal } b)
+        {
+          var ls = SideOf(b.Left, rel);
+          var rs = SideOf(b.Right, rel);
+          if (ls == 1 && rs == 2)
+          {
+            leftKeys.Add(Remap(b.Left, position));
+            rightKeys.Add(BoundExprs.MapColumns(b.Right, x => Shift(x, rel.Offset)));
+            collations.Add(b.Collation);
+            continue;
+          }
+          if (ls == 2 && rs == 1)
+          {
+            leftKeys.Add(Remap(b.Right, position));
+            rightKeys.Add(BoundExprs.MapColumns(b.Left, x => Shift(x, rel.Offset)));
+            collations.Add(b.Collation);
+            continue;
+          }
+        }
+        residual.Add(Remap(c, newPosition));
+      }
+      var residualExpr = residual.Count == 0 ? null : residual.Aggregate(BoundExprs.And);
+      current = leftKeys.Count > 0
+          ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
+              residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
+          : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
+      position = newPosition;
+      width += rel.Width;
+      joined |= nextBit;
+    }
+    // Conjuncts not yet applied: correlated ones and those reading no relation.
+    var rest = new List<BoundExpr>();
+    for (var i = 0; i < pending.Count; ++i)
+    {
+      if (!applied[i])
+        rest.Add(Remap(pending[i], position));
+    }
+    if (rest.Count > 0)
+      current = new FilterOp(current, Compile(rest.Aggregate(BoundExprs.And)));
+    // Put the columns back in the order the query expects.
+    var total = relations.Sum(r => r.Width);
+    var identity = true;
+    for (var c = 0; c < total; ++c)
+      identity &= position[c] == c;
+    if (identity)
+      return current;
+    var types = current.Types;
+    var reorder = new VExpr[total];
+    var outTypes = new SqlType[total];
+    for (var c = 0; c < total; ++c)
+    {
+      reorder[c] = new VColumn(position[c]) { Type = types[position[c]] };
+      outTypes[c] = types[position[c]];
+    }
+    return new ProjectOp(current, reorder, outTypes);
+  }
+
+  static bool IsEquality(BoundExpr e) => e is BoundBinary { Op: BinaryOp.Equal };
+
+  /// <summary>1: reads joined relations only; 2: reads the given relation only; 0: both or none.</summary>
+  static int SideOf(BoundExpr e, Relation rel)
+  {
+    var columns = new HashSet<int>();
+    BoundExprs.Columns(e, columns);
+    if (columns.Count == 0)
+      return 0;
+    var inRel = columns.Count(c => c >= rel.Offset && c < rel.Offset + rel.Width);
+    if (inRel == columns.Count)
+      return 2;
+    return inRel == 0 ? 1 : 0;
+  }
+
+  static BoundExpr Remap(BoundExpr e, Dictionary<int, int> position) =>
+      BoundExprs.MapColumns(e, x => new BoundColumn { Index = position[x.Index], Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation });
+
+  static void Flatten(LogicalNode node, int offset, List<Relation> relations, List<BoundExpr> conjuncts)
+  {
+    if (node is LogicalJoin { Kind: JoinKind.Inner } j)
+    {
+      Flatten(j.Left, offset, relations, conjuncts);
+      Flatten(j.Right, offset + j.Left.Columns.Count, relations, conjuncts);
+      var on = new List<BoundExpr>();
+      BoundExprs.Conjuncts(j.Condition, on);
+      foreach (var c in on)
+        conjuncts.Add(offset == 0 ? c : BoundExprs.MapColumns(c, x => new BoundColumn { Index = x.Index + offset, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation }));
+      return;
+    }
+    relations.Add(new Relation { Node = node, Offset = offset, Width = node.Columns.Count });
+  }
+
+  Operator BuildBinaryJoin(LogicalJoin join, BoundExpr wherePredicate)
   {
     var leftWidth = join.Left.Columns.Count;
     var where = new List<BoundExpr>();

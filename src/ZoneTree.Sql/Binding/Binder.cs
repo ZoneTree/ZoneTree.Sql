@@ -547,6 +547,20 @@ internal sealed class Binder
 
   LogicalNode BindSelectCore(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
   {
+    var savedWindows = namedWindows;
+    namedWindows = core.Windows?.ToDictionary(w => w.Name, w => w.Spec, StringComparer.OrdinalIgnoreCase);
+    try
+    {
+      return BindSelectCoreInner(core, outer, orderBy);
+    }
+    finally
+    {
+      namedWindows = savedWindows;
+    }
+  }
+
+  LogicalNode BindSelectCoreInner(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
+  {
     var scope = new Scope(outer);
     LogicalNode input = core.From == null
         ? new LogicalValues { Rows = [[]], Columns = [] }
@@ -687,6 +701,24 @@ internal sealed class Binder
         input = new LogicalFilter { Input = input, Predicate = having, Columns = input.Columns };
     }
 
+    // Window functions run after GROUP BY and HAVING, before DISTINCT and ORDER BY.
+    if (items.Any(i => HasWindow(i.Expr)) || orderItems.Any(o => o.Expr != null && HasWindow(o.Expr)))
+    {
+      var windows = new List<BoundWindow>();
+      var offset = input.Columns.Count;
+      foreach (var item in items)
+        item.Expr = ExtractWindows(item.Expr, windows, offset);
+      for (var i = 0; i < orderItems.Count; ++i)
+      {
+        if (orderItems[i].Expr != null)
+          orderItems[i] = (orderItems[i].SelectIndex, ExtractWindows(orderItems[i].Expr, windows, offset), orderItems[i].Term);
+      }
+      var windowNode = new LogicalWindow { Input = input, Windows = windows, Columns = [.. input.Columns] };
+      foreach (var w in windows)
+        windowNode.Columns.Add(new OutputColumn(w.Name, w.Type, Collation: w.Collation));
+      input = windowNode;
+    }
+
     // The projection: select items, then ORDER BY expressions not in the select list.
     var projection = new LogicalProject { Input = input };
     foreach (var item in items)
@@ -782,6 +814,19 @@ internal sealed class Binder
         return e;
       case BoundSubquery s:
         return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = Lift(s.Operand, groups, aggregates), Not = s.Not, Correlated = s.Correlated, Type = s.Type };
+      case BoundWindow w:
+        return new BoundWindow
+        {
+          Name = w.Name,
+          Aggregate = w.Aggregate,
+          Arguments = w.Arguments.Select(x => Lift(x, groups, aggregates)).ToList(),
+          PartitionBy = w.PartitionBy.Select(x => Lift(x, groups, aggregates)).ToList(),
+          OrderBy = w.OrderBy.Select(k => new SortKey { Expression = Lift(k.Expression, groups, aggregates), Descending = k.Descending, Nulls = k.Nulls }).ToList(),
+          Frame = w.Frame,
+          Filter = w.Filter == null ? null : Lift(w.Filter, groups, aggregates),
+          Type = w.Type,
+          Collation = w.Collation,
+        };
       default:
         return MapChildren(e, x => Lift(x, groups, aggregates));
     }
@@ -1466,7 +1511,7 @@ internal sealed class Binder
   BoundExpr BindFunction(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (f.Over != null || f.OverName != null)
-      throw ZoneSqlException.Error($"window functions are not supported yet: {f.Name}");
+      return BindWindow(f, scope, mode);
     if (Aggregates.IsAggregate(f.Name, f.Arguments.Count) || f.Star)
     {
       if (mode != ExprMode.AllowAggregates)
@@ -1505,6 +1550,167 @@ internal sealed class Binder
     }
     var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
     return Fold(new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation });
+  }
+
+  // ───────────────────────────── Windows ─────────────────────────────
+
+  Dictionary<string, WindowSpec> namedWindows;
+
+  static readonly HashSet<string> WindowOnly = new(StringComparer.OrdinalIgnoreCase)
+  {
+    "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
+    "lag", "lead", "first_value", "last_value", "nth_value",
+  };
+
+  WindowSpec ResolveWindow(WindowSpec spec, string name)
+  {
+    if (name != null)
+    {
+      if (namedWindows == null || !namedWindows.TryGetValue(name, out var named))
+        throw ZoneSqlException.Error($"no such window: {name}");
+      return ResolveWindow(named, null);
+    }
+    if (spec.BaseName == null)
+      return spec;
+    var baseSpec = ResolveWindow(null, spec.BaseName);
+    return new WindowSpec
+    {
+      PartitionBy = spec.PartitionBy ?? baseSpec.PartitionBy,
+      OrderBy = spec.OrderBy ?? baseSpec.OrderBy,
+      Frame = spec.Frame ?? baseSpec.Frame,
+    };
+  }
+
+  BoundExpr BindWindow(FunctionExpr f, Scope scope, ExprMode mode)
+  {
+    if (mode != ExprMode.AllowAggregates)
+      throw ZoneSqlException.Error($"misuse of window function {f.Name}()");
+    var spec = ResolveWindow(f.Over, f.OverName);
+    var name = f.Name.ToLowerInvariant();
+    var window = new BoundWindow { Name = name };
+    // Arguments may hold aggregates of the query (window over GROUP BY results).
+    window.Arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.AllowAggregates))).ToList();
+    window.PartitionBy = spec.PartitionBy?.Select(e => Settle(BindExpr(e, scope, ExprMode.AllowAggregates))).ToList() ?? [];
+    window.OrderBy = spec.OrderBy?.Select(t => new SortKey
+    {
+      Expression = Settle(BindExpr(t.Expression, scope, ExprMode.AllowAggregates)),
+      Descending = t.Descending,
+      Nulls = t.Nulls,
+    }).ToList() ?? [];
+    if (f.Filter != null)
+      window.Filter = ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
+    var frame = new BoundFrame();
+    if (spec.Frame != null)
+    {
+      frame.Unit = spec.Frame.Unit;
+      frame.StartKind = spec.Frame.StartBound.Kind;
+      frame.StartOffset = spec.Frame.StartBound.Offset == null ? null : Coerce(BindExpr(spec.Frame.StartBound.Offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
+      if (spec.Frame.EndBound != null)
+      {
+        frame.EndKind = spec.Frame.EndBound.Kind;
+        frame.EndOffset = spec.Frame.EndBound.Offset == null ? null : Coerce(BindExpr(spec.Frame.EndBound.Offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
+      }
+      else
+        frame.EndKind = FrameBoundKind.CurrentRow;
+      frame.Exclude = spec.Frame.Exclude;
+    }
+    else if (window.OrderBy.Count == 0)
+    {
+      // Without ORDER BY every row of the partition is a peer: the frame is the partition.
+      frame.EndKind = FrameBoundKind.UnboundedFollowing;
+    }
+    window.Frame = frame;
+    if (WindowOnly.Contains(name))
+    {
+      switch (name)
+      {
+        case "row_number":
+        case "rank":
+        case "dense_rank":
+          Expect(0);
+          window.Type = SqlType.Integer;
+          break;
+        case "ntile":
+          Expect(1);
+          window.Arguments[0] = Coerce(window.Arguments[0], SqlType.Integer);
+          window.Type = SqlType.Integer;
+          break;
+        case "percent_rank":
+        case "cume_dist":
+          Expect(0);
+          window.Type = SqlType.Real;
+          break;
+        case "lag":
+        case "lead":
+          if (window.Arguments.Count is < 1 or > 3)
+            throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+          if (window.Arguments.Count > 1)
+            window.Arguments[1] = Coerce(window.Arguments[1], SqlType.Integer);
+          window.Type = window.Arguments[0].Type;
+          if (window.Arguments.Count > 2)
+          {
+            var common = Functions.CommonType([window.Arguments[0].Type, window.Arguments[2].Type]);
+            window.Type = common == SqlType.Null ? window.Arguments[0].Type : common;
+            window.Arguments[0] = Coerce(window.Arguments[0], window.Type);
+            window.Arguments[2] = Coerce(window.Arguments[2], window.Type);
+          }
+          break;
+        case "first_value":
+        case "last_value":
+          Expect(1);
+          window.Type = window.Arguments[0].Type;
+          break;
+        case "nth_value":
+          Expect(2);
+          window.Arguments[1] = Coerce(window.Arguments[1], SqlType.Integer);
+          window.Type = window.Arguments[0].Type;
+          break;
+      }
+      window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
+      return window;
+    }
+    if (!Aggregates.IsAggregate(f.Name, f.Arguments.Count) && !f.Star)
+      throw ZoneSqlException.Error($"{f.Name}() may not be used as a window function");
+    var aggregate = Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray(), f.Star || (name == "count" && window.Arguments.Count == 0));
+    for (var i = 0; i < window.Arguments.Count && i < aggregate.ArgumentTypes.Length; ++i)
+    {
+      if (aggregate.ArgumentTypes[i] != SqlType.Null)
+        window.Arguments[i] = Coerce(window.Arguments[i], aggregate.ArgumentTypes[i]);
+    }
+    if (aggregate.IsCountStar)
+      window.Arguments = [];
+    window.Aggregate = aggregate;
+    window.Type = aggregate.ReturnType;
+    window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
+    return window;
+
+    void Expect(int n)
+    {
+      if (window.Arguments.Count != n)
+        throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+    }
+  }
+
+  static bool HasWindow(BoundExpr e) => BoundExprs.Any(e, x => x is BoundWindow);
+
+  /// <summary>Replaces window calls with references to the window node's output columns.</summary>
+  static BoundExpr ExtractWindows(BoundExpr e, List<BoundWindow> windows, int offset)
+  {
+    if (e == null)
+      return null;
+    if (e is BoundWindow w)
+    {
+      var index = windows.IndexOf(w);
+      if (index < 0)
+      {
+        index = windows.Count;
+        windows.Add(w);
+      }
+      return new BoundColumn { Index = offset + index, Type = w.Type, Collation = w.Collation };
+    }
+    if (e is BoundSubquery)
+      return e;
+    return MapChildren(e, x => ExtractWindows(x, windows, offset));
   }
 
   // ───────────────────────────── Coercion ─────────────────────────────

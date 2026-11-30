@@ -18,10 +18,16 @@ foreach (var name in engines)
   {
     "zonetree-sql-native" => new ZoneTreeSqlEngine(Path.Combine(root, "zt")),
     "sqlite-raw" => new SqliteRawEngine(Path.Combine(root, "sqlite.db")),
+    "zonetree-sql-ado" => new ZoneSqlAdoEngine(Path.Combine(root, "zt")),
+    "sqlite-ado" => new SqliteAdoEngine(Path.Combine(root, "sqlite.db")),
+    "zonetree-sql-dapper" => new ZoneSqlDapperEngine(Path.Combine(root, "zt")),
+    "sqlite-dapper" => new SqliteDapperEngine(Path.Combine(root, "sqlite.db")),
     _ => throw new ArgumentException(name),
   };
   using (engine)
     all[name] = OltpBenchmark.Run(engine, rows, ops);
+  ZoneTree.Sql.ZoneSqlConnection.ClearAllPools();
+  Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
   GC.Collect();
 }
 Console.WriteLine($"rows={rows:N0} ops={ops:N0}");
@@ -41,7 +47,10 @@ foreach (var phase in phases)
     var (n, t, _) = all[e][phase];
     var rate = n / t.TotalSeconds;
     rates.Add(rate);
-    Console.Write($"{rate,16:N0} ops/s");
+    if (n == 1)
+      Console.Write($"{t.TotalMilliseconds,19:N0} ms");
+    else
+      Console.Write($"{rate,16:N0} ops/s");
   }
   if (rates.Count == 2)
     Console.Write($"{rates[0] / rates[1],9:N2}x");
