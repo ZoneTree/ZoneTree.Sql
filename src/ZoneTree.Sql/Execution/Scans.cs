@@ -411,13 +411,20 @@ internal sealed class TableScanOp : Operator
 
   /// <summary>
   /// The scan read its budget through the block cache: it goes on with an iterator that
-  /// does not add blocks, from just after the current key.
+  /// does not add blocks. The next range positions it, or <see cref="Resume"/> does.
   /// </summary>
-  void StopCaching(in StoreKey current)
+  void StopCaching()
   {
     ReturnIterator(dispose: true);
     iteratorContributes = false;
     iterator = iteratorOwner.RentIterator(reverse, iteratorPrefetch, false);
+  }
+
+  /// <summary>
+  /// Positions the iterator just after the current key of the current range.
+  /// </summary>
+  void Resume(in StoreKey current)
+  {
     var (lower, upper) = ranges[rangeIndex];
     Position(iterator, reverse, in current, in lower, in upper);
     iterator.Next();
@@ -451,6 +458,8 @@ internal sealed class TableScanOp : Operator
     var it = iterator;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
+    var keys = readKeys ??= new StoreKey[DataChunk.DefaultCapacity];
+    var values = readValues ??= new byte[DataChunk.DefaultCapacity][];
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -460,33 +469,43 @@ internal sealed class TableScanOp : Operator
         positioned = true;
         checksUpper = reverse;
       }
-      if (!it.Next())
-      {
-        NextRange();
-        continue;
-      }
-      var key = it.CurrentKey;
+      // One call reads the records of the chunk, then they are decoded.
+      var wanted = limit - n;
+      var read = it.Read(keys.AsSpan(0, wanted), values.AsSpan(0, wanted));
+      var first = 0;
       // A reverse seek reads at or below the upper end, which the range excludes;
       // only its first key can be the upper end.
-      if (checksUpper)
+      if (checksUpper && read > 0)
       {
         checksUpper = false;
-        if (StoreKey.Compare(in key, in upper) >= 0)
-          continue;
+        if (StoreKey.Compare(in keys[0], in upper) >= 0)
+          first = 1;
       }
-      var value = it.CurrentValue;
-      codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
-      if (emitRowRefs)
+      for (var i = first; i < read; ++i)
       {
-        output.RowKeys[n] = key;
-        output.RowValues[n] = value;
+        ref readonly var key = ref keys[i];
+        var value = values[i];
+        codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
+        if (emitRowRefs)
+        {
+          output.RowKeys[n] = key;
+          output.RowValues[n] = value;
+        }
+        ++n;
+        if (iteratorContributes)
+          cachedBytes += value.Length + 16;
       }
-      ++n;
-      if (iteratorContributes && (cachedBytes += value.Length + 16) > cacheBudget)
+      // A short read ended the range.
+      var rangeEnded = read < wanted;
+      if (iteratorContributes && cachedBytes > cacheBudget)
       {
-        StopCaching(in key);
+        StopCaching();
+        if (!rangeEnded)
+          Resume(in keys[read - 1]);
         it = iterator;
       }
+      if (rangeEnded)
+        NextRange();
     }
     output.Count = n;
     if (n == 0)
@@ -495,6 +514,11 @@ internal sealed class TableScanOp : Operator
       context.CheckCancellation();
     return output;
   }
+
+  /// <summary>The records of a batch read, before they are decoded into the chunk.</summary>
+  StoreKey[] readKeys;
+
+  byte[][] readValues;
 
   void NextRange()
   {
@@ -624,6 +648,8 @@ internal sealed class IndexScanOp : Operator
     var tx = context.Transaction;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
+    var keys = readKeys ??= new StoreKey[DataChunk.DefaultCapacity];
+    var values = readValues ??= new byte[DataChunk.DefaultCapacity][];
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -633,43 +659,54 @@ internal sealed class IndexScanOp : Operator
         positioned = true;
         checksUpper = reverse;
       }
-      if (!it.Next())
-      {
-        NextRange();
-        continue;
-      }
-      var key = it.CurrentKey;
+      // One call reads the entries of the chunk; an entry whose row is gone leaves
+      // room for another read.
+      var wanted = limit - n;
+      var read = it.Read(keys.AsSpan(0, wanted), values.AsSpan(0, wanted));
+      var first = 0;
       // A reverse seek reads at or below the upper end, which the range excludes;
       // only its first key can be the upper end.
-      if (checksUpper)
+      if (checksUpper && read > 0)
       {
         checksUpper = false;
-        if (StoreKey.Compare(in key, in upper) >= 0)
+        if (StoreKey.Compare(in keys[0], in upper) >= 0)
+          first = 1;
+      }
+      for (var i = first; i < read; ++i)
+      {
+        ref readonly var key = ref keys[i];
+        var entryValue = values[i];
+        if (covering)
+        {
+          DecodeCovering(in key, entryValue, n);
+          ++n;
           continue;
-      }
-      var entryValue = it.CurrentValue;
-      if (covering)
-      {
-        DecodeCovering(in key, entryValue, n);
+        }
+        var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
+        if (!tx.TryGet(in rowKey, out var rowValue))
+          continue;
+        codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded);
+        if (emitRowRefs)
+        {
+          output.RowKeys[n] = rowKey;
+          output.RowValues[n] = rowValue;
+        }
         ++n;
-        continue;
       }
-      var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
-      if (!tx.TryGet(in rowKey, out var rowValue))
-        continue;
-      codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded);
-      if (emitRowRefs)
-      {
-        output.RowKeys[n] = rowKey;
-        output.RowValues[n] = rowValue;
-      }
-      ++n;
+      // A short read ended the range.
+      if (read < wanted)
+        NextRange();
     }
     output.Count = n;
     if (n == 0)
       return null;
     return output;
   }
+
+  /// <summary>The entries of a batch read, before they are decoded into the chunk.</summary>
+  StoreKey[] readKeys;
+
+  byte[][] readValues;
 
   /// <summary>Decodes the index columns and the row key columns from an entry.</summary>
   void DecodeCovering(in StoreKey key, byte[] entryValue, int row)

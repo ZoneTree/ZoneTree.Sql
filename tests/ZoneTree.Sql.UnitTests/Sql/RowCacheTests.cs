@@ -186,4 +186,32 @@ public sealed class ScanCacheBudgetTests
       Assert.That(count, Is.EqualTo(step > 0 ? 5001 - first : first), sql);
     }
   }
+
+  [Test]
+  public void ScansOfSeveralRangesSwitchIteratorsBetweenRanges([Values] bool descending)
+  {
+    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ScanCacheBudget = 300 });
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (a INTEGER, b INTEGER, v TEXT, PRIMARY KEY (a, b))");
+    s.Execute("BEGIN");
+    for (var a = 1; a <= 4; ++a)
+    {
+      for (var b = 1; b <= 300; ++b)
+        s.Execute("INSERT INTO t VALUES (?, ?, ?)", a, b, "value " + b);
+    }
+    s.Execute("COMMIT");
+    // Each range is read in one batch, so the budget runs out where a range ends.
+    var order = descending ? "DESC" : "";
+    using var q = s.Prepare($"SELECT a, b FROM t WHERE a IN (1, 3, 4) ORDER BY a {order}, b {order}");
+    var expected = new List<(long, long)>();
+    foreach (var a in descending ? new[] { 4, 3, 1 } : new[] { 1, 3, 4 })
+    {
+      for (var b = 1; b <= 300; ++b)
+        expected.Add((a, descending ? 301 - b : b));
+    }
+    var actual = new List<(long, long)>();
+    while (q.Step())
+      actual.Add((q.GetInt64(0), q.GetInt64(1)));
+    Assert.That(actual, Is.EqualTo(expected));
+  }
 }
