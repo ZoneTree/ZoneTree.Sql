@@ -433,7 +433,12 @@ public static class Tpch
     {
       DataDirectory = directory,
       MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DOP"), out var dop) ? dop : Math.Min(Environment.ProcessorCount, 16),
+      // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit (default 20M records, at least
+      // 10,000). A small limit gives SF 1 the bottom segments SF 10 has: a quick proxy for scale.
+      DiskSegmentMaxItemCount = DiskSegmentMax,
     });
+
+    static readonly int DiskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
 
     ZoneSqlSession session;
 
@@ -473,6 +478,12 @@ public static class Tpch
     {
       db.Checkpoint();
       Exec("ANALYZE");
+      if (DiskSegmentMax > 0 || Environment.GetEnvironmentVariable("ZTSQL_SEGMENTS") == "1")
+      {
+        var maintenance = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
+        Console.WriteLine($"disk segment {maintenance.DiskSegment.Length:N0} records, bottom segments: " +
+            string.Join(", ", maintenance.BottomSegments.Select(x => x.Length.ToString("N0"))));
+      }
     }
 
     public double Run(string sql, out long rows) => Run(sql, out rows, false);
