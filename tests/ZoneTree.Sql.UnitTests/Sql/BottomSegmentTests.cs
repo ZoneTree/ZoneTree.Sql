@@ -4,7 +4,8 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
 /// Databases larger than one disk segment: ZoneTree moves segments past its limit into a
-/// bottom layer. Parallel scans split, and the planner counts rows, over all of them.
+/// bottom layer and merges it size-tiered. Parallel scans split, and the planner counts
+/// rows, over all of them.
 /// </summary>
 public sealed class BottomSegmentTests
 {
@@ -23,14 +24,15 @@ public sealed class BottomSegmentTests
     var root = Path.Combine(Path.GetTempPath(), "ztsql-bottom-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions
+      var options = new ZoneSqlOptions
       {
         DataDirectory = root,
         DiskSegmentMaxItemCount = 10_000,
         MutableSegmentMaxItemCount = 8_000,
         ParallelScanThreshold = 1_000,
-      });
-      using var s = db.OpenSession();
+      };
+      var db = ZoneSqlDatabase.Open(options);
+      var s = db.OpenSession();
       s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER)");
       for (var batch = 0; batch < 12; ++batch)
       {
@@ -39,14 +41,15 @@ public sealed class BottomSegmentTests
       }
       var maintenance = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
       Assert.That(maintenance.BottomSegments.Count, Is.GreaterThan(0), "the data spans bottom segments");
-      // Merged size-tiered: never four of about one size left unmerged.
-      Assert.That(maintenance.BottomSegments.Count, Is.LessThan(12));
+      // ZoneTree's maintainer merged them size-tiered: never four of about one size left.
+      Assert.That(maintenance.BottomSegments.Count, Is.LessThanOrEqualTo(4));
       var b = new KeyBuilder();
       b.WriteInt64(db.Catalog.Tables["t"].StorageId);
       var lower = b.ToKey();
       b.AppendPrefixEnd();
       var upper = b.ToKey();
-      Assert.That(global::ZoneTree.Sql.Storage.Segments.Count(db.Store, in lower, in upper), Is.EqualTo(120_000));
+      // Counted from the sparse arrays: each bound is off by less than half a step (64).
+      Assert.That(global::ZoneTree.Sql.Storage.Segments.Count(db.Store, in lower, in upper), Is.EqualTo(120_000).Within(1).Percent);
       var splits = global::ZoneTree.Sql.Execution.RangeSplitter.Split(new global::ZoneTree.Sql.Execution.ExecContext { Database = db }, lower, upper, 8);
       // Seven partitions of at least 16,384 records, balanced over all the segments.
       Assert.That(splits, Has.Count.EqualTo(6));
@@ -66,6 +69,15 @@ public sealed class BottomSegmentTests
       s.Execute("VACUUM");
       Assert.That(maintenance.BottomSegments.Count, Is.LessThanOrEqualTo(1));
       Assert.That(Query(s, "SELECT count(*), sum(v) FROM t"), Is.EqualTo($"120000|{Enumerable.Range(1, 120_000).Sum(x => 2L * x)}"));
+      // The merged layout survives reopening.
+      s.Dispose();
+      db.Dispose();
+      db = ZoneSqlDatabase.Open(options);
+      s = db.OpenSession();
+      Assert.That(db.Store.Tree.Maintenance.ZoneTree.Maintenance.BottomSegments.Count, Is.LessThanOrEqualTo(1));
+      Assert.That(Query(s, "SELECT count(*), sum(v) FROM t"), Is.EqualTo($"120000|{Enumerable.Range(1, 120_000).Sum(x => 2L * x)}"));
+      s.Dispose();
+      db.Dispose();
     }
     finally
     {

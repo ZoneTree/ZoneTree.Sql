@@ -652,7 +652,7 @@ internal sealed partial class Planner
   readonly Dictionary<int, long> rowEstimates = [];
 
   /// <summary>
-  /// The stored records of a relation over one table, counted by disk-segment positions;
+  /// The stored records of a relation over one table, estimated from disk-segment positions;
   /// -1 for any other relation. Records in memory segments are not counted.
   /// </summary>
   long EstimateRows(LogicalNode node)
@@ -667,7 +667,7 @@ internal sealed partial class Planner
     rows = -1;
     try
     {
-      if (Storage.Segments.Of(database.Store).Count > 0)
+      if (Storage.Segments.Any(database.Store))
       {
         var b = new Storage.KeyBuilder();
         b.WriteInt64(id);
