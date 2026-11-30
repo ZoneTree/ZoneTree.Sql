@@ -345,6 +345,37 @@ internal sealed partial class Planner
     });
   }
 
+  /// <summary>
+  /// Whether a plan's rows may differ between two runs in one execution of the statement
+  /// that read the same data: it reads rows of enclosing queries, or calls a
+  /// non-deterministic function. Node kinds not listed count as varying.
+  /// </summary>
+  static bool Varies(LogicalNode node, int level = 0)
+  {
+    bool Any(IEnumerable<BoundExpr> expressions) => expressions.Any(e => Varies(e, level));
+    var own = node switch
+    {
+      LogicalScan or LogicalDistinct or LogicalSetOperation or LogicalTrim => false,
+      LogicalFilter f => Varies(f.Predicate, level),
+      LogicalProject p => Any(p.Expressions),
+      LogicalJoin j => Varies(j.Condition, level),
+      LogicalAggregate a => Any(a.GroupBy) || a.Aggregates.Any(x => Any(x.Arguments) || Varies(x.Filter, level) || x.OrderBy != null),
+      LogicalSort s => s.Keys.Any(k => Varies(k.Expression, level)),
+      LogicalLimit l => Varies(l.Limit, level) || Varies(l.Offset, level),
+      LogicalValues v => v.Rows.Any(Any),
+      LogicalGenerateSeries { Lateral: false } g => Any(g.Arguments),
+      LogicalJsonEach { Lateral: false } je => Any(je.Arguments),
+      _ => true,
+    };
+    return own || node.Inputs.Any(i => Varies(i, level));
+  }
+
+  static bool Varies(BoundExpr e, int level) =>
+      e != null && BoundExprs.Any(e, x =>
+          x is BoundOuterColumn o && o.Depth > level ||
+          x is BoundFunction { Function.Deterministic: false } ||
+          x is BoundSubquery s && Varies(s.Plan, level + 1));
+
   /// <summary>Collects the indexes of outer columns at a depth that a plan's expressions read.</summary>
   static void OuterReferences(LogicalNode node, int depth, HashSet<int> result)
   {
@@ -558,7 +589,7 @@ internal sealed partial class Planner
   {
     foreach (var x in a.Aggregates)
     {
-      if (!Aggregates.CanMerge(x.Function.Name) || x.OrderBy is { Count: > 0 } || !RowLocal(x.Filter) || !x.Arguments.TrueForAll(RowLocal))
+      if (!x.Function.Mergeable || !Aggregates.CanMerge(x.Function.Name) || x.OrderBy is { Count: > 0 } || !RowLocal(x.Filter) || !x.Arguments.TrueForAll(RowLocal))
         return false;
     }
     return a.GroupBy.TrueForAll(RowLocal) && IsParallelPipeline(a.Input);
@@ -568,7 +599,7 @@ internal sealed partial class Planner
   /// A hash join's build side, read in parallel when it is a pipeline over a table large
   /// enough to split; built holds the side, already planned once.
   /// </summary>
-  Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
+  internal Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
   {
     if ((database?.Options.MaxDegreeOfParallelism ?? 1) <= 1 || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
       return built;
@@ -884,7 +915,58 @@ internal sealed partial class Planner
     return index;
   }
 
-  static List<Sargable> FindSargable(LogicalScan scan, List<BoundExpr> conjuncts, Func<BoundSubquery, bool> seekSubquery = null)
+  /// <summary>
+  /// The expression columns of a table's indexes, numbered below every column ordinal so a
+  /// sargable conjunct names one as it names a column. Equal expressions share a number.
+  /// </summary>
+  sealed class ExpressionKeys
+  {
+    readonly List<BoundExpr> expressions = [];
+
+    readonly Dictionary<(IndexDef, int), int> ids = [];
+
+    public static ExpressionKeys Of(TableDef table)
+    {
+      ExpressionKeys keys = null;
+      foreach (var index in table.Indexes)
+      {
+        if (!index.HasExpressions || index.Where != null)
+          continue;
+        var bound = index.KeyExpressions.Bound;
+        for (var k = 0; k < bound.Length; ++k)
+        {
+          if (bound[k] == null)
+            continue;
+          keys ??= new ExpressionKeys();
+          var found = keys.expressions.FindIndex(e => Binder.ExprEquals(e, bound[k]));
+          if (found < 0)
+          {
+            found = keys.expressions.Count;
+            keys.expressions.Add(bound[k]);
+          }
+          keys.ids[(index, k)] = -2 - found;
+        }
+      }
+      return keys;
+    }
+
+    /// <summary>The number of an index expression equal to e, or null.</summary>
+    public int? Find(BoundExpr e)
+    {
+      if (e is BoundColumn or BoundConstant or BoundParameter)
+        return null;
+      var found = expressions.FindIndex(x => Binder.ExprEquals(x, e));
+      return found < 0 ? null : -2 - found;
+    }
+
+    public int Id(IndexDef index, int position) => ids[(index, position)];
+  }
+
+  /// <summary>What a sargable conjunct's side names: a column's ordinal, an index expression's number, or null.</summary>
+  static int? KeyTerm(LogicalScan scan, BoundExpr e, ExpressionKeys keys) =>
+      e is BoundColumn c ? ScanOrdinal(scan, c.Index) : keys?.Find(e);
+
+  static List<Sargable> FindSargable(LogicalScan scan, List<BoundExpr> conjuncts, Func<BoundSubquery, bool> seekSubquery = null, ExpressionKeys keys = null)
   {
     var result = new List<Sargable>();
     foreach (var c in conjuncts)
@@ -893,17 +975,17 @@ internal sealed partial class Planner
       {
         case BoundBinary b when b.Op is BinaryOp.Equal or BinaryOp.Less or BinaryOp.LessOrEqual or BinaryOp.Greater or BinaryOp.GreaterOrEqual or BinaryOp.Is:
           {
-            if (b.Left is BoundColumn lc && IsSeekValue(b.Right))
-              result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, lc.Index), Op = b.Op, Value = b.Right, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Right) });
-            else if (b.Right is BoundColumn rc && IsSeekValue(b.Left))
-              result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, rc.Index), Op = b.Op.Flip(), Value = b.Left, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Left) });
+            if (IsSeekValue(b.Right) && KeyTerm(scan, b.Left, keys) is { } left)
+              result.Add(new Sargable { Conjunct = c, Column = left, Op = b.Op, Value = b.Right, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Right) });
+            else if (IsSeekValue(b.Left) && KeyTerm(scan, b.Right, keys) is { } right)
+              result.Add(new Sargable { Conjunct = c, Column = right, Op = b.Op.Flip(), Value = b.Left, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Left) });
             break;
           }
-        case BoundInList { Not: false } i when i.Operand is BoundColumn ic && i.Values.All(IsSeekValue):
-          result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, ic.Index), Op = BinaryOp.Equal, Values = i.Values, Collation = i.Collation });
+        case BoundInList { Not: false } i when i.Values.All(IsSeekValue) && KeyTerm(scan, i.Operand, keys) is { } term:
+          result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Equal, Values = i.Values, Collation = i.Collation });
           break;
-        case BoundIsNull { Not: false } n when n.Operand is BoundColumn nc:
-          result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, nc.Index), Op = BinaryOp.Is, IsNull = true });
+        case BoundIsNull { Not: false } n when KeyTerm(scan, n.Operand, keys) is { } term:
+          result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Is, IsNull = true });
           break;
         case BoundSubquery { Kind: SubqueryKind.In, Not: false, Correlated: false, NeverMatches: false, Operand: BoundColumn sc } s
             when seekSubquery != null && s.Plan.Columns.Count == 1 && s.Plan.Columns[0].Type == sc.Type && seekSubquery(s):
@@ -979,17 +1061,22 @@ internal sealed partial class Planner
     public int Score;
   }
 
-  PathMatch Match(LogicalScan scan, KeyColumn[] key, IndexDef index, List<Sargable> sargables, bool unique, List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order)
+  PathMatch Match(LogicalScan scan, KeyColumn[] key, IndexDef index, List<Sargable> sargables, bool unique, List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order, ExpressionKeys keys = null)
   {
     var m = new PathMatch { Index = index, Key = key };
     var table = scan.Table;
     var k = 0;
     var multiPoint = false;
+    // A key column's term, as sargables name it, and its type.
+    int Term(int position) => key[position].IsExpression ? keys.Id(index, position) : key[position].Ordinal;
+    SqlType TypeAt(int position) => key[position].IsExpression ? index.KeyExpressions.Types[position]
+        : key[position].Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[key[position].Ordinal].Type;
     for (; k < key.Length; ++k)
     {
       var column = key[k];
-      var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
-      var eq = sargables.FirstOrDefault(s => s.Column == column.Ordinal && (s.Op == BinaryOp.Equal || s.Op == BinaryOp.Is) && CollationFits(s, column, type));
+      var type = TypeAt(k);
+      var term = Term(k);
+      var eq = sargables.FirstOrDefault(s => s.Column == term && (s.Op == BinaryOp.Equal || s.Op == BinaryOp.Is) && CollationFits(s, column, type));
       if (eq == null)
         break;
       if (eq.IsNull)
@@ -1021,9 +1108,10 @@ internal sealed partial class Planner
     if (k < key.Length)
     {
       var column = key[k];
-      var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
-      var lows = sargables.Where(s => s.Column == column.Ordinal && s.Op is BinaryOp.Greater or BinaryOp.GreaterOrEqual && CollationFits(s, column, type)).ToList();
-      var highs = sargables.Where(s => s.Column == column.Ordinal && s.Op is BinaryOp.Less or BinaryOp.LessOrEqual && CollationFits(s, column, type)).ToList();
+      var type = TypeAt(k);
+      var term = Term(k);
+      var lows = sargables.Where(s => s.Column == term && s.Op is BinaryOp.Greater or BinaryOp.GreaterOrEqual && CollationFits(s, column, type)).ToList();
+      var highs = sargables.Where(s => s.Column == term && s.Op is BinaryOp.Less or BinaryOp.LessOrEqual && CollationFits(s, column, type)).ToList();
       if (lows.Count > 0 || highs.Count > 0)
       {
         var seek = new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation };
@@ -1112,7 +1200,8 @@ internal sealed partial class Planner
     var emitRowRefs = rowRefScans.Contains(scan);
     var conjuncts = new List<BoundExpr>();
     BoundExprs.Conjuncts(predicate, conjuncts);
-    var sargables = FindSargable(scan, conjuncts, s => SubquerySeekPays(s, table));
+    var expressionKeys = ExpressionKeys.Of(table);
+    var sargables = FindSargable(scan, conjuncts, s => SubquerySeekPays(s, table), expressionKeys);
     var tableKey = table.IsRowidTable
         ? [new KeyColumn(table.RowidColumn >= 0 ? table.RowidColumn : table.Columns.Length, false, Collation.Binary)]
         : table.Key;
@@ -1122,8 +1211,8 @@ internal sealed partial class Planner
       if (index.Where != null)
         continue;
       var key = index.Unique ? index.Columns : [.. index.Columns, .. tableKey];
-      var m = Match(scan, key, index, sargables, index.Unique, order);
-      if (index.Unique && m.Equalities == index.Columns.Length && !m.HasRange && index.Columns.All(c => c.Ordinal < table.Columns.Length && table.Columns[c.Ordinal].NotNull))
+      var m = Match(scan, key, index, sargables, index.Unique, order, expressionKeys);
+      if (index.Unique && m.Equalities == index.Columns.Length && !m.HasRange && index.Columns.All(c => !c.IsExpression && c.Ordinal < table.Columns.Length && table.Columns[c.Ordinal].NotNull))
         m.IsPoint = true;
       else if (index.Unique)
         m.IsPoint = false;
@@ -1365,6 +1454,10 @@ internal sealed partial class Planner
         current = leftKeys.Count > 0
             ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
                 residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
+            {
+              // Re-opened for each outer row of a correlated subquery, it builds once.
+              InvariantBuild = !Varies(rel.Node) && !rel.Local.Any(e => Varies(e, 0)),
+            }
             : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
       currentRows = step != null ? (long)Math.Min(step.Rows, long.MaxValue / 2) : relRows < 0 || currentRows < 0 ? -1 : Math.Max(currentRows, relRows);
       position = newPosition;
@@ -1685,7 +1778,7 @@ internal sealed partial class Planner
       return ([], []);
     var binder = new Binder(catalog, null, null, false);
     var checks = table.Checks.Select(c => Compile(binder.BindOverTable(c.Expression, table))).ToArray();
-    var names = table.Checks.Select(c => c.Name ?? SqlTextOf(c.Expression, table)).ToArray();
+    var names = table.Checks.Select(c => c.Name ?? c.Sql ?? "CHECK").ToArray();
     return (checks, names);
   }
 
@@ -1731,13 +1824,6 @@ internal sealed partial class Planner
     }).ToArray();
   }
 
-  static string SqlTextOf(Expr e, TableDef table)
-  {
-    if (table.Sql != null && e.End > e.Start && e.End <= table.Sql.Length)
-      return table.Sql[e.Start..e.End];
-    return "CHECK";
-  }
-
   ReturningPlan BuildReturning(BoundReturning returning) =>
       returning == null ? null : new ReturningPlan { Expressions = returning.Expressions.Select(Compile).ToArray(), Columns = returning.Columns };
 
@@ -1778,6 +1864,19 @@ internal sealed partial class Planner
     };
   }
 
+  static bool HasSubquery(BoundExpr e) => e != null && BoundExprs.Any(e, x => x is BoundSubquery);
+
+  /// <summary>Whether the filters, projections or joins of a plan hold a subquery.</summary>
+  static bool HasSubquery(LogicalNode node) =>
+      node switch
+      {
+        LogicalFilter f => HasSubquery(f.Predicate),
+        LogicalProject p => p.Expressions.Any(HasSubquery),
+        LogicalJoin j => HasSubquery(j.Condition),
+        LogicalSort s => s.Keys.Any(k => HasSubquery(k.Expression)),
+        _ => false,
+      } || node.Inputs.Any(HasSubquery);
+
   static LogicalScan FindScan(LogicalNode node) => node switch
   {
     LogicalScan s => s,
@@ -1790,7 +1889,8 @@ internal sealed partial class Planner
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
     Require(u.Source, AllColumns(u.Source));
-    var scan = FindScan(u.Source);
+    // A view's rows are not stored: the scan under its query keeps no row references.
+    var scan = u.Table.View == null ? FindScan(u.Source) : null;
     if (scan != null)
       rowRefScans.Add(scan);
     var source = BuildOperator(u.Source);
@@ -1805,6 +1905,15 @@ internal sealed partial class Planner
     {
       foreach (var c in index.Columns)
         keyOrdinals.Add(c.Ordinal);
+      // An expression column's key changes with the columns it reads.
+      if (index.HasExpressions)
+      {
+        foreach (var e in index.KeyExpressions.Bound)
+        {
+          if (e != null)
+            BoundExprs.Columns(e, keyOrdinals);
+        }
+      }
     }
     return new UpdatePlan
     {
@@ -1813,7 +1922,9 @@ internal sealed partial class Planner
       Source = source,
       Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
       Action = u.Action,
-      Materialize = updated.Overlaps(keyOrdinals) || u.HasFrom,
+      // A subquery may read the table being updated: every row reads it as the statement
+      // found it, so the new rows are all computed before the first is written.
+      Materialize = updated.Overlaps(keyOrdinals) || u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value)) || HasSubquery(u.Source),
       UpdateOnce = u.HasFrom,
       Checks = checks,
       CheckNames = names,
@@ -1825,7 +1936,7 @@ internal sealed partial class Planner
   DeletePlan BuildDelete(BoundDelete d)
   {
     Require(d.Source, AllColumns(d.Source));
-    var scan = FindScan(d.Source);
+    var scan = d.Table.View == null ? FindScan(d.Source) : null;
     if (scan != null)
       rowRefScans.Add(scan);
     return new DeletePlan

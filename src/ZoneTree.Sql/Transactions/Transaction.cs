@@ -92,6 +92,9 @@ internal sealed class Transaction : IDisposable
 
   public bool HasWrites { get; private set; }
 
+  /// <summary>Counts writes and undos: unchanged, what the transaction reads is unchanged.</summary>
+  public long WriteVersion { get; private set; }
+
   /// <summary>The commit timestamp after a successful commit.</summary>
   public long CommitTimestamp => writer?.CommitTimestamp ?? 0;
 
@@ -170,6 +173,7 @@ internal sealed class Transaction : IDisposable
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
+    ++WriteVersion;
     Track(in key);
     if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
       behind.Put(in key, value);
@@ -208,6 +212,7 @@ internal sealed class Transaction : IDisposable
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
+    ++WriteVersion;
     Track(in key);
     if (behind != null)
       behind.Put(in key, WriteBehind.Tombstone);
@@ -239,6 +244,7 @@ internal sealed class Transaction : IDisposable
     if (undo == null || Failed)
       return;
     Drain();
+    ++WriteVersion;
     for (var i = undo.Count - 1; i >= mark; --i)
     {
       var entry = undo[i];

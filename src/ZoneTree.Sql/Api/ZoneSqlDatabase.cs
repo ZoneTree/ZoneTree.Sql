@@ -31,6 +31,29 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   internal CatalogSnapshot Catalog => catalog;
 
+  readonly FunctionRegistry functions = new();
+
+  /// <summary>
+  /// Registers a scalar function for SQL on this database, in place of a built-in one of
+  /// the same name. Its result is converted to <paramref name="returnType"/> losslessly.
+  /// A deterministic function may be folded over constants; it may not appear in an
+  /// index expression, which must bind without the application.
+  /// </summary>
+  /// <param name="arguments">The number of arguments, or -1 for any.</param>
+  public void CreateFunction(string name, int arguments, SqlType returnType, ZoneSqlFunction function, bool deterministic = true) =>
+      functions.AddScalar(name, arguments, returnType, function, deterministic);
+
+  /// <summary>
+  /// Registers an aggregate function, also usable as a window function. Each group's state
+  /// starts from <paramref name="seed"/> and folds rows through <paramref name="step"/>,
+  /// NULL arguments included; <paramref name="result"/> gives the value. With
+  /// <paramref name="merge"/>, which combines the states of disjoint rows, the aggregate
+  /// runs in parallel over large tables.
+  /// </summary>
+  public void CreateAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+      Func<TState, SqlValue> result, Func<TState, TState, TState> merge = null) =>
+      functions.AddAggregate(name, arguments, returnType, seed, step, result, merge);
+
   public ZoneSqlOptions Options { get; }
 
   /// <summary>Serializes DDL transactions.</summary>
@@ -49,7 +72,7 @@ public sealed class ZoneSqlDatabase : IDisposable
     try
     {
       using (var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
-        catalog = CatalogStore.Load(tx);
+        catalog = CatalogStore.Load(tx, functions);
       DropTemporaryData();
     }
     catch

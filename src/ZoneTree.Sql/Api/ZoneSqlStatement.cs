@@ -38,6 +38,7 @@ public sealed class ZoneSqlStatement : IDisposable
     NoOp,
     Reindex,
     Analyze,
+    Vacuum,
   }
 
   readonly ZoneSqlSession session;
@@ -96,6 +97,7 @@ public sealed class ZoneSqlStatement : IDisposable
       PragmaStatement => Kind.Pragma,
       ExplainStatement => Kind.Explain,
       AnalyzeStatement => Kind.Analyze,
+      VacuumStatement { Into: not null } => Kind.Vacuum,
       VacuumStatement => Kind.NoOp,
       ReindexStatement => Kind.Reindex,
       _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
@@ -354,16 +356,52 @@ public sealed class ZoneSqlStatement : IDisposable
 
   // ───────────────────────────── Execution ─────────────────────────────
 
+  /// <summary>
+  /// A bound and planned statement. A disposed statement leaves it to its session, and the
+  /// next statement of the same SQL takes it: no binding or planning, and the operators'
+  /// buffers are reused.
+  /// </summary>
+  internal sealed class PlanState
+  {
+    public Statement Syntax;
+    public CatalogSnapshot Catalog;
+    public SqlType[] Hints;
+    public int[] Hinted;
+    public BoundStatement Bound;
+    public ExecutablePlan Plan;
+    public DmlExecutor Dml;
+    public long Functions;
+  }
+
+  /// <summary>The version of the database's registered functions the plan was bound with.</summary>
+  long boundFunctions;
+
+  static long FunctionsVersion(CatalogSnapshot catalog) => catalog.Functions?.Version ?? 0;
+
   void EnsurePlan()
   {
     if (kind is not (Kind.Query or Kind.Insert or Kind.Update or Kind.Delete))
       return;
     var catalog = session.Catalog;
-    if (plan != null && ReferenceEquals(boundCatalog, catalog) && HintsMatch())
+    if (plan == null && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
+    {
+      plan = cached.Plan;
+      bound = cached.Bound;
+      boundHints = cached.Hints;
+      hinted = cached.Hinted;
+      dml = cached.Dml;
+      boundFunctions = cached.Functions;
+      boundCatalog = catalog;
+      columns = null;
+      root = (plan as QueryPlan)?.Root;
+      converted = new SqlValue[parameters.Length];
+    }
+    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog) && HintsMatch())
       return;
     var hints = new SqlType[parameters.Length];
     for (var i = 0; i < hints.Length; ++i)
       hints[i] = parameters[i].IsNull ? SqlType.Null : parameters[i].Type;
+    boundFunctions = FunctionsVersion(catalog);
     var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
     try
     {
@@ -539,6 +577,21 @@ public sealed class ZoneSqlStatement : IDisposable
         Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax);
         Done();
         break;
+      case Kind.Vacuum:
+        {
+          if (session.InTransaction)
+            throw ZoneSqlException.Error("cannot VACUUM from within a transaction");
+          var into = ((VacuumStatement)Syntax).Into;
+          var target = into switch
+          {
+            LiteralExpr { Kind: LiteralKind.String } l => l.Text,
+            ParameterExpr p => parameters[p.Index - 1].IsNull ? null : parameters[p.Index - 1].ToString(),
+            _ => throw ZoneSqlException.Error("VACUUM INTO takes a string or a parameter"),
+          };
+          Execution.Vacuum.Into(session.Database, target);
+          Done();
+          break;
+        }
       case Kind.Reindex:
         {
           // Index entries are maintained with every write, so REINDEX only checks its argument.
@@ -770,10 +823,19 @@ public sealed class ZoneSqlStatement : IDisposable
       columns = null;
   }
 
+  bool disposed;
+
   public void Dispose()
   {
+    if (disposed)
+      return;
+    disposed = true;
     Reset();
+    if (plan != null && !IsBroken)
+      session.DonatePlan(Sql, new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions });
     root = null;
     plan = null;
+    bound = null;
+    dml = null;
   }
 }

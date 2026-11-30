@@ -207,3 +207,76 @@ What got there, each step measured on the same data:
 The sqllogictest corpus runs with every eligible scan forced into partitions
 (`ZTSQL_FORCE_PARALLEL=3`) with the same results as serially. Tests compare forced
 parallel aggregates, sorts, windows and joins with serial runs row by row.
+
+## TPC-H-derived (A5)
+
+`benchmarks/ZoneTree.Sql.Benchmarks tpch [scale]`: an in-house generator that follows the
+TPC-H specification's cardinalities and value distributions, and the 22 queries with
+their validation parameters. Results are TPC-H-derived, not TPC-H. Both engines run the
+same SQL: money is `REAL`, dates are `'YYYY-MM-DD'` text, Q15's view is a CTE, and both
+get primary keys and indexes on `lineitem (l_partkey, l_suppkey)`, `orders (o_custkey)`
+and `partsupp (ps_suppkey)`. Each engine loads, checkpoints (ZoneTree.Sql runs `ANALYZE`
+first), then runs each query twice and keeps the faster run. Checksums are equal across
+engines. Rerun:
+
+```bash
+cd benchmarks/ZoneTree.Sql.Benchmarks
+dotnet build -c Release
+DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll tpch 1 zonetree-sql-native,sqlite-raw 2
+```
+
+Scale factor 1 (6M `lineitem` rows):
+
+| Query | ZoneTree.Sql | SQLite raw | Speedup |
+| --- | ---: | ---: | ---: |
+| Q1 | 82.7 ms | 2,874.3 ms | 35x |
+| Q2 | 4.4 ms | 10.1 ms | 2.3x |
+| Q3 | 57.0 ms | 414.8 ms | 7.3x |
+| Q4 | 26.7 ms | 110.8 ms | 4.1x |
+| Q5 | 96.7 ms | 417.3 ms | 4.3x |
+| Q6 | 56.9 ms | 261.3 ms | 4.6x |
+| Q7 | 120.7 ms | 69,580.7 ms | 577x |
+| Q8 | 23.7 ms | 128.0 ms | 5.4x |
+| Q9 | 197.3 ms | 1,229.5 ms | 6.2x |
+| Q10 | 48.8 ms | 938.1 ms | 19x |
+| Q11 | 27.0 ms | 104.5 ms | 3.9x |
+| Q12 | 65.9 ms | 676.7 ms | 10x |
+| Q13 | 358.7 ms | 1,005.7 ms | 2.8x |
+| Q14 | 105.4 ms | 3,737.0 ms | 35x |
+| Q15 | 49.9 ms | 303.8 ms | 6.1x |
+| Q16 | 64.2 ms | 81.0 ms | 1.3x |
+| Q17 | 10.5 ms | 41.7 ms | 4.0x |
+| Q18 | 87.2 ms | 373.9 ms | 4.3x |
+| Q19 | 8.4 ms | 21.6 ms | 2.6x |
+| Q20 | 28.2 ms | 56.3 ms | 2.0x |
+| Q21 | 123.3 ms | 1,127.4 ms | 9.1x |
+| Q22 | 12.9 ms | 31.7 ms | 2.5x |
+| Total | 1,656.4 ms | 83,526.3 ms | 50x; 9.1x without Q7 |
+
+Loading takes 43.7 s against SQLite's 21.0 s: ZoneTree's WAL append lock serializes
+bulk writes (see the engine proposals above). SQLite's Q7 joins `nation` twice under an
+`OR` and runs as nested loops over `lineitem`.
+
+What got there, each step measured on these queries:
+
+- **Statistics and join order.** `ANALYZE` stores row counts and per-column distinct
+  counts (HyperLogLog) and NULL counts. Joins of up to 10 relations are ordered by a
+  dynamic program over left-deep orders, with each step a hash join or an index join,
+  and costs that count probe work divided among the workers.
+- **Index joins.** A join on a key prefix of the inner table looks rows up by key, through
+  the row cache for unique keys, instead of building a hash table over the whole table.
+- **`OR` factoring.** Q19's join key sits inside each branch of an `OR`; factoring the
+  common terms out made it a hash join (61 s to 9.5 ms at scale factor 0.01).
+- **Subqueries once.** An uncorrelated subquery runs once per execution, before the
+  workers, and an `IN` subquery with few rows seeks the table by its values. `EXISTS`
+  stops at the first row.
+- **Parallel builds.** Hash join build sides and `IN` subqueries read their rows in
+  parallel, in order, and the workers share the built table.
+- **Plans outlive statements.** A disposed statement leaves its plan to the session; the
+  next statement of the same SQL takes it. Q2's allocation profile showed 12 GB/s of new
+  operator buffers, most of the time spent in garbage collection: preparing a new
+  statement for each run rebuilt every operator and its 1,024-row batches. Reusing the
+  plan took Q2 from 27.0 ms to 4.4 ms.
+- **Invariant hash builds.** A hash join re-opened for each outer row of a correlated
+  subquery keeps its table while its side reads no outer row and the transaction
+  writes nothing.

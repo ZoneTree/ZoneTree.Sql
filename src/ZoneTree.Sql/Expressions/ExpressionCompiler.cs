@@ -194,6 +194,9 @@ internal sealed class VSubquery : VExpr
   Operator BuildOperator()
   {
     var op = planner.BuildOperator(subquery.Plan);
+    // An uncorrelated IN subquery reads its whole result: over a large scan, in parallel.
+    if (subquery.Kind == SubqueryKind.In && !subquery.Correlated)
+      op = planner.GatherBuildSide(subquery.Plan, [], op);
     // EXISTS needs one row: scans start with a batch of one.
     if (subquery.Kind == SubqueryKind.Exists)
       op.SetLimitHint(1);

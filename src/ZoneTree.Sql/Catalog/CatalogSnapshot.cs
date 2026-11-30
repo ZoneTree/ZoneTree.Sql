@@ -23,6 +23,9 @@ internal sealed class CatalogSnapshot
   /// <summary>Increments with every published change.</summary>
   public long Version { get; }
 
+  /// <summary>The functions the application registered on the database; every snapshot of it shares them.</summary>
+  public Expressions.FunctionRegistry Functions { get; init; }
+
   readonly Dictionary<string, TriggerDef[]> triggersByTable;
 
   public CatalogSnapshot(
@@ -67,8 +70,11 @@ internal sealed class CatalogBuilder
 
   readonly long version;
 
+  readonly Expressions.FunctionRegistry functions;
+
   public CatalogBuilder(CatalogSnapshot snapshot)
   {
+    functions = snapshot.Functions;
     Tables = new Dictionary<string, TableDef>(snapshot.Tables, StringComparer.OrdinalIgnoreCase);
     Indexes = new Dictionary<string, IndexDef>(snapshot.Indexes, StringComparer.OrdinalIgnoreCase);
     Views = new Dictionary<string, ViewDef>(snapshot.Views, StringComparer.OrdinalIgnoreCase);
@@ -76,5 +82,5 @@ internal sealed class CatalogBuilder
     version = snapshot.Version;
   }
 
-  public CatalogSnapshot Build() => new(Tables, Indexes, Views, version + 1, Triggers);
+  public CatalogSnapshot Build() => new(Tables, Indexes, Views, version + 1, Triggers) { Functions = functions };
 }

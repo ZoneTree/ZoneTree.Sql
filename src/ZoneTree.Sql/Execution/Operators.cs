@@ -1054,6 +1054,18 @@ internal sealed class HashJoinOp : Operator
   /// <summary>Probes a table another join built, instead of building one: parallel probes share one.</summary>
   public void Share(Table table) => shared = table;
 
+  /// <summary>
+  /// The right side reads no outer rows: re-opened in the same execution, while the
+  /// transaction writes nothing, the join keeps the table it built.
+  /// </summary>
+  public bool InvariantBuild { get; init; }
+
+  long builtExecution = -1;
+
+  Transactions.Transaction builtTransaction;
+
+  long builtVersion;
+
   /// <summary>Builds the right side's table, to share.</summary>
   public Table BuildTable(ExecContext context)
   {
@@ -1130,6 +1142,11 @@ internal sealed class HashJoinOp : Operator
       next = shared.Next;
       ownsTable = false;
     }
+    else if (InvariantBuild && ownsTable && build != null && builtExecution == context.ExecutionId &&
+        ReferenceEquals(builtTransaction, context.Transaction) && builtVersion == (context.Transaction?.WriteVersion ?? 0))
+    {
+      // The table built earlier in this execution is still valid.
+    }
     else
     {
       if (build == null || !ownsTable)
@@ -1146,6 +1163,9 @@ internal sealed class HashJoinOp : Operator
       var own = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
       Build(context, own);
       next = own.Next;
+      builtExecution = context.ExecutionId;
+      builtTransaction = context.Transaction;
+      builtVersion = context.Transaction?.WriteVersion ?? 0;
     }
     rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
     left.Open(context);

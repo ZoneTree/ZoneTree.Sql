@@ -52,6 +52,69 @@ internal static class Pragmas
     _ => throw ZoneSqlException.Error($"invalid boolean: {value}"),
   };
 
+  static string ActionName(ForeignKeyAction action) => action switch
+  {
+    ForeignKeyAction.Restrict => "RESTRICT",
+    ForeignKeyAction.SetNull => "SET NULL",
+    ForeignKeyAction.SetDefault => "SET DEFAULT",
+    ForeignKeyAction.Cascade => "CASCADE",
+    _ => "NO ACTION",
+  };
+
+  static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+  /// <summary>
+  /// PRAGMA foreign_key_check: the child rows, of one table or all, whose keys have no
+  /// parent row; by table, rowid and key id as SQLite lists them. A WITHOUT ROWID table
+  /// reports NULL rowids.
+  /// </summary>
+  static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneSqlSession session, CatalogSnapshot catalog, string argument)
+  {
+    var r = new Result(("table", SqlType.Text), ("rowid", SqlType.Integer), ("parent", SqlType.Text), ("fkid", SqlType.Integer));
+    IEnumerable<TableDef> tables;
+    if (argument != null)
+      tables = [catalog.FindTable(argument) ?? throw ZoneSqlException.Error($"no such table: {argument}")];
+    else
+      tables = catalog.Tables.Values.OrderBy(t => t.ObjectId);
+    foreach (var table in tables)
+    {
+      var found = new List<(long Rowid, bool HasRowid, int Id, string Parent)>();
+      for (var id = 0; id < table.ForeignKeys.Count; ++id)
+      {
+        var fk = table.ForeignKeys[table.ForeignKeys.Count - 1 - id];
+        var parent = catalog.FindTable(fk.ParentTable);
+        string[] parentColumns;
+        if (fk.ParentColumns != null)
+          parentColumns = [.. fk.ParentColumns];
+        else if (parent == null)
+          parentColumns = null;
+        else if (parent.IsRowidTable)
+          parentColumns = [parent.RowidColumn >= 0 ? parent.Columns[parent.RowidColumn].Name : "rowid"];
+        else
+          parentColumns = parent.Key.Select(k => parent.Columns[k.Ordinal].Name).ToArray();
+        var children = fk.Columns.Select(c => "c." + Quote(table.Columns[c].Name)).ToArray();
+        var sql = $"SELECT {(table.IsRowidTable ? "c.rowid" : "NULL")} FROM {Quote(table.Name)} AS c WHERE " +
+            string.Join(" AND ", children.Select(c => c + " IS NOT NULL"));
+        if (parent != null && parentColumns != null)
+        {
+          if (parentColumns.Length != children.Length)
+            throw ZoneSqlException.Error($"foreign key mismatch - \"{table.Name}\" referencing \"{fk.ParentTable}\"");
+          sql += $" AND NOT EXISTS (SELECT 1 FROM {Quote(parent.Name)} AS p WHERE " +
+              string.Join(" AND ", parentColumns.Select((p, i) => $"p.{Quote(p)} = {children[i]}")) + ")";
+        }
+        using var statement = session.Prepare(sql);
+        while (statement.Step())
+        {
+          var v = statement.GetValue(0);
+          found.Add((v.IsNull ? 0 : v.Int64, !v.IsNull, id, fk.ParentTable));
+        }
+      }
+      foreach (var (rowid, hasRowid, id, parentName) in found.OrderBy(f => f.Rowid).ThenBy(f => f.Id))
+        r.Add(SqlValue.Text(table.Name), hasRowid ? SqlValue.Integer(rowid) : SqlValue.NullOf(SqlType.Integer), SqlValue.Text(parentName), SqlValue.Integer(id));
+    }
+    return (r.Columns, r.Rows);
+  }
+
   public static (List<OutputColumn>, ColumnStore) Execute(ZoneSqlSession session, PragmaStatement pragma, string sql)
   {
     var name = pragma.Name.Name.ToLowerInvariant();
@@ -73,6 +136,45 @@ internal static class Pragmas
                   SqlValue.Integer(c.PrimaryKeyPosition + 1));
             }
           }
+          return (r.Columns, r.Rows);
+        }
+      case "foreign_key_list":
+        {
+          var r = new Result(("id", SqlType.Integer), ("seq", SqlType.Integer), ("table", SqlType.Text), ("from", SqlType.Text),
+              ("to", SqlType.Text), ("on_update", SqlType.Text), ("on_delete", SqlType.Text), ("match", SqlType.Text));
+          var table = argument == null ? null : catalog.FindTable(argument);
+          if (table != null)
+          {
+            // As SQLite numbers them: the last declared is 0.
+            for (var id = 0; id < table.ForeignKeys.Count; ++id)
+            {
+              var fk = table.ForeignKeys[table.ForeignKeys.Count - 1 - id];
+              for (var seq = 0; seq < fk.Columns.Length; ++seq)
+              {
+                r.Add(SqlValue.Integer(id), SqlValue.Integer(seq), SqlValue.Text(fk.ParentTable), SqlValue.Text(table.Columns[fk.Columns[seq]].Name),
+                    fk.ParentColumns == null ? SqlValue.NullOf(SqlType.Text) : SqlValue.Text(fk.ParentColumns[seq]),
+                    SqlValue.Text(ActionName(fk.OnUpdate)), SqlValue.Text(ActionName(fk.OnDelete)), SqlValue.Text("NONE"));
+              }
+            }
+          }
+          return (r.Columns, r.Rows);
+        }
+      case "foreign_key_check":
+        return ForeignKeyCheck(session, catalog, argument);
+      case "write_concurrency":
+        {
+          if (argument != null)
+          {
+            session.Database.Options.WriteConcurrency = argument.ToLowerInvariant() switch
+            {
+              "optimistic" => WriteConcurrency.Optimistic,
+              "serialized" => WriteConcurrency.Serialized,
+              _ => throw ZoneSqlException.Error($"invalid write_concurrency: {argument}"),
+            };
+            return ([], null);
+          }
+          var r = new Result(("write_concurrency", SqlType.Text));
+          r.Add(SqlValue.Text(session.Database.Options.WriteConcurrency.ToString().ToLowerInvariant()));
           return (r.Columns, r.Rows);
         }
       case "index_list":
@@ -100,6 +202,12 @@ internal static class Pragmas
             var seq = 0;
             foreach (var c in index.Columns)
             {
+              // An expression column: cid -2 and no name, as in SQLite.
+              if (c.IsExpression)
+              {
+                r.Add(SqlValue.Integer(seq++), SqlValue.Integer(-2), SqlValue.NullOf(SqlType.Text));
+                continue;
+              }
               var columnName = c.Ordinal < index.Table.Columns.Length ? index.Table.Columns[c.Ordinal].Name : "rowid";
               r.Add(SqlValue.Integer(seq++), SqlValue.Integer(c.Ordinal < index.Table.Columns.Length ? c.Ordinal : -1), SqlValue.Text(columnName));
             }
@@ -134,6 +242,8 @@ internal static class Pragmas
         }
       case "foreign_keys":
         return Boolean(session, argument, v => session.ForeignKeys = v, () => session.ForeignKeys, "foreign_keys");
+      case "defer_foreign_keys":
+        return Boolean(session, argument, v => session.DeferForeignKeys = v, () => session.DeferForeignKeys, "defer_foreign_keys");
       case "case_sensitive_like":
         return Boolean(session, argument, v => session.CaseSensitiveLike = v, () => session.CaseSensitiveLike, "case_sensitive_like");
       case "busy_timeout":

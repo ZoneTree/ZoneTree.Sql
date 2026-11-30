@@ -1,0 +1,201 @@
+using System.Text;
+using ZoneTree.Sql.Parsing;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// Rewrites stored SQL when ALTER TABLE RENAME COLUMN renames a column, as SQLite does:
+/// the column's references in the table's CREATE statement, its CHECK and generated
+/// expressions, its indexes, and the REFERENCES clauses that name it.
+/// </summary>
+internal static class ColumnRenamer
+{
+  static bool Is(string name, string column) => string.Equals(name, column, StringComparison.OrdinalIgnoreCase);
+
+  /// <summary>A column name as SQL: bare when that reads back the same, else quoted.</summary>
+  public static string Quote(string name) =>
+      name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(name[0]) && KeywordTable.Find(name) == Keyword.None
+          ? name
+          : "\"" + name.Replace("\"", "\"\"") + "\"";
+
+  /// <summary>The references to a column in an expression, as edits of their spans.</summary>
+  static IEnumerable<(int Start, int End, string Text)> References(Expr expr, string column, string newName) =>
+      SqlNodes.Descendants(expr).OfType<ColumnExpr>().Where(c => Is(c.Column, column))
+          .Select(c => (c.Start, c.End, (c.Table != null ? Quote(c.Table) + "." : "") + Quote(newName)));
+
+  /// <summary>The identifiers equal to a column's name between a token and the next ')'.</summary>
+  static IEnumerable<(int Start, int End, string Text)> ListNames(string sql, List<Token> tokens, int from, string column, string newName)
+  {
+    for (var i = from; i < tokens.Count && tokens[i].Kind != TokenKind.RightParen; ++i)
+    {
+      if (Name(sql, tokens[i]) is { } name && Is(name, column))
+        yield return (tokens[i].Start, tokens[i].End, Quote(newName));
+    }
+  }
+
+  static string Name(string sql, in Token token) => token.Kind switch
+  {
+    TokenKind.Identifier => sql[token.Start..token.End],
+    TokenKind.QuotedIdentifier => Lexer.UnquoteIdentifier(sql, token),
+    _ => null,
+  };
+
+  /// <summary>The index of the first token at or after a position.</summary>
+  static int TokenAt(List<Token> tokens, int position)
+  {
+    var i = 0;
+    while (i < tokens.Count && tokens[i].Start < position)
+      ++i;
+    return i;
+  }
+
+  /// <summary>The first '(' at or after a token, and the token after it.</summary>
+  static int AfterParen(List<Token> tokens, int from, int end)
+  {
+    for (var i = from; i < tokens.Count && tokens[i].Start < end; ++i)
+    {
+      if (tokens[i].Kind == TokenKind.LeftParen)
+        return i + 1;
+    }
+    return -1;
+  }
+
+  static string Apply(string sql, IEnumerable<(int Start, int End, string Text)> edits)
+  {
+    var sb = new StringBuilder(sql);
+    foreach (var (start, end, text) in edits.DistinctBy(e => e.Start).OrderByDescending(e => e.Start))
+      sb.Remove(start, end - start).Insert(start, text);
+    return sb.ToString();
+  }
+
+  /// <summary>
+  /// The constraints written on a column's definition, which ALTER TABLE DROP COLUMN drops
+  /// with it: the texts of its CHECK expressions and the tables its REFERENCES name.
+  /// </summary>
+  public static (HashSet<string> Checks, List<string> References) ColumnConstraints(string sql, string column)
+  {
+    var checks = new HashSet<string>();
+    var references = new List<string>();
+    if (sql == null)
+      return (checks, references);
+    var s = (CreateTableStatement)SqlParser.ParseOne(sql);
+    var definition = s.Columns.FirstOrDefault(d => Is(d.Name, column));
+    foreach (var c in definition?.Constraints ?? [])
+    {
+      if (c.Kind == ColumnConstraintKind.Check && c.Expression != null)
+        checks.Add(sql[c.Expression.Start..c.Expression.End]);
+      if (c.ForeignKey != null)
+        references.Add(c.ForeignKey.Table);
+    }
+    return (checks, references);
+  }
+
+  /// <summary>A CREATE TABLE statement without a column's definition.</summary>
+  public static string DropColumn(string sql, string column)
+  {
+    if (sql == null)
+      return null;
+    var s = (CreateTableStatement)SqlParser.ParseOne(sql);
+    var i = s.Columns.FindIndex(d => Is(d.Name, column));
+    if (i < 0)
+      return sql;
+    var definition = s.Columns[i];
+    // From the end of the definition before, or, for the first, up to the next one.
+    if (i > 0)
+      return sql[..s.Columns[i - 1].End] + sql[definition.End..];
+    var next = i + 1 < s.Columns.Count ? s.Columns[i + 1].Start : s.Constraints.Count > 0 ? s.Constraints[0].Start : definition.End;
+    return sql[..definition.Start] + sql[next..];
+  }
+
+  /// <summary>An expression's text (a CHECK or a generated column) with the column renamed.</summary>
+  public static string Expression(string sql, string column, string newName)
+  {
+    if (sql == null)
+      return null;
+    const string Prefix = "SELECT ";
+    var text = Prefix + sql;
+    var statement = (SelectStatement)SqlParser.ParseOne(text);
+    var expr = ((SelectCore)statement.Query.Body).Columns[0].Expression;
+    return Apply(text, References(expr, column, newName))[Prefix.Length..];
+  }
+
+  /// <summary>A CREATE INDEX statement on the renamed column's table, rewritten.</summary>
+  public static string Index(string sql, string column, string newName)
+  {
+    if (sql == null)
+      return null;
+    var s = (CreateIndexStatement)SqlParser.ParseOne(sql);
+    var edits = s.Columns.SelectMany(c => References(c.Expression, column, newName))
+        .Concat(References(s.Where, column, newName)).ToList();
+    if (s.Include != null)
+    {
+      var tokens = Lexer.Tokenize(sql);
+      var after = TokenAt(tokens, s.Columns[^1].End);
+      // INCLUDE (columns) follows the key's ')'.
+      for (var i = after; i < tokens.Count; ++i)
+      {
+        if (tokens[i].Kind == TokenKind.Identifier && Is(sql[tokens[i].Start..tokens[i].End], "INCLUDE"))
+        {
+          var open = AfterParen(tokens, i, sql.Length);
+          if (open > 0)
+            edits.AddRange(ListNames(sql, tokens, open, column, newName));
+          break;
+        }
+      }
+    }
+    return Apply(sql, edits);
+  }
+
+  /// <summary>
+  /// A CREATE TABLE statement rewritten. When the table is the renamed column's, its
+  /// definition and references are renamed; parent names references to it in REFERENCES
+  /// clauses, of this table or another.
+  /// </summary>
+  public static string Table(string sql, bool own, string parent, string column, string newName)
+  {
+    if (sql == null)
+      return null;
+    var s = (CreateTableStatement)SqlParser.ParseOne(sql);
+    var tokens = Lexer.Tokenize(sql);
+    var edits = new List<(int Start, int End, string Text)>();
+    void References(ForeignKeyClause fk)
+    {
+      if (fk?.Columns == null || !Is(fk.Table, parent))
+        return;
+      var open = AfterParen(tokens, TokenAt(tokens, fk.Start), fk.End);
+      if (open > 0)
+        edits.AddRange(ListNames(sql, tokens, open, column, newName));
+    }
+    foreach (var d in s.Columns)
+    {
+      if (own && Is(d.Name, column))
+      {
+        var t = tokens[TokenAt(tokens, d.Start)];
+        edits.Add((t.Start, t.End, Quote(newName)));
+      }
+      foreach (var c in d.Constraints)
+      {
+        if (own)
+          edits.AddRange(ColumnRenamer.References(c.Expression, column, newName));
+        References(c.ForeignKey);
+      }
+    }
+    foreach (var c in s.Constraints)
+    {
+      if (own)
+      {
+        foreach (var ic in c.Columns ?? [])
+          edits.AddRange(ColumnRenamer.References(ic.Expression, column, newName));
+        edits.AddRange(ColumnRenamer.References(c.Check, column, newName));
+        if (c.ForeignKeyColumns != null)
+        {
+          var open = AfterParen(tokens, TokenAt(tokens, c.Start), c.End);
+          if (open > 0)
+            edits.AddRange(ListNames(sql, tokens, open, column, newName));
+        }
+      }
+      References(c.ForeignKey);
+    }
+    return Apply(sql, edits);
+  }
+}

@@ -285,11 +285,139 @@ internal sealed class DmlExecutor
     rows.Append(chunk);
   }
 
+  // ───────────────────────────── Views ─────────────────────────────
+  //
+  // DML on a view runs its INSTEAD OF triggers once per row, with the row as NEW (INSERT),
+  // OLD and NEW (UPDATE) or OLD (DELETE). The rows are read in full first: the triggers
+  // write the tables the view reads. As in SQLite, the statement changes no rows itself.
+
+  /// <summary>The row buffer of a view's stand-in, for RETURNING.</summary>
+  void UseView(TableDef table)
+  {
+    if (writer != null || tableChunk == null || viewTable != table)
+    {
+      writer = null;
+      viewTable = table;
+      tableChunk = new DataChunk(table.Columns.Select(c => c.Type).ToArray());
+    }
+  }
+
+  TableDef viewTable;
+
+  void ReturnRow(ReturningPlan returning, DmlResult result, SqlValue[] values, ExecContext context)
+  {
+    if (returning == null)
+      return;
+    ResetChunk(tableChunk);
+    PutRow(values, 0);
+    tableChunk.Count = 1;
+    AddReturning(returning, result.Returning, context);
+  }
+
+  /// <summary>The source rows of a view DML, read in full, each as wide as the view.</summary>
+  static List<(SqlValue[] Row, SqlValue[] Sets)> ReadViewRows(Operator source, int width, (int Ordinal, VExpr Value)[] sets, ExecContext context)
+  {
+    var rows = new List<(SqlValue[], SqlValue[])>();
+    source.Open(context);
+    try
+    {
+      DataChunk chunk;
+      while ((chunk = source.Next(context)) != null)
+      {
+        if (chunk.Count == 0)
+          continue;
+        var vectors = sets?.Select(s => s.Value.Evaluate(chunk, context)).ToArray();
+        for (var r = 0; r < chunk.Count; ++r)
+        {
+          var row = new SqlValue[width];
+          TableCodec.ReadRow(chunk, r, row);
+          rows.Add((row, vectors?.Select(v => v.Get(r)).ToArray()));
+        }
+      }
+    }
+    finally
+    {
+      source.Close();
+    }
+    return rows;
+  }
+
+  DmlResult InsertIntoView(InsertPlan plan, ExecContext context)
+  {
+    var table = plan.Table;
+    UseView(table);
+    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Insert);
+    var width = table.Columns.Length;
+    void Run(SqlValue[] values)
+    {
+      CompleteRow(plan, context, values);
+      Fire(context, table, triggers, null, values, null);
+      ReturnRow(plan.Returning, result, values, context);
+    }
+    if (plan.ValuesRows != null)
+    {
+      foreach (var expressions in plan.ValuesRows)
+      {
+        var values = new SqlValue[width];
+        for (var i = 0; i < expressions.Length; ++i)
+          values[plan.Targets[i]] = expressions[i].Evaluate(Empty, context).Get(0);
+        Run(values);
+      }
+      return result;
+    }
+    foreach (var (source, _) in ReadViewRows(plan.Source, plan.Targets.Length, null, context))
+    {
+      var values = new SqlValue[width];
+      for (var i = 0; i < plan.Targets.Length; ++i)
+        values[plan.Targets[i]] = source[i];
+      Run(values);
+    }
+    return result;
+  }
+
+  DmlResult UpdateView(UpdatePlan plan, ExecContext context)
+  {
+    var table = plan.Table;
+    UseView(table);
+    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update);
+    var setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
+    foreach (var (old, sets) in ReadViewRows(plan.Source, table.Columns.Length, plan.Sets, context))
+    {
+      var updated = (SqlValue[])old.Clone();
+      for (var i = 0; i < sets.Length; ++i)
+      {
+        var ordinal = plan.Sets[i].Ordinal;
+        updated[ordinal] = sets[i].IsNull ? SqlValue.NullOf(table.Columns[ordinal].Type) : sets[i];
+      }
+      Fire(context, table, triggers, old, updated, setOrdinals);
+      ReturnRow(plan.Returning, result, updated, context);
+    }
+    return result;
+  }
+
+  DmlResult DeleteFromView(DeletePlan plan, ExecContext context)
+  {
+    var table = plan.Table;
+    UseView(table);
+    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Delete);
+    foreach (var (old, _) in ReadViewRows(plan.Source, table.Columns.Length, null, context))
+    {
+      Fire(context, table, triggers, old, null, null);
+      ReturnRow(plan.Returning, result, old, context);
+    }
+    return result;
+  }
+
   // ───────────────────────────── INSERT ─────────────────────────────
 
   public DmlResult Insert(InsertPlan plan, ExecContext context)
   {
     var table = plan.Table;
+    if (table.View != null)
+      return InsertIntoView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);
@@ -551,6 +679,8 @@ internal sealed class DmlExecutor
   public DmlResult Update(UpdatePlan plan, ExecContext context)
   {
     var table = plan.Table;
+    if (table.View != null)
+      return UpdateView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);
@@ -657,6 +787,8 @@ internal sealed class DmlExecutor
   public DmlResult Delete(DeletePlan plan, ExecContext context)
   {
     var table = plan.Table;
+    if (table.View != null)
+      return DeleteFromView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);

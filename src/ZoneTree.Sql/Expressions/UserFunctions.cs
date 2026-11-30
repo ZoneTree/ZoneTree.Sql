@@ -1,0 +1,162 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql
+{
+  /// <summary>A scalar function for SQL to call: the argument values in, the result out.</summary>
+  public delegate SqlValue ZoneSqlFunction(ReadOnlySpan<SqlValue> arguments);
+
+  /// <summary>Adds one row's argument values to an aggregate's state; returns the new state.</summary>
+  public delegate TState ZoneSqlAggregateStep<TState>(TState state, ReadOnlySpan<SqlValue> arguments);
+}
+
+namespace ZoneTree.Sql.Expressions
+{
+  /// <summary>
+  /// The functions an application registered on a database. They take precedence over
+  /// built-in functions of the same name. Registering one changes the version, so
+  /// statements bind again.
+  /// </summary>
+  internal sealed class FunctionRegistry
+  {
+    readonly object gate = new();
+
+    Dictionary<string, (int Arguments, ScalarFunction Function)> scalars = new(StringComparer.OrdinalIgnoreCase);
+
+    Dictionary<string, (int Arguments, Func<AggregateFunction> Function)> aggregates = new(StringComparer.OrdinalIgnoreCase);
+
+    long version;
+
+    public long Version => Volatile.Read(ref version);
+
+    public bool IsEmpty => scalars.Count == 0 && aggregates.Count == 0;
+
+    public void AddScalar(string name, int arguments, SqlType returnType, ZoneSqlFunction function, bool deterministic)
+    {
+      ArgumentNullException.ThrowIfNull(function);
+      var scalar = new ScalarFunction
+      {
+        Name = name,
+        ReturnType = returnType,
+        ArgumentTypes = [],
+        Deterministic = deterministic,
+        PropagatesNull = false,
+        Registered = true,
+        Invoke = (args, _) => Result(name, function(args), returnType),
+      };
+      lock (gate)
+      {
+        scalars = new(scalars, StringComparer.OrdinalIgnoreCase) { [name] = (arguments, scalar) };
+        Interlocked.Increment(ref version);
+      }
+    }
+
+    public void AddAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+        Func<TState, SqlValue> result, Func<TState, TState, TState> merge)
+    {
+      ArgumentNullException.ThrowIfNull(seed);
+      ArgumentNullException.ThrowIfNull(step);
+      ArgumentNullException.ThrowIfNull(result);
+      AggregateFunction Make() => new()
+      {
+        Name = name,
+        ReturnType = returnType,
+        ArgumentTypes = [],
+        Mergeable = merge != null,
+        CreateState = _ => new UserAggregateState<TState>(name, returnType, seed, step, result, merge),
+      };
+      lock (gate)
+      {
+        aggregates = new(aggregates, StringComparer.OrdinalIgnoreCase) { [name] = (arguments, Make) };
+        Interlocked.Increment(ref version);
+      }
+    }
+
+    /// <summary>A registered scalar function, or null; an error for the wrong number of arguments.</summary>
+    public ScalarFunction Scalar(string name, int count)
+    {
+      if (!scalars.TryGetValue(name, out var entry))
+        return null;
+      if (entry.Arguments >= 0 && entry.Arguments != count)
+        throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+      return entry.Function;
+    }
+
+    public bool HasScalar(string name) => scalars.ContainsKey(name);
+
+    public bool IsAggregate(string name, int count) =>
+        aggregates.TryGetValue(name, out var entry) && (entry.Arguments < 0 || entry.Arguments == count);
+
+    /// <summary>A registered aggregate, or null.</summary>
+    public AggregateFunction Aggregate(string name, int count) =>
+        IsAggregate(name, count) ? aggregates[name].Function() : null;
+
+    /// <summary>A function's value as its declared type: NULL, the value, or its lossless conversion.</summary>
+    internal static SqlValue Result(string name, SqlValue value, SqlType type)
+    {
+      if (value.IsNull)
+        return SqlValue.NullOf(type);
+      if (value.Type == type)
+        return value;
+      try
+      {
+        return Conversions.ConvertImplicit(in value, type);
+      }
+      catch (ZoneSqlException)
+      {
+        throw ZoneSqlException.Error($"{name}() returned a {value.Type.DeclaredName()} value for its {type.DeclaredName()} result");
+      }
+    }
+  }
+
+  /// <summary>An application's aggregate: one state per group, folded by its step.</summary>
+  internal sealed class UserAggregateState<TState>(string name, SqlType type, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+      Func<TState, SqlValue> result, Func<TState, TState, TState> merge) : AggregateState
+  {
+    TState[] states = [];
+
+    bool[] started = [];
+
+    SqlValue[] arguments;
+
+    protected override void Grow(int capacity)
+    {
+      Array.Resize(ref states, capacity);
+      Array.Resize(ref started, capacity);
+      groupCount = capacity;
+    }
+
+    public override void Update(int[] groups, Vector[] vectors, int count)
+    {
+      var args = arguments ??= new SqlValue[vectors.Length];
+      for (var r = 0; r < count; ++r)
+      {
+        for (var a = 0; a < vectors.Length; ++a)
+          args[a] = vectors[a].Get(r);
+        var g = groups[r];
+        states[g] = step(started[g] ? states[g] : seed(), args);
+        started[g] = true;
+      }
+    }
+
+    public override SqlValue Result(int group) =>
+        FunctionRegistry.Result(name, result(group < started.Length && started[group] ? states[group] : seed()), type);
+
+    public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+    {
+      if (merge == null)
+        throw new InvalidOperationException($"{name} has no merge");
+      var o = (UserAggregateState<TState>)other;
+      for (var i = 0; i < count; ++i)
+      {
+        var s = sources[i];
+        if (s >= o.started.Length || !o.started[s])
+          continue;
+        var t = targets[i];
+        states[t] = started[t] ? merge(states[t], o.states[s]) : o.states[s];
+        started[t] = true;
+      }
+    }
+  }
+}

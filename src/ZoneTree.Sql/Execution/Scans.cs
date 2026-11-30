@@ -672,7 +672,7 @@ internal sealed class IndexScanOp : Operator
     reader.Skip();
     foreach (var c in index.Columns)
     {
-      if (c.Ordinal == codec.RowidSlot || !needed[c.Ordinal])
+      if (c.IsExpression || c.Ordinal == codec.RowidSlot || !needed[c.Ordinal])
       {
         reader.Skip();
         continue;

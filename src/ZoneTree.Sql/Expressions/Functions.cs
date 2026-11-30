@@ -27,6 +27,9 @@ internal sealed class ScalarFunction
 
   public ScalarInvoke Invoke { get; init; }
 
+  /// <summary>Registered by the application on a database, not built in.</summary>
+  public bool Registered { get; init; }
+
   /// <summary>Returns JSON text: as an argument of a JSON function it is JSON, not a string.</summary>
   public bool ProducesJson { get; init; }
 

@@ -87,7 +87,13 @@ internal sealed class ColumnDef
 /// <summary>
 /// A column of a key: of the primary key or of an index.
 /// </summary>
-internal readonly record struct KeyColumn(int Ordinal, bool Descending, Collation Collation);
+internal readonly record struct KeyColumn(int Ordinal, bool Descending, Collation Collation)
+{
+  /// <summary>The ordinal of an index column that is an expression over the row.</summary>
+  public const int ExpressionOrdinal = -1;
+
+  public bool IsExpression => Ordinal == ExpressionOrdinal;
+}
 
 internal sealed class IndexDef
 {
@@ -117,10 +123,42 @@ internal sealed class IndexDef
   /// <summary>The INCLUDE columns, stored in the entry's value.</summary>
   public int[] Include { get; set; } = [];
 
+  /// <summary>
+  /// The expressions of the expression columns, by key position, null for plain columns;
+  /// null when the index has none. Kept in the CREATE INDEX statement.
+  /// </summary>
+  public Expr[] Expressions { get; set; }
+
+  public bool HasExpressions => Expressions != null;
+
+  IndexKeyExpressions keyExpressions;
+
+  /// <summary>The expression columns bound over the table and compiled, made when first needed.</summary>
+  public IndexKeyExpressions KeyExpressions =>
+      keyExpressions ?? Interlocked.CompareExchange(ref keyExpressions, new IndexKeyExpressions(this), null) ?? keyExpressions;
+
+  /// <summary>The type of a key column: its column's, or its expression's.</summary>
+  public SqlType KeyType(int position)
+  {
+    var c = Columns[position];
+    if (c.IsExpression)
+      return KeyExpressions.Types[position];
+    return c.Ordinal == Table.Columns.Length ? SqlType.Integer : Table.Columns[c.Ordinal].Type;
+  }
+
   /// <summary>The CREATE INDEX statement, or null for an automatic index.</summary>
   public string Sql { get; set; }
 
-  public IndexDef CopyMembers() => (IndexDef)MemberwiseClone();
+  /// <summary>Binds the expression columns again when next needed: the table's columns changed.</summary>
+  public void Rebind() => keyExpressions = null;
+
+  /// <summary>A copy that binds its expressions again: the table's columns may change.</summary>
+  public IndexDef CopyMembers()
+  {
+    var copy = (IndexDef)MemberwiseClone();
+    copy.keyExpressions = null;
+    return copy;
+  }
 }
 
 internal sealed class CheckDef
@@ -144,6 +182,8 @@ internal sealed class ForeignKeyDef
   public List<string> ParentColumns { get; set; }
 
   public ForeignKeyAction OnDelete { get; set; }
+
+  public ForeignKeyDef CopyMembers() => (ForeignKeyDef)MemberwiseClone();
 
   public ForeignKeyAction OnUpdate { get; set; }
 
@@ -204,6 +244,12 @@ internal sealed class TableDef
   public int[] KeyPositionOfOrdinal { get; set; }
 
   public string Sql { get; set; }
+
+  /// <summary>
+  /// For a view's stand-in in DML through INSTEAD OF triggers, the view: the table has its
+  /// columns and no storage. Null for a table.
+  /// </summary>
+  public ViewDef View { get; set; }
 
   /// <summary>The commit timestamp of the last DDL on this table.</summary>
   public long Version { get; set; }

@@ -438,10 +438,27 @@ internal sealed class DdlExecutor
       throw ZoneSqlException.Error($"no such table: main.{s.Table}");
     var table = Replace(original);
     var columns = new List<KeyColumn>();
-    foreach (var ic in s.Columns)
+    Expr[] expressions = null;
+    CatalogSnapshot binding = null;
+    for (var position = 0; position < s.Columns.Count; ++position)
     {
+      var ic = s.Columns[position];
       if (ic.Expression is not ColumnExpr ce)
-        throw ZoneSqlException.Error("expression indexes are not supported yet");
+      {
+        // An expression column: its key holds the expression's value for each row.
+        var bound = IndexKeyExpressions.Bind(ic.Expression, table, binding ??= visible ?? catalog.Build());
+        var keyCollation = bound.Type == SqlType.Text ? bound.Collation : Collation.Binary;
+        if (ic.Collation != null)
+        {
+          if (!Collations.TryParse(ic.Collation, out keyCollation))
+            throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+          if (bound.Type != SqlType.Text)
+            keyCollation = Collation.Binary;
+        }
+        (expressions ??= new Expr[s.Columns.Count])[position] = ic.Expression;
+        columns.Add(new KeyColumn(KeyColumn.ExpressionOrdinal, ic.Descending, keyCollation));
+        continue;
+      }
       var column = table.FindColumn(ce.Column);
       int ordinal;
       var collation = Collation.Binary;
@@ -478,6 +495,7 @@ internal sealed class DdlExecutor
       Where = s.Where,
       WhereSql = s.Where == null ? null : Text(s.Where),
       Include = s.Include?.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"no such column: {c}")).ToArray() ?? [],
+      Expressions = expressions,
     };
     if (s.Where != null)
     {
@@ -519,8 +537,9 @@ internal sealed class DdlExecutor
       var suffix = rowKeyBytes.AsSpan(prefixLength);
       codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
       if (seen != null && !codec.HasNullIn(index, row) && !seen.Add(new ByteKey(entryKey.ToArray())))
-        throw new ZoneSqlException(ZoneSqlConstraint.Unique,
-            $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
+        throw new ZoneSqlException(ZoneSqlConstraint.Unique, index.HasExpressions
+            ? $"UNIQUE constraint failed: index '{index.Name}'"
+            : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
       tx.Put(in entryKey, entryValue, null);
     }
   }
@@ -645,6 +664,12 @@ internal sealed class DdlExecutor
           }
           catalog.Views.Remove(name);
           DeleteObject(view.ObjectId);
+          // Its INSTEAD OF triggers go with it.
+          foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
+          {
+            catalog.Triggers.Remove(trigger.Name);
+            DeleteObject(trigger.ObjectId);
+          }
           break;
         }
       default:
@@ -732,6 +757,9 @@ internal sealed class DdlExecutor
           table.Columns = [.. table.Columns, column];
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
+          // The rowid's slot moved: expressions that read it bind again.
+          foreach (var index in table.Indexes)
+            index.Rebind();
           table.Sql = AppendColumnSql(table.Sql, Text(cd));
           WriteTable(table);
           break;
@@ -742,10 +770,36 @@ internal sealed class DdlExecutor
           var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
           if (column.IsPrimaryKey)
             throw ZoneSqlException.Error($"cannot drop PRIMARY KEY column: \"{column.Name}\"");
-          if (table.Indexes.Any(i => i.Columns.Any(c => c.Ordinal == column.Ordinal)))
-            throw ZoneSqlException.Error($"cannot drop UNIQUE or indexed column: \"{column.Name}\"");
+          foreach (var i in table.Indexes)
+          {
+            if (i.IsAutoIndex && i.Columns.Any(c => c.Ordinal == column.Ordinal))
+              throw ZoneSqlException.Error($"cannot drop UNIQUE column: \"{column.Name}\"");
+            if (!i.IsAutoIndex && (i.Columns.Any(c => c.Ordinal == column.Ordinal) || i.Include.Contains(column.Ordinal) || Names(i, column.Name)))
+              throw ZoneSqlException.Error($"error in index {i.Name} after drop column: no such column: {column.Name}");
+          }
           if (table.Columns.Length == 1)
             throw ZoneSqlException.Error($"cannot drop column \"{column.Name}\": no other columns exist");
+          // The column's own CHECK and REFERENCES constraints go with it; others that name it fail the drop.
+          var (ownChecks, ownReferences) = ColumnRenamer.ColumnConstraints(table.Sql, column.Name);
+          var checks = new List<CheckDef>();
+          foreach (var check in table.Checks)
+          {
+            if (!Mentions(check.Expression, column.Name))
+              checks.Add(check);
+            else if (!ownChecks.Contains(check.Sql))
+              throw ZoneSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
+          }
+          if (table.Columns.Any(c => c != column && c.Generated != null && Mentions(c.Generated, column.Name)))
+            throw ZoneSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
+          var foreignKeys = new List<ForeignKeyDef>();
+          foreach (var fk in table.ForeignKeys)
+          {
+            if (!fk.Columns.Contains(column.Ordinal))
+              foreignKeys.Add(fk);
+            else if (fk.Columns.Length != 1 || !ownReferences.Contains(fk.ParentTable, StringComparer.OrdinalIgnoreCase))
+              throw ZoneSqlException.Error($"error in table {table.Name} after drop column: unknown column \"{column.Name}\" in foreign key definition");
+          }
+          table.Sql = ColumnRenamer.DropColumn(table.Sql, column.Name);
           var remaining = table.Columns.Where(c => c != column).ToArray();
           var map = new int[table.Columns.Length + 1];
           for (var i = 0; i < table.Columns.Length; ++i)
@@ -757,8 +811,19 @@ internal sealed class DdlExecutor
           table.Key = table.Key.Select(k => k.Ordinal < 0 ? k : k with { Ordinal = map[k.Ordinal] }).ToArray();
           if (table.RowidColumn >= 0)
             table.RowidColumn = map[table.RowidColumn];
+          table.Checks = checks;
+          table.ForeignKeys = foreignKeys.Select(fk =>
+          {
+            var copy = fk.CopyMembers();
+            copy.Columns = fk.Columns.Select(o => map[o]).ToArray();
+            return copy;
+          }).ToList();
           foreach (var index in table.Indexes)
-            index.Columns = index.Columns.Select(c => c with { Ordinal = map[c.Ordinal] }).ToArray();
+          {
+            index.Columns = index.Columns.Select(c => c.IsExpression ? c : c with { Ordinal = map[c.Ordinal] }).ToArray();
+            index.Include = index.Include.Select(o => map[o]).ToArray();
+            index.Rebind();
+          }
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
           WriteTable(table);
@@ -772,10 +837,84 @@ internal sealed class DdlExecutor
           var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
           if (table.FindColumn(s.NewName) != null)
             throw ZoneSqlException.Error($"duplicate column name: {s.NewName}");
-          column.Name = s.NewName;
-          WriteTable(table);
+          RenameColumn(table, column, s.NewName);
           break;
         }
+    }
+  }
+
+  static bool Mentions(Expr expr, string column) =>
+      SqlNodes.Descendants(expr).Any(e => e is ColumnExpr c && string.Equals(c.Column, column, StringComparison.OrdinalIgnoreCase));
+
+  /// <summary>Whether an index's expressions or WHERE name a column.</summary>
+  static bool Names(IndexDef index, string column) =>
+      (index.Expressions ?? []).Append(index.Where).SelectMany(SqlNodes.Descendants)
+          .Any(e => e is ColumnExpr c && string.Equals(c.Column, column, StringComparison.OrdinalIgnoreCase));
+
+  /// <summary>
+  /// Renames a column and rewrites the stored SQL that names it: the table's statement,
+  /// CHECK and generated expressions, indexes, and REFERENCES clauses of other tables.
+  /// </summary>
+  void RenameColumn(TableDef table, ColumnDef column, string newName)
+  {
+    var old = column.Name;
+    column.Name = newName;
+    table.Sql = ColumnRenamer.Table(table.Sql, true, table.Name, old, newName);
+    foreach (var c in table.Columns)
+    {
+      if (c.GeneratedSql == null)
+        continue;
+      c.GeneratedSql = ColumnRenamer.Expression(c.GeneratedSql, old, newName);
+      c.Generated = CatalogStore.ParseExpression(c.GeneratedSql);
+    }
+    for (var i = 0; i < table.Checks.Count; ++i)
+    {
+      var check = table.Checks[i];
+      var text = ColumnRenamer.Expression(check.Sql, old, newName);
+      table.Checks[i] = new CheckDef { Name = check.Name, Sql = text, Expression = CatalogStore.ParseExpression(text) };
+    }
+    RenameParentColumns(table, table.Name, old, newName);
+    WriteTable(table);
+    foreach (var index in table.Indexes)
+    {
+      if (index.IsAutoIndex || index.Sql == null)
+        continue;
+      index.Sql = ColumnRenamer.Index(index.Sql, old, newName);
+      var statement = (CreateIndexStatement)SqlParser.ParseOne(index.Sql);
+      index.Where = statement.Where;
+      index.WhereSql = statement.Where == null ? null : index.Sql[statement.Where.Start..statement.Where.End];
+      if (index.HasExpressions)
+        index.Expressions = statement.Columns.Select((c, i) => index.Columns[i].IsExpression ? c.Expression : null).ToArray();
+      index.Rebind();
+      WriteIndex(index);
+    }
+    // Other tables' foreign keys name the parent's columns.
+    foreach (var other in catalog.Tables.Values.ToList())
+    {
+      if (other.Name == table.Name || !other.ForeignKeys.Any(fk => References(fk, table.Name, old)))
+        continue;
+      var copy = Replace(other);
+      RenameParentColumns(copy, table.Name, old, newName);
+      copy.Sql = ColumnRenamer.Table(copy.Sql, false, table.Name, old, newName);
+      WriteTable(copy);
+    }
+  }
+
+  static bool References(ForeignKeyDef fk, string parent, string column) =>
+      string.Equals(fk.ParentTable, parent, StringComparison.OrdinalIgnoreCase) &&
+      fk.ParentColumns != null && fk.ParentColumns.Any(c => string.Equals(c, column, StringComparison.OrdinalIgnoreCase));
+
+  /// <summary>Renames a parent column in a table's foreign keys, on copies: the published ones stay.</summary>
+  static void RenameParentColumns(TableDef table, string parent, string old, string newName)
+  {
+    for (var i = 0; i < table.ForeignKeys.Count; ++i)
+    {
+      var fk = table.ForeignKeys[i];
+      if (!References(fk, parent, old))
+        continue;
+      var copy = fk.CopyMembers();
+      copy.ParentColumns = fk.ParentColumns.Select(c => string.Equals(c, old, StringComparison.OrdinalIgnoreCase) ? newName : c).ToList();
+      table.ForeignKeys[i] = copy;
     }
   }
 

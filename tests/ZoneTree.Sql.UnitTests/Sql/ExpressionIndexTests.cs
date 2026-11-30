@@ -1,0 +1,153 @@
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+/// <summary>
+/// Indexes on expressions, and ALTER TABLE RENAME COLUMN rewriting the SQL that names a
+/// column, against results from SQLite 3.53.
+/// </summary>
+public sealed class ExpressionIndexTests : SqlTestBase
+{
+  [SetUp]
+  public void Fill()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, a INTEGER, b INTEGER, CHECK (a >= 0))");
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, tname TEXT REFERENCES t (name))");
+    Exec("INSERT INTO t VALUES (1, 'Alpha', 1, 2), (2, 'beta', 2, 2)");
+    // Created over rows: the entries are backfilled.
+    Exec("CREATE INDEX t_lower ON t (lower(name))");
+    Exec("CREATE UNIQUE INDEX t_sum ON t (a + b)");
+    Exec("INSERT INTO t VALUES (3, 'ALPHA', 5, 5), (4, NULL, NULL, 1)");
+  }
+
+  string Plan(string sql)
+  {
+    var lines = new List<string>();
+    using var q = Session.Prepare("EXPLAIN QUERY PLAN " + sql);
+    while (q.Step())
+      lines.Add(q.GetValue(3).ToString());
+    return string.Join("\n", lines);
+  }
+
+  [Test]
+  public void Seeks()
+  {
+    Assert.That(Plan("SELECT id FROM t WHERE lower(name) = 'alpha'"), Does.Contain("USING INDEX t_lower"));
+    Assert.That(Plan("SELECT id FROM t WHERE a + b > 3"), Does.Contain("USING INDEX t_sum"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) = 'alpha' ORDER BY id"), Is.EqualTo("1\n3"));
+    Assert.That(Query("SELECT id FROM t WHERE 'alpha' = lower(name) ORDER BY id"), Is.EqualTo("1\n3"));
+    Assert.That(Query("SELECT id FROM t WHERE a + b = 4"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE a + b > 3 ORDER BY id"), Is.EqualTo("2\n3"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) IN ('beta', 'gamma')"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) IS NULL"), Is.EqualTo("4"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) = ?", "beta"), Is.EqualTo("2"));
+    // Another expression does not use the index, and still answers.
+    Assert.That(Query("SELECT id FROM t WHERE upper(name) = 'BETA'"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void MaintainsEntries()
+  {
+    Assert.That(() => Exec("INSERT INTO t VALUES (5, 'x', 3, 0)"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
+    Assert.That(() => Exec("UPDATE t SET b = 9 WHERE id = 1"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
+    Assert.That(Query("SELECT id FROM t WHERE a + b = 3"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t WHERE a + b = 10 ORDER BY id"), Is.EqualTo("3"));
+    Exec("UPDATE t SET name = 'Gamma' WHERE id = 2");
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) = 'gamma'"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) = 'beta'"), Is.EqualTo(""));
+    // Halloween: the update changes the key the scan reads.
+    Exec("UPDATE t SET a = a + 100 WHERE a + b > 3");
+    Assert.That(Query("SELECT id, a FROM t ORDER BY id"), Is.EqualTo("1|1\n2|102\n3|105\n4|NULL"));
+    Exec("DELETE FROM t WHERE id = 3");
+    Assert.That(Query("SELECT id FROM t WHERE lower(name) = 'alpha'"), Is.EqualTo("1"));
+    Exec("REPLACE INTO t VALUES (9, 'z', 1, 2)");
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("2\n4\n9"));
+  }
+
+  [Test]
+  public void Catalog()
+  {
+    Assert.That(Query("PRAGMA index_info(t_lower)"), Is.EqualTo("0|-2|NULL"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (random())"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("non-deterministic functions prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t ((SELECT 1))"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("subqueries prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (?)"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("parameters prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (nope + 1)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("no such column"));
+    Assert.That(() => Exec("ALTER TABLE t DROP COLUMN name"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in index t_lower after drop column: no such column: name"));
+    Exec("DROP INDEX t_sum");
+    Assert.That(() => Exec("ALTER TABLE t DROP COLUMN a"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in table t after drop column: no such column: a"));
+    // Dropping another column moves the ordinals the expressions read.
+    Exec("CREATE TABLE u (x INTEGER CHECK (x > 0), name TEXT, y INTEGER)");
+    Exec("CREATE INDEX u_key ON u (lower(name) || y)");
+    Exec("INSERT INTO u VALUES (1, 'A', 1), (2, 'b', 2)");
+    Exec("ALTER TABLE u ADD COLUMN extra TEXT");
+    Exec("ALTER TABLE u DROP COLUMN x");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name = 'u'"), Is.EqualTo("CREATE TABLE u (name TEXT, y INTEGER, extra TEXT)"));
+    Exec("INSERT INTO u VALUES ('C', 3, NULL)");
+    Assert.That(Plan("SELECT y FROM u WHERE lower(name) || y = 'c3'"), Does.Contain("USING INDEX u_key"));
+    Assert.That(Query("SELECT y FROM u WHERE lower(name) || y IN ('a1', 'c3') ORDER BY y"), Is.EqualTo("1\n3"));
+  }
+
+  [Test]
+  public void RenameColumnRewritesItsReferences()
+  {
+    Exec("ALTER TABLE t RENAME COLUMN name TO title");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name IN ('t', 'c', 't_lower') ORDER BY name"), Is.EqualTo(
+        "CREATE TABLE c (id INTEGER PRIMARY KEY, tname TEXT REFERENCES t (title))\n" +
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, title TEXT, a INTEGER, b INTEGER, CHECK (a >= 0))\n" +
+        "CREATE INDEX t_lower ON t (lower(title))"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(title) = 'alpha' ORDER BY id"), Is.EqualTo("1\n3"));
+    Exec("ALTER TABLE t RENAME COLUMN a TO aa");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name IN ('t', 't_sum') ORDER BY name"), Is.EqualTo(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, title TEXT, aa INTEGER, b INTEGER, CHECK (aa >= 0))\n" +
+        "CREATE UNIQUE INDEX t_sum ON t (aa + b)"));
+    Assert.That(() => Exec("INSERT INTO t VALUES (6, 'y', -1, 0)"),
+        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("CHECK constraint failed: aa >= 0"));
+    Exec("PRAGMA foreign_keys = ON");
+    Exec("CREATE UNIQUE INDEX t_title ON t (title)");
+    Exec("INSERT INTO c VALUES (1, 'beta')");
+    Assert.That(() => Exec("INSERT INTO c VALUES (2, 'nope')"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY"));
+  }
+
+  /// <summary>docs/differences.md: views and triggers keep the old name; SQLite rewrites them.</summary>
+  [Test]
+  public void RenameColumnLeavesViewsAsWritten()
+  {
+    Exec("CREATE VIEW v AS SELECT name FROM t");
+    Exec("ALTER TABLE t RENAME COLUMN name TO title");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name = 'v'"), Is.EqualTo("CREATE VIEW v AS SELECT name FROM t"));
+    Assert.That(() => Query("SELECT * FROM v"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("no such column: name"));
+    Exec("DROP VIEW v");
+  }
+
+  [Test]
+  public void SurvivesReopen()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "ztsql-exprindex-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using (var db = ZoneSqlDatabase.Open(root))
+      using (var s = db.OpenSession())
+      {
+        s.Execute("CREATE TABLE p (id INTEGER PRIMARY KEY, email TEXT)");
+        s.Execute("CREATE UNIQUE INDEX p_email ON p (lower(trim(email)))");
+        s.Execute("INSERT INTO p VALUES (1, ' A@x.io')");
+      }
+      using (var db = ZoneSqlDatabase.Open(root))
+      using (var s = db.OpenSession())
+      {
+        Assert.That(() => s.Execute("INSERT INTO p VALUES (2, 'a@X.io ')"),
+            Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 'p_email'"));
+        using var q = s.Prepare("SELECT id FROM p WHERE lower(trim(email)) = 'a@x.io'");
+        Assert.That(q.Step(), Is.True);
+        Assert.That(q.GetValue(0).ToString(), Is.EqualTo("1"));
+      }
+    }
+    finally
+    {
+      if (Directory.Exists(root))
+        Directory.Delete(root, true);
+    }
+  }
+}

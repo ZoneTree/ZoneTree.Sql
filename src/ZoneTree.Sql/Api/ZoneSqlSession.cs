@@ -55,6 +55,35 @@ public sealed class ZoneSqlSession : IDisposable
 
   public bool ForeignKeys { get; set; }
 
+  /// <summary>
+  /// PRAGMA defer_foreign_keys: every foreign key is checked when the transaction
+  /// commits. It turns off when the transaction ends, as in SQLite.
+  /// </summary>
+  public bool DeferForeignKeys { get; set; }
+
+  /// <summary>Deferred foreign keys to check at commit: a child table, its key and the values.</summary>
+  List<(TableDef Child, ForeignKeyDef Key, SqlValue[] Values)> deferredKeys;
+
+  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add((child, key, values));
+
+  /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
+  void CheckDeferredKeys(Transaction tx)
+  {
+    if (deferredKeys == null || deferredKeys.Count == 0)
+      return;
+    var enforcer = new ForeignKeyEnforcer(Database, Catalog);
+    var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
+    context.NewExecution(Database.NextExecutionId());
+    var seen = new HashSet<string>();
+    foreach (var (child, key, values) in deferredKeys)
+    {
+      var id = child.Name + "\0" + key.GetHashCode() + "\0" + string.Join("\0", values.Select(v => v.IsNull ? "\u0001" : v.ToString()));
+      if (seen.Add(id) && enforcer.Violated(child, key, values, context))
+        throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+    }
+    deferredKeys = null;
+  }
+
   public TimeSpan BusyTimeout { get; set; }
 
   public long LastInsertRowid { get; internal set; }
@@ -330,6 +359,36 @@ public sealed class ZoneSqlSession : IDisposable
     return new ZoneSqlStatement(this, sql, statement);
   }
 
+  /// <summary>Plans that disposed statements left, by SQL, for the next statements of the same SQL.</summary>
+  readonly Dictionary<string, Stack<ZoneSqlStatement.PlanState>> planCache = new(StringComparer.Ordinal);
+
+  int cachedPlans;
+
+  internal void DonatePlan(string sql, ZoneSqlStatement.PlanState state)
+  {
+    if (disposed || cachedPlans >= 64)
+      return;
+    if (!planCache.TryGetValue(sql, out var stack))
+      planCache[sql] = stack = new Stack<ZoneSqlStatement.PlanState>();
+    stack.Push(state);
+    ++cachedPlans;
+  }
+
+  /// <summary>A plan a disposed statement of this SQL left, or null.</summary>
+  internal ZoneSqlStatement.PlanState TakePlan(string sql, Statement syntax)
+  {
+    if (cachedPlans == 0 || !planCache.TryGetValue(sql, out var stack))
+      return null;
+    while (stack.Count > 0)
+    {
+      var state = stack.Pop();
+      --cachedPlans;
+      if (ReferenceEquals(state.Syntax, syntax))
+        return state;
+    }
+    return null;
+  }
+
   internal void ReturnStatement(ZoneSqlStatement statement)
   {
     statement.Reset();
@@ -435,6 +494,9 @@ public sealed class ZoneSqlSession : IDisposable
   {
     if (!explicitActive)
       throw ZoneSqlException.Error("cannot commit - no transaction is active");
+    // A violated deferred key fails the COMMIT and leaves the transaction open to fix it.
+    if (explicitTx != null)
+      CheckDeferredKeys(explicitTx);
     try
     {
       CommitExplicit();
@@ -535,6 +597,8 @@ public sealed class ZoneSqlSession : IDisposable
   void EndExplicit()
   {
     temporaryAtBegin = null;
+    deferredKeys = null;
+    DeferForeignKeys = false;
     explicitActive = false;
     explicitTx = null;
     pendingCatalog = null;
@@ -682,9 +746,12 @@ public sealed class ZoneSqlSession : IDisposable
       try
       {
         var tx = new Transaction(Database.Store, false, false, recordUndo: false);
+        deferredKeys = null;
         try
         {
           var result = run(tx);
+          // An autocommit statement checks its deferred keys when it ends.
+          CheckDeferredKeys(tx);
           if (CommitWrite(tx))
             return result;
         }
@@ -728,6 +795,8 @@ public sealed class ZoneSqlSession : IDisposable
         s.Dispose();
     }
     statementCache.Clear();
+    planCache.Clear();
+    cachedPlans = 0;
     ReleaseCachedSnapshot();
   }
 }

@@ -1713,11 +1713,27 @@ internal sealed class Binder
     return Fold(new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, Collation = operand?.Collation ?? Collation.Binary });
   }
 
+  /// <summary>The functions the application registered, or null when there are none.</summary>
+  FunctionRegistry UserFunctions => catalog?.Functions is { IsEmpty: false } r ? r : null;
+
+  /// <summary>Whether a call is an aggregate's: a registered function's kind wins over a built-in's.</summary>
+  bool IsAggregateCall(string name, int count)
+  {
+    if (UserFunctions is { } user)
+    {
+      if (user.IsAggregate(name, count))
+        return true;
+      if (user.HasScalar(name))
+        return false;
+    }
+    return Aggregates.IsAggregate(name, count);
+  }
+
   BoundExpr BindFunction(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (f.Over != null || f.OverName != null)
       return BindWindow(f, scope, mode);
-    if (Aggregates.IsAggregate(f.Name, f.Arguments.Count) || f.Star)
+    if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
     {
       if (mode != ExprMode.AllowAggregates)
         throw ZoneSqlException.Error($"misuse of aggregate function {f.Name}()");
@@ -1725,7 +1741,7 @@ internal sealed class Binder
       var args = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.Plain))).ToList();
       if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
         f.Star = true;
-      var function = Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray(), f.Star);
+      var function = (f.Star ? null : UserFunctions?.Aggregate(f.Name, args.Count)) ?? Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray(), f.Star);
       for (var i = 0; i < args.Count && i < function.ArgumentTypes.Length; ++i)
       {
         if (function.ArgumentTypes[i] != SqlType.Null)
@@ -1760,7 +1776,7 @@ internal sealed class Binder
     if (f.Distinct)
       throw ZoneSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
     var arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, mode))).ToList();
-    var resolved = Functions.Resolve(f.Name, arguments.Select(a => a.Type).ToArray())
+    var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, arguments.Select(a => a.Type).ToArray())
         ?? throw ZoneSqlException.Error($"no such function: {f.Name}");
     for (var i = 0; i < arguments.Count; ++i)
     {
@@ -1924,9 +1940,9 @@ internal sealed class Binder
       window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
       return window;
     }
-    if (!Aggregates.IsAggregate(f.Name, f.Arguments.Count) && !f.Star)
+    if (!IsAggregateCall(f.Name, f.Arguments.Count) && !f.Star)
       throw ZoneSqlException.Error($"{f.Name}() may not be used as a window function");
-    var aggregate = Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray(), f.Star || (name == "count" && window.Arguments.Count == 0));
+    var aggregate = (f.Star ? null : UserFunctions?.Aggregate(f.Name, window.Arguments.Count)) ?? Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray(), f.Star || (name == "count" && window.Arguments.Count == 0));
     for (var i = 0; i < window.Arguments.Count && i < aggregate.ArgumentTypes.Length; ++i)
     {
       if (aggregate.ArgumentTypes[i] != SqlType.Null)
@@ -2096,17 +2112,72 @@ internal sealed class Binder
 
   // ───────────────────────────── DML ─────────────────────────────
 
-  TableDef WritableTable(ObjectName name)
+  /// <summary>
+  /// The table a DML statement writes. A view is writable through its INSTEAD OF triggers
+  /// for the event, and for UPDATE one that covers a column it sets: its stand-in table.
+  /// </summary>
+  TableDef WritableTable(ObjectName name, TriggerEvent ev, IEnumerable<string> setColumns = null)
   {
     var table = catalog.FindTable(name.Name);
     if (table == null)
     {
-      if (catalog.FindView(name.Name) != null)
-        throw ZoneSqlException.Error($"cannot modify {name.Name} because it is a view");
+      var view = catalog.FindView(name.Name);
+      if (view != null)
+      {
+        var triggers = catalog.TriggersOf(view.Name).Where(t => t.Time == TriggerTime.InsteadOf && t.Event == ev);
+        if (setColumns != null)
+          triggers = triggers.Where(t => t.UpdateColumns == null || t.UpdateColumns.Any(c => setColumns.Contains(c, StringComparer.OrdinalIgnoreCase)));
+        if (!triggers.Any())
+          throw ZoneSqlException.Error($"cannot modify {name.Name} because it is a view");
+        return ViewTable(view);
+      }
       throw ZoneSqlException.Error($"no such table: {name}");
     }
     tables.Add(table);
     return table;
+  }
+
+  /// <summary>The rows of the views that DML statements of this binding write, by stand-in.</summary>
+  readonly Dictionary<TableDef, LogicalNode> viewSources = [];
+
+  /// <summary>
+  /// A view's stand-in table for DML: the view's visible columns, no key and no storage.
+  /// Its rows come from the view's query; triggers see them as OLD and NEW.
+  /// </summary>
+  TableDef ViewTable(ViewDef view)
+  {
+    var saved = cteScopes.ToList();
+    cteScopes.Clear();
+    try
+    {
+      var (plan, columns) = BindQuery(view.Query, null);
+      var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, view.Name);
+      var visible = Enumerable.Range(0, renamed.Count).Where(i => !renamed[i].Hidden).ToList();
+      if (visible.Count != renamed.Count)
+      {
+        plan = new LogicalProject
+        {
+          Input = plan,
+          Expressions = visible.Select(i => (BoundExpr)new BoundColumn { Index = i, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToList(),
+          Columns = visible.Select(i => renamed[i]).ToList(),
+        };
+      }
+      var table = new TableDef
+      {
+        Name = view.Name,
+        View = view,
+        Columns = visible.Select((i, o) => new ColumnDef { Name = renamed[i].Name, Ordinal = o, ColumnId = o, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToArray(),
+        Key = [],
+        IsRowidTable = false,
+      };
+      table.BuildLayout(0);
+      viewSources[table] = plan;
+      return table;
+    }
+    finally
+    {
+      cteScopes.AddRange(saved);
+    }
   }
 
   BoundInsert BindInsert(InsertStatement s)
@@ -2117,7 +2188,9 @@ internal sealed class Binder
       foreach (var cte in s.With.Tables)
         BindCte(cte, s.With.Recursive, null);
     }
-    var table = WritableTable(s.Table);
+    var table = WritableTable(s.Table, TriggerEvent.Insert);
+    if (table.View != null && s.Upserts.Count > 0)
+      throw ZoneSqlException.Error("cannot UPSERT a view");
     int[] targets;
     if (s.Columns != null)
     {
@@ -2323,20 +2396,29 @@ internal sealed class Binder
   {
     scope = new Scope(rootScope);
     AddTableToScope(scope, table, alias ?? table.Name, 0);
-    var scan = new LogicalScan { Table = table, Alias = alias ?? table.Name };
-    foreach (var c in table.Columns)
-      scan.Columns.Add(new OutputColumn(c.Name, c.Type, scan.Alias, c, c.Collation));
-    if (table.IsRowidTable)
-      scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, scan.Alias) { Hidden = true });
-    LogicalNode source = scan;
+    var scan = TargetRows(table, alias ?? table.Name);
+    var source = scan;
     if (where != null)
       source = new LogicalFilter { Input = scan, Predicate = ToCondition(BindExpr(where, scope, ExprMode.Plain)), Columns = scan.Columns };
     return source;
   }
 
+  /// <summary>The rows of a DML target: a scan of the table, or the query of a view's stand-in.</summary>
+  LogicalNode TargetRows(TableDef table, string alias)
+  {
+    if (table.View != null)
+      return viewSources[table];
+    var scan = new LogicalScan { Table = table, Alias = alias };
+    foreach (var c in table.Columns)
+      scan.Columns.Add(new OutputColumn(c.Name, c.Type, alias, c, c.Collation));
+    if (table.IsRowidTable)
+      scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, alias) { Hidden = true });
+    return scan;
+  }
+
   BoundUpdate BindUpdate(UpdateStatement s)
   {
-    var table = WritableTable(s.Table);
+    var table = WritableTable(s.Table, TriggerEvent.Update, s.Sets.SelectMany(x => x.Columns));
     if (s.From != null)
       return BindUpdateFrom(s, table);
     var source = BindTarget(table, s.Alias, s.Where, out var scope);
@@ -2361,11 +2443,7 @@ internal sealed class Binder
     var scope = new Scope(rootScope);
     var alias = s.Alias ?? table.Name;
     AddTableToScope(scope, table, alias, 0);
-    var scan = new LogicalScan { Table = table, Alias = alias };
-    foreach (var c in table.Columns)
-      scan.Columns.Add(new OutputColumn(c.Name, c.Type, alias, c, c.Collation));
-    if (table.IsRowidTable)
-      scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, alias) { Hidden = true });
+    var scan = TargetRows(table, alias);
     var rightScope = new Scope(rootScope);
     var from = BindFrom(s.From, rightScope);
     var width = scan.Columns.Count;
@@ -2400,7 +2478,7 @@ internal sealed class Binder
 
   BoundDelete BindDelete(DeleteStatement s)
   {
-    var table = WritableTable(s.Table);
+    var table = WritableTable(s.Table, TriggerEvent.Delete);
     var source = BindTarget(table, s.Alias, s.Where, out var scope);
     source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
     return new BoundDelete { Table = table, Source = source, Returning = BindReturning(s.Returning, table) };

@@ -22,6 +22,9 @@ internal sealed class AggregateFunction
   /// <summary>count(*): counts rows, not values.</summary>
   public bool IsCountStar { get; init; }
 
+  /// <summary>States over disjoint rows merge into one: the aggregate may run in parallel.</summary>
+  public bool Mergeable { get; init; } = true;
+
   /// <summary>For JSON aggregates: the states for arguments of which some are JSON values.</summary>
   public Func<bool[], Func<Collation, AggregateState>> WithJsonArguments { get; init; }
 }

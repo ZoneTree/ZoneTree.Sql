@@ -282,7 +282,7 @@ internal static class CatalogStore
   }
 
   /// <summary>Reads every descriptor and builds the catalog snapshot.</summary>
-  public static CatalogSnapshot Load(Transaction tx)
+  public static CatalogSnapshot Load(Transaction tx, Expressions.FunctionRegistry functions = null)
   {
     var tables = new Dictionary<string, TableDef>(StringComparer.OrdinalIgnoreCase);
     var indexes = new Dictionary<string, IndexDef>(StringComparer.OrdinalIgnoreCase);
@@ -331,6 +331,12 @@ internal static class CatalogStore
             index.Include = new int[includes];
             for (var i = 0; i < includes; ++i)
               index.Include[i] = r.ReadInt32();
+            // Expression columns keep their expressions in the CREATE INDEX statement.
+            if (index.Columns.Any(c => c.IsExpression))
+            {
+              var statement = (CreateIndexStatement)SqlParser.ParseOne(index.Sql);
+              index.Expressions = statement.Columns.Select((c, i) => index.Columns[i].IsExpression ? c.Expression : null).ToArray();
+            }
             pendingIndexes.Add((index, tableName));
             break;
           }
@@ -363,7 +369,7 @@ internal static class CatalogStore
     }
     foreach (var t in tables.Values)
       t.Indexes.Sort((a, b) => a.ObjectId.CompareTo(b.ObjectId));
-    return new CatalogSnapshot(tables, indexes, views, 1, triggers);
+    return new CatalogSnapshot(tables, indexes, views, 1, triggers) { Functions = functions };
   }
 
   static string NullIfEmpty(string s) => s.Length == 0 ? null : s;

@@ -100,8 +100,18 @@ internal sealed class TableCodec
     b.Clear();
     b.WriteInt64(index.StorageId);
     var hasNull = false;
-    foreach (var c in index.Columns)
+    var columns = index.Columns;
+    for (var i = 0; i < columns.Length; ++i)
     {
+      var c = columns[i];
+      if (c.IsExpression)
+      {
+        var expressions = index.KeyExpressions;
+        var computed = expressions.Evaluate(i, row);
+        hasNull |= computed.IsNull;
+        WriteKeyValue(b, in computed, expressions.Types[i], c.Descending, c.Collation);
+        continue;
+      }
       var type = c.Ordinal == RowidSlot ? SqlType.Integer : Table.Columns[c.Ordinal].Type;
       ref readonly var v = ref row[c.Ordinal];
       hasNull |= v.IsNull;
@@ -123,9 +133,11 @@ internal sealed class TableCodec
   /// <summary>True when a unique index entry exists for these values (no NULL), with its value.</summary>
   public bool HasNullIn(IndexDef index, ReadOnlySpan<SqlValue> row)
   {
-    foreach (var c in index.Columns)
+    var columns = index.Columns;
+    for (var i = 0; i < columns.Length; ++i)
     {
-      if (row[c.Ordinal].IsNull)
+      var c = columns[i];
+      if (c.IsExpression ? index.KeyExpressions.Evaluate(i, row).IsNull : row[c.Ordinal].IsNull)
         return true;
     }
     return false;

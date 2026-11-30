@@ -657,8 +657,15 @@ public static class Tpch
       {
         Console.WriteLine("looping");
         var until = DateTime.UtcNow.AddSeconds(loop);
+        var runs = 0;
+        var gcs = GC.CollectionCount(0);
+        sw.Restart();
         while (DateTime.UtcNow < until)
+        {
           engine.Run(queries[q - 1], out _);
+          ++runs;
+        }
+        Console.WriteLine($"  loop: {runs} runs, {sw.Elapsed.TotalMilliseconds / runs:N2} ms each, {(GC.CollectionCount(0) - gcs) / (double)runs:N2} gen0 GCs each");
       }
     }
   }

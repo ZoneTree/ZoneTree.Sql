@@ -168,9 +168,9 @@ internal sealed class TableWriter
               : $"UNIQUE constraint failed: {ColumnList(Table.Key.Select(k => k.Ordinal))}");
 
   ZoneSqlException UniqueViolation(IndexDef index) =>
-      new(ZoneSqlConstraint.Unique, index.IsAutoIndex || true
-          ? $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}"
-          : $"UNIQUE constraint failed: index '{index.Name}'");
+      new(ZoneSqlConstraint.Unique, index.HasExpressions
+          ? $"UNIQUE constraint failed: index '{index.Name}'"
+          : $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}");
 
   /// <summary>Checks NOT NULL; returns false to skip the row under IGNORE.</summary>
   bool CheckNotNull(SqlValue[] row, ConflictAction action)
@@ -406,8 +406,19 @@ internal sealed class TableWriter
 
   static bool IndexColumnsChanged(IndexDef index, SqlValue[] oldRow, SqlValue[] newRow)
   {
-    foreach (var c in index.Columns)
+    var columns = index.Columns;
+    for (var i = 0; i < columns.Length; ++i)
     {
+      var c = columns[i];
+      if (c.IsExpression)
+      {
+        var expressions = index.KeyExpressions;
+        var x = expressions.Evaluate(i, oldRow);
+        var y = expressions.Evaluate(i, newRow);
+        if (x.IsNull != y.IsNull || !x.IsNull && Expressions.Comparison.Compare(in x, in y, Collation.Binary) != 0)
+          return true;
+        continue;
+      }
       ref readonly var a = ref oldRow[c.Ordinal];
       ref readonly var b = ref newRow[c.Ordinal];
       if (a.IsNull != b.IsNull)

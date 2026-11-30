@@ -83,9 +83,43 @@ internal sealed class ForeignKeyEnforcer
       var args = new SqlValue[count];
       for (var i = 0; i < fk.Columns.Length; ++i)
         args[i] = row[fk.Columns[i]];
-      if (!Exists((QueryPlan)plan, args, context))
-        throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+      if (Exists((QueryPlan)plan, args, context))
+        continue;
+      if (IsDeferred(fk, context))
+      {
+        context.Session.DeferKey(child, fk, fk.Columns.Select(c => row[c]).ToArray());
+        continue;
+      }
+      throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
+  }
+
+  /// <summary>
+  /// A deferred key is checked when the transaction commits, or when an autocommit
+  /// statement ends: DEFERRABLE INITIALLY DEFERRED, or PRAGMA defer_foreign_keys.
+  /// </summary>
+  static bool IsDeferred(ForeignKeyDef fk, ExecContext context) =>
+      context.Session != null && (fk.Deferred || context.Session.DeferForeignKeys);
+
+  /// <summary>
+  /// Whether a deferred key is violated now: rows of the child hold the values and no
+  /// parent row has them. Later statements of the transaction may have fixed either side.
+  /// </summary>
+  public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context)
+  {
+    var (parent, columns) = ParentKey(child, fk);
+    var where = string.Join(" AND ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{i + 1}"));
+    var (childPlan, childCount) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
+    var args = new SqlValue[childCount];
+    Array.Copy(values, args, Math.Min(values.Length, childCount));
+    if (!Exists((QueryPlan)childPlan, args, context))
+      return false;
+    var (parentPlan, parentCount) = Plan(child, fk, "parent", () =>
+        $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
+        string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
+    args = new SqlValue[parentCount];
+    Array.Copy(values, args, Math.Min(values.Length, parentCount));
+    return !Exists((QueryPlan)parentPlan, args, context);
   }
 
   bool Exists(QueryPlan plan, SqlValue[] args, ExecContext context)
@@ -193,9 +227,15 @@ internal sealed class ForeignKeyEnforcer
             var (plan, count) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
             var args = new SqlValue[count];
             Array.Copy(oldKey, args, oldKey.Length);
-            if (Exists((QueryPlan)plan, args, context))
-              throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
-            break;
+            if (!Exists((QueryPlan)plan, args, context))
+              break;
+            // RESTRICT is checked at once even when the key is deferred, as in SQLite.
+            if (action != ForeignKeyAction.Restrict && IsDeferred(fk, context))
+            {
+              context.Session.DeferKey(child, fk, oldKey);
+              break;
+            }
+            throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
           }
       }
     }
