@@ -92,8 +92,8 @@ internal static class RangeSplitter
 internal static class ParallelScan
 {
   /// <summary>
-  /// The scan a pipeline of filters and projections reads, or null when the pipeline
-  /// holds anything else: only these run unchanged on another thread.
+  /// The scan a pipeline of filters, projections and hash-join probes reads, or null when
+  /// the pipeline holds anything else: only these run unchanged on another thread.
   /// </summary>
   public static TableScanOp FindScan(Operator root)
   {
@@ -107,10 +107,56 @@ internal static class ParallelScan
         case FilterOp or ProjectOp or TrimOp:
           op = op.Children.Single();
           continue;
+        case HashJoinOp { Kind: Parsing.JoinKind.Inner or Parsing.JoinKind.Left } join:
+          op = join.Left;
+          continue;
         default:
           return null;
       }
     }
+  }
+
+  /// <summary>The hash joins a pipeline probes on its way to its scan, outermost first.</summary>
+  static List<HashJoinOp> Joins(Operator root)
+  {
+    var joins = new List<HashJoinOp>();
+    var op = root;
+    while (op is not TableScanOp)
+    {
+      if (op is HashJoinOp join)
+      {
+        joins.Add(join);
+        op = join.Left;
+      }
+      else
+        op = op.Children.Single();
+    }
+    return joins;
+  }
+
+  /// <summary>
+  /// Builds each hash join's table once, at the statement's snapshot, for every pipeline
+  /// to probe: workers then read the tables and never write them. Returns the undo.
+  /// </summary>
+  public static Action ShareJoins(ExecContext context, IReadOnlyList<Operator> pipelines)
+  {
+    var joins = pipelines.Select(Joins).ToList();
+    if (joins[0].Count == 0)
+      return static () => { };
+    for (var j = 0; j < joins[0].Count; ++j)
+    {
+      var table = joins[0][j].BuildTable(context);
+      foreach (var list in joins)
+        list[j].Share(table);
+    }
+    return () =>
+    {
+      foreach (var list in joins)
+      {
+        foreach (var join in list)
+          join.Share(null);
+      }
+    };
   }
 
   /// <summary>
@@ -280,24 +326,40 @@ internal sealed class ParallelAggregateOp : Operator
   public override void Open(ExecContext context)
   {
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
-    var workers = partitions == null ? 0 : Math.Min(degree, partitions.Count);
-    var transactions = partitions == null ? null : ParallelScan.Snapshots(context, workers);
-    useSerial = transactions == null;
+    useSerial = partitions == null;
     if (useSerial)
     {
       serial.Open(context);
       return;
     }
+    var workers = Math.Min(degree, partitions.Count);
     // Operators compile on this thread: the planner is not shared across threads.
     while (pipelines.Count < workers)
       pipelines.Add(factory());
-    var partials = new HashAggregateOp.Partial[partitions.Count];
-    ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+    var used = pipelines.GetRange(0, workers);
+    var unshare = ParallelScan.ShareJoins(context, used.Select(x => x.Input).ToList());
+    var transactions = ParallelScan.Snapshots(context, workers);
+    if (transactions == null)
     {
-      var op = pipelines[w];
-      ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-      partials[p] = op.AggregatePartial(worker);
-    });
+      unshare();
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
+    var partials = new HashAggregateOp.Partial[partitions.Count];
+    try
+    {
+      ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+      {
+        var op = pipelines[w];
+        ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+        partials[p] = op.AggregatePartial(worker);
+      });
+    }
+    finally
+    {
+      unshare();
+    }
     results = serial.Ungrouped ? MergeUngrouped(partials) : MergeGrouped(context, partials, workers);
     bucket = 0;
     position = 0;
@@ -448,25 +510,41 @@ internal sealed class ParallelSortOp : Operator
   public override void Open(ExecContext context)
   {
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
-    var workers = partitions == null ? 0 : Math.Min(degree, partitions.Count);
-    var transactions = partitions == null ? null : ParallelScan.Snapshots(context, workers);
-    useSerial = transactions == null;
+    useSerial = partitions == null;
     if (useSerial)
     {
       serial.Open(context);
       return;
     }
+    var workers = Math.Min(degree, partitions.Count);
     while (pipelines.Count < workers)
       pipelines.Add(factory());
+    var used = pipelines.GetRange(0, workers);
+    var unshare = ParallelScan.ShareJoins(context, used.Select(x => x.Input).ToList());
+    var transactions = ParallelScan.Snapshots(context, workers);
+    if (transactions == null)
+    {
+      unshare();
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
     var (take, skip) = serial.Bounds(context);
     var keep = take == long.MaxValue ? long.MaxValue : take + skip;
     var runs = new SortOp.Run[partitions.Count];
-    ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+    try
     {
-      var op = pipelines[w];
-      ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-      runs[p] = op.SortRun(worker, keep);
-    });
+      ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+      {
+        var op = pipelines[w];
+        ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+        runs[p] = op.SortRun(worker, keep);
+      });
+    }
+    finally
+    {
+      unshare();
+    }
     // The runs, one after another in partition order, each in its sort order.
     rows = serial.NewStore();
     var starts = new int[runs.Length + 1];

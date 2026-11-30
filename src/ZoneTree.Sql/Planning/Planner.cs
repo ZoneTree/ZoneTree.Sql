@@ -476,10 +476,51 @@ internal sealed class Planner
         case LogicalTrim t:
           node = t.Input;
           continue;
+        case LogicalJoin { Kind: JoinKind.Inner or JoinKind.Left } j when RowLocal(j.Condition):
+          // The probe side is chosen when the join is built; ParallelScan.FindScan follows it.
+          return IsParallelPipeline(j.Left) && IsParallelPipeline(j.Right);
         default:
           return false;
       }
     }
+  }
+
+  readonly Dictionary<int, long> rowEstimates = [];
+
+  /// <summary>
+  /// The stored records of a relation over one table, counted by disk-segment position;
+  /// -1 for any other relation. Records in memory segments are not counted.
+  /// </summary>
+  long EstimateRows(LogicalNode node)
+  {
+    while (node is LogicalFilter or LogicalProject)
+      node = node.Inputs.Single();
+    if (node is not LogicalScan scan || database == null)
+      return -1;
+    var id = scan.Table.StorageId;
+    if (rowEstimates.TryGetValue(id, out var rows))
+      return rows;
+    rows = -1;
+    try
+    {
+      var segment = database.Store.Tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
+      if (segment != null && segment.Length > 0)
+      {
+        var b = new Storage.KeyBuilder();
+        b.WriteInt64(id);
+        var lower = b.ToKey();
+        b.AppendPrefixEnd();
+        var upper = b.ToKey();
+        rows = segment.GetFirstGreaterOrEqualPosition(ZoneTree.Transactional.Versioning.VersionedKey<Storage.StoreKey>.Data(in upper, long.MaxValue)) -
+            segment.GetFirstGreaterOrEqualPosition(ZoneTree.Transactional.Versioning.VersionedKey<Storage.StoreKey>.Data(in lower, long.MaxValue));
+      }
+    }
+    catch (Exception)
+    {
+      rows = -1;
+    }
+    rowEstimates[id] = rows;
+    return rows;
   }
 
   /// <summary>An expression that reads only the current row: no subquery, no outer row.</summary>
@@ -923,6 +964,8 @@ internal sealed class Planner
     remaining.Remove(first);
     var joined = 1UL << first;
     var current = BuildSide(relations[first].Node, relations[first].Local);
+    // The largest relation joined so far: a join of a fact table keeps about its rows.
+    var currentRows = EstimateRows(relations[first].Node);
     // Where each original column now sits in the current output.
     var position = new Dictionary<int, int>();
     for (var c = 0; c < relations[first].Width; ++c)
@@ -991,11 +1034,33 @@ internal sealed class Planner
         }
         residual.Add(Remap(c, newPosition));
       }
+      var relRows = EstimateRows(rel.Node);
+      // A hash join builds its right side: build the smaller one, known from stored records.
+      var swap = leftKeys.Count > 0 && relRows >= 0 && currentRows >= 0 && relRows > currentRows;
+      if (swap)
+      {
+        newPosition = [];
+        for (var c = 0; c < rel.Width; ++c)
+          newPosition[rel.Offset + c] = c;
+        foreach (var (column, at) in position)
+          newPosition[column] = rel.Width + at;
+        residual.Clear();
+        for (var i = 0; i < pending.Count; ++i)
+        {
+          if (applied[i] && pendingMasks[i] != ulong.MaxValue && (pendingMasks[i] & nextBit) != 0 && (pendingMasks[i] & ~(joined | nextBit)) == 0 && !IsKeyPair(pending[i], rel))
+            residual.Add(Remap(pending[i], newPosition));
+        }
+      }
       var residualExpr = residual.Count == 0 ? null : residual.Aggregate(BoundExprs.And);
-      current = leftKeys.Count > 0
-          ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
-              residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
-          : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
+      if (swap)
+        current = new HashJoinOp(right, current, rightKeys.Select(Compile).ToArray(), leftKeys.Select(Compile).ToArray(), [.. collations],
+            residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
+      else
+        current = leftKeys.Count > 0
+            ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
+                residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
+            : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
+      currentRows = relRows < 0 || currentRows < 0 ? -1 : Math.Max(currentRows, relRows);
       position = newPosition;
       width += rel.Width;
       joined |= nextBit;
@@ -1028,6 +1093,10 @@ internal sealed class Planner
   }
 
   static bool IsEquality(BoundExpr e) => e is BoundBinary { Op: BinaryOp.Equal };
+
+  /// <summary>An equality between the joined relations and rel: a hash key, not a residual.</summary>
+  static bool IsKeyPair(BoundExpr e, Relation rel) =>
+      e is BoundBinary { Op: BinaryOp.Equal } b && SideOf(b.Left, rel) + SideOf(b.Right, rel) == 3;
 
   /// <summary>1: reads joined relations only; 2: reads the given relation only; 0: both or none.</summary>
   static int SideOf(BoundExpr e, Relation rel)

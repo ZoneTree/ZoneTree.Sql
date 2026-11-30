@@ -1025,11 +1025,46 @@ internal sealed class HashJoinOp : Operator
 
   ColumnStore build;
 
-  readonly Dictionary<long, int> longHeads = [];
+  Dictionary<long, int> longHeads = [];
 
-  readonly Dictionary<ByteKey, int> byteHeads = new(ByteKeyComparer.Instance);
+  Dictionary<ByteKey, int> byteHeads = new(ByteKeyComparer.Instance);
 
   int[] next = [];
+
+  /// <summary>The right side's rows and their key chains, read-only once built.</summary>
+  internal sealed class Table
+  {
+    public ColumnStore Rows;
+    public Dictionary<long, int> LongHeads;
+    public Dictionary<ByteKey, int> ByteHeads;
+    public int[] Next;
+  }
+
+  Table shared;
+
+  /// <summary>False while the fields hold a shared table, which this join must not change.</summary>
+  bool ownsTable;
+
+  public Operator Left => left;
+
+  public Parsing.JoinKind Kind => kind;
+
+  /// <summary>Probes a table another join built, instead of building one: parallel probes share one.</summary>
+  public void Share(Table table) => shared = table;
+
+  /// <summary>Builds the right side's table, to share.</summary>
+  public Table BuildTable(ExecContext context)
+  {
+    var table = new Table
+    {
+      Rows = new ColumnStore(right.Types),
+      LongHeads = [],
+      ByteHeads = new(ByteKeyComparer.Instance),
+      Next = [],
+    };
+    Build(context, table);
+    return table;
+  }
 
   bool[] rightMatched;
 
@@ -1085,13 +1120,47 @@ internal sealed class HashJoinOp : Operator
 
   public override void Open(ExecContext context)
   {
+    if (shared != null)
+    {
+      build = shared.Rows;
+      longHeads = shared.LongHeads;
+      byteHeads = shared.ByteHeads;
+      next = shared.Next;
+      ownsTable = false;
+    }
+    else
+    {
+      if (build == null || !ownsTable)
+      {
+        build = new ColumnStore(right.Types);
+        longHeads = [];
+        byteHeads = new(ByteKeyComparer.Instance);
+        next = [];
+        ownsTable = true;
+      }
+      build.Clear();
+      longHeads.Clear();
+      byteHeads.Clear();
+      var own = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
+      Build(context, own);
+      next = own.Next;
+    }
+    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+    left.Open(context);
+    leftDone = false;
+    unmatchedEmitted = false;
+    pending.Clear();
+  }
+
+  /// <summary>Reads the right side into a table: rows, and each key's chain of rows, newest first.</summary>
+  void Build(ExecContext context, Table table)
+  {
     right.Open(context);
-    build ??= new ColumnStore(right.Types);
-    build.Clear();
-    longHeads.Clear();
-    byteHeads.Clear();
+    var build = table.Rows;
+    var longHeads = table.LongHeads;
+    var next = table.Next;
     var rightKeyVectors = new Vector[rightKeys.Length];
-    var lookup = byteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
+    var lookup = table.ByteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
     DataChunk chunk;
     while ((chunk = right.Next(context)) != null)
     {
@@ -1127,11 +1196,7 @@ internal sealed class HashJoinOp : Operator
       }
     }
     right.Close();
-    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
-    left.Open(context);
-    leftDone = false;
-    unmatchedEmitted = false;
-    pending.Clear();
+    table.Next = next;
   }
 
   DataChunk Rent()

@@ -133,3 +133,82 @@ public sealed class ParallelAggregateTests
     Assert.That(Rows(s, "SELECT v, count(*) FROM e GROUP BY v"), Is.Empty);
   }
 }
+
+/// <summary>
+/// Joins on a file database whose tables have stored-record estimates, so hash joins
+/// build on the smaller side, serially and with parallel probes, against an in-memory
+/// database where no estimate changes the plan.
+/// </summary>
+public sealed class JoinEstimateTests
+{
+  static readonly string[] Queries =
+  [
+    "SELECT d.region, count(*), sum(f.amount) FROM facts f JOIN dims d ON d.id = f.dim WHERE d.weight > 50 GROUP BY d.region",
+    "SELECT f.id, d.region FROM facts f JOIN dims d ON d.id = f.dim AND d.weight < f.qty ORDER BY f.id",
+    "SELECT f.id, d.region, c.name FROM facts f JOIN dims d ON d.id = f.dim JOIN cats c ON c.id = f.cat WHERE c.name <> 'c3' ORDER BY f.id DESC LIMIT 50",
+    "SELECT c.name, d.region, count(*), max(f.qty) FROM dims d, facts f, cats c WHERE f.dim = d.id AND f.cat = c.id GROUP BY c.name, d.region",
+    "SELECT d.region, count(f.id) FROM dims d LEFT JOIN facts f ON f.dim = d.id GROUP BY d.region",
+  ];
+
+  static void Fill(ZoneSqlSession s)
+  {
+    s.Execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, dim INTEGER, cat INTEGER, qty INTEGER, amount REAL)");
+    s.Execute("CREATE TABLE dims (id INTEGER PRIMARY KEY, region TEXT, weight INTEGER)");
+    s.Execute("CREATE TABLE cats (id INTEGER PRIMARY KEY, name TEXT)");
+    var r = new Random(3);
+    s.Execute("BEGIN");
+    for (var i = 1; i <= 120; ++i)
+      s.Execute("INSERT INTO dims VALUES (?, ?, ?)", i, "r" + r.Next(6), r.Next(100));
+    for (var i = 1; i <= 8; ++i)
+      s.Execute("INSERT INTO cats VALUES (?, ?)", i, "c" + i);
+    for (var i = 1; i <= 6000; ++i)
+      s.Execute("INSERT INTO facts VALUES (?, ?, ?, ?, ?)", i, r.Next(1, 130), r.Next(1, 9), r.Next(100), Math.Round(r.NextDouble() * 100, 2));
+    s.Execute("COMMIT");
+  }
+
+  static List<string> Rows(ZoneSqlSession s, string sql)
+  {
+    var rows = new List<string>();
+    using var q = s.Prepare(sql);
+    while (q.Step())
+      rows.Add(string.Join("|", Enumerable.Range(0, q.ColumnCount).Select(c =>
+      {
+        var v = q.GetValue(c);
+        return v.IsNull ? "NULL" : v.Type == Types.SqlType.Real ? v.Double.ToString("G9", System.Globalization.CultureInfo.InvariantCulture) : v.ToString();
+      })));
+    if (!sql.Contains("ORDER BY"))
+      rows.Sort(StringComparer.Ordinal);
+    return rows;
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void JoinsMatchWithEstimates(bool parallel)
+  {
+    var directory = Path.Combine(Path.GetTempPath(), "ztsql-join-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using var reference = ZoneSqlDatabase.OpenInMemory();
+      using var referenceSession = reference.OpenSession();
+      Fill(referenceSession);
+      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory }))
+      using (var s = db.OpenSession())
+        Fill(s);
+      using var file = ZoneSqlDatabase.Open(new ZoneSqlOptions
+      {
+        DataDirectory = directory,
+        MaxDegreeOfParallelism = parallel ? 4 : 1,
+        ForceParallelPartitions = parallel ? 5 : 0,
+      });
+      file.Checkpoint();
+      using var session = file.OpenSession();
+      foreach (var sql in Queries)
+        Assert.That(Rows(session, sql), Is.EqualTo(Rows(referenceSession, sql)), sql);
+    }
+    finally
+    {
+      if (Directory.Exists(directory))
+        Directory.Delete(directory, true);
+    }
+  }
+}
