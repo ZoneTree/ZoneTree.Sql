@@ -122,6 +122,19 @@ internal static class Points
       }
     }
 
+    // The same 1,000 keys again and again: their records stay cached, so this is the
+    // CPU cost of a read without the memory latency of a random one.
+    var hotKeys = Enumerable.Range(0, ops).Select(i => keys[i % 1000]).ToArray();
+    void StorageHot()
+    {
+      var storage = tree.Maintenance.ZoneTree;
+      foreach (var k in hotKeys)
+      {
+        var visitor = new FirstRecord();
+        storage.VisitSegments(VersionedKey<StoreKey>.Data(in k, long.MaxValue), ref visitor);
+        sink += visitor.Found ? 1 : 0;
+      }
+    }
     var segment = tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
     var searchKeys = keys.Select(k => VersionedKey<StoreKey>.Data(in k, long.MaxValue)).ToArray();
     var positions = searchKeys.Select(k => segment.GetFirstGreaterOrEqualPosition(in k)).ToArray();
@@ -149,6 +162,7 @@ internal static class Points
       ("raw read, one transaction", Raw, ops),
       ("raw read, transaction per read", Begin, ops),
       ("storage visit, first record", Storage, ops),
+      ("storage visit, 1,000 hot keys", StorageHot, ops),
       ("segment position search", Search, ops),
       ("segment key at position", KeyAt, ops),
       ("segment value at position", ValueAt, ops),
@@ -163,6 +177,7 @@ internal static class Points
         "raw" => Raw,
         "begin" => Begin,
         "storage" => Storage,
+        "hot" => StorageHot,
         "search" => Search,
         _ => throw new ArgumentException(loop),
       };

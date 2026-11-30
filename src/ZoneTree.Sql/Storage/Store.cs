@@ -126,6 +126,7 @@ internal sealed class Store : IDisposable
       var factory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
           .SetDataDirectory(Path.Combine(root, "data"))
           .SetComparer(StoreKeyComparer.Instance)
+          .SetKeyPrefixProvider(StoreKeyPrefixProvider.Instance)
           .SetKeySerializer(new StoreKeySerializer())
           .SetValueSerializer(new BytesSerializer())
           .SetKeyHasher(new StoreKeyHasher())

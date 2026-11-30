@@ -132,6 +132,18 @@ internal sealed class StoreKeyComparer : IRefComparer<StoreKey>
   public int Compare(in StoreKey x, in StoreKey y) => StoreKey.Compare(in x, in y);
 }
 
+/// <summary>
+/// A store key's first 15 bytes and length byte as its prefix: the order of (P0, P1) is the
+/// order of the keys up to their 16th byte, so disk segments search prefixes before keys.
+/// </summary>
+internal sealed class StoreKeyPrefixProvider : IKeyPrefixProvider<StoreKey>
+{
+  public static readonly StoreKeyPrefixProvider Instance = new();
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public KeyPrefix GetPrefix(in StoreKey key) => new(key.P0, key.P1);
+}
+
 internal sealed class StoreKeyHasher : IKeyHasher<StoreKey>
 {
   public int GetHashCode(in StoreKey key)
