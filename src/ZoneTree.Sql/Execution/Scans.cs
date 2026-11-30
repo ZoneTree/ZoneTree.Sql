@@ -318,6 +318,9 @@ internal sealed class TableScanOp : Operator
 
   bool positioned;
 
+  /// <summary>True until a reverse scan reads the first key of a range.</summary>
+  bool checksUpper;
+
   DataChunk output;
 
   long limitHint = long.MaxValue;
@@ -455,6 +458,7 @@ internal sealed class TableScanOp : Operator
       {
         TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
         positioned = true;
+        checksUpper = reverse;
       }
       if (!it.Next())
       {
@@ -462,8 +466,14 @@ internal sealed class TableScanOp : Operator
         continue;
       }
       var key = it.CurrentKey;
-      if (reverse && StoreKey.Compare(in key, in upper) >= 0)
-        continue;
+      // A reverse seek reads at or below the upper end, which the range excludes;
+      // only its first key can be the upper end.
+      if (checksUpper)
+      {
+        checksUpper = false;
+        if (StoreKey.Compare(in key, in upper) >= 0)
+          continue;
+      }
       var value = it.CurrentValue;
       codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
       if (emitRowRefs)
@@ -549,6 +559,9 @@ internal sealed class IndexScanOp : Operator
 
   bool positioned;
 
+  /// <summary>True until a reverse scan reads the first key of a range.</summary>
+  bool checksUpper;
+
   DataChunk output;
 
   readonly KeyBuilder builder = new();
@@ -618,6 +631,7 @@ internal sealed class IndexScanOp : Operator
       {
         TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
         positioned = true;
+        checksUpper = reverse;
       }
       if (!it.Next())
       {
@@ -625,8 +639,14 @@ internal sealed class IndexScanOp : Operator
         continue;
       }
       var key = it.CurrentKey;
-      if (reverse && StoreKey.Compare(in key, in upper) >= 0)
-        continue;
+      // A reverse seek reads at or below the upper end, which the range excludes;
+      // only its first key can be the upper end.
+      if (checksUpper)
+      {
+        checksUpper = false;
+        if (StoreKey.Compare(in key, in upper) >= 0)
+          continue;
+      }
       var entryValue = it.CurrentValue;
       if (covering)
       {
