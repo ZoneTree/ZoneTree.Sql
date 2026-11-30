@@ -32,6 +32,12 @@ internal sealed class Store : IDisposable
   /// <summary>The row cache, or null when it is off.</summary>
   public RowCache RowCache { get; }
 
+  /// <summary>Large inserts ingest their writes into the disk segment (ZoneSqlOptions.IngestLargeTransactions).</summary>
+  public bool IngestLargeTransactions { get; init; }
+
+  /// <summary>The fewest keys a commit ingests; ZoneTree writes fewer through the WAL after all.</summary>
+  public int IngestMinimumKeys => (Tree as ZoneTree.Transactional.Mvcc.MvccZoneTree<StoreKey, byte[]>)?.MinimumIngestRecordCount ?? int.MaxValue;
+
   Store(
       ITransactionalZoneTree<StoreKey, byte[]> tree,
       IZoneTree<StoreKey, byte[]> system,
@@ -129,7 +135,10 @@ internal sealed class Store : IDisposable
             x.CompressionMethod = CompressionMethod.None;
           });
       var system = systemFactory.OpenOrCreate();
-      return new Store(tree, system, lockFile, inMemory, options.RowCacheSize);
+      return new Store(tree, system, lockFile, inMemory, options.RowCacheSize)
+      {
+        IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
+      };
     }
     catch
     {

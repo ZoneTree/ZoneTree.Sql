@@ -593,6 +593,9 @@ internal sealed class DdlExecutor
               : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
       }
     }
+    // The entries of a new index have new keys: a large backfill merges them into the disk segment.
+    if (count >= tx.IngestMinimumKeys)
+      tx.EnableIngest();
     var batchKeys = new StoreKey[Math.Min(count, BackfillBatchSize)];
     var batchValues = new byte[batchKeys.Length][];
     for (var start = 0; start < count; start += batchKeys.Length)

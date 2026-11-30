@@ -99,4 +99,52 @@ public sealed class BatchedWriteTests
       Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
     }
   }
+  /// <summary>
+  /// A bulk load into a new table, and an index build, skip the WAL and the memory segments and merge
+  /// into the disk segment at the commit, adding no segment; uniqueness is still checked against the
+  /// transaction's earlier rows, and the data survives a reopen.
+  /// </summary>
+  [Test]
+  public void ALargeInsertIsIngestedIntoTheDiskSegment()
+  {
+    // A transaction ingests once it writes a mutable segment's worth of keys.
+    ZoneSqlDatabase Open(SynchronousMode mode) => ZoneSqlDatabase.Open(new ZoneSqlOptions
+    {
+      DataDirectory = root,
+      Synchronous = mode,
+      MutableSegmentMaxItemCount = 10_000,
+    });
+    using (var db = Open(SynchronousMode.Normal))
+    using (var s = db.OpenSession())
+    {
+      var maintenance = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
+      s.Execute("CREATE TABLE p (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, c INTEGER, r INTEGER)");
+      s.Execute("CREATE INDEX p_c ON p (c, r)");
+      // A duplicate of an ingested row fails its statement, and the transaction goes on.
+      s.Execute("BEGIN");
+      Load(s);
+      Assert.Catch<ZoneSqlException>(() => s.Execute("INSERT INTO p VALUES (30001, 'u77@x', 1, 1)"));
+      Assert.Catch<ZoneSqlException>(() => s.Execute("INSERT INTO p VALUES (77, 'new@x', 1, 1)"));
+      Assert.That(s.ExecuteScalar("SELECT count(*) FROM p"), Is.EqualTo((long)Rows));
+      var bottomSegments = maintenance.BottomSegments.Count;
+      s.Execute("COMMIT");
+      Assert.That(maintenance.BottomSegments.Count, Is.EqualTo(bottomSegments));
+      Assert.That(maintenance.DiskSegment.Length, Is.GreaterThan(2 * Rows));
+      Assert.That(maintenance.MutableSegment.Length + maintenance.ReadOnlySegmentsRecordCount, Is.LessThan(Rows));
+      var diskLength = maintenance.DiskSegment.Length;
+      s.Execute("CREATE INDEX p_r ON p (r)");
+      Assert.That(maintenance.BottomSegments.Count, Is.EqualTo(bottomSegments));
+      Assert.That(maintenance.DiskSegment.Length, Is.GreaterThanOrEqualTo(diskLength + Rows));
+      Assert.That(s.ExecuteScalar("SELECT count(*) FROM p WHERE r = 7"), Is.EqualTo((long)(Rows / 1000)));
+      Assert.That(s.ExecuteScalar("SELECT id FROM p WHERE email = 'u12345@x'"), Is.EqualTo(12345L));
+      Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    }
+    using (var db = Open(SynchronousMode.Normal))
+    using (var s = db.OpenSession())
+    {
+      Assert.That(s.ExecuteScalar("SELECT count(*) FROM p"), Is.EqualTo((long)Rows));
+      Assert.That(s.ExecuteScalar("SELECT count(*) FROM p WHERE c = 3"), Is.EqualTo((long)(Rows / 50)));
+      Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    }
+  }
 }

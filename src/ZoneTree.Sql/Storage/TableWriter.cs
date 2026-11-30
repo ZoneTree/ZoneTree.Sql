@@ -228,6 +228,9 @@ internal sealed class TableWriter
   /// </summary>
   public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action)
   {
+    // A REPLACE deletes stored rows, whose keys an ingest cannot take.
+    if (action != ConflictAction.Replace)
+      tx.RequestIngest();
     var fresh = false;
     if (Table.IsRowidTable)
     {

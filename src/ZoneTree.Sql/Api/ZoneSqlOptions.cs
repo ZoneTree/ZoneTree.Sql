@@ -63,6 +63,13 @@ public sealed class ZoneSqlOptions
   /// <summary>Every n-th disk record is kept in memory to narrow searches. Smaller is faster and uses more memory: 64 reads points 20% faster than ZoneTree's default 1024 (docs/perf.md).</summary>
   public int SparseArrayStepSize { get; set; } = 64;
 
+  /// <summary>
+  /// Large inserts, such as bulk loads and CREATE INDEX, skip the WAL and memory segments: ZoneTree
+  /// merges their rows into the disk segment at the commit, reusing the parts they do not overlap, so
+  /// they need no merge afterward and add no segment.
+  /// </summary>
+  public bool IngestLargeTransactions { get; set; } = true;
+
   /// <summary>Compresses disk segments with Zstd. Off reads faster and uses more disk.</summary>
   public bool CompressDiskSegments { get; set; } = true;
 

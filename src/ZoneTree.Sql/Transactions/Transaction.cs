@@ -37,6 +37,17 @@ internal sealed class Transaction : IDisposable
   /// <summary>Hands the rest of a large transaction's writes to background workers.</summary>
   public bool AllowWriteBehind { get; set; } = true;
 
+  readonly bool canIngest;
+
+  readonly int ingestMinimumKeys;
+
+  /// <summary>Inserted rows after which the transaction ingests its writes.</summary>
+  readonly int ingestRowThreshold;
+
+  int insertedRows;
+
+  bool ingesting;
+
   readonly RowCache cache;
 
   /// <summary>A reader's snapshot, for the row cache.</summary>
@@ -57,6 +68,15 @@ internal sealed class Transaction : IDisposable
   {
     tree = store.Tree;
     cache = store.RowCache;
+    canIngest = store.IngestLargeTransactions;
+    if (canIngest)
+    {
+      ingestMinimumKeys = store.IngestMinimumKeys;
+      // A transaction that ingests writes at least the minimum keys, or ZoneTree writes the ingested ones
+      // through the WAL at the commit, after the ingest segment: twice. So it starts late, and early
+      // enough that its first rows, written through the WAL, interleave little with the ingested keys.
+      ingestRowThreshold = Math.Max(WriteBehindThreshold, ingestMinimumKeys / 64);
+    }
     IsReadOnly = readOnly;
     SnapshotIsolation = snapshotIsolation;
     RecordUndo = recordUndo;
@@ -264,6 +284,32 @@ internal sealed class Transaction : IDisposable
   {
     behind = new WriteBehind(writer);
     return true;
+  }
+
+  /// <summary>
+  /// Counts an inserted row; after many, the later writes go to ZoneTree's ingest segment: no WAL, no
+  /// memory segment, and a merge into the disk segment at the commit that reuses the parts it does not
+  /// overlap. Called by inserts: their keys are new, which the ingest needs. Other writes, such as
+  /// updates of stored rows, would make the commit write the ingested records through the WAL after all.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public void RequestIngest()
+  {
+    if (canIngest && !ingesting && ++insertedRows >= ingestRowThreshold)
+      EnableIngest();
+  }
+
+  /// <summary>The fewest keys a commit ingests.</summary>
+  public int IngestMinimumKeys => canIngest ? ingestMinimumKeys : int.MaxValue;
+
+  /// <summary>Makes the writes from now on go to ZoneTree's ingest segment, when the store allows it.</summary>
+  public void EnableIngest()
+  {
+    if (!canIngest || ingesting || writer == null)
+      return;
+    // Writes handed to the workers before must land first: the switch applies to later writes only.
+    Drain();
+    ingesting = writer.EnableIngest();
   }
 
   /// <summary>Waits for the background writes; rethrows their failure.</summary>
