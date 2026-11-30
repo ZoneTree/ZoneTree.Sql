@@ -594,6 +594,12 @@ public static class Workloads
     {
       var times = Enumerable.Range(0, 3).Select(_ => Child(FirstQuery, [engine, dir], tiered: true).Elapsed.TotalMilliseconds).Order().ToList();
       Report("L2 new process: open, one point query, exit (JIT)", engine, times[1], Unit.Milliseconds);
+      // The same in a NativeAOT binary: benchmarks/ZoneTree.Sql.FirstQuery, published.
+      if (Environment.GetEnvironmentVariable("ZTSQL_FIRST_QUERY_AOT") is { Length: > 0 } aot)
+      {
+        var aotTimes = Enumerable.Range(0, 3).Select(_ => Native(aot, [engine, dir]).TotalMilliseconds).Order().ToList();
+        Report("L2 new process: open, one point query, exit (NativeAOT)", engine, aotTimes[1], Unit.Milliseconds);
+      }
     }
   }
 
@@ -639,6 +645,19 @@ public static class Workloads
     var output = process.StandardOutput.ReadToEnd();
     process.WaitForExit();
     return (sw.Elapsed, output);
+  }
+
+  /// <summary>Runs a native binary; returns its wall time.</summary>
+  static TimeSpan Native(string path, string[] arguments)
+  {
+    var info = new ProcessStartInfo(path) { RedirectStandardOutput = true, UseShellExecute = false };
+    foreach (var a in arguments)
+      info.ArgumentList.Add(a);
+    var sw = Stopwatch.StartNew();
+    using var process = Process.Start(info);
+    process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    return sw.Elapsed;
   }
 
   static void ChildFirstQuery(string engine, string dir)

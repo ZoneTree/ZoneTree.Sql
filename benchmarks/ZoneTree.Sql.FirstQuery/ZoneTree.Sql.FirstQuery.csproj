@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- L2: open a database and run one point query in a new process. Published with
+       NativeAOT (dotnet publish -r linux-x64) for the AOT row of L2; the workloads
+       benchmark runs it when ZTSQL_FIRST_QUERY_AOT names the published binary. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
+  </ItemGroup>
+
+</Project>
