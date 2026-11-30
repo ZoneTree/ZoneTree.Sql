@@ -296,13 +296,12 @@ internal sealed class TableWriter
     for (var i = 0; i <= lastCheck; ++i)
     {
       var index = Table.Indexes[i];
-      if (!index.Unique || Codec.HasNullIn(index, row))
+      if (!ChecksUnique(index, row))
         continue;
       Codec.IndexEntry(index, row, suffix, out var entryKey, out var newEntryValue);
       bool present;
       byte[] entryValue;
-      // A partial index takes the entry only for a row its condition matches.
-      if (i == lastCheck && (index.Where == null || database.PartialIndexMatches(index, row)))
+      if (i == lastCheck)
       {
         present = !tx.TryAdd(in entryKey, newEntryValue, out entryValue);
         if (!present)
@@ -345,18 +344,24 @@ internal sealed class TableWriter
   }
 
   /// <summary>
-  /// The position of the last unique index that checks the row, one without NULL in its key; -1 when none does.
+  /// The position of the last unique index that checks the row (see <see cref="ChecksUnique"/>); -1 when none does.
   /// </summary>
   int LastUniqueCheck(SqlValue[] row)
   {
     for (var i = Table.Indexes.Count - 1; i >= 0; --i)
     {
-      var index = Table.Indexes[i];
-      if (index.Unique && !Codec.HasNullIn(index, row))
+      if (ChecksUnique(Table.Indexes[i], row))
         return i;
     }
     return -1;
   }
+
+  /// <summary>
+  /// True when a unique index constrains the row: no NULL in its key, and for a partial index, a row its
+  /// condition matches. A row outside a partial index's condition takes no entry, so it conflicts with none, as in SQLite.
+  /// </summary>
+  bool ChecksUnique(IndexDef index, SqlValue[] row) =>
+      index.Unique && !Codec.HasNullIn(index, row) && (index.Where == null || database.PartialIndexMatches(index, row));
 
   void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
   {
@@ -430,9 +435,11 @@ internal sealed class TableWriter
       oldSuffix = keys2.Span[oldPrefix..].ToArray();
       foreach (var index in Table.Indexes)
       {
-        if (!index.Unique || Codec.HasNullIn(index, newRow))
+        if (!ChecksUnique(index, newRow))
           continue;
-        if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow))
+        // An entry that stays as it was conflicts with nothing new; one the row newly enters can.
+        if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow)
+            && (index.Where == null || database.PartialIndexMatches(index, oldRow)))
           continue;
         Codec.IndexEntry(index, newRow, newSuffix, out var entryKey, out _);
         if (!tx.TryGetForInsert(in entryKey, out var entryValue))
