@@ -61,6 +61,20 @@ if (args.Length > 0 && args[0] == "breakdown")
   ZoneTree.Sql.Benchmarks.Breakdown.Run(dir, args.Length > 1 ? int.Parse(args[1]) : 1_000_000, args.Length > 2 ? int.Parse(args[2]) : 200, args.Length > 3 ? int.Parse(args[3]) : 0);
   return;
 }
+if (args.Length > 0 && args[0] == "points")
+{
+  // points [rows] [ops] [loop seconds] [o1|o2|o3|raw|begin|storage]
+  var dir = Path.Combine(dataRoot, "points");
+  if (Directory.Exists(dir))
+    Directory.Delete(dir, true);
+  ZoneTree.Sql.Benchmarks.Points.Run(
+      dir,
+      args.Length > 1 ? int.Parse(args[1]) : 1_000_000,
+      args.Length > 2 ? int.Parse(args[2]) : 100_000,
+      args.Length > 3 ? int.Parse(args[3]) : 0,
+      args.Length > 4 ? args[4] : "o1");
+  return;
+}
 var rows = args.Length > 0 ? int.Parse(args[0]) : 200_000;
 var ops = args.Length > 1 ? int.Parse(args[1]) : 100_000;
 var engines = (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(',');
