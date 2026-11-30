@@ -44,10 +44,36 @@ internal abstract class AggregateState
   public abstract void Update(int[] groups, Vector[] arguments, int count);
 
   public abstract SqlValue Result(int group);
+
+  /// <summary>
+  /// Merges group sources[i] of other, a state of the same aggregate over disjoint
+  /// input, into group targets[i] of this state. The target groups exist.
+  /// </summary>
+  public abstract void Merge(AggregateState other, int[] sources, int[] targets, int count);
+
+  /// <summary>Compensated addition of x to sum, as Kahan-Babuska-Neumaier.</summary>
+  protected static void AddCompensated(ref double sum, ref double compensation, double x)
+  {
+    var t = sum + x;
+    if (Math.Abs(sum) >= Math.Abs(x))
+      compensation += (sum - t) + x;
+    else
+      compensation += (x - t) + sum;
+    sum = t;
+  }
 }
 
 internal static class Aggregates
 {
+  /// <summary>
+  /// Whether an aggregate's partial states over disjoint inputs merge into the state
+  /// over all of them, so parallel scans can compute it. group_concat depends on the
+  /// order of its input.
+  /// </summary>
+  public static bool CanMerge(string name) =>
+      !name.Equals("group_concat", StringComparison.OrdinalIgnoreCase) &&
+      !name.Equals("string_agg", StringComparison.OrdinalIgnoreCase);
+
   static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
   {
     "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg", "any_value",
@@ -150,6 +176,16 @@ sealed class CountState(bool star) : AggregateState
   }
 
   public override SqlValue Result(int group) => SqlValue.Integer(group < counts.Length ? counts[group] : 0);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = ((CountState)other).counts;
+    for (var i = 0; i < count; ++i)
+    {
+      if (sources[i] < o.Length)
+        counts[targets[i]] += o[sources[i]];
+    }
+  }
 }
 
 sealed class SumIntegerState : AggregateState
@@ -201,6 +237,27 @@ sealed class SumIntegerState : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.Integer(sums[group]) : SqlValue.NullOf(SqlType.Integer);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (SumIntegerState)other;
+    try
+    {
+      for (var i = 0; i < count; ++i)
+      {
+        var g = sources[i];
+        if (g >= o.seen.Length || !o.seen[g])
+          continue;
+        var t = targets[i];
+        sums[t] = checked(sums[t] + o.sums[g]);
+        seen[t] = true;
+      }
+    }
+    catch (OverflowException)
+    {
+      throw new ZoneSqlException(ZoneSqlErrorCode.Range, "integer overflow");
+    }
+  }
 }
 
 sealed class SumRealState(bool total) : AggregateState
@@ -247,6 +304,21 @@ sealed class SumRealState(bool total) : AggregateState
       return total ? SqlValue.Real(0) : SqlValue.NullOf(SqlType.Real);
     return SqlValue.Real(sums[group] + compensation[group]);
   }
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (SumRealState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.seen.Length || !o.seen[g])
+        continue;
+      var t = targets[i];
+      AddCompensated(ref sums[t], ref compensation[t], o.sums[g]);
+      compensation[t] += o.compensation[g];
+      seen[t] = true;
+    }
+  }
 }
 
 sealed class SumDecimalState(bool average) : AggregateState
@@ -281,6 +353,19 @@ sealed class SumDecimalState(bool average) : AggregateState
     if (group >= counts.Length || counts[group] == 0)
       return SqlValue.NullOf(SqlType.Decimal);
     return SqlValue.Decimal(average ? sums[group] / counts[group] : sums[group]);
+  }
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (SumDecimalState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.counts.Length)
+        continue;
+      sums[targets[i]] += o.sums[g];
+      counts[targets[i]] += o.counts[g];
+    }
   }
 }
 
@@ -327,6 +412,21 @@ sealed class AvgState : AggregateState
       return SqlValue.NullOf(SqlType.Real);
     return SqlValue.Real((sums[group] + compensation[group]) / counts[group]);
   }
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (AvgState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.counts.Length || o.counts[g] == 0)
+        continue;
+      var t = targets[i];
+      AddCompensated(ref sums[t], ref compensation[t], o.sums[g]);
+      compensation[t] += o.compensation[g];
+      counts[t] += o.counts[g];
+    }
+  }
 }
 
 sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
@@ -362,6 +462,24 @@ sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.FromInt64(type, values[group]) : SqlValue.NullOf(type);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (MinMaxInt64State)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.seen.Length || !o.seen[g])
+        continue;
+      var t = targets[i];
+      var x = o.values[g];
+      if (!seen[t] || (isMax ? x > values[t] : x < values[t]))
+      {
+        values[t] = x;
+        seen[t] = true;
+      }
+    }
+  }
 }
 
 sealed class MinMaxRealState(bool isMax) : AggregateState
@@ -397,6 +515,24 @@ sealed class MinMaxRealState(bool isMax) : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.Real(values[group]) : SqlValue.NullOf(SqlType.Real);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (MinMaxRealState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.seen.Length || !o.seen[g])
+        continue;
+      var t = targets[i];
+      var x = o.values[g];
+      if (!seen[t] || (isMax ? x > values[t] : x < values[t]))
+      {
+        values[t] = x;
+        seen[t] = true;
+      }
+    }
+  }
 }
 
 sealed class MinMaxValueState(bool isMax, Collation collation, SqlType type) : AggregateState
@@ -435,6 +571,27 @@ sealed class MinMaxValueState(bool isMax, Collation collation, SqlType type) : A
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? values[group] : SqlValue.NullOf(type);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (MinMaxValueState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      if (g >= o.seen.Length || !o.seen[g])
+        continue;
+      var t = targets[i];
+      if (!seen[t])
+      {
+        values[t] = o.values[g];
+        seen[t] = true;
+        continue;
+      }
+      var c = Comparison.Compare(in o.values[g], in values[t], collation);
+      if (isMax ? c > 0 : c < 0)
+        values[t] = o.values[g];
+    }
+  }
 }
 
 sealed class GroupConcatState : AggregateState
@@ -475,6 +632,9 @@ sealed class GroupConcatState : AggregateState
     var list = group < values.Length ? values[group] : null;
     return list == null ? SqlValue.NullOf(SqlType.Text) : SqlValue.Text(list.ToArray());
   }
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count) =>
+      throw new InvalidOperationException("group_concat depends on its input order and does not merge");
 }
 
 sealed class AnyValueState(SqlType type) : AggregateState
@@ -505,6 +665,20 @@ sealed class AnyValueState(SqlType type) : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? values[group] : SqlValue.NullOf(type);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (AnyValueState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var g = sources[i];
+      var t = targets[i];
+      if (seen[t] || g >= o.seen.Length || !o.seen[g])
+        continue;
+      values[t] = o.values[g];
+      seen[t] = true;
+    }
+  }
 }
 
 /// <summary>
@@ -547,6 +721,26 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types) : Agg
   }
 
   public override SqlValue Result(int group) => inner.Result(group);
+
+  /// <summary>Adds the other state's distinct values that this one lacks to the inner state.</summary>
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var o = (DistinctState)other;
+    var map = new Dictionary<int, int>(count);
+    for (var i = 0; i < count; ++i)
+      map[sources[i]] = targets[i];
+    single ??= types.Select(t => new Vector(t, 1)).ToArray();
+    foreach (var (group, key) in o.seen)
+    {
+      if (!map.TryGetValue(group, out var t) || !seen.Add((t, key)))
+        continue;
+      var reader = new KeyReader(key.Bytes);
+      for (var a = 0; a < types.Length; ++a)
+        single[a].Set(0, reader.Read(types[a]));
+      one[0] = t;
+      inner.Update(one, single, 1);
+    }
+  }
 }
 
 /// <summary>Bytes compared by value, for hash sets and dictionaries.</summary>

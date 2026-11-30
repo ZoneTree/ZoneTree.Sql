@@ -42,7 +42,15 @@ public sealed class SltRunner
   public Result Run(string[] lines, string name)
   {
     var result = new Result();
-    using var database = ZoneSqlDatabase.OpenInMemory();
+    // ZTSQL_FORCE_PARALLEL=n splits every eligible scan into n partitions, so the corpus
+    // checks parallel plans against the same expected results.
+    var forced = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_FORCE_PARALLEL"), out var n) ? n : 0;
+    using var database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    {
+      InMemory = true,
+      ForceParallelPartitions = forced,
+      MaxDegreeOfParallelism = forced > 1 ? 4 : 1,
+    });
     using var session = database.OpenSession();
     var hashThreshold = 0;
     var i = 0;

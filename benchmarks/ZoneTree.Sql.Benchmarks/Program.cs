@@ -3,6 +3,22 @@ using ZoneTree.Sql.Benchmarks;
 
 // OLTP benchmarks O1-O7 against SQLite. Run with DOTNET_TieredCompilation=0.
 //   dotnet run -c Release -- [rows] [ops] [engines: zonetree-sql-native,sqlite-raw]
+if (args.Length > 0 && args[0] == "scan")
+{
+  ZoneTree.Sql.Benchmarks.Analytics.Scan(Path.Combine(AppContext.BaseDirectory, "bench-data"), args.Length > 1 ? int.Parse(args[1]) : 2_000_000);
+  return;
+}
+if (args.Length > 0 && args[0] == "analytics")
+{
+  // analytics [rows] [engines] [repeats]
+  Batteries_V2.Init();
+  ZoneTree.Sql.Benchmarks.Analytics.Run(
+      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      args.Length > 1 ? int.Parse(args[1]) : 2_000_000,
+      (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
+      args.Length > 3 ? int.Parse(args[3]) : 3);
+  return;
+}
 if (args.Length > 0 && args[0] == "breakdown")
 {
   var dir = Path.Combine(AppContext.BaseDirectory, "bench-data", "breakdown");

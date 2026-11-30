@@ -654,17 +654,7 @@ internal sealed class GroupTable
     var lookup = byteGroups.GetAlternateLookup<ReadOnlySpan<byte>>();
     for (var i = 0; i < count; ++i)
     {
-      builder.Clear();
-      for (var k = 0; k < keyVectors.Length; ++k)
-      {
-        var value = keyVectors[k].Get(i);
-        if (keyTypes[k] == SqlType.Text && collations[k] != Collation.Binary && !value.IsNull)
-          builder.WriteText(Comparison.Collate(value.Span, collations[k], ref collateScratch));
-        else if (value.IsNull)
-          builder.WriteNull();
-        else
-          builder.Write(in value, keyTypes[k] == SqlType.Null ? value.Type : keyTypes[k], false);
-      }
+      EncodeKey(keyVectors, i);
       if (!lookup.TryGetValue(builder.Span, out var g))
       {
         g = Count++;
@@ -672,6 +662,49 @@ internal sealed class GroupTable
         Keys.AppendRow(keyChunk, i);
       }
       groups[i] = g;
+    }
+  }
+
+  /// <summary>Encodes row i's key the way groups are told apart: collated text, typed values.</summary>
+  void EncodeKey(Vector[] keyVectors, int i)
+  {
+    builder.Clear();
+    for (var k = 0; k < keyVectors.Length; ++k)
+    {
+      var value = keyVectors[k].Get(i);
+      if (keyTypes[k] == SqlType.Text && collations[k] != Collation.Binary && !value.IsNull)
+        builder.WriteText(Comparison.Collate(value.Span, collations[k], ref collateScratch));
+      else if (value.IsNull)
+        builder.WriteNull();
+      else
+        builder.Write(in value, keyTypes[k] == SqlType.Null ? value.Type : keyTypes[k], false);
+    }
+  }
+
+  /// <summary>
+  /// The bucket of each group among a power-of-two count, from a hash of its key: groups
+  /// that are equal in two tables fall in the same bucket.
+  /// </summary>
+  public void Buckets(int buckets, int[] output)
+  {
+    var mask = (uint)buckets - 1;
+    var keys = Keys.Columns;
+    for (var g = 0; g < Count; ++g)
+    {
+      ulong h;
+      if (keys.Length == 0)
+        h = 0;
+      else if (singleInt64)
+        h = keys[0].IsNull(g) ? 0x51ED27UL : (ulong)keys[0].I64[g];
+      else
+      {
+        EncodeKey(keys, g);
+        var c = new HashCode();
+        c.AddBytes(builder.Span);
+        h = (ulong)(uint)c.ToHashCode();
+      }
+      h *= 0x9E3779B97F4A7C15UL;
+      output[g] = (int)((uint)(h >> 32) & mask);
     }
   }
 }
@@ -694,6 +727,50 @@ internal sealed class HashAggregateOp : Operator
 
   DataChunk output;
 
+  readonly SqlType[] groupTypes;
+
+  readonly Collation[] groupCollations;
+
+  /// <summary>The groups and aggregate states over part of the input.</summary>
+  internal sealed class Partial
+  {
+    public GroupTable Groups;
+    public AggregateState[] States;
+  }
+
+  public Operator Input => input;
+
+  public int GroupByCount => groupBy.Length;
+
+  public bool Ungrouped => ungrouped;
+
+  public GroupTable NewGroupTable() => new(groupTypes, groupCollations);
+
+  public AggregateState[] NewStates() => aggregates.Select(a =>
+  {
+    var s = a.Function.CreateState(a.Collation);
+    return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray()) : s;
+  }).ToArray();
+
+  /// <summary>Aggregates the input, opened for one range, into new groups and states.</summary>
+  public Partial AggregatePartial(ExecContext context)
+  {
+    input.Open(context);
+    try
+    {
+      groups = NewGroupTable();
+      states = NewStates();
+      Consume(context);
+      return new Partial { Groups = groups, States = states };
+    }
+    finally
+    {
+      input.Close();
+      groups = null;
+      states = null;
+    }
+  }
+
   internal sealed class AggregateSpec
   {
     public AggregateFunction Function;
@@ -710,7 +787,9 @@ internal sealed class HashAggregateOp : Operator
     this.aggregates = aggregates;
     ungrouped = groupBy.Length == 0;
     Types = types;
-    groups = new GroupTable(groupBy.Select(g => g.Type).ToArray(), groupCollations);
+    groupTypes = groupBy.Select(g => g.Type).ToArray();
+    this.groupCollations = groupCollations;
+    groups = new GroupTable(groupTypes, groupCollations);
   }
 
   public override IEnumerable<Operator> Children => [input];
@@ -718,12 +797,18 @@ internal sealed class HashAggregateOp : Operator
   public override void Open(ExecContext context)
   {
     input.Open(context);
+    groups ??= NewGroupTable();
     groups.Clear();
-    states = aggregates.Select(a =>
-    {
-      var s = a.Function.CreateState(a.Collation);
-      return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray()) : s;
-    }).ToArray();
+    states = NewStates();
+    Consume(context);
+    position = 0;
+  }
+
+  /// <summary>Copies of constant arguments expanded to a chunk's rows, by aggregate and argument.</summary>
+  Vector[][] expanded;
+
+  void Consume(ExecContext context)
+  {
     var groupIds = new int[DataChunk.DefaultCapacity];
     var keyVectors = new Vector[groupBy.Length];
     var argumentVectors = aggregates.Select(a => new Vector[a.Arguments.Length]).ToArray();
@@ -755,10 +840,18 @@ internal sealed class HashAggregateOp : Operator
         states[a].EnsureGroups(groups.Count);
         if (spec.Filter == null)
         {
-          foreach (var v in args)
+          // A constant argument is the expression's own vector: expand a copy.
+          for (var i = 0; i < args.Length; ++i)
           {
-            if (v.IsConstant)
-              v.Flatten(n);
+            var v = args[i];
+            if (!v.IsConstant)
+              continue;
+            expanded ??= aggregates.Select(x => new Vector[x.Arguments.Length]).ToArray();
+            var e = expanded[a][i] ??= new Vector(v.Type, DataChunk.DefaultCapacity);
+            e.EnsureCapacity(n);
+            for (var r = 0; r < n; ++r)
+              e.CopyRow(v, 0, r);
+            args[i] = e;
           }
           states[a].Update(groupIds, args, n);
           continue;
@@ -783,7 +876,6 @@ internal sealed class HashAggregateOp : Operator
         states[a].Update(filteredGroups, filtered, sel.Length);
       }
     }
-    position = 0;
   }
 
   public override DataChunk Next(ExecContext context)

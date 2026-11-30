@@ -159,3 +159,31 @@ public sealed class RowCacheTests : SqlTestBase
     return v;
   }
 }
+
+public sealed class ScanCacheBudgetTests
+{
+  [Test]
+  public void ScansSwitchIteratorsPastTheBudget()
+  {
+    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ScanCacheBudget = 300 });
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    s.Execute("BEGIN");
+    for (var i = 1; i <= 5000; ++i)
+      s.Execute("INSERT INTO t VALUES (?, ?)", i, "value " + i);
+    s.Execute("COMMIT");
+    foreach (var (sql, first, step) in new[] { ("SELECT id FROM t", 1L, 1L), ("SELECT id FROM t ORDER BY id DESC", 5000L, -1L), ("SELECT id FROM t WHERE id > 100", 101L, 1L) })
+    {
+      using var q = s.Prepare(sql);
+      var expected = first;
+      long count = 0;
+      while (q.Step())
+      {
+        Assert.That(q.GetInt64(0), Is.EqualTo(expected), sql);
+        expected += step;
+        ++count;
+      }
+      Assert.That(count, Is.EqualTo(step > 0 ? 5001 - first : first), sql);
+    }
+  }
+}

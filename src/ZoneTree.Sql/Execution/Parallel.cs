@@ -1,0 +1,408 @@
+using System.Runtime.ExceptionServices;
+using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Types;
+using ZoneTree.Transactional.Versioning;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// Splits a key range into partitions of about equal record counts, for parallel scans.
+/// </summary>
+/// <remarks>
+/// ZoneTree's disk segment reads keys by position, so evenly spaced positions between the
+/// range's ends give split keys that balance the stored records. Records in memory
+/// segments are not counted; they land in whichever partition holds their keys.
+/// </remarks>
+internal static class RangeSplitter
+{
+  /// <summary>Records per partition below which splitting further costs more than it gains.</summary>
+  const long MinimumRecordsPerPartition = 16_384;
+
+  /// <summary>Split keys strictly inside (lower, upper), ascending; empty when the range is too small.</summary>
+  public static List<StoreKey> Split(ExecContext context, StoreKey lower, StoreKey upper, int maximumPartitions)
+  {
+    var database = context.Database;
+    var forced = database.Options.ForceParallelPartitions;
+    if (forced > 1)
+      return Sample(context, lower, upper, forced);
+    var splits = new List<StoreKey>();
+    try
+    {
+      var segment = database.Store.Tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
+      if (segment == null || segment.Length == 0)
+        return splits;
+      var first = segment.GetFirstGreaterOrEqualPosition(VersionedKey<StoreKey>.Data(in lower, long.MaxValue));
+      var last = segment.GetFirstGreaterOrEqualPosition(VersionedKey<StoreKey>.Data(in upper, long.MaxValue));
+      var records = last - first;
+      if (records < database.Options.ParallelScanThreshold)
+        return splits;
+      var parts = (int)Math.Min(maximumPartitions, records / MinimumRecordsPerPartition);
+      for (var i = 1; i < parts; ++i)
+      {
+        var key = segment.GetKey(first + records * i / parts);
+        if (key.Kind != VersionedKeyKind.Data)
+          continue;
+        var k = key.Key;
+        if (StoreKey.Compare(in k, in lower) <= 0 || StoreKey.Compare(in k, in upper) >= 0)
+          continue;
+        if (splits.Count > 0 && StoreKey.Compare(in k, splits[^1]) <= 0)
+          continue;
+        splits.Add(k);
+      }
+    }
+    catch (Exception)
+    {
+      // A merge replaced the disk segment while it was read: scan serially.
+      splits.Clear();
+    }
+    return splits;
+  }
+
+  /// <summary>Tests only: split keys chosen from every key of the range.</summary>
+  static List<StoreKey> Sample(ExecContext context, StoreKey lower, StoreKey upper, int parts)
+  {
+    var keys = new List<StoreKey>();
+    using (var it = context.Transaction.CreateIterator(false, 0, true))
+    {
+      it.Seek(in lower);
+      while (it.Next())
+      {
+        var k = it.CurrentKey;
+        if (StoreKey.Compare(in k, in upper) >= 0)
+          break;
+        keys.Add(k);
+      }
+    }
+    var splits = new List<StoreKey>();
+    for (var i = 1; i < parts && keys.Count > 1; ++i)
+    {
+      var k = keys[(int)((long)keys.Count * i / parts)];
+      if (StoreKey.Compare(in k, in lower) <= 0 || splits.Count > 0 && StoreKey.Compare(in k, splits[^1]) <= 0)
+        continue;
+      splits.Add(k);
+    }
+    return splits;
+  }
+}
+
+/// <summary>
+/// Runs pipelines over the partitions of one table scan on several threads.
+/// </summary>
+internal static class ParallelScan
+{
+  /// <summary>
+  /// The scan a pipeline of filters and projections reads, or null when the pipeline
+  /// holds anything else: only these run unchanged on another thread.
+  /// </summary>
+  public static TableScanOp FindScan(Operator root)
+  {
+    var op = root;
+    while (true)
+    {
+      switch (op)
+      {
+        case TableScanOp scan:
+          return scan;
+        case FilterOp or ProjectOp or TrimOp:
+          op = op.Children.Single();
+          continue;
+        default:
+          return null;
+      }
+    }
+  }
+
+  /// <summary>
+  /// The partitions of the scan a pipeline reads, for this execution; null when the query
+  /// must run serially: a writing transaction, parallelism off, or a small range.
+  /// </summary>
+  public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree)
+  {
+    degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+    if (degree <= 1 || context.Transaction is not { IsReadOnly: true })
+      return null;
+    var scan = FindScan(pipeline);
+    if (scan == null)
+      return null;
+    var ranges = scan.PlanRanges(context);
+    if (ranges.Count == 0)
+      return null;
+    var splits = RangeSplitter.Split(context, ranges[0].Lower, ranges[^1].Upper, degree * 4);
+    if (splits.Count == 0)
+      return null;
+    var partitions = new List<(StoreKey?, StoreKey?)>(splits.Count + 1);
+    StoreKey? previous = null;
+    foreach (var split in splits)
+    {
+      partitions.Add((previous, split));
+      previous = split;
+    }
+    partitions.Add((previous, null));
+    return partitions;
+  }
+
+  /// <summary>A context for a worker: its own transaction, the statement's parameters and time.</summary>
+  public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction) => new()
+  {
+    Database = context.Database,
+    Session = context.Session,
+    Transaction = transaction,
+    Parameters = context.Parameters,
+    StatementTime = context.StatementTime,
+    Cancellation = context.Cancellation,
+    ExecutionId = context.ExecutionId,
+  };
+
+  /// <summary>
+  /// A read-only transaction per worker, at the statement's snapshot; null when one began
+  /// at another snapshot (a commit came in between), and the query then runs serially.
+  /// </summary>
+  /// <remarks>
+  /// Workers do not share the statement's transaction: every iterator step of a ZoneTree
+  /// transaction counts a running operation on one shared field, and threads stepping
+  /// together contend on its cache line until a parallel scan is no faster than a serial
+  /// one. Two read-only transactions with one snapshot timestamp see the same versions.
+  /// </remarks>
+  public static Transactions.Transaction[] Snapshots(ExecContext context, int workers)
+  {
+    var store = context.Database.Store;
+    var snapshot = context.Transaction.SnapshotTimestamp;
+    var transactions = new Transactions.Transaction[workers];
+    for (var w = 0; w < workers; ++w)
+    {
+      var t = new Transactions.Transaction(store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+      transactions[w] = t;
+      if (t.SnapshotTimestamp == snapshot)
+        continue;
+      for (var i = 0; i <= w; ++i)
+        transactions[i].Rollback();
+      return null;
+    }
+    return transactions;
+  }
+
+  /// <summary>
+  /// Runs work(worker, partition, context) for every partition; worker w uses pipeline w
+  /// and transaction w alone. Partitions go to the next free worker; the first failure is
+  /// rethrown. Ends the transactions.
+  /// </summary>
+  public static void Run(ExecContext context, Transactions.Transaction[] transactions, int partitions, Action<int, int, ExecContext> work)
+  {
+    _ = context.StatementTime;
+    var workers = transactions.Length;
+    var next = -1;
+    Exception failure = null;
+    try
+    {
+      Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, w =>
+      {
+        try
+        {
+          var worker = WorkerContext(context, transactions[w]);
+          int p;
+          while (Volatile.Read(ref failure) == null && (p = Interlocked.Increment(ref next)) < partitions)
+            work(w, p, worker);
+        }
+        catch (Exception e)
+        {
+          Interlocked.CompareExchange(ref failure, e, null);
+        }
+      });
+    }
+    finally
+    {
+      foreach (var t in transactions)
+        t.Rollback();
+    }
+    if (failure != null)
+      ExceptionDispatchInfo.Throw(failure);
+  }
+
+  /// <summary>Runs work(worker, item) for items on up to workers threads, in no order.</summary>
+  public static void ForEach(int workers, int items, Action<int> work)
+  {
+    Exception failure = null;
+    Parallel.For(0, items, new ParallelOptions { MaxDegreeOfParallelism = workers }, i =>
+    {
+      try
+      {
+        work(i);
+      }
+      catch (Exception e)
+      {
+        Interlocked.CompareExchange(ref failure, e, null);
+      }
+    });
+    if (failure != null)
+      ExceptionDispatchInfo.Throw(failure);
+  }
+}
+
+/// <summary>
+/// A hash aggregate over a large table scan, computed in parallel: each partition of the
+/// scan aggregates into its own groups, then the groups merge.
+/// </summary>
+/// <remarks>
+/// Partials merge in partition order, so a result does not depend on which thread ran
+/// which partition. Groups merge in parallel too: each partial's groups are split into
+/// buckets by a hash of their keys, and each bucket merges on its own thread. The
+/// aggregate states merge exactly (sums with their compensation, DISTINCT values by
+/// their sets); group_concat, which depends on input order, is not run this way.
+/// </remarks>
+internal sealed class ParallelAggregateOp : Operator
+{
+  readonly Func<HashAggregateOp> factory;
+
+  readonly HashAggregateOp serial;
+
+  readonly List<HashAggregateOp> pipelines = [];
+
+  bool useSerial;
+
+  List<(GroupTable Groups, AggregateState[] States)> results;
+
+  int bucket;
+
+  int position;
+
+  DataChunk output;
+
+  public ParallelAggregateOp(Func<HashAggregateOp> factory)
+  {
+    this.factory = factory;
+    serial = factory();
+    Types = serial.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [serial];
+
+  public override void Open(ExecContext context)
+  {
+    var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
+    var workers = partitions == null ? 0 : Math.Min(degree, partitions.Count);
+    var transactions = partitions == null ? null : ParallelScan.Snapshots(context, workers);
+    useSerial = transactions == null;
+    if (useSerial)
+    {
+      serial.Open(context);
+      return;
+    }
+    // Operators compile on this thread: the planner is not shared across threads.
+    while (pipelines.Count < workers)
+      pipelines.Add(factory());
+    var partials = new HashAggregateOp.Partial[partitions.Count];
+    ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+    {
+      var op = pipelines[w];
+      ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+      partials[p] = op.AggregatePartial(worker);
+    });
+    results = serial.Ungrouped ? MergeUngrouped(partials) : MergeGrouped(context, partials, workers);
+    bucket = 0;
+    position = 0;
+  }
+
+  static readonly int[] Zero = [0];
+
+  static List<(GroupTable, AggregateState[])> MergeUngrouped(HashAggregateOp.Partial[] partials)
+  {
+    var first = partials[0];
+    for (var p = 1; p < partials.Length; ++p)
+    {
+      for (var a = 0; a < first.States.Length; ++a)
+        first.States[a].Merge(partials[p].States[a], Zero, Zero, 1);
+    }
+    return [(first.Groups, first.States)];
+  }
+
+  List<(GroupTable, AggregateState[])> MergeGrouped(ExecContext context, HashAggregateOp.Partial[] partials, int workers)
+  {
+    var buckets = 1;
+    while (buckets < workers)
+      buckets <<= 1;
+    // members[p][b]: the groups of partial p that fall in bucket b.
+    var members = new List<int>[partials.Length][];
+    ParallelScan.ForEach(workers, partials.Length, p =>
+    {
+      var groups = partials[p].Groups;
+      var of = new int[groups.Count];
+      groups.Buckets(buckets, of);
+      var lists = new List<int>[buckets];
+      for (var b = 0; b < buckets; ++b)
+        lists[b] = [];
+      for (var g = 0; g < of.Length; ++g)
+        lists[of[g]].Add(g);
+      members[p] = lists;
+    });
+    var merged = new (GroupTable, AggregateState[])[buckets];
+    var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewGroupTable(), serial.NewStates())).ToArray();
+    var keyTypes = serial.Types.Take(serial.GroupByCount).ToArray();
+    ParallelScan.ForEach(workers, buckets, b =>
+    {
+      var (table, states) = templates[b];
+      var keys = new DataChunk(keyTypes, DataChunk.DefaultCapacity);
+      var targets = new int[DataChunk.DefaultCapacity];
+      for (var p = 0; p < partials.Length; ++p)
+      {
+        var rows = members[p][b];
+        var partial = partials[p];
+        for (var start = 0; start < rows.Count; start += DataChunk.DefaultCapacity)
+        {
+          var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - start);
+          var sources = rows.GetRange(start, n).ToArray();
+          partial.Groups.Keys.Gather(sources, keys, keyTypes.Length);
+          table.Assign(keys.Columns, n, targets);
+          for (var a = 0; a < states.Length; ++a)
+          {
+            states[a].EnsureGroups(table.Count);
+            states[a].Merge(partial.States[a], sources, targets, n);
+          }
+        }
+      }
+      merged[b] = (table, states);
+    });
+    return [.. merged];
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (useSerial)
+      return serial.Next(context);
+    while (bucket < results.Count && position >= results[bucket].Groups.Count)
+    {
+      ++bucket;
+      position = 0;
+    }
+    if (bucket >= results.Count)
+      return null;
+    var (groups, states) = results[bucket];
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    var keyCount = serial.GroupByCount;
+    var n = Math.Min(DataChunk.DefaultCapacity, groups.Count - position);
+    for (var r = 0; r < n; ++r)
+    {
+      var g = position + r;
+      if (keyCount > 0)
+        groups.Keys.CopyRowTo(g, output, r);
+      for (var a = 0; a < states.Length; ++a)
+      {
+        var v = states[a].Result(g);
+        output.Columns[keyCount + a].Set(r, in v);
+      }
+    }
+    output.Count = n;
+    position += n;
+    return output;
+  }
+
+  public override void Close()
+  {
+    if (useSerial)
+      serial.Close();
+    results = null;
+  }
+
+  public override string Describe() => serial.Describe();
+}

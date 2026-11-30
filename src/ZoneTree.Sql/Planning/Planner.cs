@@ -375,18 +375,9 @@ internal sealed class Planner
       case LogicalJoin j:
         return BuildJoin(j, null);
       case LogicalAggregate a:
-        {
-          var input = BuildOperator(a.Input);
-          var specs = a.Aggregates.Select(x => new HashAggregateOp.AggregateSpec
-          {
-            Function = x.Function,
-            Arguments = x.Arguments.Select(Compile).ToArray(),
-            Filter = x.Filter == null ? null : Compile(x.Filter),
-            Distinct = x.Distinct,
-            Collation = x.Collation,
-          }).ToArray();
-          return new HashAggregateOp(input, a.GroupBy.Select(Compile).ToArray(), specs, a.Types, a.GroupBy.Select(g => g.Collation).ToArray());
-        }
+        if (CanAggregateInParallel(a))
+          return new ParallelAggregateOp(() => BuildHashAggregate(a));
+        return BuildHashAggregate(a);
       case LogicalSort s:
         return BuildSort(s, null, null);
       case LogicalLimit l:
@@ -437,6 +428,59 @@ internal sealed class Planner
         throw new InvalidOperationException($"cannot plan {node.GetType().Name}");
     }
   }
+
+  HashAggregateOp BuildHashAggregate(LogicalAggregate a)
+  {
+    var input = BuildOperator(a.Input);
+    var specs = a.Aggregates.Select(x => new HashAggregateOp.AggregateSpec
+    {
+      Function = x.Function,
+      Arguments = x.Arguments.Select(Compile).ToArray(),
+      Filter = x.Filter == null ? null : Compile(x.Filter),
+      Distinct = x.Distinct,
+      Collation = x.Collation,
+    }).ToArray();
+    return new HashAggregateOp(input, a.GroupBy.Select(Compile).ToArray(), specs, a.Types, a.GroupBy.Select(g => g.Collation).ToArray());
+  }
+
+  /// <summary>
+  /// Whether an aggregate may run over parallel partitions of a scan: mergeable
+  /// aggregates over filters and projections of one table, with expressions that read
+  /// only the row. Whether it does is decided per execution (ParallelScan.Partitions).
+  /// </summary>
+  static bool CanAggregateInParallel(LogicalAggregate a)
+  {
+    foreach (var x in a.Aggregates)
+    {
+      if (!Aggregates.CanMerge(x.Function.Name) || x.OrderBy is { Count: > 0 } || !RowLocal(x.Filter) || !x.Arguments.TrueForAll(RowLocal))
+        return false;
+    }
+    if (!a.GroupBy.TrueForAll(RowLocal))
+      return false;
+    var node = a.Input;
+    while (true)
+    {
+      switch (node)
+      {
+        case LogicalScan:
+          return true;
+        case LogicalFilter f when RowLocal(f.Predicate):
+          node = f.Input;
+          continue;
+        case LogicalProject p when p.Expressions.TrueForAll(RowLocal):
+          node = p.Input;
+          continue;
+        case LogicalTrim t:
+          node = t.Input;
+          continue;
+        default:
+          return false;
+      }
+    }
+  }
+
+  /// <summary>An expression that reads only the current row: no subquery, no outer row.</summary>
+  static bool RowLocal(BoundExpr e) => !BoundExprs.Any(e, x => x is BoundSubquery or BoundOuterColumn);
 
   Operator BuildSort(LogicalSort s, VExpr limit, VExpr offset)
   {

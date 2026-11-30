@@ -337,21 +337,78 @@ internal sealed class TableScanOp : Operator
 
   public SeekSpec Seek => seek;
 
+  bool hasRestrictLower, hasRestrictUpper;
+
+  StoreKey restrictLower, restrictUpper;
+
+  /// <summary>Limits later scans to [lower, upper); null leaves a side open. A parallel scan's partition.</summary>
+  public void Restrict(StoreKey? lower, StoreKey? upper)
+  {
+    hasRestrictLower = lower.HasValue;
+    restrictLower = lower.GetValueOrDefault();
+    hasRestrictUpper = upper.HasValue;
+    restrictUpper = upper.GetValueOrDefault();
+  }
+
+  /// <summary>The key ranges a scan would read for this execution's parameters.</summary>
+  public List<(StoreKey Lower, StoreKey Upper)> PlanRanges(ExecContext context)
+  {
+    codec ??= new TableCodec(table);
+    return seek.Ranges(context, codec, new KeyBuilder(), []);
+  }
+
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
+    if (hasRestrictLower || hasRestrictUpper)
+    {
+      var kept = 0;
+      for (var i = 0; i < ranges.Count; ++i)
+      {
+        var (lower, upper) = ranges[i];
+        if (hasRestrictLower && StoreKey.Compare(in lower, in restrictLower) < 0)
+          lower = restrictLower;
+        if (hasRestrictUpper && StoreKey.Compare(in upper, in restrictUpper) > 0)
+          upper = restrictUpper;
+        if (StoreKey.Compare(in lower, in upper) < 0)
+          ranges[kept++] = (lower, upper);
+      }
+      ranges.RemoveRange(kept, ranges.Count - kept);
+    }
     rangeIndex = 0;
     var prefetch = expectLarge && limitHint > 4096 ? 64 : 0;
-    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch)
+    cacheBudget = context.Database?.Options.ScanCacheBudget ?? 0;
+    cachedBytes = 0;
+    var contribute = cacheBudget > 0;
+    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch || contribute != iteratorContributes)
     {
       ReturnIterator();
       iteratorOwner = context.Transaction;
       iteratorPrefetch = prefetch;
-      iterator = iteratorOwner.RentIterator(reverse, prefetch, !expectLarge);
+      iteratorContributes = contribute;
+      iterator = iteratorOwner.RentIterator(reverse, prefetch, contribute);
     }
     positioned = false;
     batch = (int)Math.Clamp(limitHint, 1, DataChunk.DefaultCapacity);
+  }
+
+  /// <summary>Bytes a scan reads through the block cache before it stops adding to it.</summary>
+  long cacheBudget;
+
+  long cachedBytes;
+
+  /// <summary>
+  /// The scan read its budget through the block cache: it goes on with an iterator that
+  /// does not add blocks, from just after the current key.
+  /// </summary>
+  void StopCaching(in StoreKey current)
+  {
+    ReturnIterator(dispose: true);
+    iteratorContributes = false;
+    iterator = iteratorOwner.RentIterator(reverse, iteratorPrefetch, false);
+    iterator.Seek(in current);
+    iterator.Next();
   }
 
   public override DataChunk Next(ExecContext context)
@@ -406,6 +463,11 @@ internal sealed class TableScanOp : Operator
         output.RowValues[n] = value;
       }
       ++n;
+      if (iteratorContributes && (cachedBytes += value.Length + 16) > cacheBudget)
+      {
+        StopCaching(in key);
+        it = iterator;
+      }
     }
     output.Count = n;
     if (n == 0)
@@ -423,13 +485,19 @@ internal sealed class TableScanOp : Operator
 
   int iteratorPrefetch;
 
-  void ReturnIterator()
+  bool iteratorContributes;
+
+  void ReturnIterator(bool dispose = false)
   {
     if (iterator == null)
       return;
-    iteratorOwner.ReturnIterator(iterator, reverse, iteratorPrefetch, !expectLarge);
+    if (dispose)
+      iterator.Dispose();
+    else
+      iteratorOwner.ReturnIterator(iterator, reverse, iteratorPrefetch, iteratorContributes);
     iterator = null;
-    iteratorOwner = null;
+    if (!dispose)
+      iteratorOwner = null;
   }
 
   public override void Close() => ReturnIterator();

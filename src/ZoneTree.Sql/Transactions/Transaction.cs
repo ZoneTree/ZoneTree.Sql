@@ -265,6 +265,8 @@ internal sealed class Transaction : IDisposable
   /// <summary>A read-only transaction's idle iterators, by their options.</summary>
   List<(ITransactionIterator<StoreKey, byte[]> Iterator, int Options)> idleIterators;
 
+  readonly Lock iteratorGate = new();
+
   static int IteratorOptions(bool reverse, int prefetch, bool contributeToCache) =>
       prefetch << 2 | (reverse ? 2 : 0) | (contributeToCache ? 1 : 0);
 
@@ -274,17 +276,21 @@ internal sealed class Transaction : IDisposable
   /// </summary>
   public ITransactionIterator<StoreKey, byte[]> RentIterator(bool reverse, int prefetch, bool contributeToCache)
   {
-    var idle = idleIterators;
-    if (idle != null && writer == null)
+    // Parallel scans rent from several threads.
+    lock (iteratorGate)
     {
-      var options = IteratorOptions(reverse, prefetch, contributeToCache);
-      for (var i = idle.Count - 1; i >= 0; --i)
+      var idle = idleIterators;
+      if (idle != null && writer == null)
       {
-        if (idle[i].Options != options)
-          continue;
-        var iterator = idle[i].Iterator;
-        idle.RemoveAt(i);
-        return iterator;
+        var options = IteratorOptions(reverse, prefetch, contributeToCache);
+        for (var i = idle.Count - 1; i >= 0; --i)
+        {
+          if (idle[i].Options != options)
+            continue;
+          var iterator = idle[i].Iterator;
+          idle.RemoveAt(i);
+          return iterator;
+        }
       }
     }
     return CreateIterator(reverse, prefetch, contributeToCache);
@@ -293,10 +299,13 @@ internal sealed class Transaction : IDisposable
   /// <summary>Takes back a rented iterator; ending the transaction disposes the idle ones.</summary>
   public void ReturnIterator(ITransactionIterator<StoreKey, byte[]> iterator, bool reverse, int prefetch, bool contributeToCache)
   {
-    if (writer == null && !IsEnded && (idleIterators ??= []).Count < 8)
+    lock (iteratorGate)
     {
-      idleIterators.Add((iterator, IteratorOptions(reverse, prefetch, contributeToCache)));
-      return;
+      if (writer == null && !IsEnded && (idleIterators ??= []).Count < 32)
+      {
+        idleIterators.Add((iterator, IteratorOptions(reverse, prefetch, contributeToCache)));
+        return;
+      }
     }
     iterator.Dispose();
   }

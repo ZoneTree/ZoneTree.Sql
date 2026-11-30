@@ -81,6 +81,27 @@ public sealed class ZoneSqlOptions
   /// </summary>
   public int RowCacheSize { get; set; } = 65_536;
 
+  /// <summary>
+  /// Bytes a table scan reads through ZoneTree's block cache, which keeps decompressed
+  /// blocks until they are idle for a minute. A repeated scan of a cached table costs a
+  /// quarter of one that decompresses every block again (docs/perf.md). The default has
+  /// no limit: every scan caches what it reads. Past a set budget a scan reads without
+  /// caching, which caps what one scan of a huge table adds. 0 never caches scanned blocks.
+  /// </summary>
+  public long ScanCacheBudget { get; set; } = long.MaxValue;
+
+  /// <summary>
+  /// Threads a read-only query may scan with: aggregates and sorts over a large scan
+  /// split it into key ranges read in parallel. 1 turns parallel scans off.
+  /// </summary>
+  public int MaxDegreeOfParallelism { get; set; } = Math.Min(Environment.ProcessorCount, 16);
+
+  /// <summary>Stored records a scan must span before it runs in parallel.</summary>
+  public long ParallelScanThreshold { get; set; } = 100_000;
+
+  /// <summary>For tests: splits every eligible scan into this many partitions by sampling its keys.</summary>
+  internal int ForceParallelPartitions { get; set; }
+
   /// <summary>For measurements: adjusts the data tree's disk segment options last.</summary>
   internal Action<ZoneTree.Options.DiskSegmentOptions> TuneDiskSegments { get; set; }
 }
