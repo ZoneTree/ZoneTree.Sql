@@ -79,6 +79,9 @@ internal sealed class BoundUpdate : BoundStatement
   public ConflictAction Action { get; set; }
 
   public BoundReturning Returning { get; set; }
+
+  /// <summary>UPDATE ... FROM: the source holds joined rows; update each target row once.</summary>
+  public bool HasFrom { get; set; }
 }
 
 internal sealed class BoundDelete : BoundStatement
@@ -1010,6 +1013,8 @@ internal sealed class Binder
     var schema = t.Name.Schema;
     if (schema != null && !schema.Equals("main", StringComparison.OrdinalIgnoreCase) && !schema.Equals("temp", StringComparison.OrdinalIgnoreCase))
       throw ZoneSqlException.Error($"unknown database {schema}");
+    if (name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master")
+      return AddDerived(SchemaTable(name.ToLowerInvariant().Contains("temp")), SchemaColumns(alias), alias, scope);
     var table = catalog.FindTable(name);
     if (table != null)
     {
@@ -1041,6 +1046,54 @@ internal sealed class Binder
       }
     }
     throw ZoneSqlException.Error($"no such table: {t.Name}");
+  }
+
+  static List<OutputColumn> SchemaColumns(string alias) =>
+  [
+    new("type", SqlType.Text, alias),
+    new("name", SqlType.Text, alias),
+    new("tbl_name", SqlType.Text, alias),
+    new("rootpage", SqlType.Integer, alias),
+    new("sql", SqlType.Text, alias),
+  ];
+
+  /// <summary>sqlite_schema: one row per table, index, view and trigger, as SQLite lists them.</summary>
+  LogicalNode SchemaTable(bool temp)
+  {
+    var rows = new List<List<BoundExpr>>();
+    void Add(string type, string name, string table, long root, string sql) => rows.Add(
+    [
+      BoundExprs.Constant(SqlValue.Text(type)),
+      BoundExprs.Constant(SqlValue.Text(name)),
+      BoundExprs.Constant(SqlValue.Text(table)),
+      BoundExprs.Constant(SqlValue.Integer(root)),
+      sql == null ? BoundExprs.Constant(SqlValue.NullOf(SqlType.Text)) : BoundExprs.Constant(SqlValue.Text(sql)),
+    ]);
+    if (!temp)
+    {
+      foreach (var t in catalog.Tables.Values.OrderBy(t => t.ObjectId))
+      {
+        Add("table", t.Name, t.Name, t.StorageId, t.Sql);
+        foreach (var i in t.Indexes)
+          Add("index", i.Name, t.Name, i.StorageId, i.Sql);
+      }
+      foreach (var v in catalog.Views.Values.OrderBy(v => v.ObjectId))
+        Add("view", v.Name, v.Name, 0, v.Sql);
+      foreach (var tr in catalog.Triggers.Values.OrderBy(t => t.ObjectId))
+        Add("trigger", tr.Name, tr.Table, 0, tr.Sql);
+    }
+    var columns = SchemaColumns("sqlite_schema");
+    if (rows.Count == 0)
+    {
+      // No rows: an empty VALUES of the right shape.
+      return new LogicalFilter
+      {
+        Input = new LogicalValues { Rows = [[.. columns.Select(c => (BoundExpr)BoundExprs.Constant(SqlValue.NullOf(c.Type)))]], Columns = columns },
+        Predicate = BoundExprs.Constant(SqlValue.Boolean(false)),
+        Columns = columns,
+      };
+    }
+    return new LogicalValues { Rows = rows, Columns = columns };
   }
 
   LogicalNode BindTableFunction(TableFunctionReference f, Scope scope)
@@ -2177,9 +2230,9 @@ internal sealed class Binder
 
   BoundUpdate BindUpdate(UpdateStatement s)
   {
-    if (s.From != null)
-      throw ZoneSqlException.Error("UPDATE ... FROM is not supported yet");
     var table = WritableTable(s.Table);
+    if (s.From != null)
+      return BindUpdateFrom(s, table);
     var source = BindTarget(table, s.Alias, s.Where, out var scope);
     var sets = BindSets(s.Sets, table, scope);
     source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
@@ -2190,6 +2243,52 @@ internal sealed class Binder
       Sets = sets,
       Action = s.OrAction,
       Returning = BindReturning(s.Returning, table),
+    };
+  }
+
+  /// <summary>
+  /// UPDATE t SET ... FROM sources WHERE ...: the target joined with the sources; each
+  /// target row is updated once, with the first joined row.
+  /// </summary>
+  BoundUpdate BindUpdateFrom(UpdateStatement s, TableDef table)
+  {
+    var scope = new Scope(rootScope);
+    var alias = s.Alias ?? table.Name;
+    AddTableToScope(scope, table, alias, 0);
+    var scan = new LogicalScan { Table = table, Alias = alias };
+    foreach (var c in table.Columns)
+      scan.Columns.Add(new OutputColumn(c.Name, c.Type, alias, c, c.Collation));
+    if (table.IsRowidTable)
+      scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, alias) { Hidden = true });
+    var rightScope = new Scope(rootScope);
+    var from = BindFrom(s.From, rightScope);
+    var width = scan.Columns.Count;
+    var rightStart = scope.Columns.Count;
+    foreach (var c in rightScope.Columns)
+    {
+      c.Index += width;
+      scope.Columns.Add(c);
+    }
+    foreach (var (a, start, count) in rightScope.Tables)
+      scope.Tables.Add((a, rightStart + start, count));
+    var condition = s.Where == null ? null : ToCondition(BindExpr(s.Where, scope, ExprMode.Plain));
+    LogicalNode source = new LogicalJoin
+    {
+      Left = scan,
+      Right = from,
+      Kind = JoinKind.Inner,
+      Condition = condition,
+      Columns = [.. scan.Columns, .. from.Columns],
+    };
+    var sets = BindSets(s.Sets, table, scope);
+    return new BoundUpdate
+    {
+      Table = table,
+      Source = source,
+      Sets = sets,
+      Action = s.OrAction,
+      Returning = BindReturning(s.Returning, table),
+      HasFrom = true,
     };
   }
 

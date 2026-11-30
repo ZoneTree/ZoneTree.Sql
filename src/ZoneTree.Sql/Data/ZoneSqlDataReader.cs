@@ -17,6 +17,9 @@ public sealed class ZoneSqlDataReader : DbDataReader
 
   readonly List<ZoneSqlStatement> statements;
 
+  /// <summary>For a batch: the command whose parameters bind each statement.</summary>
+  readonly List<ZoneSqlCommand> owners;
+
   readonly CommandBehavior behavior;
 
   int index = -1;
@@ -31,10 +34,11 @@ public sealed class ZoneSqlDataReader : DbDataReader
 
   int recordsAffected = -1;
 
-  internal ZoneSqlDataReader(ZoneSqlCommand command, List<ZoneSqlStatement> statements, CommandBehavior behavior)
+  internal ZoneSqlDataReader(ZoneSqlCommand command, List<ZoneSqlStatement> statements, CommandBehavior behavior, List<ZoneSqlCommand> owners = null)
   {
     this.command = command;
     this.statements = statements;
+    this.owners = owners;
     this.behavior = behavior;
     try
     {
@@ -55,7 +59,7 @@ public sealed class ZoneSqlDataReader : DbDataReader
     {
       var s = statements[index];
       s.Reset();
-      command.Bind(s);
+      (owners?[index] ?? command).Bind(s);
       if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
       {
         var changes = s.Execute();
@@ -347,7 +351,7 @@ public sealed class ZoneSqlDataReader : DbDataReader
     {
       var s = statements[index];
       s.Reset();
-      command.Bind(s);
+      (owners?[index] ?? command).Bind(s);
       s.Execute();
     }
     current = null;

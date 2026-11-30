@@ -89,6 +89,9 @@ internal sealed class UpdatePlan : ExecutablePlan
   public ReturningPlan Returning { get; init; }
 
   public (int Ordinal, VExpr Value)[] Generated { get; init; }
+
+  /// <summary>UPDATE ... FROM: rows arrive joined; each target row is updated once.</summary>
+  public bool UpdateOnce { get; init; }
 }
 
 internal sealed class DeletePlan : ExecutablePlan
@@ -1277,7 +1280,8 @@ internal sealed class Planner
       Source = source,
       Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
       Action = u.Action,
-      Materialize = updated.Overlaps(keyOrdinals),
+      Materialize = updated.Overlaps(keyOrdinals) || u.HasFrom,
+      UpdateOnce = u.HasFrom,
       Checks = checks,
       CheckNames = names,
       Returning = BuildReturning(u.Returning),

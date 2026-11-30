@@ -27,6 +27,16 @@ internal sealed class Transaction : IDisposable
 
   List<UndoEntry> undo;
 
+  /// <summary>Writes after this many go to background workers (docs/perf.md).</summary>
+  internal const int WriteBehindThreshold = 4096;
+
+  WriteBehind behind;
+
+  int directWrites;
+
+  /// <summary>Hands the rest of a large transaction's writes to background workers.</summary>
+  public bool AllowWriteBehind { get; set; } = true;
+
   public Transaction(
       ITransactionalZoneTree<StoreKey, byte[]> tree,
       bool readOnly,
@@ -77,7 +87,12 @@ internal sealed class Transaction : IDisposable
   public int UndoMark => undo?.Count ?? 0;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  public bool TryGet(in StoreKey key, out byte[] value) => reader.TryGet(in key, out value);
+  public bool TryGet(in StoreKey key, out byte[] value)
+  {
+    if (behind != null && behind.TryGetPending(in key, out value, out var found))
+      return found;
+    return reader.TryGet(in key, out value);
+  }
 
   /// <summary>
   /// Reads a key and protects it like a written key: a later commit of it by another
@@ -87,6 +102,9 @@ internal sealed class Transaction : IDisposable
   public bool TryGetForUpdate(in StoreKey key, out byte[] value)
   {
     EnsureWritable();
+    // A key this transaction wrote is already protected by the write.
+    if (behind != null && behind.TryGetPending(in key, out value, out var found))
+      return found;
     return writer.TryGetForUpdate(in key, out value);
   }
 
@@ -96,10 +114,35 @@ internal sealed class Transaction : IDisposable
     EnsureWritable();
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
-    writer.Upsert(in key, in value);
     HasWrites = true;
+    if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
+      behind.Put(in key, value);
+    else
+      writer.Upsert(in key, in value);
     if (writer.HasConflict)
       FailWithConflict();
+  }
+
+  bool StartWriteBehind()
+  {
+    behind = new WriteBehind(writer);
+    return true;
+  }
+
+  /// <summary>Waits for the background writes; rethrows their failure.</summary>
+  void Drain()
+  {
+    if (behind == null)
+      return;
+    try
+    {
+      behind.Drain();
+    }
+    catch
+    {
+      Failed = true;
+      throw;
+    }
   }
 
   /// <summary>Deletes a key. before is its current value.</summary>
@@ -108,8 +151,11 @@ internal sealed class Transaction : IDisposable
     EnsureWritable();
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
-    writer.Delete(in key);
     HasWrites = true;
+    if (behind != null)
+      behind.Put(in key, WriteBehind.Tombstone);
+    else
+      writer.Delete(in key);
     if (writer.HasConflict)
       FailWithConflict();
   }
@@ -135,6 +181,7 @@ internal sealed class Transaction : IDisposable
   {
     if (undo == null || Failed)
       return;
+    Drain();
     for (var i = undo.Count - 1; i >= mark; --i)
     {
       var entry = undo[i];
@@ -160,6 +207,8 @@ internal sealed class Transaction : IDisposable
 
   public ITransactionIterator<StoreKey, byte[]> CreateIterator(bool reverse, int prefetch, bool contributeToCache)
   {
+    // An iterator reads the tree: the background writes must be in it.
+    Drain();
     var options = new TransactionIteratorOptions
     {
       DiskSegmentPrefetchSize = prefetch,
@@ -180,6 +229,19 @@ internal sealed class Transaction : IDisposable
     {
       reader.Dispose();
       return true;
+    }
+    if (behind != null)
+    {
+      try
+      {
+        behind.Drain();
+      }
+      catch
+      {
+        Failed = true;
+      }
+      if (writer.HasConflict)
+        Failed = true;
     }
     if (Failed)
     {
@@ -206,7 +268,7 @@ internal sealed class Transaction : IDisposable
 
   public Task<bool> TryCommitAsync(bool durable)
   {
-    if (!durable || writer == null || !HasWrites || Failed)
+    if (!durable || writer == null || !HasWrites || Failed || behind != null)
       return Task.FromResult(TryCommit(durable));
     IsEnded = true;
     return CommitDurable();
@@ -229,6 +291,17 @@ internal sealed class Transaction : IDisposable
     if (IsEnded)
       return;
     IsEnded = true;
+    if (behind != null)
+    {
+      // No background write may land after the rollback.
+      try
+      {
+        behind.Drain();
+      }
+      catch
+      {
+      }
+    }
     if (writer != null)
     {
       writer.Rollback();

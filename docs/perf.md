@@ -92,3 +92,26 @@ raw SQLite. Measured after the bulk load and a checkpoint, on the data set above
   per write into a 4M-record tree with random keys). A larger memory segment helps 10%; the
   async WAL does not help. Statement-level parallel writes inside one transaction are the
   planned way past it.
+
+### OLTP results
+
+1M rows, 100k operations per phase, after the load, a checkpoint and one warm-up pass per
+engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
+
+| Workload | Native vs raw SQLite | ADO.NET vs Microsoft.Data.Sqlite | Dapper vs Dapper |
+| --- | ---: | ---: | ---: |
+| O7 bulk insert, one transaction | 0.48x | 0.69x | 1.40x |
+| O1 point select by primary key | 0.85x | 1.48x | 2.10x |
+| O2 point select by unique index | 0.63x | 1.33x | 1.07x |
+| O3 index range, `LIMIT 50` | 0.33x | 0.69x | 0.79x |
+| O1, 16 threads | 3.47x | 3.10x | 1.68x |
+| O3, 16 threads | 1.89x | 1.94x | 0.70x |
+| O4 autocommit insert, 3 indexes | 25.0x | 23.5x | 18.6x |
+| O5 autocommit update of an indexed column | 12.1x | 13.0x | 11.3x |
+| O6 autocommit delete by primary key | 21.3x | 20.6x | 19.2x |
+
+- **Writes that commit win by an order of magnitude**: ZoneTree's WAL appends, where SQLite
+  syncs a journal per transaction (both at their default durability).
+- **Concurrent reads scale**; SQLite serializes on its connection-level locks.
+- **Single-threaded index reads trail**: each secondary-index hit is a second tree lookup
+  (index entry, then row), about 1 µs each in a cold-ish 1M-row tree.

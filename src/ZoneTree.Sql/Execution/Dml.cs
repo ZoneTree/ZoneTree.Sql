@@ -1,5 +1,4 @@
 using ZoneTree.Sql.Catalog;
-using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
@@ -557,6 +556,7 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
+    var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
     try
     {
@@ -589,6 +589,8 @@ internal sealed class DmlExecutor
             if (!tx.TryGet(in key, out value))
               continue;
           }
+          if (seen != null && !seen.Add(key))
+            continue;
           if (plan.Materialize)
             targets.Add((key, value, old, updated));
           else

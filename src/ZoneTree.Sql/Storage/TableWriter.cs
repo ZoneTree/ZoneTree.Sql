@@ -21,11 +21,31 @@ internal sealed class TableRuntime
 
   readonly object gate = new();
 
+  long reserved;
+
+  const long ReservationBlock = 1024;
+
   public long Allocate(ZoneSqlDatabase database, TableDef table)
   {
     if (!initialized)
       Initialize(database, table);
-    return Interlocked.Increment(ref next);
+    var id = Interlocked.Increment(ref next);
+    if (table.AutoIncrement && id > Volatile.Read(ref reserved))
+      Reserve(database, table, id);
+    return id;
+  }
+
+  /// <summary>AUTOINCREMENT: persists a high-water mark ahead of the ids handed out.</summary>
+  void Reserve(ZoneSqlDatabase database, TableDef table, long id)
+  {
+    lock (gate)
+    {
+      if (id <= reserved)
+        return;
+      var mark = id + ReservationBlock;
+      database.WriteRowidHighWater(table.StorageId, mark);
+      Volatile.Write(ref reserved, mark);
+    }
   }
 
   /// <summary>
@@ -42,7 +62,11 @@ internal sealed class TableRuntime
     {
       var seen = Interlocked.CompareExchange(ref next, rowid, current);
       if (seen == current)
+      {
+        if (table.AutoIncrement && rowid > Volatile.Read(ref reserved))
+          Reserve(database, table, rowid);
         return true;
+      }
       current = seen;
     }
     return false;
@@ -90,7 +114,13 @@ internal sealed class TableRuntime
           }
         }
       }
-      max = Math.Max(max, database.ReadRowidHighWater(table.StorageId));
+      if (table.AutoIncrement)
+      {
+        // Ids up to the persisted mark may have been handed out before a restart.
+        var mark = database.ReadRowidHighWater(table.StorageId);
+        max = Math.Max(max, mark);
+        reserved = mark;
+      }
       Volatile.Write(ref next, max);
       initialized = true;
     }

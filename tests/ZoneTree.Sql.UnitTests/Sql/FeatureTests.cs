@@ -121,3 +121,79 @@ public sealed class GeneratedColumnTests : SqlTestBase
     Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO t (a, b, total) VALUES (1, 1, 1)"));
   }
 }
+
+public sealed class WriteBehindTests : SqlTestBase
+{
+  [Test]
+  public void LargeTransactionsStayCorrect()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, v INTEGER)");
+    Exec("CREATE INDEX t_v ON t (v)");
+    Exec("BEGIN");
+    using (var insert = Session.Prepare("INSERT INTO t VALUES (?1, ?2, ?3)"))
+    {
+      for (var i = 1; i <= 20_000; ++i)
+      {
+        insert.Bind(1, (long)i);
+        insert.Bind(2, $"u{i}@x");
+        insert.Bind(3, (long)(i % 100));
+        insert.Execute();
+      }
+      // A duplicate of a row still waiting in the background must be seen.
+      insert.Bind(1, 20_001L);
+      insert.Bind(2, "u19999@x");
+      insert.Bind(3, 1L);
+      Assert.Catch<ZoneSqlException>(() => insert.Execute());
+      insert.Bind(1, 19_998L);
+      insert.Bind(2, "new@x");
+      Assert.Catch<ZoneSqlException>(() => insert.Execute());
+    }
+    Exec("UPDATE t SET v = v + 1000 WHERE id > 19990");
+    Exec("SAVEPOINT s");
+    Exec("DELETE FROM t WHERE id <= 100");
+    Exec("ROLLBACK TO s");
+    Exec("COMMIT");
+    Assert.That(Query("SELECT count(*), sum(v) FROM t"), Is.EqualTo($"20000|{Enumerable.Range(1, 20_000).Sum(i => (long)(i % 100)) + 10_000}"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE v >= 1000"), Is.EqualTo("10"));
+    Exec("BEGIN");
+    for (var i = 0; i < 10; ++i)
+      Exec("UPDATE t SET v = v + 1");
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT count(*) FROM t WHERE v >= 1000"), Is.EqualTo("10"));
+  }
+}
+
+public sealed class SchemaAndUpdateFromTests : SqlTestBase
+{
+  [Test]
+  public void SqliteSchema()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT UNIQUE)");
+    Exec("CREATE INDEX t_v2 ON t (v, id)");
+    Exec("CREATE VIEW tv AS SELECT v FROM t");
+    Assert.That(Query("SELECT type, name, tbl_name FROM sqlite_schema ORDER BY name"),
+        Is.EqualTo("index|sqlite_autoindex_t_1|t\ntable|t|t\nindex|t_v2|t\nview|tv|tv"));
+    Assert.That(Query("SELECT sql FROM sqlite_master WHERE name = 't'"), Is.EqualTo("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT UNIQUE)"));
+  }
+
+  [Test]
+  public void UpdateFrom()
+  {
+    Exec("CREATE TABLE inventory (item TEXT PRIMARY KEY, qty INTEGER)");
+    Exec("CREATE TABLE sales (item TEXT, sold INTEGER)");
+    Exec("INSERT INTO inventory VALUES ('a', 10), ('b', 20), ('c', 30)");
+    Exec("INSERT INTO sales VALUES ('a', 3), ('b', 5)");
+    Assert.That(Exec("UPDATE inventory SET qty = qty - sales.sold FROM sales WHERE sales.item = inventory.item"), Is.EqualTo(2));
+    Assert.That(Query("SELECT item, qty FROM inventory"), Is.EqualTo("a|7\nb|15\nc|30"));
+  }
+
+  [Test]
+  public void AutoIncrementNeverReuses()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)");
+    Exec("INSERT INTO t (v) VALUES ('a'), ('b'), ('c')");
+    Exec("DELETE FROM t WHERE id = 3");
+    Exec("INSERT INTO t (v) VALUES ('d')");
+    Assert.That(Query("SELECT id FROM t WHERE v = 'd'"), Is.EqualTo("4"));
+  }
+}

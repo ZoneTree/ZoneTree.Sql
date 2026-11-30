@@ -396,16 +396,15 @@ public static class OltpBenchmark
     results["   stabilize after load (reported)"] = (1, sw.Elapsed, 0);
 
     long checksum = 0;
-    if (Environment.GetEnvironmentVariable("ZTSQL_REPEAT") == "1")
-    {
-      for (var pass = 0; pass < 3; ++pass)
-      {
-        sw.Restart();
-        for (var i = 0; i < ops; ++i)
-          engine.GetById(ids[i]);
-        Console.WriteLine($"O1 pass {pass}: {sw.Elapsed.TotalNanoseconds / ops:N0} ns, gen0 {GC.CollectionCount(0)} gen2 {GC.CollectionCount(2)} heap {GC.GetTotalMemory(false) / 1048576} MB");
-      }
-    }
+    // Warm-up: each read phase runs once unmeasured, for every engine, so caches are warm
+    // for all of them (SQLite's page cache is warm from the load; ZoneTree's block cache
+    // is empty after the merge rewrote the files).
+    for (var i = 0; i < ops; ++i)
+      engine.GetById(ids[i]);
+    for (var i = 0; i < ops; ++i)
+      engine.GetByEmail($"user{ids[i]}@example.com");
+    for (var i = 0; i < Math.Max(1, ops / 10); ++i)
+      engine.QueryCountryStatus(Countries[i % Countries.Length], i % 5, 50);
     sw.Restart();
     for (var i = 0; i < ops; ++i)
       checksum += engine.GetById(ids[i]);

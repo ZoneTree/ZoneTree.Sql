@@ -212,6 +212,12 @@ public sealed class ZoneSqlConnection : DbConnection
 
   protected override DbProviderFactory DbProviderFactory => ZoneSqlFactory.Instance;
 
+  public override bool CanCreateBatch => true;
+
+  protected override DbBatch CreateDbBatch() => new ZoneSqlBatch(this);
+
+  public new ZoneSqlBatch CreateBatch() => new(this);
+
   protected override void Dispose(bool disposing)
   {
     if (disposing)
@@ -287,4 +293,12 @@ public sealed class ZoneSqlFactory : DbProviderFactory
   public override DbConnectionStringBuilder CreateConnectionStringBuilder() => new ZoneSqlConnectionStringBuilder();
 
   public override DbParameter CreateParameter() => new ZoneSqlParameter();
+
+  public override bool CanCreateBatch => true;
+
+  public override DbBatch CreateBatch() => new ZoneSqlBatch();
+
+  public override DbBatchCommand CreateBatchCommand() => new ZoneSqlBatchCommand();
+
+  public override DbDataSource CreateDataSource(string connectionString) => new ZoneSqlDataSource(connectionString);
 }

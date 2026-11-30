@@ -159,3 +159,39 @@ public sealed class AdoNetTests
     }
   }
 }
+
+public sealed class AdoNetBatchTests
+{
+  [Test]
+  public void BatchAndDataSource()
+  {
+    var source = ZoneSqlFactory.Instance.CreateDataSource("Data Source=batch-test;Mode=Memory;Cache=Shared");
+    using var c = (ZoneSqlConnection)source.OpenConnection();
+    using var batch = c.CreateBatch();
+    batch.BatchCommands.Add(new ZoneSqlBatchCommand { CommandText = "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)" });
+    var insert = new ZoneSqlBatchCommand { CommandText = "INSERT INTO t (v) VALUES (?), (?)" };
+    insert.Parameters.Add(new ZoneSqlParameter { Value = "a" });
+    insert.Parameters.Add(new ZoneSqlParameter { Value = "b" });
+    batch.BatchCommands.Add(insert);
+    var named = new ZoneSqlBatchCommand { CommandText = "INSERT INTO t (v) VALUES (@v)" };
+    named.Parameters.AddWithValue("@v", "c");
+    batch.BatchCommands.Add(named);
+    Assert.That(batch.ExecuteNonQuery(), Is.EqualTo(3));
+    Assert.That(insert.RecordsAffected, Is.EqualTo(2));
+
+    using var reads = c.CreateBatch();
+    var one = new ZoneSqlBatchCommand { CommandText = "SELECT v FROM t WHERE id = ?" };
+    one.Parameters.Add(new ZoneSqlParameter { Value = 1L });
+    var two = new ZoneSqlBatchCommand { CommandText = "SELECT v FROM t WHERE id = ?" };
+    two.Parameters.Add(new ZoneSqlParameter { Value = 3L });
+    reads.BatchCommands.Add(one);
+    reads.BatchCommands.Add(two);
+    using var reader = reads.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(reader.GetString(0), Is.EqualTo("a"));
+    Assert.That(reader.NextResult(), Is.True);
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(reader.GetString(0), Is.EqualTo("c"));
+    Assert.That(reader.NextResult(), Is.False);
+  }
+}

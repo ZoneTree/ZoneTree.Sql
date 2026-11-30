@@ -92,7 +92,24 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   internal TableRuntime Runtime(TableDef table) => runtimes.GetOrAdd(table.StorageId, static _ => new TableRuntime());
 
-  internal long ReadRowidHighWater(int storageId) => 0;
+  static StoreKey HighWaterKey(int storageId)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(1);
+    b.WriteInt64(storageId);
+    return b.ToKey();
+  }
+
+  /// <summary>The largest rowid an AUTOINCREMENT table reserved, from the system tree.</summary>
+  internal long ReadRowidHighWater(int storageId) =>
+      Store.System.TryGet(HighWaterKey(storageId), out var v) && v.Length == 8 ? BitConverter.ToInt64(v) : 0;
+
+  /// <summary>
+  /// Reserves rowids up to a high-water mark. The system tree is not transactional: the
+  /// mark only grows, so a rolled-back insert leaves a gap and no rowid is ever reused.
+  /// </summary>
+  internal void WriteRowidHighWater(int storageId, long value) =>
+      Store.System.Upsert(HighWaterKey(storageId), BitConverter.GetBytes(value));
 
   internal bool PartialIndexMatches(IndexDef index, SqlValue[] row)
   {
