@@ -140,6 +140,15 @@ public sealed class ZoneSqlDatabase : IDisposable
     var b = new KeyBuilder();
     b.WriteInt64(TemporaryIdStart);
     var start = b.ToKey();
+    // Nearly every open finds none. A write transaction would reserve transaction ids, a
+    // write that the close then syncs and records in the metadata.
+    using (var probe = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
+    using (var it = probe.CreateIterator(false, 0, false))
+    {
+      it.Seek(in start);
+      if (!it.Next())
+        return;
+    }
     while (true)
     {
       using var tx = new Transaction(Store, readOnly: false, snapshotIsolation: false, recordUndo: false) { AllowWriteBehind = false };
