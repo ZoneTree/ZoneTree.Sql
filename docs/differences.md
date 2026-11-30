@@ -18,6 +18,8 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
 | `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
 | `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | TEXT: `'1'`, `'1.5'`, `'x'`, as PostgreSQL's `->>`; JSON `true` and `false` read `'1'` and `'0'`, so `CAST(j ->> 'n' AS INTEGER)` gives SQLite's number |
+| `DECIMAL(p, s)` | NUMERIC affinity: precision and scale are ignored | As PostgreSQL's `numeric(p, s)`: a stored value rounds half away from zero to `s` places, keeping `p - s` or more integer digits is a `numeric field overflow`, and it reads back with `s` places (`2.50`, not `2.5`); `DECIMAL(p)` is `DECIMAL(p, 0)` |
+| A numeric literal stored in a `DECIMAL` column | Its nearest double | Exact: `123456789.123456789` keeps every digit |
 | `json_each`, `json_tree`: `key` | INTEGER for array elements, TEXT for object members | TEXT for both: `'0'`, `'1'`, ...; `value` and `atom` are TEXT as `->>` returns them |
 
 ## Constraints

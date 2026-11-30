@@ -38,7 +38,14 @@ internal sealed class TableCodec
   {
     Table = table;
     layoutValues = new SqlValue[table.Layout.Count];
+    DecimalScales = table.Columns.Select(DecimalScale.Of).ToArray();
   }
+
+  /// <summary>
+  /// The scale of each DECIMAL(p, s) column by ordinal, or -1: keys drop trailing zeros, so a
+  /// value decoded from a key gets its column's scale back (<see cref="DecimalScale.Restore"/>).
+  /// </summary>
+  public readonly int[] DecimalScales;
 
   public int RowWidth => Table.Columns.Length + (Table.IsRowidTable ? 1 : 0);
 
@@ -279,6 +286,8 @@ internal sealed class TableCodec
       var v = reader.Read(column.Type);
       if (shortKey && column.Type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = column.Type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      else if (column.Type == SqlType.Decimal)
+        v = DecimalScale.Restore(in v, DecimalScales[ordinal]);
       row[ordinal] = v;
     }
   }
@@ -317,6 +326,8 @@ internal sealed class TableCodec
         var v = reader.Read(type);
         if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
           v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+        else if (type == SqlType.Decimal)
+          v = DecimalScale.Restore(in v, DecimalScales[ordinal]);
         columns[ordinal].Set(row, in v);
       }
     }

@@ -681,6 +681,8 @@ internal sealed class IndexScanOp : Operator
       var v = reader.Read(type);
       if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      else if (type == SqlType.Decimal)
+        v = DecimalScale.Restore(in v, codec.DecimalScales[c.Ordinal]);
       output.Columns[c.Ordinal].Set(row, in v);
     }
     // The row key's columns follow in the key, or sit in the value of a unique entry.
@@ -713,6 +715,8 @@ internal sealed class IndexScanOp : Operator
       var v = suffix.Read(type);
       if (suffixShort && type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      else if (type == SqlType.Decimal)
+        v = DecimalScale.Restore(in v, codec.DecimalScales[k.Ordinal]);
       output.Columns[k.Ordinal].Set(row, in v);
     }
   }

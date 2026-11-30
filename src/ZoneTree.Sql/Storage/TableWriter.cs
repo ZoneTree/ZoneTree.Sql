@@ -165,6 +165,9 @@ internal sealed class TableWriter
 
   readonly TableRuntime runtime;
 
+  /// <summary>The DECIMAL(p, s) columns, whose values are rounded and checked on write.</summary>
+  readonly ColumnDef[] scaledDecimals;
+
   public TableWriter(ZoneSqlDatabase database, TableDef table)
   {
     this.database = database;
@@ -172,6 +175,14 @@ internal sealed class TableWriter
     Codec = new TableCodec(table);
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
+    scaledDecimals = table.Columns.Where(c => DecimalScale.Of(c) >= 0).ToArray();
+  }
+
+  /// <summary>Rounds the values of DECIMAL(p, s) columns to their scale and checks their precision.</summary>
+  void ScaleDecimals(SqlValue[] row)
+  {
+    foreach (var c in scaledDecimals)
+      row[c.Ordinal] = DecimalScale.Assign(in row[c.Ordinal], c);
   }
 
   public long LastRowid { get; private set; }
@@ -240,6 +251,8 @@ internal sealed class TableWriter
         row[Table.RowidColumn] = row[Codec.RowidSlot];
       LastRowid = rowid;
     }
+    if (scaledDecimals.Length > 0)
+      ScaleDecimals(row);
     if (!CheckNotNull(row, action))
       return false;
     var prefix = Codec.WriteRowKey(keys, row);
@@ -339,6 +352,8 @@ internal sealed class TableWriter
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
         runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
     }
+    if (scaledDecimals.Length > 0)
+      ScaleDecimals(newRow);
     if (!CheckNotNull(newRow, action))
       return false;
     var prefix = Codec.WriteRowKey(keys, newRow);

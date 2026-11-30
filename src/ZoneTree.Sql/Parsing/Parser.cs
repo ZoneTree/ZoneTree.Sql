@@ -2408,6 +2408,7 @@ internal sealed class Parser
           else
           {
             literal.Kind = LiteralKind.Real;
+            literal.Text = text;
             literal.Real = double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
           }
           break;

@@ -1391,7 +1391,7 @@ internal sealed class Binder
       case LiteralKind.Integer:
         return BoundExprs.Constant(SqlValue.Integer(lit.Integer));
       case LiteralKind.Real:
-        return BoundExprs.Constant(SqlValue.Real(lit.Real));
+        return new BoundConstant { Value = SqlValue.Real(lit.Real), Type = SqlType.Real, NumericText = lit.Text };
       case LiteralKind.String:
         return new BoundConstant { Value = SqlValue.Text(lit.Text), Type = SqlType.Text, IsLiteral = true };
       case LiteralKind.Blob:
@@ -1459,7 +1459,11 @@ internal sealed class Binder
             return operand is BoundParameter ? new BoundUnary { Op = UnaryOp.Negate, Operand = Coerce(operand, SqlType.Integer), Type = SqlType.Integer } : operand;
           if (!operand.Type.IsNumeric())
             throw ZoneSqlException.Error($"cannot negate a {operand.Type.DeclaredName()} value");
-          return Fold(new BoundUnary { Op = UnaryOp.Negate, Operand = operand, Type = operand.Type });
+          var negated = Fold(new BoundUnary { Op = UnaryOp.Negate, Operand = operand, Type = operand.Type });
+          // -1.5 stays an exact literal for DECIMAL.
+          if (operand is BoundConstant { NumericText: { } digits } && negated is BoundConstant folded)
+            folded.NumericText = digits.StartsWith('-') ? digits[1..] : "-" + digits;
+          return negated;
         }
       case UnaryOperator.Not:
         return Not(ToCondition(operand));
@@ -2088,6 +2092,9 @@ internal sealed class Binder
         {
           if (c.Value.IsNull)
             return BoundExprs.Constant(SqlValue.NullOf(target));
+          if (target == SqlType.Decimal && c.NumericText != null
+              && decimal.TryParse(c.NumericText, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
+            return BoundExprs.Constant(SqlValue.Decimal(exact));
           if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
             return BoundExprs.Constant(converted);
           throw new ZoneSqlException(ZoneSqlConstraint.DataType,

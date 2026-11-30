@@ -59,6 +59,12 @@ internal sealed class BoundConstant : BoundExpr
   /// <summary>Folded from a JSON function: JSON text, which JSON functions embed as JSON.</summary>
   public bool IsJson { get; set; }
 
+  /// <summary>
+  /// A numeric literal's digits as written, for a REAL literal: converted to DECIMAL, the
+  /// literal is exact, as in PostgreSQL, rather than the nearest double.
+  /// </summary>
+  public string NumericText { get; set; }
+
   public override bool IsConstant => true;
 
   public override string ToString() => Value.ToString();
