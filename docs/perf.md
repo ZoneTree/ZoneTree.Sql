@@ -66,6 +66,10 @@ author, each with the SQL-layer workaround in use:
 | `TryAdd` in transactions | One seek per insert with a caller-given key | `TryGetForUpdate` then `Upsert` |
 | Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | Tombstone per key |
 | Savepoints in MVCC transactions | No undo log | Before-image undo log |
+| One WAL append per transaction batch, not per write | A transaction's writes serialize on `SharedWalStore.Append`'s lock at about 1 µs each, so one transaction tops out near 1M writes/s however many threads feed it: the bulk-load ceiling (O7) | Write-behind workers; they overlap the statement work but cannot pass the lock |
+| A compact sparse-array search (first key bytes in a `ulong[]`, Eytzinger order) | A cold point read costs about 1 µs, a hot one about 500 ns, mostly the binary search over sparse-array entries and the in-block search: O1 and O2 | Row cache for hot keys; sparse step 64 |
+| Value spans instead of a new `byte[]` per iterator `Next` | `BytesSerializer.Deserialize` is half of an index range's allocations | None |
+| Cheaper commit of large write sets | Sorting the read and written keys costs about 730 ns per bulk-loaded row at commit | None |
 
 ## SQL layer against the floor (phase 2)
 
@@ -115,3 +119,38 @@ engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
 - **Concurrent reads scale**; SQLite serializes on its connection-level locks.
 - **Single-threaded index reads trail**: each secondary-index hit is a second tree lookup
   (index entry, then row), about 1 µs each in a cold-ish 1M-row tree.
+
+### Where the time goes
+
+`benchmarks/ZoneTree.Sql.Benchmarks` has a `breakdown` mode that splits workloads into
+their engine and SQL parts on the same keys (1M rows):
+
+```bash
+DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll breakdown 1000000 200
+```
+
+O3, `SELECT id, name, reputation ... WHERE country = ? AND status = ? ORDER BY id LIMIT 50`:
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| Statement, per query | 39.0 µs | 12.8 µs |
+| 50 row fetches | 25.9 µs (519 ns each) | 1.3 µs (26 ns each, row cache) |
+| Iterator create and dispose | 222 ns | reused |
+| Seek and 50 index entries (engine) | 8.1 µs | 8.1 µs |
+| SQL layer: ranges, decode, operators | 4.8 µs, 1.8 KB | 3.4 µs, 0 B |
+
+- **The row cache** serves repeated point reads of read-only transactions from a
+  lock-free 2-way table, MVCC-correct through per-bucket commit timestamps and writer
+  counts (`Storage/RowCache.cs`). A concurrent transfer test checks it: without the
+  writer counts, about 1 in 10,000 snapshots saw half a transfer. It samples its own hit
+  rate and steps aside below 10%, so cold random reads (O1, O2) cost what they cost
+  without it.
+- **A cold point read is about 1 µs in the engine** for every disk segment option tried:
+  single or multi-part segments, compression on or off, 1 or 4 MB blocks, key, value and
+  materialized-entry caches on or off, search hints on or off. Only a sparse step of 16
+  helps (7–10%), for four times the sparse-array memory.
+- **The bulk load is bound by the engine's WAL lock.** Of 4.55 µs per row, 3.8 µs is
+  statements and 0.73 µs commit. The statement thread mostly waits on backpressure: the
+  write-behind workers spend their time in `SharedWalStore.Append`'s lock and B+tree
+  leaf locks, and 1, 2, 4 or 8 workers, routed by key hash or by table, all load at the
+  same rate. The unique-email check costs 700 ns of the 3.8 µs.
