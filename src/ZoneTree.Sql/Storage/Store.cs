@@ -38,6 +38,17 @@ internal sealed class Store : IDisposable
   /// <summary>The fewest keys a commit ingests; ZoneTree writes fewer through the WAL after all.</summary>
   public int IngestMinimumKeys => (Tree as ZoneTree.Transactional.Mvcc.MvccZoneTree<StoreKey, byte[]>)?.MinimumIngestRecordCount ?? int.MaxValue;
 
+  /// <summary>
+  /// The keys a transaction writes the usual way before its later writes ingest: 16 memory
+  /// segments' worth. Ingest pays at commit for a merge into the disk segment that a load through
+  /// the WAL pays in the background, and the rows written before it starts land in every index's
+  /// key range. Measured on an idle machine: a 1M-row load with three indexes (4M keys) was slower
+  /// with ingest, load and settling together; TPC-H's SF 10 load (tables of 60M rows) took 194 s
+  /// with it instead of 275 s. A transaction switches only once it has written this many keys, so
+  /// one that ends smaller never pays for a switch.
+  /// </summary>
+  public int IngestThresholdKeys { get; init; } = int.MaxValue;
+
   Store(
       ITransactionalZoneTree<StoreKey, byte[]> tree,
       IZoneTree<StoreKey, byte[]> system,
@@ -138,6 +149,7 @@ internal sealed class Store : IDisposable
       return new Store(tree, system, lockFile, inMemory, options.RowCacheSize)
       {
         IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
+        IngestThresholdKeys = (int)Math.Min(int.MaxValue, 16L * options.MutableSegmentMaxItemCount),
       };
     }
     catch

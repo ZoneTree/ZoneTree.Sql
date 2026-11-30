@@ -39,12 +39,8 @@ internal sealed class Transaction : IDisposable
 
   readonly bool canIngest;
 
-  readonly int ingestMinimumKeys;
-
-  /// <summary>Inserted rows after which the transaction ingests its writes.</summary>
-  readonly int ingestRowThreshold;
-
-  int insertedRows;
+  /// <summary>Keys written after which the transaction's later inserts ingest.</summary>
+  readonly int ingestThresholdKeys;
 
   bool ingesting;
 
@@ -71,11 +67,9 @@ internal sealed class Transaction : IDisposable
     canIngest = store.IngestLargeTransactions;
     if (canIngest)
     {
-      ingestMinimumKeys = store.IngestMinimumKeys;
-      // A transaction that ingests writes at least the minimum keys, or ZoneTree writes the ingested ones
-      // through the WAL at the commit, after the ingest segment: twice. So it starts late, and early
-      // enough that its first rows, written through the WAL, interleave little with the ingested keys.
-      ingestRowThreshold = Math.Max(WriteBehindThreshold, ingestMinimumKeys / 64);
+      // The switch comes after the transaction wrote this many keys the usual way
+      // (Store.IngestThresholdKeys); ZoneTree then ingests the rest at the commit.
+      ingestThresholdKeys = Math.Max(store.IngestThresholdKeys, store.IngestMinimumKeys);
     }
     IsReadOnly = readOnly;
     SnapshotIsolation = snapshotIsolation;
@@ -287,20 +281,21 @@ internal sealed class Transaction : IDisposable
   }
 
   /// <summary>
-  /// Counts an inserted row; after many, the later writes go to ZoneTree's ingest segment: no WAL, no
-  /// memory segment, and a merge into the disk segment at the commit that reuses the parts it does not
-  /// overlap. Called by inserts: their keys are new, which the ingest needs. Other writes, such as
-  /// updates of stored rows, would make the commit write the ingested records through the WAL after all.
+  /// Called for each inserted row: once the transaction has written Store.IngestThresholdKeys keys, its
+  /// later writes go to ZoneTree's ingest segment: no WAL, no memory segment, and a merge into the disk
+  /// segment at the commit that reuses the parts it does not overlap. Inserts call it because their
+  /// keys are new, which the ingest needs; updates of stored rows would make the commit write the
+  /// ingested records through the WAL after all.
   /// </summary>
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public void RequestIngest()
   {
-    if (canIngest && !ingesting && ++insertedRows >= ingestRowThreshold)
+    if (canIngest && !ingesting && WriteVersion >= ingestThresholdKeys)
       EnableIngest();
   }
 
   /// <summary>The fewest keys a commit ingests.</summary>
-  public int IngestMinimumKeys => canIngest ? ingestMinimumKeys : int.MaxValue;
+  public int IngestMinimumKeys => canIngest ? ingestThresholdKeys : int.MaxValue;
 
   /// <summary>Makes the writes from now on go to ZoneTree's ingest segment, when the store allows it.</summary>
   public void EnableIngest()

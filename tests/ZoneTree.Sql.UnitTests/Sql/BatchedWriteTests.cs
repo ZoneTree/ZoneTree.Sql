@@ -107,12 +107,12 @@ public sealed class BatchedWriteTests
   [Test]
   public void ALargeInsertIsIngestedIntoTheDiskSegment()
   {
-    // A transaction ingests once it writes a mutable segment's worth of keys.
+    // A transaction ingests once it writes 16 mutable segments' worth of keys: 16,000 here.
     ZoneSqlDatabase Open(SynchronousMode mode) => ZoneSqlDatabase.Open(new ZoneSqlOptions
     {
       DataDirectory = root,
       Synchronous = mode,
-      MutableSegmentMaxItemCount = 10_000,
+      MutableSegmentMaxItemCount = 1_000,
     });
     using (var db = Open(SynchronousMode.Normal))
     using (var s = db.OpenSession())
