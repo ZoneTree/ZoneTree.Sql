@@ -8,6 +8,27 @@ if (args.Length > 0 && args[0] == "scan")
   ZoneTree.Sql.Benchmarks.Analytics.Scan(Path.Combine(AppContext.BaseDirectory, "bench-data"), args.Length > 1 ? int.Parse(args[1]) : 2_000_000);
   return;
 }
+if (args.Length > 0 && args[0] == "tpch-explain")
+{
+  // tpch-explain [scale] [queries, as 1,5,9]
+  ZoneTree.Sql.Benchmarks.Tpch.Explain(
+      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 0.1,
+      args.Length > 2 ? args[2].Split(',').Select(int.Parse).ToArray() : []);
+  return;
+}
+if (args.Length > 0 && args[0] == "tpch")
+{
+  // tpch [scale] [engines] [repeats] [queries, as 1,5,9]
+  Batteries_V2.Init();
+  ZoneTree.Sql.Benchmarks.Tpch.Run(
+      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 0.1,
+      (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
+      args.Length > 3 ? int.Parse(args[3]) : 1,
+      args.Length > 4 ? args[4].Split(',').Select(int.Parse).ToArray() : []);
+  return;
+}
 if (args.Length > 0 && args[0] == "analytics")
 {
   // analytics [rows] [engines] [repeats]

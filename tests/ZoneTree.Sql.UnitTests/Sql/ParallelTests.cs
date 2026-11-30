@@ -24,6 +24,10 @@ public sealed class ParallelAggregateTests
     "SELECT any_value(g) IS NOT NULL, count(DISTINCT g) FROM t",
     "SELECT MAX(+70) - 96, min(7), sum(2), count(3), avg(1.5) FROM t WHERE NOT v + g IS NULL",
     "SELECT g, MAX(+70), sum(2) FROM t GROUP BY g",
+    "SELECT g, count(*) FROM t WHERE v > 100 AND EXISTS (SELECT 1 FROM t t2 WHERE t2.g = t.g AND t2.v > t.v) GROUP BY g",
+    "SELECT count(*), sum(v) FROM t WHERE v > (SELECT avg(v) FROM t t2 WHERE t2.g = t.g)",
+    "SELECT g, count(*) FROM t WHERE NOT EXISTS (SELECT 1 FROM t t2 WHERE t2.s = t.s AND t2.id < t.id) GROUP BY g",
+    "SELECT count(*) FROM t WHERE g IN (SELECT g FROM t t2 WHERE t2.v < 50) AND v > (SELECT avg(v) FROM t)",
   ];
 
   static ZoneSqlDatabase Open(bool parallel) => ZoneSqlDatabase.Open(new ZoneSqlOptions
@@ -62,6 +66,8 @@ public sealed class ParallelAggregateTests
     "SELECT id, v % 10 AS m FROM t WHERE id <= 1500 ORDER BY m, v",
     "SELECT id FROM t ORDER BY g LIMIT 0",
     "SELECT id FROM t ORDER BY d LIMIT 5 OFFSET 5000",
+    "SELECT id, v FROM t WHERE NOT EXISTS (SELECT 1 FROM t t2 WHERE t2.v = t.v AND t2.id < t.id) ORDER BY v, id LIMIT 30",
+    "SELECT id, (SELECT count(*) FROM t t2 WHERE t2.g = t.g) AS c FROM t WHERE id % 7 = 0 ORDER BY c DESC, id",
   ];
 
   static List<string> Rows(ZoneSqlSession s, string sql, bool sort = true)
@@ -260,5 +266,111 @@ public sealed class ParallelSortHelperTests
     Array.Sort(expected, 5, expected.Length - 10, Comparer<int>.Create(Compare));
     Execution.ParallelSort.Sort(items, 5, items.Length - 10, Compare, degree);
     Assert.That(items, Is.EqualTo(expected));
+  }
+}
+
+/// <summary>
+/// Joins planned from ANALYZE statistics (cost-based order, index joins) against the same
+/// joins planned without them.
+/// </summary>
+public sealed class AnalyzedJoinTests
+{
+  static readonly string[] Queries =
+  [
+    "SELECT d.region, count(*), sum(f.amount) FROM facts f JOIN dims d ON d.id = f.dim WHERE d.weight > 50 GROUP BY d.region",
+    "SELECT f.id, d.region FROM facts f JOIN dims d ON d.id = f.dim WHERE d.id = 7 ORDER BY f.id",
+    "SELECT f.id, c.name FROM cats c JOIN facts f ON f.cat = c.id WHERE c.name = 'c3' ORDER BY f.id",
+    "SELECT c.name, d.region, count(*), max(f.qty) FROM dims d, facts f, cats c WHERE f.dim = d.id AND f.cat = c.id AND d.weight < 10 GROUP BY c.name, d.region",
+    "SELECT f.id, l.n FROM facts f JOIN lines l ON l.fact = f.id WHERE f.qty = 3 ORDER BY f.id, l.n",
+    "SELECT f.id, l.n FROM facts f JOIN lines l ON l.fact = f.id AND l.n = f.cat WHERE f.dim < 5 ORDER BY f.id, l.n",
+    "SELECT count(*) FROM lines l JOIN facts f ON f.id = l.fact JOIN dims d ON d.id = f.dim WHERE d.region = 'r2' AND l.n > 1",
+    "SELECT d.id, count(f.id) FROM dims d LEFT JOIN facts f ON f.dim = d.id WHERE d.weight > 90 GROUP BY d.id",
+  ];
+
+  static void Fill(ZoneSqlSession s)
+  {
+    s.Execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, dim INTEGER, cat INTEGER, qty INTEGER, amount REAL)");
+    s.Execute("CREATE TABLE dims (id INTEGER PRIMARY KEY, region TEXT, weight INTEGER)");
+    s.Execute("CREATE TABLE cats (id INTEGER PRIMARY KEY, name TEXT)");
+    s.Execute("CREATE TABLE lines (fact INTEGER NOT NULL, n INTEGER NOT NULL, v INTEGER, PRIMARY KEY (fact, n))");
+    s.Execute("CREATE INDEX facts_dim ON facts (dim)");
+    s.Execute("CREATE INDEX facts_cat ON facts (cat, qty)");
+    var r = new Random(9);
+    s.Execute("BEGIN");
+    for (var i = 1; i <= 120; ++i)
+      s.Execute("INSERT INTO dims VALUES (?, ?, ?)", i, "r" + r.Next(6), r.Next(100));
+    for (var i = 1; i <= 8; ++i)
+      s.Execute("INSERT INTO cats VALUES (?, ?)", i, "c" + i);
+    for (var i = 1; i <= 3000; ++i)
+    {
+      s.Execute("INSERT INTO facts VALUES (?, ?, ?, ?, ?)", i, r.Next(10) == 0 ? null : r.Next(1, 130), r.Next(1, 9), r.Next(20), Math.Round(r.NextDouble() * 100, 2));
+      for (var n = 1; n <= r.Next(0, 4); ++n)
+        s.Execute("INSERT INTO lines VALUES (?, ?, ?)", i, n, r.Next(100));
+    }
+    s.Execute("COMMIT");
+  }
+
+  static List<string> Rows(ZoneSqlSession s, string sql)
+  {
+    var rows = new List<string>();
+    using var q = s.Prepare(sql);
+    while (q.Step())
+      rows.Add(string.Join("|", Enumerable.Range(0, q.ColumnCount).Select(c =>
+      {
+        var v = q.GetValue(c);
+        return v.IsNull ? "NULL" : v.Type == Types.SqlType.Real ? v.Double.ToString("G9", System.Globalization.CultureInfo.InvariantCulture) : v.ToString();
+      })));
+    if (!sql.Contains("ORDER BY"))
+      rows.Sort(StringComparer.Ordinal);
+    return rows;
+  }
+
+  static string Plan(ZoneSqlSession s, string sql)
+  {
+    using var q = s.Prepare("EXPLAIN QUERY PLAN " + sql);
+    var lines = new List<string>();
+    while (q.Step())
+      lines.Add(q.GetValue(3).ToString());
+    return string.Join("\n", lines);
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void AnalyzedJoinsMatch(bool parallel)
+  {
+    using var reference = ZoneSqlDatabase.OpenInMemory();
+    using var plain = reference.OpenSession();
+    Fill(plain);
+    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, MaxDegreeOfParallelism = parallel ? 4 : 1, ForceParallelPartitions = parallel ? 5 : 0 });
+    using var analyzed = db.OpenSession();
+    Fill(analyzed);
+    analyzed.Execute("ANALYZE");
+    var indexJoins = 0;
+    foreach (var sql in Queries)
+    {
+      Assert.That(Rows(analyzed, sql), Is.EqualTo(Rows(plain, sql)), sql);
+      if (Plan(analyzed, sql).Contains("INDEX JOIN"))
+        ++indexJoins;
+    }
+    Assert.That(indexJoins, Is.GreaterThanOrEqualTo(2), "selective joins use index joins");
+  }
+
+  [Test]
+  public void AnalyzeRecordsStatistics()
+  {
+    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    Fill(s);
+    s.Execute("ANALYZE facts");
+    var stats = db.Statistics(db.Catalog.Tables["facts"]);
+    Assert.That(stats.Rows, Is.EqualTo(3000));
+    var dim = db.Catalog.Tables["facts"].Columns.Single(c => c.Name == "dim");
+    var cat = db.Catalog.Tables["facts"].Columns.Single(c => c.Name == "cat");
+    Assert.That(stats.Columns[cat.ColumnId].Distinct, Is.EqualTo(8));
+    Assert.That(stats.Columns[dim.ColumnId].Distinct, Is.InRange(124, 132));
+    Assert.That(stats.Columns[dim.ColumnId].Nulls, Is.InRange(200, 400));
+    Assert.That(() => s.Execute("ANALYZE nope"), Throws.TypeOf<ZoneSqlException>());
+    s.Execute("ANALYZE facts_dim");
+    s.Execute("ANALYZE main");
   }
 }

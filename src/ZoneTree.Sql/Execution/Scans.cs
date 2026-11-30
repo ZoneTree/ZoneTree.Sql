@@ -583,7 +583,7 @@ internal sealed class IndexScanOp : Operator
     }
     positioned = false;
     // Row fetches cost a point read each: start small and grow, so LIMIT stops early.
-    batch = (int)Math.Clamp(covering ? Math.Max(limitHint, 256) : limitHint, 1, DataChunk.DefaultCapacity);
+    batch = (int)Math.Clamp(covering && limitHint >= 64 ? Math.Max(limitHint, 256) : limitHint, 1, DataChunk.DefaultCapacity);
   }
 
   public override DataChunk Next(ExecContext context)

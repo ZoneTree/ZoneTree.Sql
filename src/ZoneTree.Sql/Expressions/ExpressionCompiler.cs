@@ -60,7 +60,19 @@ internal sealed class ExpressionCompiler
       case BoundFunction f:
         return new VFunction(f.Function, f.Arguments.Select(Compile).ToArray());
       case BoundSubquery s:
-        return new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
+        {
+          var v = new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
+          // A pipeline that runs on another thread must not plan there: plan now. An
+          // uncorrelated subquery runs once, before the workers start, on this thread.
+          if (planner.PlanSubqueriesNow)
+          {
+            if (s.Correlated)
+              v.BuildPlan();
+            else
+              planner.ShareSubquery(s);
+          }
+          return v;
+        }
       case BoundAggregate:
         throw new InvalidOperationException("aggregate outside an aggregate node");
       default:
@@ -177,7 +189,33 @@ internal sealed class VSubquery : VExpr
     Type = subquery.Type;
   }
 
-  Operator Plan => plan ??= planner.BuildOperator(subquery.Plan);
+  Operator Plan => plan ??= BuildOperator();
+
+  Operator BuildOperator()
+  {
+    var op = planner.BuildOperator(subquery.Plan);
+    // EXISTS needs one row: scans start with a batch of one.
+    if (subquery.Kind == SubqueryKind.Exists)
+      op.SetLimitHint(1);
+    return op;
+  }
+
+  public void BuildPlan() => _ = Plan;
+
+  public BoundSubquery Bound => subquery;
+
+  /// <summary>
+  /// What identifies an uncorrelated subquery's result: its plan and how it is read.
+  /// Copies of an expression share the plan but not the bound node.
+  /// </summary>
+  public object ResultKey => (subquery.Plan, subquery.Kind);
+
+  /// <summary>Runs an uncorrelated subquery and captures its result, for parallel workers to share.</summary>
+  public object Compute(ExecContext context)
+  {
+    Run(context);
+    return Capture();
+  }
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {
@@ -186,7 +224,14 @@ internal sealed class VSubquery : VExpr
     {
       if (cachedExecution != context.ExecutionId)
       {
-        Run(context);
+        if (context.SharedSubqueries is { } shared)
+          Restore((Captured)shared.GetOrAdd(ResultKey, _ => new Lazy<object>(() =>
+          {
+            Run(context);
+            return Capture();
+          })).Value);
+        else
+          Run(context);
         cachedExecution = context.ExecutionId;
       }
       if (subquery.Kind != SubqueryKind.In)
@@ -267,6 +312,20 @@ internal sealed class VSubquery : VExpr
         return true;
     }
     return false;
+  }
+
+  /// <summary>An uncorrelated subquery's result, shared by the copies of a parallel pipeline.</summary>
+  sealed record Captured(SqlValue Scalar, bool Exists, HashSet<ByteKey> Set, bool SetHasNull, List<SqlValue> Values);
+
+  Captured Capture() => new(cachedScalar, cachedExists, cachedSet, cachedSetHasNull, cachedValues);
+
+  void Restore(Captured c)
+  {
+    cachedScalar = c.Scalar;
+    cachedExists = c.Exists;
+    cachedSet = c.Set;
+    cachedSetHasNull = c.SetHasNull;
+    cachedValues = c.Values;
   }
 
   void Run(ExecContext context)

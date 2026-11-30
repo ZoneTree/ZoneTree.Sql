@@ -111,6 +111,26 @@ public sealed class ZoneSqlDatabase : IDisposable
   internal void WriteRowidHighWater(int storageId, long value) =>
       Store.System.Upsert(HighWaterKey(storageId), BitConverter.GetBytes(value));
 
+  readonly ConcurrentDictionary<int, TableStatistics> statistics = new();
+
+  static StoreKey StatisticsKey(int storageId)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(2);
+    b.WriteInt64(storageId);
+    return b.ToKey();
+  }
+
+  /// <summary>What the last ANALYZE measured of a table, or null.</summary>
+  internal TableStatistics Statistics(TableDef table) =>
+      statistics.GetOrAdd(table.StorageId, id => Store.System.TryGet(StatisticsKey(id), out var v) ? TableStatistics.Deserialize(v) : null);
+
+  internal void SaveStatistics(TableDef table, TableStatistics value)
+  {
+    Store.System.Upsert(StatisticsKey(table.StorageId), value.Serialize());
+    statistics[table.StorageId] = value;
+  }
+
   internal bool PartialIndexMatches(IndexDef index, SqlValue[] row)
   {
     var predicate = partialIndexPredicates.GetOrAdd(index, i =>

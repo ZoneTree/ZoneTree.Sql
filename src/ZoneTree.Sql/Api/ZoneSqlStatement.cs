@@ -37,6 +37,7 @@ public sealed class ZoneSqlStatement : IDisposable
     Explain,
     NoOp,
     Reindex,
+    Analyze,
   }
 
   readonly ZoneSqlSession session;
@@ -94,7 +95,8 @@ public sealed class ZoneSqlStatement : IDisposable
       ReleaseStatement => Kind.Release,
       PragmaStatement => Kind.Pragma,
       ExplainStatement => Kind.Explain,
-      AnalyzeStatement or VacuumStatement => Kind.NoOp,
+      AnalyzeStatement => Kind.Analyze,
+      VacuumStatement => Kind.NoOp,
       ReindexStatement => Kind.Reindex,
       _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
@@ -531,6 +533,10 @@ public sealed class ZoneSqlStatement : IDisposable
         SetBuffered(Explain((ExplainStatement)Syntax));
         break;
       case Kind.NoOp:
+        Done();
+        break;
+      case Kind.Analyze:
+        Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax);
         Done();
         break;
       case Kind.Reindex:

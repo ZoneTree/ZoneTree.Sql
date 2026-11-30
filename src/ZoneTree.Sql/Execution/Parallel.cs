@@ -110,6 +110,9 @@ internal static class ParallelScan
         case HashJoinOp { Kind: Parsing.JoinKind.Inner or Parsing.JoinKind.Left } join:
           op = join.Left;
           continue;
+        case IndexJoinOp join:
+          op = join.Outer;
+          continue;
         default:
           return null;
       }
@@ -189,7 +192,7 @@ internal static class ParallelScan
   }
 
   /// <summary>A context for a worker: its own transaction, the statement's parameters and time.</summary>
-  public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction) => new()
+  public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction, System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>> shared) => new()
   {
     Database = context.Database,
     Session = context.Session,
@@ -198,6 +201,7 @@ internal static class ParallelScan
     StatementTime = context.StatementTime,
     Cancellation = context.Cancellation,
     ExecutionId = context.ExecutionId,
+    SharedSubqueries = shared,
   };
 
   /// <summary>
@@ -233,19 +237,40 @@ internal static class ParallelScan
   /// and transaction w alone. Partitions go to the next free worker; the first failure is
   /// rethrown. Ends the transactions.
   /// </summary>
-  public static void Run(ExecContext context, Transactions.Transaction[] transactions, int partitions, Action<int, int, ExecContext> work)
+  public static void Run(ExecContext context, Transactions.Transaction[] transactions, int partitions, Action<int, int, ExecContext> work,
+      IReadOnlyList<Expressions.VSubquery> sharedSubqueries = null)
   {
     _ = context.StatementTime;
     var workers = transactions.Length;
     var next = -1;
     Exception failure = null;
+    var shared = new System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>>();
+    // Uncorrelated subqueries run here, once, before the workers: with the statement's
+    // context, and with parallel operators of their own.
+    if (sharedSubqueries != null)
+    {
+      try
+      {
+        foreach (var s in sharedSubqueries)
+        {
+          var result = s.Compute(context);
+          shared[s.ResultKey] = new Lazy<object>(result);
+        }
+      }
+      catch
+      {
+        foreach (var t in transactions)
+          t.Rollback();
+        throw;
+      }
+    }
     try
     {
       Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, w =>
       {
         try
         {
-          var worker = WorkerContext(context, transactions[w]);
+          var worker = WorkerContext(context, transactions[w], shared);
           int p;
           while (Volatile.Read(ref failure) == null && (p = Interlocked.Increment(ref next)) < partitions)
             work(w, p, worker);
@@ -314,9 +339,12 @@ internal sealed class ParallelAggregateOp : Operator
 
   DataChunk output;
 
-  public ParallelAggregateOp(Func<HashAggregateOp> factory)
+  readonly List<Expressions.VSubquery> sharedSubqueries;
+
+  public ParallelAggregateOp(Func<HashAggregateOp> factory, List<Expressions.VSubquery> sharedSubqueries)
   {
     this.factory = factory;
+    this.sharedSubqueries = sharedSubqueries;
     serial = factory();
     Types = serial.Types;
   }
@@ -354,7 +382,7 @@ internal sealed class ParallelAggregateOp : Operator
         var op = pipelines[w];
         ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
         partials[p] = op.AggregatePartial(worker);
-      });
+      }, sharedSubqueries);
     }
     finally
     {
@@ -498,9 +526,12 @@ internal sealed class ParallelSortOp : Operator
 
   DataChunk output;
 
-  public ParallelSortOp(Func<SortOp> factory)
+  readonly List<Expressions.VSubquery> sharedSubqueries;
+
+  public ParallelSortOp(Func<SortOp> factory, List<Expressions.VSubquery> sharedSubqueries)
   {
     this.factory = factory;
+    this.sharedSubqueries = sharedSubqueries;
     serial = factory();
     Types = serial.Types;
   }
@@ -539,7 +570,7 @@ internal sealed class ParallelSortOp : Operator
         var op = pipelines[w];
         ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
         runs[p] = op.SortRun(worker, keep);
-      });
+      }, sharedSubqueries);
     }
     finally
     {

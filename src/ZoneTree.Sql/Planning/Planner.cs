@@ -107,7 +107,7 @@ internal sealed class DeletePlan : ExecutablePlan
 /// Turns logical plans into operator trees: chooses access paths, pushes predicates
 /// down, and picks join algorithms.
 /// </summary>
-internal sealed class Planner
+internal sealed partial class Planner
 {
   readonly ZoneSqlDatabase database;
 
@@ -276,7 +276,21 @@ internal sealed class Planner
     BoundExprs.Any(e, x =>
     {
       if (x is BoundSubquery s)
+      {
+        // EXISTS reads whether a row comes, not its columns: a constant select list
+        // returns the same rows, leaves only the conditions' columns to read (often a
+        // covering index), and is never evaluated, as in SQLite.
+        if (s.Kind == SubqueryKind.Exists && s.Plan is LogicalProject p && !(p.Expressions.Count == 1 && p.Expressions[0] is BoundConstant))
+        {
+          s.Plan = new LogicalProject
+          {
+            Input = p.Input,
+            Expressions = [BoundExprs.Constant(Types.SqlValue.Integer(1))],
+            Columns = [new OutputColumn("1", SqlType.Integer)],
+          };
+        }
         Require(s.Plan, AllColumns(s.Plan));
+      }
       return false;
     });
   }
@@ -377,8 +391,11 @@ internal sealed class Planner
       case LogicalAggregate a:
         if (SplitDistinct(a) is { } split)
           return BuildOperator(split);
-        if (CanAggregateInParallel(a))
-          return new ParallelAggregateOp(() => BuildHashAggregate(a));
+        if (!buildingPartition && CanAggregateInParallel(a))
+        {
+          var shared = new List<VSubquery>();
+          return new ParallelAggregateOp(() => BuildPartition(() => BuildHashAggregate(a), shared), shared);
+        }
         return BuildHashAggregate(a);
       case LogicalSort s:
         return BuildSort(s, null, null);
@@ -566,8 +583,71 @@ internal sealed class Planner
     return rows;
   }
 
-  /// <summary>An expression that reads only the current row: no subquery, no outer row.</summary>
-  static bool RowLocal(BoundExpr e) => !BoundExprs.Any(e, x => x is BoundSubquery or BoundOuterColumn);
+  /// <summary>
+  /// An expression a partition pipeline can compute on another thread: it reads the
+  /// current row, and its subqueries read no row beyond it. Correlated subqueries run per
+  /// row on the worker, with the worker's context.
+  /// </summary>
+  static bool RowLocal(BoundExpr e) => !BoundExprs.Any(e, x => x is BoundOuterColumn || x is BoundSubquery s && ReadsBeyondRow(s));
+
+  static bool ReadsBeyondRow(BoundSubquery s)
+  {
+    var deeper = new HashSet<int>();
+    OuterReferences(s.Plan, 2, deeper);
+    return deeper.Count > 0;
+  }
+
+  /// <summary>True while building a pipeline for one partition of a parallel scan.</summary>
+  bool buildingPartition;
+
+  /// <summary>Subqueries compiled now are planned at once, not on first use on a worker.</summary>
+  public bool PlanSubqueriesNow => buildingPartition;
+
+  /// <summary>The uncorrelated subqueries of the partition pipelines being built, with their runners.</summary>
+  List<VSubquery> sharedSubqueries;
+
+  /// <summary>
+  /// Records an uncorrelated subquery of a partition pipeline. Its runner is planned as an
+  /// ordinary query, parallel operators allowed, and runs before the workers start.
+  /// </summary>
+  public void ShareSubquery(BoundSubquery s)
+  {
+    if (sharedSubqueries == null || sharedSubqueries.Exists(x => ReferenceEquals(x.Bound.Plan, s.Plan) && x.Bound.Kind == s.Kind))
+      return;
+    var was = buildingPartition;
+    buildingPartition = false;
+    try
+    {
+      var runner = new VSubquery(s, this, null);
+      runner.BuildPlan();
+      sharedSubqueries.Add(runner);
+    }
+    finally
+    {
+      buildingPartition = was;
+    }
+  }
+
+  /// <summary>
+  /// Builds a pipeline for one partition: its subqueries planned now, on this thread,
+  /// and without parallel operators of their own, which would plan on a worker.
+  /// </summary>
+  T BuildPartition<T>(Func<T> build, List<VSubquery> shared)
+  {
+    var was = buildingPartition;
+    var wasShared = sharedSubqueries;
+    buildingPartition = true;
+    sharedSubqueries = shared;
+    try
+    {
+      return build();
+    }
+    finally
+    {
+      buildingPartition = was;
+      sharedSubqueries = wasShared;
+    }
+  }
 
   Operator BuildSort(LogicalSort s, VExpr limit, VExpr offset)
   {
@@ -578,15 +658,20 @@ internal sealed class Planner
         return input;
       return new LimitOp(input, limit, offset);
     }
-    if (CanSortInParallel(s))
+    if (!buildingPartition && CanSortInParallel(s))
     {
       var first = input;
+      var shared = new List<VSubquery>();
       return new ParallelSortOp(() =>
       {
-        var pipeline = first ?? TryOrderedAccess(s, out _);
-        first = null;
-        return NewSort(s, pipeline, limit, offset);
-      });
+        if (first != null)
+        {
+          var pipeline = first;
+          first = null;
+          return NewSort(s, pipeline, limit, offset);
+        }
+        return BuildPartition(() => NewSort(s, TryOrderedAccess(s, out _), limit, offset), shared);
+      }, shared);
     }
     return NewSort(s, input, limit, offset);
   }
@@ -644,14 +729,14 @@ internal sealed class Planner
       ordered = true;
       Operator op = oa.Operator;
       if (residual != null)
-        op = new FilterOp(op, Compile(residual));
+        op = Filter(op, residual);
       if (project != null)
         op = new ProjectOp(op, project.Expressions.Select(Compile).ToArray(), project.Types);
       return op;
     }
     Operator result = access;
     if (residual != null)
-      result = new FilterOp(result, Compile(residual));
+      result = Filter(result, residual);
     if (project != null)
       result = new ProjectOp(result, project.Expressions.Select(Compile).ToArray(), project.Types);
     return result;
@@ -669,6 +754,28 @@ internal sealed class Planner
     public override string Describe() => Operator.Describe();
   }
 
+  /// <summary>
+  /// Filters by a predicate. Its conjuncts without subqueries filter first, together;
+  /// each conjunct with a subquery filters after them, uncorrelated ones first, so a
+  /// subquery runs only for the rows every cheaper conjunct passed.
+  /// </summary>
+  Operator Filter(Operator input, BoundExpr predicate)
+  {
+    var conjuncts = new List<BoundExpr>();
+    BoundExprs.Conjuncts(predicate, conjuncts);
+    static bool HasSubquery(BoundExpr e) => BoundExprs.Any(e, x => x is BoundSubquery);
+    static bool Correlated(BoundExpr e) => BoundExprs.Any(e, x => x is BoundSubquery { Correlated: true });
+    var cheap = conjuncts.Where(c => !HasSubquery(c)).ToList();
+    var op = input;
+    if (cheap.Count > 0)
+      op = new FilterOp(op, Compile(cheap.Aggregate(BoundExprs.And)));
+    foreach (var c in conjuncts.Where(c => HasSubquery(c) && !Correlated(c)))
+      op = new FilterOp(op, Compile(c));
+    foreach (var c in conjuncts.Where(Correlated))
+      op = new FilterOp(op, Compile(c));
+    return op;
+  }
+
   Operator BuildFilter(LogicalFilter f)
   {
     if (f.Input is LogicalScan scan)
@@ -676,11 +783,11 @@ internal sealed class Planner
       var access = BuildAccess(scan, f.Predicate, out var residual);
       if (access is OrderedAccess oa)
         access = oa.Operator;
-      return residual == null ? access : new FilterOp(access, Compile(residual));
+      return residual == null ? access : Filter(access, residual);
     }
     if (f.Input is LogicalJoin join)
       return BuildJoin(join, f.Predicate);
-    return new FilterOp(BuildOperator(f.Input), Compile(f.Predicate));
+    return Filter(BuildOperator(f.Input), f.Predicate);
   }
 
   // ───────────────────────────── Access paths ─────────────────────────────
@@ -997,18 +1104,31 @@ internal sealed class Planner
       }
       pending.Add(c);
       masks.Add(mask);
+      // An OR over several relations implies, for each relation every branch restricts,
+      // the OR of those restrictions: a filter on that relation alone, applied early.
+      if (c is BoundBinary { Op: BinaryOp.Or })
+      {
+        for (var r = 0; r < relations.Count; ++r)
+        {
+          if ((mask & (1UL << r)) != 0 && ImpliedRestriction(c, relations, r) is { } implied)
+            relations[r].Local.Add(BoundExprs.MapColumns(implied, x => Shift(x, relations[r].Offset)));
+        }
+      }
     }
     // Pending conjuncts read several relations (or none): they apply once all are joined.
     var pendingMasks = masks.Where((m, i) => true).ToList();
     var remaining = new List<int>(Enumerable.Range(0, relations.Count));
     int Score(int r) =>
         relations[r].Local.Count(c => c is BoundBinary { Op: BinaryOp.Equal } || c is BoundInList) * 4 + relations[r].Local.Count;
-    var first = remaining.OrderByDescending(Score).ThenBy(r => r).First();
+    // A cost-based order when every relation's size is known; else the greedy one.
+    var steps = OrderJoins(relations, pending, pendingMasks);
+    var stepIndex = 0;
+    var first = steps?[0].Relation ?? remaining.OrderByDescending(Score).ThenBy(r => r).First();
     remaining.Remove(first);
     var joined = 1UL << first;
     var current = BuildSide(relations[first].Node, relations[first].Local);
     // The largest relation joined so far: a join of a fact table keeps about its rows.
-    var currentRows = EstimateRows(relations[first].Node);
+    var currentRows = steps != null ? (long)Math.Min(steps[0].Rows, long.MaxValue / 2) : EstimateRows(relations[first].Node);
     // Where each original column now sits in the current output.
     var position = new Dictionary<int, int>();
     for (var c = 0; c < relations[first].Width; ++c)
@@ -1020,6 +1140,10 @@ internal sealed class Planner
       // Prefer a relation connected by an equality to what is joined; among them the most constrained.
       var next = -1;
       var best = int.MinValue;
+      var step = steps?[++stepIndex];
+      if (step != null)
+        next = step.Relation;
+      else
       foreach (var r in remaining)
       {
         var bit = 1UL << r;
@@ -1042,7 +1166,6 @@ internal sealed class Planner
       remaining.Remove(next);
       var nextBit = 1UL << next;
       var rel = relations[next];
-      var right = BuildSide(rel.Node, rel.Local);
       var leftKeys = new List<BoundExpr>();
       var rightKeys = new List<BoundExpr>();
       var collations = new List<Collation>();
@@ -1077,9 +1200,21 @@ internal sealed class Planner
         }
         residual.Add(Remap(c, newPosition));
       }
-      var relRows = EstimateRows(rel.Node);
+      if (step is { Method: JoinMethod.Index } && TryIndexJoin(current, rel, step.Lookup, leftKeys, rightKeys, collations, width, out var indexed, out var unusedKeys))
+      {
+        residual.AddRange(unusedKeys);
+        current = residual.Count == 0 ? indexed : Filter(indexed, residual.Aggregate(BoundExprs.And));
+        currentRows = (long)Math.Min(step.Rows, long.MaxValue / 2);
+        position = newPosition;
+        width += rel.Width;
+        joined |= nextBit;
+        continue;
+      }
+      var right = BuildSide(rel.Node, rel.Local);
+      var relRows = step != null ? (long)Math.Min(step.RelationRows, long.MaxValue / 2) : EstimateRows(rel.Node);
       // A hash join builds its right side: build the smaller one, known from stored records.
-      var swap = leftKeys.Count > 0 && relRows >= 0 && currentRows >= 0 && relRows > currentRows;
+      // The cost-based order already chose which side builds: the relation does.
+      var swap = step == null && leftKeys.Count > 0 && relRows >= 0 && currentRows >= 0 && relRows > currentRows;
       if (swap)
       {
         newPosition = [];
@@ -1103,39 +1238,126 @@ internal sealed class Planner
             ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
                 residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
             : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
-      currentRows = relRows < 0 || currentRows < 0 ? -1 : Math.Max(currentRows, relRows);
+      currentRows = step != null ? (long)Math.Min(step.Rows, long.MaxValue / 2) : relRows < 0 || currentRows < 0 ? -1 : Math.Max(currentRows, relRows);
       position = newPosition;
       width += rel.Width;
       joined |= nextBit;
     }
-    // Conjuncts not yet applied: correlated ones and those reading no relation.
-    var rest = new List<BoundExpr>();
-    for (var i = 0; i < pending.Count; ++i)
-    {
-      if (!applied[i])
-        rest.Add(Remap(pending[i], position));
-    }
-    if (rest.Count > 0)
-      current = new FilterOp(current, Compile(rest.Aggregate(BoundExprs.And)));
     // Put the columns back in the order the query expects.
     var total = relations.Sum(r => r.Width);
     var identity = true;
     for (var c = 0; c < total; ++c)
       identity &= position[c] == c;
-    if (identity)
-      return current;
-    var types = current.Types;
-    var reorder = new VExpr[total];
-    var outTypes = new SqlType[total];
-    for (var c = 0; c < total; ++c)
+    if (!identity)
     {
-      reorder[c] = new VColumn(position[c]) { Type = types[position[c]] };
-      outTypes[c] = types[position[c]];
+      var types = current.Types;
+      var reorder = new VExpr[total];
+      var outTypes = new SqlType[total];
+      for (var c = 0; c < total; ++c)
+      {
+        reorder[c] = new VColumn(position[c]) { Type = types[position[c]] };
+        outTypes[c] = types[position[c]];
+      }
+      current = new ProjectOp(current, reorder, outTypes);
     }
-    return new ProjectOp(current, reorder, outTypes);
+    // Conjuncts not yet applied: correlated ones and those reading no relation. They run
+    // on rows in the query's column order: a correlated subquery reads its outer row's
+    // columns by their positions in that order.
+    var rest = new List<BoundExpr>();
+    for (var i = 0; i < pending.Count; ++i)
+    {
+      if (!applied[i])
+        rest.Add(pending[i]);
+    }
+    if (rest.Count > 0)
+      current = Filter(current, rest.Aggregate(BoundExprs.And));
+    return current;
   }
 
   static bool IsEquality(BoundExpr e) => e is BoundBinary { Op: BinaryOp.Equal };
+
+  /// <summary>
+  /// The OR, over an OR's branches, of each branch's terms that read only relation r; null
+  /// when some branch has none. It is implied by the OR, so it can filter r alone.
+  /// </summary>
+  static BoundExpr ImpliedRestriction(BoundExpr or, List<Relation> relations, int r)
+  {
+    var rel = relations[r];
+    var branches = new List<BoundExpr>();
+    BoundExprs.Disjuncts(or, branches);
+    BoundExpr result = null;
+    foreach (var branch in branches)
+    {
+      var terms = new List<BoundExpr>();
+      BoundExprs.Conjuncts(branch, terms);
+      var own = terms.Where(t =>
+      {
+        if (BoundExprs.Any(t, x => x is BoundSubquery or BoundOuterColumn))
+          return false;
+        var columns = new HashSet<int>();
+        BoundExprs.Columns(t, columns);
+        return columns.Count > 0 && columns.All(c => c >= rel.Offset && c < rel.Offset + rel.Width);
+      }).ToList();
+      if (own.Count == 0)
+        return null;
+      var restriction = own.Aggregate(BoundExprs.And);
+      result = result == null ? restriction : new BoundBinary { Op = BinaryOp.Or, Left = result, Right = restriction, Type = SqlType.Boolean };
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// Builds an index join of the current rows with a relation, through its key's leading
+  /// columns. The join keys the lookup does not bind become conditions on the joined rows,
+  /// in the joined layout: the current columns, then the relation's at width. False when
+  /// a key value's type or collation would not encode as the key's does.
+  /// </summary>
+  bool TryIndexJoin(Operator current, Relation rel, Lookup lookup, List<BoundExpr> leftKeys, List<BoundExpr> rightKeys, List<Collation> collations,
+      int width, out Operator result, out List<BoundExpr> unused)
+  {
+    result = null;
+    unused = [];
+    var table = ((LogicalScan)rel.Node).Table;
+    var keyColumns = lookup.Index?.Columns ?? (table.IsRowidTable ? null : table.Key);
+    var used = new bool[leftKeys.Count];
+    var keys = new VExpr[lookup.Ordinals.Length];
+    for (var k = 0; k < lookup.Ordinals.Length; ++k)
+    {
+      var ordinal = lookup.Ordinals[k];
+      var type = ordinal < table.Columns.Length ? table.Columns[ordinal].Type : SqlType.Integer;
+      var collation = keyColumns == null ? Collation.Binary : keyColumns[k].Collation;
+      var j = -1;
+      for (var i = 0; i < rightKeys.Count; ++i)
+      {
+        if (!used[i] && rightKeys[i] is BoundColumn c && c.Index == ordinal && leftKeys[i].Type == type &&
+            (type != SqlType.Text || collations[i] == collation))
+        {
+          j = i;
+          break;
+        }
+      }
+      if (j < 0)
+        return false;
+      used[j] = true;
+      keys[k] = Compile(leftKeys[j]);
+    }
+    for (var i = 0; i < leftKeys.Count; ++i)
+    {
+      if (used[i])
+        continue;
+      unused.Add(new BoundBinary
+      {
+        Op = BinaryOp.Equal,
+        Left = leftKeys[i],
+        Right = BoundExprs.MapColumns(rightKeys[i], x => Shift(x, -width)),
+        Type = SqlType.Boolean,
+        Collation = collations[i],
+      });
+    }
+    var filter = rel.Local.Count == 0 ? null : Compile(rel.Local.Aggregate(BoundExprs.And));
+    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter);
+    return true;
+  }
 
   /// <summary>An equality between the joined relations and rel: a hash key, not a residual.</summary>
   static bool IsKeyPair(BoundExpr e, Relation rel) =>
@@ -1252,7 +1474,7 @@ internal sealed class Planner
     else
       op = new NestedLoopJoinOp(left, right, residualExpr == null ? null : Compile(residualExpr), kind);
     if (above.Count > 0)
-      op = new FilterOp(op, Compile(above.Aggregate(BoundExprs.And)));
+      op = Filter(op, above.Aggregate(BoundExprs.And));
     return op;
   }
 

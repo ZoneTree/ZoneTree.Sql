@@ -43,6 +43,12 @@ internal sealed class ExecContext
 
   public CancellationToken Cancellation { get; set; }
 
+  /// <summary>
+  /// In a parallel query's workers: the results of uncorrelated subqueries, computed once
+  /// by the first worker that needs one and read by the others.
+  /// </summary>
+  public System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>> SharedSubqueries { get; set; }
+
   /// <summary>Incremented per execution, so cached subquery results can tell executions apart.</summary>
   public long ExecutionId { get; set; }
 

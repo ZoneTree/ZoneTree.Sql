@@ -370,6 +370,11 @@ internal static class BoundExprs
   }
 
   /// <summary>Splits a predicate into its AND-ed conjuncts.</summary>
+  /// <summary>
+  /// Splits a predicate into its AND terms. An OR whose branches share terms yields those
+  /// terms on their own: (A AND B) OR (A AND C) is A AND (B OR C), also in three-valued
+  /// logic, so a join key or an index bound inside every branch is found.
+  /// </summary>
   public static void Conjuncts(BoundExpr expr, List<BoundExpr> result)
   {
     if (expr is BoundBinary { Op: BinaryOp.And } b)
@@ -377,8 +382,60 @@ internal static class BoundExprs
       Conjuncts(b.Left, result);
       Conjuncts(b.Right, result);
     }
+    else if (expr is BoundBinary { Op: BinaryOp.Or } && FactorOr(expr) is { } factored)
+      Conjuncts(factored, result);
     else if (expr != null)
       result.Add(expr);
+  }
+
+  public static void Disjuncts(BoundExpr expr, List<BoundExpr> result)
+  {
+    if (expr is BoundBinary { Op: BinaryOp.Or } b)
+    {
+      Disjuncts(b.Left, result);
+      Disjuncts(b.Right, result);
+    }
+    else
+      result.Add(expr);
+  }
+
+  static bool SameTerm(BoundExpr a, BoundExpr b) => a.Collation == b.Collation && Binder.ExprEquals(a, b);
+
+  /// <summary>The OR with the terms all its branches share pulled out, or null when they share none.</summary>
+  static BoundExpr FactorOr(BoundExpr expr)
+  {
+    var branches = new List<BoundExpr>();
+    Disjuncts(expr, branches);
+    var terms = branches.Select(d =>
+    {
+      var l = new List<BoundExpr>();
+      Conjuncts(d, l);
+      return l;
+    }).ToList();
+    var common = new List<BoundExpr>();
+    foreach (var t in terms[0])
+    {
+      if (!common.Exists(c => SameTerm(c, t)) && terms.Skip(1).All(l => l.Exists(x => SameTerm(x, t))))
+        common.Add(t);
+    }
+    if (common.Count == 0)
+      return null;
+    BoundExpr rest = null;
+    var absorbed = false;
+    foreach (var l in terms)
+    {
+      var remaining = l.Where(x => !common.Exists(c => SameTerm(c, x))).ToList();
+      if (remaining.Count == 0)
+      {
+        // A AND (true OR ...) is A.
+        absorbed = true;
+        break;
+      }
+      var branch = remaining.Aggregate(And);
+      rest = rest == null ? branch : new BoundBinary { Op = BinaryOp.Or, Left = rest, Right = branch, Type = SqlType.Boolean };
+    }
+    var result = common.Aggregate(And);
+    return absorbed ? result : And(result, rest);
   }
 
   public static bool Any(BoundExpr expr, Func<BoundExpr, bool> predicate)

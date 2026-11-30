@@ -39,19 +39,36 @@ public sealed class SltRunner
 
   public Result RunFile(string path) => Run(File.ReadAllLines(path), Path.GetFileName(path));
 
+  sealed class DirectoryCleanup(string directory) : IDisposable
+  {
+    public void Dispose()
+    {
+      if (directory != null && Directory.Exists(directory))
+        Directory.Delete(directory, true);
+    }
+  }
+
   public Result Run(string[] lines, string name)
   {
     var result = new Result();
     // ZTSQL_FORCE_PARALLEL=n splits every eligible scan into n partitions, so the corpus
     // checks parallel plans against the same expected results.
     var forced = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_FORCE_PARALLEL"), out var n) ? n : 0;
+    // ZTSQL_SLT_DISK=1 runs on a database in a temporary directory, checkpointed before
+    // the first query after statements: tables then have stored-record estimates, which
+    // the planner uses to choose hash-join sides.
+    var disk = Environment.GetEnvironmentVariable("ZTSQL_SLT_DISK") == "1";
+    var directory = disk ? Path.Combine(Path.GetTempPath(), "ztsql-slt-" + Guid.NewGuid().ToString("N")) : null;
+    using var cleanup = new DirectoryCleanup(directory);
     using var database = ZoneSqlDatabase.Open(new ZoneSqlOptions
     {
-      InMemory = true,
+      InMemory = !disk,
+      DataDirectory = directory,
       ForceParallelPartitions = forced,
       MaxDegreeOfParallelism = forced > 1 ? 4 : 1,
     });
     using var session = database.OpenSession();
+    var dirty = false;
     var hashThreshold = 0;
     var i = 0;
     while (i < lines.Length)
@@ -115,6 +132,7 @@ public sealed class SltRunner
         ++result.Statements;
         var expectError = header.Contains("error", StringComparison.Ordinal);
         string error = null;
+        dirty = true;
         try
         {
           session.Execute(text);
@@ -139,6 +157,11 @@ public sealed class SltRunner
         continue;
       }
       ++result.Queries;
+      if (disk && dirty)
+      {
+        database.Checkpoint();
+        dirty = false;
+      }
       var parts = header.Split(' ', StringSplitOptions.RemoveEmptyEntries);
       var types = parts.Length > 1 ? parts[1] : "";
       var sort = parts.Length > 2 ? parts[2] : "nosort";
