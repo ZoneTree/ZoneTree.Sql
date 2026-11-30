@@ -25,6 +25,24 @@ internal sealed class TableRuntime
 
   const long ReservationBlock = 1024;
 
+  /// <summary>
+  /// DELETE as a truncate: the new storage of an AUTOINCREMENT table continues the old
+  /// counter, as SQLite continues after the largest id it handed out. Ids up to the old
+  /// mark stay reserved.
+  /// </summary>
+  public void ContinueFrom(TableRuntime old, long mark)
+  {
+    long last;
+    lock (old.gate)
+      last = old.initialized ? Volatile.Read(ref old.next) : mark;
+    lock (gate)
+    {
+      Volatile.Write(ref next, last);
+      reserved = mark;
+      initialized = true;
+    }
+  }
+
   public long Allocate(ZoneSqlDatabase database, TableDef table)
   {
     if (!initialized)

@@ -325,9 +325,20 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   `Snapshot` isolation: nobody else can reach those keys, so no conflict occurs. Then it removes the
   pending-drop record. After a restart it resumes from the catalog. `DROP` therefore returns in constant time
   (L4).
-- **`TRUNCATE` optimization:** `DELETE FROM t` with no `WHERE`, on a table without triggers, without foreign
-  keys referencing it and without `RETURNING`, gives the table and its indexes new storage ids, and drops the
-  old ones as above. `changes()` reports the deleted row count from a key-only scan of the smallest index.
+- **`TRUNCATE` optimization:** an autocommit `DELETE FROM t` with no `WHERE`, `RETURNING`, `ORDER BY` or
+  `LIMIT`, on a stored table without `DELETE` triggers and not named by an enforced foreign key, gives the
+  table and its indexes new storage ids, and drops the old ones as above.
+  - The swap commits under the schema write lock, so no other write commits with it. A writer of the old
+    definition fails at commit and runs again against the new one (autocommit statements do so by
+    themselves).
+  - `changes()` counts the old storage's smallest complete index in a snapshot taken under the same lock:
+    exactly the rows the swap removed.
+  - An `AUTOINCREMENT` table continues after the largest id it handed out, as SQLite does; other rowid
+    tables start again at 1, as in SQLite.
+  - It applies only from 1,024 rows, where a DDL transaction and a re-plan cost less than the deletes, and
+    only while no session holds an explicit transaction open: a transaction that already read the table
+    would fail with `SchemaChanged` after the swap, where SQLite's reader keeps its snapshot. Otherwise
+    the rows are deleted one by one.
 - **Engine ask E4** replaces the reaper's tombstones with a prefix drop during merges.
 
 ## 6. Types and semantics

@@ -689,6 +689,27 @@ internal sealed class DdlExecutor
     }
   }
 
+  /// <summary>
+  /// DELETE without a WHERE as SQLite's truncate optimization (docs/design.md §5.8): the
+  /// table and its indexes get new storage ids, and the old ones are dropped. Returns the
+  /// new definition.
+  /// </summary>
+  public TableDef Truncate(TableDef table)
+  {
+    var copy = Replace(table);
+    DeleteStorage(copy.StorageId);
+    copy.StorageId = NextStorageId();
+    WriteTable(copy);
+    foreach (var index in copy.Indexes)
+    {
+      DeleteStorage(index.StorageId);
+      index.StorageId = NextStorageId();
+      WriteIndex(index);
+    }
+    SaveRecord();
+    return copy;
+  }
+
   /// <summary>Deletes every key of a storage object. Storage ids are never reused.</summary>
   void DeleteStorage(int storageId)
   {

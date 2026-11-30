@@ -7,6 +7,13 @@ var dataRoot = Environment.GetEnvironmentVariable("ZTSQL_BENCH_DATA") is { Lengt
     ? benchData
     : Path.Combine(AppContext.BaseDirectory, "bench-data");
 
+// O8-O11 and L1-L4: workloads [rows] [ops] [o8,o9,o10,o11,l1,l2,l3,l4] [zonetree-sql,sqlite]
+if (args.Length > 0 && Workloads.Handles(args[0]))
+{
+  Workloads.Run(dataRoot, args);
+  return;
+}
+
 // OLTP benchmarks O1-O7 against SQLite. Run with DOTNET_TieredCompilation=0.
 //   dotnet run -c Release -- [rows] [ops] [engines: zonetree-sql-native,sqlite-raw]
 if (args.Length > 0 && args[0] == "scan")

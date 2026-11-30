@@ -468,6 +468,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (explicitActive)
       throw ZoneSqlException.Error("cannot start a transaction within a transaction");
     explicitActive = true;
+    Interlocked.Increment(ref Database.OpenTransactions);
     temporaryAtBegin = temporary;
     explicitReadOnly = statement.ReadOnly;
     explicitSnapshot = statement.Snapshot;
@@ -647,6 +648,8 @@ public sealed class ZoneSqlSession : IDisposable
 
   void EndExplicit()
   {
+    if (explicitActive)
+      Interlocked.Decrement(ref Database.OpenTransactions);
     temporaryAtBegin = null;
     deferredKeys = null;
     DeferForeignKeys = false;
@@ -697,6 +700,156 @@ public sealed class ZoneSqlSession : IDisposable
   internal bool KeepsUndo => savepoints.Count > 0;
 
   // ───────────────────────────── DDL ─────────────────────────────
+
+  /// <summary>Below this many rows, DELETE without a WHERE deletes them one by one.</summary>
+  internal const int TruncateMinimumRows = 1024;
+
+  /// <summary>
+  /// Runs an autocommit DELETE without a WHERE as SQLite's truncate optimization when it can
+  /// (docs/design.md §5.8): no RETURNING, ORDER BY or LIMIT, a stored table without DELETE
+  /// triggers, and no enforced foreign key that names it. The table and its indexes get new
+  /// storage ids in a DDL transaction, and the old ones go to the background purger.
+  /// </summary>
+  /// <remarks>
+  /// The swap commits under the schema write lock, so no other write commits with it: a
+  /// writer that wrote the old definition fails at commit and runs again against the new
+  /// one. The deleted rows are counted from a snapshot taken under the same lock, which holds
+  /// exactly the rows the swap removed.
+  /// </remarks>
+  internal bool TryTruncate(DeleteStatement statement, Planning.DeletePlan plan, string sql, out long removed)
+  {
+    removed = 0;
+    var table = plan.Table;
+    if (statement.Where != null || statement.Returning != null || statement.OrderBy != null || statement.Limit != null
+        || plan.Returning != null || table.View != null || table.Temporary || !table.IsCurrent)
+      return false;
+    var catalog = Catalog;
+    if (catalog.TriggersOf(table.Name).Any(t => t.Event == TriggerEvent.Delete))
+      return false;
+    if (ForeignKeys && catalog.Tables.Values.Any(t => t.ForeignKeys.Any(fk => string.Equals(fk.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase))))
+      return false;
+    // A transaction that already read the table would fail with Schema after the swap,
+    // where SQLite's reader keeps its snapshot: with one open, rows are deleted one by one.
+    if (Volatile.Read(ref Database.OpenTransactions) > 0)
+      return false;
+    if (CountKeys(table.StorageId, TruncateMinimumRows, null) < TruncateMinimumRows)
+      return false;
+    AcquireDdlGate();
+    try
+    {
+      var deadline = DateTime.UtcNow + BusyTimeout;
+      while (true)
+      {
+        if (!ReferenceEquals(Database.Catalog.FindTable(table.Name), table))
+          throw new ZoneSqlException(ZoneSqlErrorCode.Schema, $"the schema of table {table.Name} changed");
+        var tx = new Transaction(Database.Store, false, false, recordUndo: false);
+        Transaction rows = null;
+        TableDef replaced = null;
+        var committed = false;
+        try
+        {
+          var builder = Database.Catalog.ToBuilder();
+          var changed = new List<TableDef>();
+          replaced = new DdlExecutor(Database, tx, builder, sql, changed).Truncate(table);
+          var snapshot = builder.Build();
+          Database.SchemaLock.EnterWriteLock();
+          try
+          {
+            rows = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+            // AUTOINCREMENT ids stay above every id the old storage handed out; its mark is
+            // reserved ahead of them.
+            if (table.AutoIncrement)
+            {
+              var mark = Database.ReadRowidHighWater(table.StorageId);
+              Database.WriteRowidHighWater(replaced.StorageId, mark);
+              Database.Runtime(replaced).ContinueFrom(Database.Runtime(table), mark);
+            }
+            committed = tx.TryCommit(Durable);
+            if (committed)
+              Database.Publish(snapshot, changed, tx.CommitTimestamp);
+          }
+          finally
+          {
+            Database.SchemaLock.ExitWriteLock();
+          }
+        }
+        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        {
+          tx.Rollback();
+        }
+        catch
+        {
+          tx.Rollback();
+          rows?.Dispose();
+          throw;
+        }
+        if (committed)
+        {
+          using (rows)
+            removed = CountKeys(SmallestStorage(table), long.MaxValue, rows);
+          return true;
+        }
+        rows?.Dispose();
+        if (DateTime.UtcNow > deadline)
+          throw ZoneSqlException.Conflict();
+        Thread.Sleep(Random.Shared.Next(1, 5));
+      }
+    }
+    finally
+    {
+      ReleaseDdlGate();
+    }
+  }
+
+  /// <summary>The storage holding one entry per row with the fewest columns: a complete index, or the table.</summary>
+  static int SmallestStorage(TableDef table)
+  {
+    var storage = table.StorageId;
+    var width = int.MaxValue;
+    foreach (var index in table.Indexes)
+    {
+      if (index.Where != null)
+        continue;
+      var w = index.Columns.Length + index.Include.Length;
+      if (w < width)
+      {
+        width = w;
+        storage = index.StorageId;
+      }
+    }
+    return storage;
+  }
+
+  /// <summary>Counts the keys of a storage id, up to a limit, in a transaction (or a new one).</summary>
+  long CountKeys(int storageId, long limit, Transaction tx)
+  {
+    var b = new Storage.KeyBuilder();
+    b.WriteInt64(storageId);
+    var lower = b.ToKey();
+    b.AppendPrefixEnd();
+    var upper = b.ToKey();
+    var own = tx == null;
+    tx ??= new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    try
+    {
+      long count = 0;
+      using var it = tx.CreateIterator(false, 0, false);
+      it.Seek(in lower);
+      while (count < limit && it.Next())
+      {
+        var key = it.CurrentKey;
+        if (Storage.StoreKey.Compare(in key, in upper) >= 0)
+          break;
+        ++count;
+      }
+      return count;
+    }
+    finally
+    {
+      if (own)
+        tx.Dispose();
+    }
+  }
 
   internal void ExecuteDdl(Statement statement, string sql)
   {

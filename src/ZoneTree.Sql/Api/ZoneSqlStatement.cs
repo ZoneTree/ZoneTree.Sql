@@ -708,6 +708,9 @@ public sealed class ZoneSqlStatement : IDisposable
               explicitTx.ReleaseUndo(mark);
           }
         }
+        else if (Syntax is DeleteStatement delete && plan is DeletePlan deletePlan
+            && session.TryTruncate(delete, deletePlan, Sql, out var removed))
+          result = new DmlResult { Changes = removed };
         else
           result = session.RunAutocommit(tx => RunPlan(tx, ctx));
       }

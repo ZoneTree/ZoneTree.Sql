@@ -25,6 +25,9 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   long executionId;
 
+  /// <summary>Explicit transactions open in any session (the truncate optimization waits for none).</summary>
+  internal int OpenTransactions;
+
   int disposed;
 
   internal Store Store { get; }
