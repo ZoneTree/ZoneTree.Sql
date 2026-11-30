@@ -1,0 +1,161 @@
+using System.Data;
+using Dapper;
+
+namespace ZoneTree.Sql.UnitTests.Data;
+
+public sealed class AdoNetTests
+{
+  sealed class User
+  {
+    public long Id { get; set; }
+    public string Name { get; set; }
+    public double Score { get; set; }
+    public bool Active { get; set; }
+  }
+
+  static ZoneSqlConnection Memory()
+  {
+    var c = new ZoneSqlConnection("Data Source=:memory:");
+    c.Open();
+    return c;
+  }
+
+  [Test]
+  public void CommandsAndParameters()
+  {
+    using var c = Memory();
+    using var create = c.CreateCommand();
+    create.CommandText = "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, v REAL)";
+    Assert.That(create.ExecuteNonQuery(), Is.EqualTo(-1));
+
+    using var insert = c.CreateCommand();
+    insert.CommandText = "INSERT INTO t (name, v) VALUES (@name, $v)";
+    insert.Parameters.AddWithValue("@name", "ada");
+    insert.Parameters.AddWithValue("v", 1.5);
+    Assert.That(insert.ExecuteNonQuery(), Is.EqualTo(1));
+    insert.Parameters["@name"].Value = "grace";
+    insert.Parameters["v"].Value = 2.5;
+    Assert.That(insert.ExecuteNonQuery(), Is.EqualTo(1));
+
+    using var positional = c.CreateCommand();
+    positional.CommandText = "SELECT name FROM t WHERE id = ?";
+    positional.Parameters.Add(new ZoneSqlParameter { Value = 2L });
+    Assert.That(positional.ExecuteScalar(), Is.EqualTo("grace"));
+
+    using var count = new ZoneSqlCommand("SELECT count(*) FROM t", c);
+    Assert.That(count.ExecuteScalar(), Is.EqualTo(2L));
+  }
+
+  [Test]
+  public void ReaderWithTypesAndResultSets()
+  {
+    using var c = Memory();
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL, v REAL, d DATE, g UUID, b BLOB, f BOOLEAN);" +
+        "INSERT INTO t VALUES (1, 'a', 0.5, '2026-11-30', '0f8fad5b-d9cb-469f-a165-70867728950e', X'0102', TRUE);" +
+        "SELECT id, name, v, d, g, b, f FROM t; SELECT 42 AS answer";
+    using var r = cmd.ExecuteReader();
+    Assert.That(r.HasRows, Is.True);
+    Assert.That(r.FieldCount, Is.EqualTo(7));
+    Assert.That(r.Read(), Is.True);
+    Assert.That(r.GetInt64(0), Is.EqualTo(1));
+    Assert.That(r.GetString(1), Is.EqualTo("a"));
+    Assert.That(r.GetDouble(2), Is.EqualTo(0.5));
+    Assert.That(r.GetFieldValue<DateOnly>(3), Is.EqualTo(new DateOnly(2026, 11, 30)));
+    Assert.That(r.GetGuid(4), Is.EqualTo(Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e")));
+    Assert.That(r.GetFieldValue<byte[]>(5), Is.EqualTo(new byte[] { 1, 2 }));
+    Assert.That(r.GetBoolean(6), Is.True);
+    Assert.That(r.GetFieldType(0), Is.EqualTo(typeof(long)));
+    Assert.That(r.GetName(1), Is.EqualTo("name"));
+    Assert.That(r.GetOrdinal("NAME"), Is.EqualTo(1));
+    Assert.That(r.Read(), Is.False);
+    Assert.That(r.NextResult(), Is.True);
+    Assert.That(r.Read(), Is.True);
+    Assert.That(r["answer"], Is.EqualTo(42L));
+    Assert.That(r.NextResult(), Is.False);
+  }
+
+  [Test]
+  public void Transactions()
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    using (var tx = c.BeginTransaction())
+    {
+      c.Execute("INSERT INTO t VALUES (1, 'a')", transaction: tx);
+      tx.Rollback();
+    }
+    Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM t"), Is.EqualTo(0));
+    using (var tx = c.BeginTransaction())
+    {
+      c.Execute("INSERT INTO t VALUES (1, 'a')", transaction: tx);
+      c.Execute("INSERT INTO t VALUES (2, 'b')", transaction: tx);
+      tx.Commit();
+    }
+    Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM t"), Is.EqualTo(2));
+    using (var tx = c.BeginTransaction())
+    {
+      c.Execute("INSERT INTO t VALUES (3, 'c')", transaction: tx);
+    }
+    Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM t"), Is.EqualTo(2), "disposing rolls back");
+  }
+
+  [Test]
+  public void Dapper()
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL NOT NULL, active BOOLEAN NOT NULL)");
+    c.Execute("INSERT INTO users (name, score, active) VALUES (@Name, @Score, @Active)",
+        new[] { new User { Name = "ada", Score = 9.5, Active = true }, new User { Name = "linus", Score = 7, Active = false } });
+    var users = c.Query<User>("SELECT id, name, score, active FROM users ORDER BY id").ToList();
+    Assert.That(users, Has.Count.EqualTo(2));
+    Assert.That(users[0].Name, Is.EqualTo("ada"));
+    Assert.That(users[1].Score, Is.EqualTo(7));
+    Assert.That(users[1].Active, Is.False);
+    var one = c.QuerySingle<User>("SELECT * FROM users WHERE id = @id", new { id = 2L });
+    Assert.That(one.Name, Is.EqualTo("linus"));
+    var names = c.Query<string>("SELECT name FROM users WHERE score > @min", new { min = 8 }).ToList();
+    Assert.That(names, Is.EqualTo(new[] { "ada" }));
+    Assert.That(c.Execute("UPDATE users SET score = score + 1"), Is.EqualTo(2));
+  }
+
+  [Test]
+  public void FileDatabaseIsSharedAndPersistent()
+  {
+    var directory = Path.Combine(TestContext.CurrentContext.WorkDirectory, "ado-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      var cs = $"Data Source={directory}";
+      using (var a = new ZoneSqlConnection(cs))
+      using (var b = new ZoneSqlConnection(cs))
+      {
+        a.Open();
+        b.Open();
+        a.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+        a.Execute("INSERT INTO t VALUES (1, 'x')");
+        Assert.That(b.ExecuteScalar<string>("SELECT v FROM t WHERE id = 1"), Is.EqualTo("x"));
+      }
+      ZoneSqlConnection.ClearAllPools();
+      using (var c = new ZoneSqlConnection(cs))
+      {
+        c.Open();
+        Assert.That(c.ExecuteScalar<string>("SELECT v FROM t"), Is.EqualTo("x"));
+        c.Execute("ALTER TABLE t ADD COLUMN w INTEGER DEFAULT 5");
+        c.Execute("CREATE INDEX t_w ON t (w)");
+      }
+      ZoneSqlConnection.ClearAllPools();
+      using (var c = new ZoneSqlConnection(cs))
+      {
+        c.Open();
+        Assert.That(c.ExecuteScalar<long>("SELECT w FROM t WHERE w = 5"), Is.EqualTo(5));
+        Assert.That(c.ExecuteScalar<string>("PRAGMA integrity_check"), Is.EqualTo("ok"));
+      }
+      ZoneSqlConnection.ClearAllPools();
+    }
+    finally
+    {
+      if (Directory.Exists(directory))
+        Directory.Delete(directory, true);
+    }
+  }
+}

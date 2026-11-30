@@ -1,0 +1,366 @@
+using System.Collections;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
+using System.Text;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql;
+
+/// <summary>
+/// Reads the results of a command's statements, one result set per statement that
+/// returns rows. Text getters can read UTF-8 in place through GetFieldValue&lt;ReadOnlyMemory&lt;byte&gt;&gt;.
+/// </summary>
+public sealed class ZoneSqlDataReader : DbDataReader
+{
+  readonly ZoneSqlCommand command;
+
+  readonly List<ZoneSqlStatement> statements;
+
+  readonly CommandBehavior behavior;
+
+  int index = -1;
+
+  ZoneSqlStatement current;
+
+  bool firstRowPending;
+
+  bool hasRows;
+
+  bool closed;
+
+  int recordsAffected = -1;
+
+  internal ZoneSqlDataReader(ZoneSqlCommand command, List<ZoneSqlStatement> statements, CommandBehavior behavior)
+  {
+    this.command = command;
+    this.statements = statements;
+    this.behavior = behavior;
+    try
+    {
+      Advance();
+    }
+    catch
+    {
+      Close();
+      throw;
+    }
+  }
+
+  /// <summary>Runs statements until one returns rows; steps to its first row.</summary>
+  bool Advance()
+  {
+    current = null;
+    while (++index < statements.Count)
+    {
+      var s = statements[index];
+      s.Reset();
+      command.Bind(s);
+      if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+      {
+        var changes = s.Execute();
+        if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+          recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
+        continue;
+      }
+      current = s;
+      hasRows = s.Step();
+      firstRowPending = true;
+      if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+        recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)s.Session.Changes;
+      if (s.ColumnCount == 0)
+      {
+        // A PRAGMA that sets a value returns no columns: not a result set.
+        s.Reset();
+        current = null;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  public override bool Read()
+  {
+    if (current == null)
+      return false;
+    if (firstRowPending)
+    {
+      firstRowPending = false;
+      return hasRows;
+    }
+    return current.Step();
+  }
+
+  public override bool NextResult()
+  {
+    if (closed)
+      return false;
+    current?.Reset();
+    return Advance();
+  }
+
+  public override int Depth => 0;
+
+  public override bool IsClosed => closed;
+
+  public override int RecordsAffected => recordsAffected;
+
+  public override bool HasRows => hasRows;
+
+  public override int FieldCount => current?.ColumnCount ?? 0;
+
+  public override object this[int ordinal] => GetValue(ordinal);
+
+  public override object this[string name] => GetValue(GetOrdinal(name));
+
+  ZoneSqlStatement Current => current ?? throw new InvalidOperationException("No result set is open.");
+
+  public override string GetName(int ordinal) => Current.GetName(ordinal);
+
+  public override int GetOrdinal(string name)
+  {
+    var s = Current;
+    for (var i = 0; i < s.ColumnCount; ++i)
+    {
+      if (string.Equals(s.GetName(i), name, StringComparison.Ordinal))
+        return i;
+    }
+    for (var i = 0; i < s.ColumnCount; ++i)
+    {
+      if (string.Equals(s.GetName(i), name, StringComparison.OrdinalIgnoreCase))
+        return i;
+    }
+    throw new IndexOutOfRangeException($"no column named {name}");
+  }
+
+  public override string GetDataTypeName(int ordinal) => Current.GetDeclaredType(ordinal);
+
+  [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties)]
+  public override Type GetFieldType(int ordinal) => Current.GetColumnType(ordinal) switch
+  {
+    SqlType.Integer => typeof(long),
+    SqlType.Real => typeof(double),
+    SqlType.Text => typeof(string),
+    SqlType.Blob => typeof(byte[]),
+    SqlType.Boolean => typeof(bool),
+    SqlType.Decimal => typeof(decimal),
+    SqlType.Date => typeof(DateOnly),
+    SqlType.Time => typeof(TimeOnly),
+    SqlType.Timestamp => typeof(DateTime),
+    SqlType.Uuid => typeof(Guid),
+    _ => typeof(object),
+  };
+
+  public override bool IsDBNull(int ordinal) => Current.IsNull(ordinal);
+
+  public override object GetValue(int ordinal) => Current.GetValue(ordinal).ToObject();
+
+  public override int GetValues(object[] values)
+  {
+    var n = Math.Min(values.Length, FieldCount);
+    for (var i = 0; i < n; ++i)
+      values[i] = GetValue(i);
+    return n;
+  }
+
+  public override bool GetBoolean(int ordinal) => Current.GetBoolean(ordinal);
+
+  public override byte GetByte(int ordinal) => checked((byte)Current.GetInt64(ordinal));
+
+  public override short GetInt16(int ordinal) => checked((short)Current.GetInt64(ordinal));
+
+  public override int GetInt32(int ordinal) => checked((int)Current.GetInt64(ordinal));
+
+  public override long GetInt64(int ordinal) => Current.GetInt64(ordinal);
+
+  public override float GetFloat(int ordinal) => (float)Current.GetDouble(ordinal);
+
+  public override double GetDouble(int ordinal) => Current.GetDouble(ordinal);
+
+  public override decimal GetDecimal(int ordinal) => Current.GetDecimal(ordinal);
+
+  public override string GetString(int ordinal) => Current.GetString(ordinal);
+
+  public override char GetChar(int ordinal)
+  {
+    var s = Current.GetString(ordinal);
+    return string.IsNullOrEmpty(s) ? '\0' : s[0];
+  }
+
+  public override Guid GetGuid(int ordinal)
+  {
+    var v = Current.GetValue(ordinal);
+    return v.Type switch
+    {
+      SqlType.Uuid => v.Guid,
+      SqlType.Text => Guid.Parse(v.TextValue),
+      SqlType.Blob => new Guid(v.Span),
+      _ => throw new InvalidCastException($"cannot read {v.Type.DeclaredName()} as Guid"),
+    };
+  }
+
+  public override DateTime GetDateTime(int ordinal)
+  {
+    var v = Current.GetValue(ordinal);
+    return v.Type switch
+    {
+      SqlType.Timestamp => v.TimestampValue,
+      SqlType.Date => v.DateValue.ToDateTime(TimeOnly.MinValue),
+      SqlType.Text => Expressions.Conversions.TryParseTimestamp(v.TextValue, out var d) ? d : DateTime.Parse(v.TextValue, System.Globalization.CultureInfo.InvariantCulture),
+      SqlType.Integer => DateTime.UnixEpoch.AddSeconds(v.Int64),
+      _ => throw new InvalidCastException($"cannot read {v.Type.DeclaredName()} as DateTime"),
+    };
+  }
+
+  public override long GetBytes(int ordinal, long dataOffset, byte[] buffer, int bufferOffset, int length)
+  {
+    var span = Current.GetUtf8(ordinal);
+    if (buffer == null)
+      return span.Length;
+    var n = (int)Math.Max(0, Math.Min(length, span.Length - dataOffset));
+    span.Slice((int)dataOffset, n).CopyTo(buffer.AsSpan(bufferOffset));
+    return n;
+  }
+
+  public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
+  {
+    var s = Current.GetString(ordinal) ?? "";
+    if (buffer == null)
+      return s.Length;
+    var n = (int)Math.Max(0, Math.Min(length, s.Length - dataOffset));
+    s.CopyTo((int)dataOffset, buffer, bufferOffset, n);
+    return n;
+  }
+
+  public override Stream GetStream(int ordinal) => new MemoryStream(Current.GetBlob(ordinal) ?? [], writable: false);
+
+  public override TextReader GetTextReader(int ordinal) => new StringReader(Current.GetString(ordinal) ?? "");
+
+  public override T GetFieldValue<T>(int ordinal)
+  {
+    var s = Current;
+    if (typeof(T) == typeof(long))
+      return (T)(object)s.GetInt64(ordinal);
+    if (typeof(T) == typeof(int))
+      return (T)(object)GetInt32(ordinal);
+    if (typeof(T) == typeof(string))
+      return (T)(object)s.GetString(ordinal);
+    if (typeof(T) == typeof(double))
+      return (T)(object)s.GetDouble(ordinal);
+    if (typeof(T) == typeof(bool))
+      return (T)(object)s.GetBoolean(ordinal);
+    if (typeof(T) == typeof(byte[]))
+      return (T)(object)s.GetBlob(ordinal);
+    if (typeof(T) == typeof(ReadOnlyMemory<byte>))
+    {
+      var v = s.GetValue(ordinal);
+      return (T)(object)(v.IsNull ? ReadOnlyMemory<byte>.Empty : v.Type is SqlType.Text or SqlType.Blob ? new ReadOnlyMemory<byte>(v.Bytes.Array, v.Bytes.Offset, v.Bytes.Length) : Encoding.UTF8.GetBytes(v.ToString()));
+    }
+    if (typeof(T) == typeof(decimal))
+      return (T)(object)s.GetDecimal(ordinal);
+    if (typeof(T) == typeof(Guid))
+      return (T)(object)GetGuid(ordinal);
+    if (typeof(T) == typeof(DateTime))
+      return (T)(object)GetDateTime(ordinal);
+    if (typeof(T) == typeof(DateOnly))
+    {
+      var v = s.GetValue(ordinal);
+      return (T)(object)(v.Type == SqlType.Date ? v.DateValue : DateOnly.FromDateTime(GetDateTime(ordinal)));
+    }
+    if (typeof(T) == typeof(TimeOnly))
+    {
+      var v = s.GetValue(ordinal);
+      return (T)(object)(v.Type == SqlType.Time ? v.TimeValue : TimeOnly.Parse(v.ToString(), System.Globalization.CultureInfo.InvariantCulture));
+    }
+    if (typeof(T) == typeof(TimeSpan))
+    {
+      var v = s.GetValue(ordinal);
+      return (T)(object)(v.Type == SqlType.Time ? v.TimeValue.ToTimeSpan() : TimeSpan.Parse(v.ToString(), System.Globalization.CultureInfo.InvariantCulture));
+    }
+    if (typeof(T) == typeof(DateTimeOffset))
+      return (T)(object)new DateTimeOffset(DateTime.SpecifyKind(GetDateTime(ordinal), DateTimeKind.Utc));
+    if (typeof(T) == typeof(short))
+      return (T)(object)GetInt16(ordinal);
+    if (typeof(T) == typeof(byte))
+      return (T)(object)GetByte(ordinal);
+    if (typeof(T) == typeof(float))
+      return (T)(object)GetFloat(ordinal);
+    if (typeof(T) == typeof(char))
+      return (T)(object)GetChar(ordinal);
+    if (typeof(T) == typeof(Stream))
+      return (T)(object)GetStream(ordinal);
+    if (typeof(T) == typeof(TextReader))
+      return (T)(object)GetTextReader(ordinal);
+    if (s.IsNull(ordinal) && default(T) == null)
+      return default;
+    var value = GetValue(ordinal);
+    if (value is T t)
+      return t;
+    var target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+    if (target.IsEnum)
+      return (T)Enum.ToObject(target, s.GetInt64(ordinal));
+    return (T)Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  public override IEnumerator GetEnumerator() => new DbEnumerator(this, closeReader: false);
+
+  [UnconditionalSuppressMessage("Trimming", "IL2111", Justification = "The DataType column holds System.Type values of primitive types, which are always kept.")]
+  public override DataTable GetSchemaTable()
+  {
+    var table = new DataTable("SchemaTable");
+    table.Columns.Add("ColumnName", typeof(string));
+    table.Columns.Add("ColumnOrdinal", typeof(int));
+    table.Columns.Add("ColumnSize", typeof(int));
+    table.Columns.Add("DataType", typeof(Type));
+    table.Columns.Add("DataTypeName", typeof(string));
+    table.Columns.Add("AllowDBNull", typeof(bool));
+    table.Columns.Add("BaseColumnName", typeof(string));
+    table.Columns.Add("BaseTableName", typeof(string));
+    table.Columns.Add("IsKey", typeof(bool));
+    for (var i = 0; i < FieldCount; ++i)
+    {
+      var column = Current.Column(i);
+      var row = table.NewRow();
+      row["ColumnName"] = column.Name;
+      row["ColumnOrdinal"] = i;
+      row["ColumnSize"] = -1;
+      row["DataType"] = GetFieldType(i);
+      row["DataTypeName"] = GetDataTypeName(i);
+      row["AllowDBNull"] = !(column.Source?.NotNull ?? false);
+      row["BaseColumnName"] = column.Source?.Name ?? (object)DBNull.Value;
+      row["BaseTableName"] = column.Table ?? (object)DBNull.Value;
+      row["IsKey"] = column.Source?.IsPrimaryKey ?? false;
+      table.Rows.Add(row);
+    }
+    return table;
+  }
+
+  public override void Close()
+  {
+    if (closed)
+      return;
+    closed = true;
+    current?.Reset();
+    // Statements after the current one still run, as ADO.NET providers run them on close.
+    while (++index < statements.Count)
+    {
+      var s = statements[index];
+      s.Reset();
+      command.Bind(s);
+      s.Execute();
+    }
+    current = null;
+    if (command.ActiveReader == this)
+      command.ActiveReader = null;
+    if ((behavior & CommandBehavior.CloseConnection) != 0)
+      command.Connection?.Close();
+  }
+
+  protected override void Dispose(bool disposing)
+  {
+    if (disposing)
+      Close();
+    base.Dispose(disposing);
+  }
+}
