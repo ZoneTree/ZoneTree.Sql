@@ -95,10 +95,15 @@ internal sealed class DdlExecutor
 
   int NextStorageId() => temp ? database.NextTemporaryId() : Record.NextStorageId++;
 
+  /// <summary>The ids of the last record this DDL saved, so an unchanged record is not written again.</summary>
+  (int ObjectId, int StorageId) savedRecord = (-1, -1);
+
   void SaveRecord()
   {
-    if (record != null && !temp)
-      CatalogStore.WriteDatabaseRecord(tx, record);
+    if (record == null || temp || savedRecord == (record.NextObjectId, record.NextStorageId))
+      return;
+    CatalogStore.WriteDatabaseRecord(tx, record);
+    savedRecord = (record.NextObjectId, record.NextStorageId);
   }
 
   public void Execute(Statement statement)
@@ -436,6 +441,8 @@ internal sealed class DdlExecutor
     }
     if (!catalog.Tables.TryGetValue(s.Table, out var original))
       throw ZoneSqlException.Error($"no such table: main.{s.Table}");
+    // Read-only transactions at this snapshot can scan the table only when this one wrote nothing yet.
+    var ownWrites = tx.HasWrites;
     var table = Replace(original);
     var columns = new List<KeyColumn>();
     Expr[] expressions = null;
@@ -505,24 +512,108 @@ internal sealed class DdlExecutor
     table.Indexes.Add(index);
     catalog.Indexes[name] = index;
     WriteIndex(index);
-    Backfill(table, index);
+    // The catalog's keys sort before the entries, so writing them first keeps the transaction's
+    // written keys in ascending order, which its commit then need not sort.
+    SaveRecord();
+    Backfill(table, index, ownWrites);
   }
 
-  /// <summary>Writes the entries of a new index for every row, checking uniqueness.</summary>
-  void Backfill(TableDef table, IndexDef index)
+  /// <summary>The most entries of a new index one batched write hands the transaction.</summary>
+  const int BackfillBatchSize = 16_384;
+
+  /// <summary>
+  /// The entries of a new index, gathered from a part of the table's rows.
+  /// </summary>
+  sealed class IndexEntries
   {
-    var codec = new TableCodec(table);
-    var row = new SqlValue[codec.RowWidth];
-    var keys = new KeyBuilder();
+    public readonly TableCodec Codec;
+    public readonly SqlValue[] Row;
+    public readonly List<StoreKey> Keys = [];
+    public readonly List<byte[]> Values = [];
+
+    public IndexEntries(TableDef table)
+    {
+      Codec = new TableCodec(table);
+      Row = new SqlValue[Codec.RowWidth];
+    }
+  }
+
+  /// <summary>
+  /// Writes the entries of a new index for every row, checking uniqueness.
+  /// </summary>
+  /// <remarks>
+  /// The entries are gathered from a scan of the table, on several threads for a large table,
+  /// then sorted: equal neighbours are duplicates of a unique index, and the sorted entries are
+  /// written in large ascending batches. The index's key range is new and empty, so a batch
+  /// fills whole B+tree leaves, and the written keys of the transaction stay in order. The
+  /// writes are the transaction's like any other: invisible until the commit, and undone with
+  /// a statement that fails.
+  /// </remarks>
+  void Backfill(TableDef table, IndexDef index, bool ownWrites)
+  {
     var prefix = new KeyBuilder();
     prefix.WriteInt64(table.StorageId);
     var lower = prefix.ToKey();
     var prefixLength = prefix.Length;
     prefix.AppendPrefixEnd();
     var upper = prefix.ToKey();
-    var seen = index.Unique ? new HashSet<ByteKey>(Expressions.ByteKeyComparer.Instance) : null;
-    using var it = tx.CreateIterator(false, 64, false);
-    it.Seek(lower);
+    var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength);
+    if (parts == null)
+    {
+      var entries = new IndexEntries(table);
+      using (var it = tx.CreateIterator(false, 64, false))
+        Gather(it, index, lower, upper, prefixLength, entries);
+      parts = [entries];
+    }
+    var count = 0;
+    foreach (var part in parts)
+      count += part.Keys.Count;
+    var keys = new StoreKey[count];
+    var values = new byte[count][];
+    var filled = 0;
+    foreach (var part in parts)
+    {
+      part.Keys.CopyTo(keys, filled);
+      part.Values.CopyTo(values, filled);
+      filled += part.Keys.Count;
+    }
+    parts = null;
+    var order = new int[count];
+    for (var i = 0; i < count; ++i)
+      order[i] = i;
+    ParallelSort.Sort(order, 0, count, (x, y) => StoreKey.Compare(in keys[x], in keys[y]), Math.Max(1, database.Options.MaxDegreeOfParallelism));
+    // Entries with a NULL hold their row's key, so only two rows' equal values are equal entries.
+    if (index.Unique)
+    {
+      for (var i = 1; i < count; ++i)
+      {
+        if (StoreKey.Compare(in keys[order[i - 1]], in keys[order[i]]) == 0)
+          throw new ZoneSqlException(ZoneSqlConstraint.Unique, index.HasExpressions
+              ? $"UNIQUE constraint failed: index '{index.Name}'"
+              : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
+      }
+    }
+    var batchKeys = new StoreKey[Math.Min(count, BackfillBatchSize)];
+    var batchValues = new byte[batchKeys.Length][];
+    for (var start = 0; start < count; start += batchKeys.Length)
+    {
+      var length = Math.Min(batchKeys.Length, count - start);
+      for (var i = 0; i < length; ++i)
+      {
+        var entry = order[start + i];
+        batchKeys[i] = keys[entry];
+        batchValues[i] = values[entry];
+      }
+      tx.PutMany(batchKeys.AsSpan(0, length), batchValues.AsSpan(0, length));
+    }
+  }
+
+  /// <summary>Adds the entries of the rows from the iterator's position up to the upper key.</summary>
+  void Gather(ZoneTree.Transactional.ITransactionIterator<StoreKey, byte[]> it, IndexDef index, StoreKey from, StoreKey upper, int prefixLength, IndexEntries entries)
+  {
+    var codec = entries.Codec;
+    var row = entries.Row;
+    it.Seek(from);
     while (it.Next())
     {
       var key = it.CurrentKey;
@@ -533,15 +624,46 @@ internal sealed class DdlExecutor
       codec.DecodeRow(in key, value, row);
       if (index.Where != null && !database.PartialIndexMatches(index, row))
         continue;
-      var rowKeyBytes = key.ToArray();
-      var suffix = rowKeyBytes.AsSpan(prefixLength);
-      codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
-      if (seen != null && !codec.HasNullIn(index, row) && !seen.Add(new ByteKey(entryKey.ToArray())))
-        throw new ZoneSqlException(ZoneSqlConstraint.Unique, index.HasExpressions
-            ? $"UNIQUE constraint failed: index '{index.Name}'"
-            : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
-      tx.Put(in entryKey, entryValue, null);
+      var bytes = codec.KeyBytes(in key, out var length);
+      codec.IndexEntry(index, row, bytes.AsSpan(prefixLength, length - prefixLength), out var entryKey, out var entryValue);
+      entries.Keys.Add(entryKey);
+      entries.Values.Add(entryValue);
     }
+  }
+
+  /// <summary>
+  /// Gathers the entries on several threads, each part of the table's range in a read-only
+  /// transaction at this transaction's snapshot, which protects the range as its own scan would.
+  /// Null when the table is small, parallelism is off, or a commit came after the snapshot.
+  /// </summary>
+  IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength)
+  {
+    var degree = database.Options.MaxDegreeOfParallelism;
+    if (degree <= 1 || ParallelScan.InWorker)
+      return null;
+    var context = new ExecContext { Database = database, Transaction = tx };
+    var splits = RangeSplitter.Split(context, lower, upper, degree * 4);
+    if (splits.Count == 0)
+      return null;
+    var workers = Math.Min(degree, splits.Count + 1);
+    var transactions = ParallelScan.Snapshots(context, workers);
+    if (transactions == null)
+      return null;
+    // A commit into the table after the snapshot would add a row the scan missed.
+    tx.Writer.ProtectRange(in lower, in upper);
+    var bounds = new StoreKey[splits.Count + 2];
+    bounds[0] = lower;
+    splits.CopyTo(bounds, 1);
+    bounds[^1] = upper;
+    var parts = new IndexEntries[workers];
+    for (var w = 0; w < workers; ++w)
+      parts[w] = new IndexEntries(table);
+    ParallelScan.Run(context, transactions, splits.Count + 1, (w, p, worker) =>
+    {
+      using var it = worker.Transaction.CreateIterator(false, 64, false);
+      Gather(it, index, bounds[p], bounds[p + 1], prefixLength, parts[w]);
+    });
+    return parts;
   }
 
   /// <summary>A copy of a table definition for this DDL to change; the old one becomes stale at publish.</summary>

@@ -166,6 +166,83 @@ internal sealed class Transaction : IDisposable
     return writer.TryGetForUpdate(in key, out value);
   }
 
+  /// <summary>
+  /// Reads a key that the caller writes if it is absent: a key with a value is protected like
+  /// <see cref="TryGetForUpdate"/> protects it, and an absent one by the caller's write of it.
+  /// </summary>
+  /// <remarks>
+  /// An absent key joins no read set, which saves the bookkeeping of a key the write keeps anyway.
+  /// Its absence must decide nothing but that write: a statement that does not write it ends
+  /// because of another key, whose value is protected.
+  /// </remarks>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool TryGetForInsert(in StoreKey key, out byte[] value)
+  {
+    EnsureWritable();
+    if (behind != null && behind.TryGetPending(in key, out value, out var found))
+      return found;
+    return writer.TryGetForInsert(in key, out value);
+  }
+
+  /// <summary>
+  /// Writes a key unless it has a value: an insert if absent, protected like
+  /// <see cref="TryGetForUpdate"/> followed by <see cref="Put"/>. Returns false with the
+  /// value it has otherwise.
+  /// </summary>
+  /// <remarks>
+  /// Direct writes check and write in one call of the ZoneTree transaction. Once the background
+  /// workers write for the transaction, the write goes to them like any other, after the check.
+  /// </remarks>
+  public bool TryAdd(in StoreKey key, byte[] value, out byte[] existing)
+  {
+    EnsureWritable();
+    if (behind != null)
+    {
+      if (TryGetForInsert(in key, out existing))
+        return false;
+      Put(in key, value, null);
+      return true;
+    }
+    if (!writer.TryAdd(in key, in value, out existing))
+      return false;
+    if (RecordUndo)
+      (undo ??= []).Add(new UndoEntry(key, null));
+    HasWrites = true;
+    ++WriteVersion;
+    Track(in key);
+    if (AllowWriteBehind)
+      ++directWrites;
+    if (writer.HasConflict)
+      FailWithConflict();
+    return true;
+  }
+
+  /// <summary>
+  /// Writes keys that were absent, in one batch of the ZoneTree transaction: ascending keys
+  /// write whole B+tree leaves at a time, and keep the transaction's written keys ordered.
+  /// </summary>
+  public void PutMany(ReadOnlySpan<StoreKey> keys, ReadOnlySpan<byte[]> values)
+  {
+    EnsureWritable();
+    if (keys.Length == 0)
+      return;
+    // A background write of one of the keys would land after the batch.
+    Drain();
+    if (RecordUndo)
+    {
+      undo ??= [];
+      foreach (var key in keys)
+        undo.Add(new UndoEntry(key, null));
+    }
+    HasWrites = true;
+    ++WriteVersion;
+    foreach (ref readonly var key in keys)
+      Track(in key);
+    writer.UpsertMany(keys, values);
+    if (writer.HasConflict)
+      FailWithConflict();
+  }
+
   /// <summary>Writes a key. before is the value this write replaces, or null if the key was absent.</summary>
   public void Put(in StoreKey key, byte[] value, byte[] before)
   {

@@ -258,28 +258,59 @@ internal sealed class TableWriter
     var prefix = Codec.WriteRowKey(keys, row);
     var rowKey = keys.ToKey();
     var suffix = keys.Span[prefix..];
-    if (!fresh && tx.TryGetForUpdate(in rowKey, out var current))
+    // The last uniqueness check adds its key when absent, in one call: no check after it can
+    // skip or fail the row. The checks before it leave an absent key to the writes below.
+    var lastCheck = LastUniqueCheck(row);
+    byte[] encoded = null;
+    var rowAdded = false;
+    if (!fresh)
     {
-      switch (action)
+      bool present;
+      byte[] current;
+      if (lastCheck < 0)
       {
-        case ConflictAction.Ignore:
-          return false;
-        case ConflictAction.Replace:
-          DeleteExisting(tx, in rowKey, current);
-          // The deletion reused the key builder: rebuild the row key's bytes.
-          Codec.WriteRowKey(keys, row);
-          suffix = keys.Span[prefix..];
-          break;
-        default:
-          throw PrimaryKeyViolation();
+        encoded = Codec.EncodeRow(row);
+        present = !tx.TryAdd(in rowKey, encoded, out current);
+        rowAdded = !present;
+      }
+      else
+        present = tx.TryGetForInsert(in rowKey, out current);
+      if (present)
+      {
+        switch (action)
+        {
+          case ConflictAction.Ignore:
+            return false;
+          case ConflictAction.Replace:
+            DeleteExisting(tx, in rowKey, current);
+            // The deletion reused the key builder: rebuild the row key's bytes.
+            Codec.WriteRowKey(keys, row);
+            suffix = keys.Span[prefix..];
+            break;
+          default:
+            throw PrimaryKeyViolation();
+        }
       }
     }
-    foreach (var index in Table.Indexes)
+    var entryAdded = -1;
+    for (var i = 0; i <= lastCheck; ++i)
     {
+      var index = Table.Indexes[i];
       if (!index.Unique || Codec.HasNullIn(index, row))
         continue;
-      Codec.IndexEntry(index, row, suffix, out var entryKey, out _);
-      if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
+      Codec.IndexEntry(index, row, suffix, out var entryKey, out var newEntryValue);
+      bool present;
+      byte[] entryValue;
+      // A partial index takes the entry only for a row its condition matches.
+      if (i == lastCheck && (index.Where == null || database.PartialIndexMatches(index, row)))
+      {
+        present = !tx.TryAdd(in entryKey, newEntryValue, out entryValue);
+        if (!present)
+          entryAdded = i;
+      }
+      else
+        present = tx.TryGetForInsert(in entryKey, out entryValue);
+      if (!present)
         continue;
       switch (action)
       {
@@ -298,15 +329,33 @@ internal sealed class TableWriter
           throw UniqueViolation(index);
       }
     }
-    tx.Put(in rowKey, Codec.EncodeRow(row), null);
-    foreach (var index in Table.Indexes)
+    if (!rowAdded)
+      tx.Put(in rowKey, encoded ?? Codec.EncodeRow(row), null);
+    for (var i = 0; i < Table.Indexes.Count; ++i)
     {
+      if (i == entryAdded)
+        continue;
+      var index = Table.Indexes[i];
       if (index.Where != null && !database.PartialIndexMatches(index, row))
         continue;
       Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
       tx.Put(in entryKey, entryValue, null);
     }
     return true;
+  }
+
+  /// <summary>
+  /// The position of the last unique index that checks the row, one without NULL in its key; -1 when none does.
+  /// </summary>
+  int LastUniqueCheck(SqlValue[] row)
+  {
+    for (var i = Table.Indexes.Count - 1; i >= 0; --i)
+    {
+      var index = Table.Indexes[i];
+      if (index.Unique && !Codec.HasNullIn(index, row))
+        return i;
+    }
+    return -1;
   }
 
   void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
@@ -360,7 +409,8 @@ internal sealed class TableWriter
     var newKey = keys.ToKey();
     var newSuffix = keys.Span[prefix..].ToArray();
     var keyChanged = StoreKey.Compare(in oldKey, in newKey) != 0;
-    if (keyChanged && tx.TryGetForUpdate(in newKey, out var current))
+    // The new key and the new entries are written below, which protects the keys found absent.
+    if (keyChanged && tx.TryGetForInsert(in newKey, out var current))
     {
       switch (action)
       {
@@ -385,7 +435,7 @@ internal sealed class TableWriter
         if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow))
           continue;
         Codec.IndexEntry(index, newRow, newSuffix, out var entryKey, out _);
-        if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
+        if (!tx.TryGetForInsert(in entryKey, out var entryValue))
           continue;
         var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
         if (StoreKey.Compare(in otherKey, in oldKey) == 0)
