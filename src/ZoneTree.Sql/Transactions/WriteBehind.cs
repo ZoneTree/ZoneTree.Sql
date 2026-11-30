@@ -15,12 +15,20 @@ namespace ZoneTree.Sql.Transactions;
 /// the writes of one key are applied in order. Until they are applied, the transaction's
 /// own reads of those keys come from the pending maps, newest first; anything that reads
 /// ranges (iterators), and commit, rollback and undo, wait for the workers first.
+/// <para>
+/// A worker applies a batch with ZoneTree's batched writes: its WAL appends a batch under one
+/// lock acquisition, and its memory segment writes the keys of one B+tree leaf under one
+/// leaf lock. So the worker sorts the batch by key first, which puts ascending keys, such as
+/// a table's new rows, next to each other. The writes of a key in one transaction replace one
+/// stored version, so only the last write of a key in the batch is applied.
+/// </para>
 /// </remarks>
 internal sealed class WriteBehind
 {
   sealed class Generation
   {
-    public readonly Dictionary<StoreKey, byte[]> Values = new(StoreKeyEquality.Instance);
+    // Sized for a full generation: growing it would rehash on the statement thread.
+    public readonly Dictionary<StoreKey, byte[]> Values = new(GenerationSize, StoreKeyEquality.Instance);
     public int Outstanding;
     public bool Sealed;
   }
@@ -49,7 +57,36 @@ internal sealed class WriteBehind
 
   const int MaximumLiveGenerations = 16;
 
-  static readonly BlockingCollection<Batch>[] queues;
+  /// <summary>
+  /// A worker's queue of batches. The worker sleeps on the signal only when the queue
+  /// is empty, and says so in Sleeping, so handing over a batch to a busy worker is a
+  /// lock-free enqueue.
+  /// </summary>
+  sealed class Worker
+  {
+    public readonly ConcurrentQueue<Batch> Queue = new();
+    public readonly SemaphoreSlim Signal = new(0);
+    public int Sleeping;
+
+    // The worker's scratch space for applying a batch.
+    public readonly int[] Order = new int[BatchSize];
+    public readonly StoreKey[] SortKeys = new StoreKey[BatchSize];
+    public readonly StoreKey[] Keys = new StoreKey[BatchSize];
+    public readonly byte[][] Values = new byte[BatchSize][];
+    public readonly StoreKey[] Deleted = new StoreKey[BatchSize];
+  }
+
+  /// <summary>Orders a batch's writes by key, and the writes of a key by their order in the batch.</summary>
+  readonly struct ByKey(StoreKey[] keys) : IComparer<int>
+  {
+    public int Compare(int x, int y)
+    {
+      var order = StoreKey.Compare(in keys[x], in keys[y]);
+      return order != 0 ? order : x.CompareTo(y);
+    }
+  }
+
+  static readonly Worker[] queues;
 
   static readonly int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
 
@@ -69,10 +106,10 @@ internal sealed class WriteBehind
 
   static WriteBehind()
   {
-    queues = new BlockingCollection<Batch>[workers];
+    queues = new Worker[workers];
     for (var i = 0; i < workers; ++i)
     {
-      var queue = new BlockingCollection<Batch>(new ConcurrentQueue<Batch>());
+      var queue = new Worker();
       queues[i] = queue;
       var thread = new Thread(() => Work(queue)) { IsBackground = true, Name = "ZoneTree.Sql write-behind " + i };
       thread.Start();
@@ -86,36 +123,104 @@ internal sealed class WriteBehind
       buffers[i] = new Write[BatchSize];
   }
 
-  static void Work(BlockingCollection<Batch> queue)
+  static void Work(Worker worker)
   {
-    foreach (var batch in queue.GetConsumingEnumerable())
+    var spin = new SpinWait();
+    while (true)
     {
-      var owner = batch.Owner;
-      for (var i = 0; i < batch.Count; ++i)
+      if (!worker.Queue.TryDequeue(out var batch))
       {
-        ref readonly var item = ref batch.Items[i];
-        if (owner.failure == null)
+        // A busy statement hands over the next batch soon: spin a little before sleeping.
+        if (!spin.NextSpinWillYield)
         {
-          try
+          spin.SpinOnce();
+          continue;
+        }
+        spin.Reset();
+        // Set before checking the queue: a batch handed over after the check sees the
+        // flag and signals. When a producer took the flag, its signal must be consumed.
+        Interlocked.Exchange(ref worker.Sleeping, 1);
+        if (worker.Queue.IsEmpty || Interlocked.Exchange(ref worker.Sleeping, 0) == 0)
+          worker.Signal.Wait();
+        continue;
+      }
+      spin.Reset();
+      Apply(worker, batch);
+    }
+  }
+
+  static void Apply(Worker worker, Batch batch)
+  {
+    var owner = batch.Owner;
+    var count = batch.Count;
+    if (owner.failure == null)
+    {
+      try
+      {
+        var items = batch.Items;
+        var order = worker.Order.AsSpan(0, count);
+        var sortKeys = worker.SortKeys;
+        for (var i = 0; i < count; ++i)
+        {
+          order[i] = i;
+          sortKeys[i] = items[i].Key;
+        }
+        order.Sort(new ByKey(sortKeys));
+        var keys = worker.Keys;
+        var values = worker.Values;
+        var deleted = worker.Deleted;
+        int upserts = 0, deletes = 0;
+        for (var i = 0; i < count; ++i)
+        {
+          // The last write of a key is the last of its run in the order.
+          if (i + 1 < count && StoreKey.Compare(in sortKeys[order[i]], in sortKeys[order[i + 1]]) == 0)
+            continue;
+          ref readonly var item = ref items[order[i]];
+          if (ReferenceEquals(item.Value, Tombstone))
+            deleted[deletes++] = item.Key;
+          else
           {
-            var key = item.Key;
-            if (ReferenceEquals(item.Value, Tombstone))
-              batch.Writer.Delete(in key);
-            else
-            {
-              var value = item.Value;
-              batch.Writer.Upsert(in key, in value);
-            }
-          }
-          catch (Exception e)
-          {
-            Interlocked.CompareExchange(ref owner.failure, e, null);
+            keys[upserts] = item.Key;
+            values[upserts++] = item.Value;
           }
         }
-        Interlocked.Decrement(ref item.Generation.Outstanding);
+        try
+        {
+          if (upserts > 0)
+            batch.Writer.UpsertMany(keys.AsSpan(0, upserts), values.AsSpan(0, upserts));
+          if (deletes > 0)
+            batch.Writer.DeleteMany(deleted.AsSpan(0, deletes));
+        }
+        finally
+        {
+          // The scratch space keeps no references to the transaction's keys and values.
+          Array.Clear(sortKeys, 0, count);
+          Array.Clear(keys, 0, upserts);
+          Array.Clear(values, 0, upserts);
+          Array.Clear(deleted, 0, deletes);
+        }
       }
-      Interlocked.Add(ref owner.outstanding, -batch.Count);
+      catch (Exception e)
+      {
+        Interlocked.CompareExchange(ref owner.failure, e, null);
+      }
     }
+    // The writes of a batch are in the order of their generations.
+    var generation = batch.Items[0].Generation;
+    var applied = 0;
+    for (var i = 0; i < count; ++i)
+    {
+      var next = batch.Items[i].Generation;
+      if (next != generation)
+      {
+        Interlocked.Add(ref generation.Outstanding, -applied);
+        generation = next;
+        applied = 0;
+      }
+      ++applied;
+    }
+    Interlocked.Add(ref generation.Outstanding, -applied);
+    Interlocked.Add(ref owner.outstanding, -count);
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -146,7 +251,10 @@ internal sealed class WriteBehind
     if (n == 0)
       return;
     Interlocked.Add(ref outstanding, n);
-    queues[w].Add(new Batch(writer, this, buffers[w], n));
+    var worker = queues[w];
+    worker.Queue.Enqueue(new Batch(writer, this, buffers[w], n));
+    if (Volatile.Read(ref worker.Sleeping) == 1 && Interlocked.Exchange(ref worker.Sleeping, 0) == 1)
+      worker.Signal.Release();
     buffers[w] = new Write[BatchSize];
     fill[w] = 0;
   }

@@ -61,6 +61,15 @@ if (args.Length > 0 && args[0] == "breakdown")
   ZoneTree.Sql.Benchmarks.Breakdown.Run(dir, args.Length > 1 ? int.Parse(args[1]) : 1_000_000, args.Length > 2 ? int.Parse(args[2]) : 200, args.Length > 3 ? int.Parse(args[3]) : 0);
   return;
 }
+if (args.Length > 0 && args[0] == "bulk")
+{
+  // bulk [rows] [repeats]: the O7 bulk load and a CREATE INDEX, on a fresh database each repeat.
+  ZoneTree.Sql.Benchmarks.BulkLoad.Run(
+      Path.Combine(dataRoot, "bulk"),
+      args.Length > 1 ? int.Parse(args[1]) : 1_000_000,
+      args.Length > 2 ? int.Parse(args[2]) : 3);
+  return;
+}
 if (args.Length > 0 && args[0] == "points")
 {
   // points [rows] [ops] [loop seconds] [o1|o2|o3|raw|begin|storage]

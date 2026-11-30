@@ -66,10 +66,10 @@ author, each with the SQL-layer workaround in use:
 | `TryAdd` in transactions | One seek per insert with a caller-given key | `TryGetForUpdate` then `Upsert` |
 | Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | `DROP` returns at once and a background reaper tombstones the keys in batches (`Storage/StoragePurger.cs`) |
 | Savepoints in MVCC transactions | No undo log | Before-image undo log |
-| One WAL append per transaction batch, not per write | A transaction's writes serialize on `SharedWalStore.Append`'s lock at about 1 µs each, so one transaction tops out near 1M writes/s however many threads feed it: the bulk-load ceiling (O7) | Write-behind workers; they overlap the statement work but cannot pass the lock |
+| One WAL append per transaction batch, not per write | A transaction's writes serialize on `SharedWalStore.Append`'s lock at about 1 µs each, so one transaction tops out near 1M writes/s however many threads feed it: the bulk-load ceiling (O7) | Done in the engine's perf/bulk branch, not yet measured: `ITransaction.UpsertMany` and `DeleteMany` append a batch under one WAL lock acquisition and write a leaf's keys under one leaf lock. The write-behind workers apply their batches through them, sorted by key |
 | A compact sparse-array search (first key bytes in a `ulong[]`, Eytzinger order) | A cold point read costs about 1 µs, a hot one about 500 ns, mostly the binary search over sparse-array entries and the in-block search: O1 and O2 | Row cache for hot keys; sparse step 64 |
 | Value spans instead of a new `byte[]` per iterator `Next` | `BytesSerializer.Deserialize` is half of an index range's allocations | None |
-| Cheaper commit of large write sets | Sorting the read and written keys costs about 730 ns per bulk-loaded row at commit | None |
+| Cheaper commit of large write sets | Sorting the read and written keys costs about 730 ns per bulk-loaded row at commit | Done in the engine's perf/bulk branch, not yet measured: a large key list sorts on several threads, before the commit lock |
 
 ## SQL layer against the floor (phase 2)
 
