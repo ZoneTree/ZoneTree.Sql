@@ -416,8 +416,7 @@ public sealed class ZoneSqlStatement : IDisposable
   ExecContext Context()
   {
     context ??= new ExecContext { Database = session.Database, Session = session };
-    context.ExecutionId = session.Database.NextExecutionId();
-    context.StatementTime = DateTime.UtcNow;
+    context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = converted ?? [];
     return context;
   }
@@ -569,7 +568,7 @@ public sealed class ZoneSqlStatement : IDisposable
       var tx = session.ExplicitTransaction(write: false);
       if (tx == null)
       {
-        ownTransaction = new Transaction(session.Database.Store.Tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+        ownTransaction = session.AcquireReadTransaction();
         tx = ownTransaction;
       }
       ctx.Transaction = tx;
@@ -717,7 +716,7 @@ public sealed class ZoneSqlStatement : IDisposable
   {
     if (ownTransaction == null)
       return;
-    ownTransaction.TryCommit(false);
+    session.ReleaseReadTransaction(ownTransaction);
     ownTransaction = null;
   }
 

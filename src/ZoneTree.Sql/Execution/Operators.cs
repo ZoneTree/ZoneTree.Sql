@@ -23,6 +23,14 @@ internal abstract class Operator
   {
   }
 
+  /// <summary>
+  /// Tells the operator how many rows its consumer may need, before Open. Scans size
+  /// their first batch by it, so a LIMIT 50 does not read 2,048 rows.
+  /// </summary>
+  public virtual void SetLimitHint(long rows)
+  {
+  }
+
   /// <summary>For EXPLAIN.</summary>
   public abstract string Describe();
 
@@ -108,6 +116,8 @@ internal sealed class FilterOp : Operator
   public override void Open(ExecContext context) => input.Open(context);
 
   public override void Close() => input.Close();
+
+  public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
 
   public override DataChunk Next(ExecContext context)
   {
@@ -202,6 +212,8 @@ internal sealed class ProjectOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
+  public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
+
   public override void Open(ExecContext context) => input.Open(context);
 
   public override void Close() => input.Close();
@@ -249,6 +261,8 @@ internal sealed class TrimOp : Operator
   }
 
   public override IEnumerable<Operator> Children => [input];
+
+  public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
 
   public override void Open(ExecContext context) => input.Open(context);
 
@@ -309,6 +323,8 @@ internal sealed class LimitOp : Operator
     if (remaining < 0)
       remaining = long.MaxValue;
     toSkip = Math.Max(0, Evaluate(offset, context, 0));
+    if (remaining != long.MaxValue)
+      input.SetLimitHint(remaining + toSkip);
     input.Open(context);
   }
 

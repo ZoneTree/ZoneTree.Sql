@@ -1,0 +1,365 @@
+using System.Diagnostics;
+using System.Text;
+using SQLitePCL;
+using ZoneTree.Sql;
+
+namespace ZoneTree.Sql.Benchmarks;
+
+/// <summary>One profile row of the OLTP workload, shaped like ZoneTree's profile-store benchmark.</summary>
+public sealed record Profile(long Id, string Email, string Country, long Status, long Created, long Reputation, string Name, string Bio);
+
+/// <summary>The OLTP operations each engine implements with prepared statements.</summary>
+public interface IOltpEngine : IDisposable
+{
+  string Name { get; }
+
+  void BulkLoad(IReadOnlyList<Profile> rows);
+
+  void Insert(Profile p);
+
+  long GetById(long id);
+
+  long GetByEmail(string email);
+
+  long QueryCountryStatus(string country, long status, int limit);
+
+  void UpdateReputation(long id, long reputation);
+
+  void Delete(long id);
+}
+
+public static class Schema
+{
+  public const string Create =
+      "CREATE TABLE profiles (id INTEGER PRIMARY KEY, email TEXT NOT NULL, country TEXT NOT NULL, status INTEGER NOT NULL, " +
+      "created INTEGER NOT NULL, reputation INTEGER NOT NULL, name TEXT NOT NULL, bio TEXT NOT NULL)";
+
+  public static readonly string[] Indexes =
+  [
+    "CREATE UNIQUE INDEX profiles_email ON profiles (email)",
+    "CREATE INDEX profiles_country_status ON profiles (country, status)",
+    "CREATE INDEX profiles_reputation ON profiles (reputation)",
+  ];
+
+  public const string Insert = "INSERT INTO profiles (id, email, country, status, created, reputation, name, bio) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+  public const string GetById = "SELECT email, name, reputation FROM profiles WHERE id = ?1";
+
+  public const string GetByEmail = "SELECT id, name FROM profiles WHERE email = ?1";
+
+  public const string QueryCountryStatus = "SELECT id, name, reputation FROM profiles WHERE country = ?1 AND status = ?2 ORDER BY id LIMIT ?3";
+
+  public const string Update = "UPDATE profiles SET reputation = ?2 WHERE id = ?1";
+
+  public const string Delete = "DELETE FROM profiles WHERE id = ?1";
+}
+
+public sealed class ZoneTreeSqlEngine : IOltpEngine
+{
+  readonly ZoneSqlDatabase database;
+
+  readonly ZoneSqlSession session;
+
+  readonly ZoneSqlStatement insert, byId, byEmail, query, update, delete;
+
+  public ZoneTreeSqlEngine(string directory)
+  {
+    database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory });
+    session = database.OpenSession();
+    session.Execute(Schema.Create);
+    foreach (var index in Schema.Indexes)
+      session.Execute(index);
+    insert = session.Prepare(Schema.Insert);
+    byId = session.Prepare(Schema.GetById);
+    byEmail = session.Prepare(Schema.GetByEmail);
+    query = session.Prepare(Schema.QueryCountryStatus);
+    update = session.Prepare(Schema.Update);
+    delete = session.Prepare(Schema.Delete);
+  }
+
+  public string Name => "zonetree-sql-native";
+
+  void BindInsert(Profile p)
+  {
+    insert.Bind(1, p.Id);
+    insert.Bind(2, p.Email);
+    insert.Bind(3, p.Country);
+    insert.Bind(4, p.Status);
+    insert.Bind(5, p.Created);
+    insert.Bind(6, p.Reputation);
+    insert.Bind(7, p.Name);
+    insert.Bind(8, p.Bio);
+  }
+
+  public void BulkLoad(IReadOnlyList<Profile> rows)
+  {
+    session.Execute("BEGIN");
+    foreach (var p in rows)
+    {
+      BindInsert(p);
+      insert.Execute();
+    }
+    session.Execute("COMMIT");
+  }
+
+  public void Insert(Profile p)
+  {
+    BindInsert(p);
+    insert.Execute();
+  }
+
+  public long GetById(long id)
+  {
+    byId.Bind(1, id);
+    long result = 0;
+    while (byId.Step())
+      result += byId.GetUtf8(1).Length + byId.GetInt64(2);
+    byId.Reset();
+    return result;
+  }
+
+  public long GetByEmail(string email)
+  {
+    byEmail.Bind(1, email);
+    long result = 0;
+    while (byEmail.Step())
+      result += byEmail.GetInt64(0);
+    byEmail.Reset();
+    return result;
+  }
+
+  public long QueryCountryStatus(string country, long status, int limit)
+  {
+    query.Bind(1, country);
+    query.Bind(2, status);
+    query.Bind(3, limit);
+    long result = 0;
+    while (query.Step())
+      result += query.GetInt64(0) + query.GetInt64(2);
+    query.Reset();
+    return result;
+  }
+
+  public void UpdateReputation(long id, long reputation)
+  {
+    update.Bind(1, id);
+    update.Bind(2, reputation);
+    update.Execute();
+  }
+
+  public void Delete(long id)
+  {
+    delete.Bind(1, id);
+    delete.Execute();
+  }
+
+  public void Dispose()
+  {
+    session.Dispose();
+    database.Dispose();
+  }
+}
+
+public sealed class SqliteRawEngine : IOltpEngine
+{
+  readonly sqlite3 db;
+
+  readonly sqlite3_stmt insert, byId, byEmail, query, update, delete;
+
+  public SqliteRawEngine(string path)
+  {
+    raw.sqlite3_open(path, out db);
+    Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1048576; PRAGMA mmap_size=1073741824; PRAGMA temp_store=MEMORY;");
+    Exec(Schema.Create);
+    foreach (var index in Schema.Indexes)
+      Exec(index);
+    insert = Prepare(Schema.Insert);
+    byId = Prepare(Schema.GetById);
+    byEmail = Prepare(Schema.GetByEmail);
+    query = Prepare(Schema.QueryCountryStatus);
+    update = Prepare(Schema.Update);
+    delete = Prepare(Schema.Delete);
+  }
+
+  public string Name => "sqlite-raw";
+
+  void Exec(string sql)
+  {
+    if (raw.sqlite3_exec(db, sql) != raw.SQLITE_OK)
+      throw new InvalidOperationException(raw.sqlite3_errmsg(db).utf8_to_string());
+  }
+
+  sqlite3_stmt Prepare(string sql)
+  {
+    if (raw.sqlite3_prepare_v2(db, sql, out var s) != raw.SQLITE_OK)
+      throw new InvalidOperationException(raw.sqlite3_errmsg(db).utf8_to_string());
+    return s;
+  }
+
+  void BindInsert(Profile p)
+  {
+    raw.sqlite3_bind_int64(insert, 1, p.Id);
+    raw.sqlite3_bind_text(insert, 2, p.Email);
+    raw.sqlite3_bind_text(insert, 3, p.Country);
+    raw.sqlite3_bind_int64(insert, 4, p.Status);
+    raw.sqlite3_bind_int64(insert, 5, p.Created);
+    raw.sqlite3_bind_int64(insert, 6, p.Reputation);
+    raw.sqlite3_bind_text(insert, 7, p.Name);
+    raw.sqlite3_bind_text(insert, 8, p.Bio);
+  }
+
+  void Run(sqlite3_stmt s)
+  {
+    var rc = raw.sqlite3_step(s);
+    if (rc != raw.SQLITE_DONE)
+      throw new InvalidOperationException(raw.sqlite3_errmsg(db).utf8_to_string());
+    raw.sqlite3_reset(s);
+  }
+
+  public void BulkLoad(IReadOnlyList<Profile> rows)
+  {
+    Exec("BEGIN");
+    foreach (var p in rows)
+    {
+      BindInsert(p);
+      Run(insert);
+    }
+    Exec("COMMIT");
+  }
+
+  public void Insert(Profile p)
+  {
+    BindInsert(p);
+    Run(insert);
+  }
+
+  public long GetById(long id)
+  {
+    raw.sqlite3_bind_int64(byId, 1, id);
+    long result = 0;
+    while (raw.sqlite3_step(byId) == raw.SQLITE_ROW)
+      result += raw.sqlite3_column_bytes(byId, 1) + raw.sqlite3_column_int64(byId, 2);
+    raw.sqlite3_reset(byId);
+    return result;
+  }
+
+  public long GetByEmail(string email)
+  {
+    raw.sqlite3_bind_text(byEmail, 1, email);
+    long result = 0;
+    while (raw.sqlite3_step(byEmail) == raw.SQLITE_ROW)
+      result += raw.sqlite3_column_int64(byEmail, 0);
+    raw.sqlite3_reset(byEmail);
+    return result;
+  }
+
+  public long QueryCountryStatus(string country, long status, int limit)
+  {
+    raw.sqlite3_bind_text(query, 1, country);
+    raw.sqlite3_bind_int64(query, 2, status);
+    raw.sqlite3_bind_int64(query, 3, limit);
+    long result = 0;
+    while (raw.sqlite3_step(query) == raw.SQLITE_ROW)
+      result += raw.sqlite3_column_int64(query, 0) + raw.sqlite3_column_int64(query, 2);
+    raw.sqlite3_reset(query);
+    return result;
+  }
+
+  public void UpdateReputation(long id, long reputation)
+  {
+    raw.sqlite3_bind_int64(update, 1, id);
+    raw.sqlite3_bind_int64(update, 2, reputation);
+    Run(update);
+  }
+
+  public void Delete(long id)
+  {
+    raw.sqlite3_bind_int64(delete, 1, id);
+    Run(delete);
+  }
+
+  public void Dispose()
+  {
+    foreach (var s in new[] { insert, byId, byEmail, query, update, delete })
+      raw.sqlite3_finalize(s);
+    raw.sqlite3_close_v2(db);
+  }
+}
+
+public static class OltpBenchmark
+{
+  static readonly string[] Countries = Enumerable.Range(0, 40).Select(i => "C" + i.ToString("00")).ToArray();
+
+  public static Profile[] Generate(int count, int seed, long firstId = 1)
+  {
+    var r = new Random(seed);
+    var rows = new Profile[count];
+    var sb = new StringBuilder();
+    for (var i = 0; i < count; ++i)
+    {
+      var id = firstId + i;
+      sb.Clear();
+      for (var k = 0; k < 60; ++k)
+        sb.Append((char)('a' + r.Next(26)));
+      rows[i] = new Profile(
+          id,
+          $"user{id}@example.com",
+          Countries[r.Next(Countries.Length)],
+          r.Next(5),
+          1_700_000_000_000 + r.Next(100_000_000),
+          r.Next(1_000_000),
+          "Name " + id,
+          sb.ToString());
+    }
+    return rows;
+  }
+
+  public static Dictionary<string, (long Ops, TimeSpan Time, long Checksum)> Run(IOltpEngine engine, int rows, int ops)
+  {
+    var results = new Dictionary<string, (long, TimeSpan, long)>();
+    var data = Generate(rows, 42);
+    var r = new Random(7);
+    var ids = Enumerable.Range(0, ops).Select(_ => (long)r.Next(1, rows + 1)).ToArray();
+
+    var sw = Stopwatch.StartNew();
+    engine.BulkLoad(data);
+    results["O7 bulk insert (one transaction)"] = (rows, sw.Elapsed, 0);
+
+    long checksum = 0;
+    sw.Restart();
+    for (var i = 0; i < ops; ++i)
+      checksum += engine.GetById(ids[i]);
+    results["O1 point select by primary key"] = (ops, sw.Elapsed, checksum);
+
+    checksum = 0;
+    var emails = ids.Select(id => $"user{id}@example.com").ToArray();
+    sw.Restart();
+    for (var i = 0; i < ops; ++i)
+      checksum += engine.GetByEmail(emails[i]);
+    results["O2 point select by unique index"] = (ops, sw.Elapsed, checksum);
+
+    checksum = 0;
+    var queries = Math.Max(1, ops / 10);
+    sw.Restart();
+    for (var i = 0; i < queries; ++i)
+      checksum += engine.QueryCountryStatus(Countries[i % Countries.Length], i % 5, 50);
+    results["O3 index range, LIMIT 50"] = (queries, sw.Elapsed, checksum);
+
+    var extra = Generate(ops, 43, rows + 1);
+    sw.Restart();
+    foreach (var p in extra)
+      engine.Insert(p);
+    results["O4 autocommit insert, 3 indexes"] = (ops, sw.Elapsed, 0);
+
+    sw.Restart();
+    for (var i = 0; i < ops; ++i)
+      engine.UpdateReputation(ids[i], i);
+    results["O5 autocommit update of an indexed column"] = (ops, sw.Elapsed, 0);
+
+    sw.Restart();
+    for (var i = 0; i < ops; ++i)
+      engine.Delete(rows + 1 + i);
+    results["O6 autocommit delete by primary key"] = (ops, sw.Elapsed, 0);
+    return results;
+  }
+}

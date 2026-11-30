@@ -46,6 +46,45 @@ internal sealed class SeekSpec
 
   public bool IsFullScan => Columns.Count == 0;
 
+  byte[] storagePrefix;
+
+  /// <summary>True when every seek column is one equality value: the seek is one exact key.</summary>
+  public bool IsSingleKey => Columns.Count > 0 && Columns.TrueForAll(c => c.Values is { Length: 1 } || c.IsNull);
+
+  /// <summary>
+  /// Builds the exact key of a single-key seek. Returns false when a value is NULL, which
+  /// matches no row.
+  /// </summary>
+  public bool TryBuildKey(ExecContext context, TableCodec codec, KeyBuilder builder, out StoreKey key)
+  {
+    if (storagePrefix == null)
+    {
+      builder.Clear();
+      builder.WriteInt64(StorageId);
+      storagePrefix = builder.ToArray();
+    }
+    builder.Clear();
+    builder.AppendRaw(storagePrefix);
+    foreach (var column in Columns)
+    {
+      if (column.IsNull)
+      {
+        builder.WriteNull(column.Descending);
+        continue;
+      }
+      var vector = column.Values[0].Evaluate(Empty, context);
+      if (vector.IsNull(0))
+      {
+        key = default;
+        return false;
+      }
+      var value = vector.Get(0);
+      codec.WriteKeyValue(builder, in value, column.Type, column.Descending, column.Collation);
+    }
+    key = builder.ToKey();
+    return true;
+  }
+
   static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
   /// <summary>Builds the byte ranges for this execution's parameter values, in key order.</summary>
@@ -211,6 +250,12 @@ internal sealed class TableScanOp : Operator
 
   DataChunk output;
 
+  long limitHint = long.MaxValue;
+
+  int batch;
+
+  public override void SetLimitHint(long rows) => limitHint = rows;
+
   public TableScanOp(TableDef table, SeekSpec seek, bool reverse, bool[] needed, bool emitRowRefs, bool expectLarge)
   {
     this.table = table;
@@ -236,8 +281,9 @@ internal sealed class TableScanOp : Operator
     ranges = seek.Ranges(context, codec);
     rangeIndex = 0;
     iterator?.Dispose();
-    iterator = context.Transaction.CreateIterator(reverse, expectLarge ? 64 : 0, !expectLarge);
+    iterator = context.Transaction.CreateIterator(reverse, expectLarge && limitHint > 4096 ? 64 : 0, !expectLarge);
     positioned = false;
+    batch = (int)Math.Clamp(limitHint, 1, DataChunk.DefaultCapacity);
   }
 
   public override DataChunk Next(ExecContext context)
@@ -253,7 +299,9 @@ internal sealed class TableScanOp : Operator
     }
     var n = 0;
     var it = iterator;
-    while (n < DataChunk.DefaultCapacity && rangeIndex < ranges.Count)
+    var limit = batch;
+    batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
+    while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
@@ -351,6 +399,12 @@ internal sealed class IndexScanOp : Operator
 
   readonly bool anyStoredNeeded;
 
+  long limitHint = 64;
+
+  int batch;
+
+  public override void SetLimitHint(long rows) => limitHint = rows;
+
   public IndexScanOp(TableDef table, IndexDef index, SeekSpec seek, bool reverse, bool[] needed, bool covering, bool emitRowRefs)
   {
     this.table = table;
@@ -377,6 +431,8 @@ internal sealed class IndexScanOp : Operator
     iterator?.Dispose();
     iterator = context.Transaction.CreateIterator(reverse, 0, true);
     positioned = false;
+    // Row fetches cost a point read each: start small and grow, so LIMIT stops early.
+    batch = (int)Math.Clamp(covering ? Math.Max(limitHint, 256) : limitHint, 1, DataChunk.DefaultCapacity);
   }
 
   public override DataChunk Next(ExecContext context)
@@ -393,7 +449,9 @@ internal sealed class IndexScanOp : Operator
     var n = 0;
     var it = iterator;
     var tx = context.Transaction;
-    while (n < DataChunk.DefaultCapacity && rangeIndex < ranges.Count)
+    var limit = batch;
+    batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
+    while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
@@ -549,17 +607,50 @@ internal sealed class PointGetOp : Operator
     this.seek = seek;
     this.needed = needed;
     this.emitRowRefs = emitRowRefs;
+    singleKey = seek.IsSingleKey;
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     Types = [.. types];
   }
 
+  readonly bool singleKey;
+
+  StoreKey single;
+
+  bool hasSingle;
+
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
-    keys = seek.Ranges(context, codec);
+    if (singleKey)
+    {
+      hasSingle = seek.TryBuildKey(context, codec, builder, out single);
+      keys = null;
+    }
+    else
+      keys = seek.Ranges(context, codec);
     done = false;
+  }
+
+  bool Fetch(Transactions.Transaction tx, in StoreKey lower, int n)
+  {
+    var rowKey = lower;
+    if (index != null)
+    {
+      if (!tx.TryGet(in lower, out var entry))
+        return false;
+      rowKey = codec.RowKeyFromIndexEntry(index, in lower, entry, builder);
+    }
+    if (!tx.TryGet(in rowKey, out var value))
+      return false;
+    codec.DecodeInto(in rowKey, value, output, n, needed, true);
+    if (emitRowRefs)
+    {
+      output.RowKeys[n] = rowKey;
+      output.RowValues[n] = value;
+    }
+    return true;
   }
 
   public override DataChunk Next(ExecContext context)
@@ -567,36 +658,37 @@ internal sealed class PointGetOp : Operator
     if (done)
       return null;
     done = true;
-    output ??= NewChunk(Types, Math.Max(1, Math.Min(keys.Count, DataChunk.DefaultCapacity)));
-    ResetNulls(output);
-    foreach (var c in output.Columns)
-      c.EnsureCapacity(keys.Count);
-    if (emitRowRefs && (output.RowKeys == null || output.RowKeys.Length < keys.Count))
+    var count = keys?.Count ?? 1;
+    if (output == null)
     {
-      output.RowKeys = new StoreKey[Math.Max(keys.Count, 1)];
-      output.RowValues = new byte[Math.Max(keys.Count, 1)][];
+      output = NewChunk(Types, Math.Max(1, Math.Min(count, DataChunk.DefaultCapacity)));
+    }
+    else
+      ResetNulls(output);
+    if (count > 1)
+    {
+      foreach (var c in output.Columns)
+        c.EnsureCapacity(count);
+    }
+    if (emitRowRefs && (output.RowKeys == null || output.RowKeys.Length < count))
+    {
+      output.RowKeys = new StoreKey[Math.Max(count, 1)];
+      output.RowValues = new byte[Math.Max(count, 1)][];
     }
     var tx = context.Transaction;
     var n = 0;
-    foreach (var (lower, _) in keys)
+    if (keys == null)
     {
-      var rowKey = lower;
-      byte[] value;
-      if (index != null)
+      if (hasSingle && Fetch(tx, in single, 0))
+        n = 1;
+    }
+    else
+    {
+      foreach (var (lower, _) in keys)
       {
-        if (!tx.TryGet(in lower, out var entry))
-          continue;
-        rowKey = codec.RowKeyFromIndexEntry(index, in lower, entry, builder);
+        if (Fetch(tx, in lower, n))
+          ++n;
       }
-      if (!tx.TryGet(in rowKey, out value))
-        continue;
-      codec.DecodeInto(in rowKey, value, output, n, needed, true);
-      if (emitRowRefs)
-      {
-        output.RowKeys[n] = rowKey;
-        output.RowValues[n] = value;
-      }
-      ++n;
     }
     output.Count = n;
     return n == 0 ? null : output;

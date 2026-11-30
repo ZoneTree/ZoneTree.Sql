@@ -28,6 +28,26 @@ internal sealed class TableRuntime
     return Interlocked.Increment(ref next);
   }
 
+  /// <summary>
+  /// Moves the counter to an explicit rowid above every rowid issued or seen. Returns
+  /// true when it did: then no row can have this rowid, and the insert needs no
+  /// existence check. Another inserter of the same rowid sees false and checks.
+  /// </summary>
+  public bool TryClaim(ZoneSqlDatabase database, TableDef table, long rowid)
+  {
+    if (!initialized)
+      Initialize(database, table);
+    var current = Volatile.Read(ref next);
+    while (rowid > current)
+    {
+      var seen = Interlocked.CompareExchange(ref next, rowid, current);
+      if (seen == current)
+        return true;
+      current = seen;
+    }
+    return false;
+  }
+
   /// <summary>An explicit rowid moves the counter past it.</summary>
   public void Observe(ZoneSqlDatabase database, TableDef table, long rowid)
   {
@@ -165,7 +185,7 @@ internal sealed class TableWriter
       else
       {
         rowid = given.Int64;
-        runtime.Observe(database, Table, rowid);
+        fresh = runtime.TryClaim(database, Table, rowid);
       }
       row[Codec.RowidSlot] = SqlValue.Integer(rowid);
       if (Table.RowidColumn >= 0)
@@ -176,7 +196,7 @@ internal sealed class TableWriter
       return false;
     var prefix = Codec.WriteRowKey(keys, row);
     var rowKey = keys.ToKey();
-    var suffix = keys.Span[prefix..].ToArray();
+    var suffix = keys.Span[prefix..];
     if (!fresh && tx.TryGetForUpdate(in rowKey, out var current))
     {
       switch (action)
@@ -185,6 +205,9 @@ internal sealed class TableWriter
           return false;
         case ConflictAction.Replace:
           DeleteExisting(tx, in rowKey, current);
+          // The deletion reused the key builder: rebuild the row key's bytes.
+          Codec.WriteRowKey(keys, row);
+          suffix = keys.Span[prefix..];
           break;
         default:
           throw PrimaryKeyViolation();
@@ -206,6 +229,8 @@ internal sealed class TableWriter
             var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
             if (tx.TryGet(in otherKey, out var otherValue))
               DeleteExisting(tx, in otherKey, otherValue);
+            Codec.WriteRowKey(keys, row);
+            suffix = keys.Span[prefix..];
             break;
           }
         default:
@@ -236,7 +261,7 @@ internal sealed class TableWriter
     if (Table.Indexes.Count > 0)
     {
       var prefix = Codec.WriteRowKey(keys, row);
-      var suffix = keys.Span[prefix..].ToArray();
+      var suffix = keys.Span[prefix..];
       foreach (var index in Table.Indexes)
       {
         if (index.Where != null && !database.PartialIndexMatches(index, row))

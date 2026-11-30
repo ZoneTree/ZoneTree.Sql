@@ -83,6 +83,14 @@ internal sealed class Store : IDisposable
           {
             x.Mode = walMode;
             x.CompressionMethod = CompressionMethod.None;
+          })
+          .ConfigureDiskSegmentOptions(x =>
+          {
+            x.DefaultSparseArrayStepSize = options.SparseArrayStepSize;
+            x.CompressionMethod = options.CompressDiskSegments ? CompressionMethod.Zstd : CompressionMethod.None;
+            x.CompressionBlockSize = options.CompressionBlockSize;
+            x.KeyCacheSize = options.KeyCacheSize;
+            x.ValueCacheSize = options.ValueCacheSize;
           });
       if (options.Logger != null)
         factory.SetLogger(options.Logger);

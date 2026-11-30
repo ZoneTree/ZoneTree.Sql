@@ -121,54 +121,66 @@ internal sealed class DmlExecutor
     var tx = context.Transaction;
     tx.MarkWritten(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
-    var targeted = new bool[w.Codec.RowWidth];
-    foreach (var t in plan.Targets)
-      targeted[t] = true;
-    plan.Source.Open(context);
+    if (plan.ValuesRows != null)
+    {
+      // INSERT ... VALUES: each row is evaluated straight into the row buffer.
+      foreach (var expressions in plan.ValuesRows)
+      {
+        for (var i = 0; i < expressions.Length; ++i)
+          row[plan.Targets[i]] = expressions[i].Evaluate(Empty, context).Get(0);
+        CompleteRow(plan, context, row);
+        InsertRow(plan, context, row, result);
+      }
+      return result;
+    }
+    // INSERT ... SELECT: the whole source is read before the first write, so a source
+    // that reads the target table never sees the rows being inserted.
     var pending = new List<SqlValue[]>();
+    plan.Source.Open(context);
     try
     {
       DataChunk chunk;
       while ((chunk = plan.Source.Next(context)) != null)
       {
-        var n = chunk.Count;
-        if (n == 0)
-          continue;
-        // Build the full rows of the batch: source values, then defaults.
-        pending.Clear();
-        ResetChunk(tableChunk);
-        tableChunk.Count = 0;
-        foreach (var v in tableChunk.Columns)
-          v.EnsureCapacity(n);
-        for (var r = 0; r < n; ++r)
+        for (var r = 0; r < chunk.Count; ++r)
         {
           var values = new SqlValue[w.Codec.RowWidth];
           for (var i = 0; i < plan.Targets.Length; ++i)
             values[plan.Targets[i]] = chunk.Columns[i].Get(r);
-          for (var o = 0; o < table.Columns.Length; ++o)
-          {
-            if (targeted[o])
-            {
-              if (values[o].IsNull && values[o].Type != table.Columns[o].Type)
-                values[o] = SqlValue.NullOf(table.Columns[o].Type);
-              continue;
-            }
-            var d = plan.Defaults[o];
-            values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.Evaluate(Empty, context).Get(0);
-          }
-          if (table.IsRowidTable && !targeted[w.Codec.RowidSlot])
-            values[w.Codec.RowidSlot] = SqlValue.NullOf(SqlType.Integer);
           pending.Add(values);
         }
-        foreach (var values in pending)
-          InsertRow(plan, context, values, result);
       }
     }
     finally
     {
       plan.Source.Close();
     }
+    foreach (var values in pending)
+    {
+      CompleteRow(plan, context, values);
+      InsertRow(plan, context, values, result);
+    }
     return result;
+  }
+
+  /// <summary>Fills the columns the source does not provide with their defaults, or NULL.</summary>
+  void CompleteRow(InsertPlan plan, ExecContext context, SqlValue[] values)
+  {
+    var table = plan.Table;
+    var targeted = plan.Targeted;
+    for (var o = 0; o < table.Columns.Length; ++o)
+    {
+      if (targeted[o])
+      {
+        if (values[o].IsNull && values[o].Type != table.Columns[o].Type)
+          values[o] = SqlValue.NullOf(table.Columns[o].Type);
+        continue;
+      }
+      var d = plan.Defaults[o];
+      values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.Evaluate(Empty, context).Get(0);
+    }
+    if (table.IsRowidTable && !targeted[table.Columns.Length])
+      values[table.Columns.Length] = SqlValue.NullOf(SqlType.Integer);
   }
 
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result)

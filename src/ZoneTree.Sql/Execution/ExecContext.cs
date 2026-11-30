@@ -20,8 +20,26 @@ internal sealed class ExecContext
 
   public SqlValue[] Parameters { get; set; } = [];
 
-  /// <summary>The time 'now' means for the whole statement, as in SQLite.</summary>
-  public DateTime StatementTime { get; set; }
+  DateTime statementTime;
+
+  /// <summary>The time 'now' means for the whole statement, as in SQLite; read once, when first needed.</summary>
+  public DateTime StatementTime
+  {
+    get
+    {
+      if (statementTime == default)
+        statementTime = DateTime.UtcNow;
+      return statementTime;
+    }
+    set => statementTime = value;
+  }
+
+  /// <summary>Starts a new execution: a new id, and 'now' to be read again.</summary>
+  public void NewExecution(long id)
+  {
+    ExecutionId = id;
+    statementTime = default;
+  }
 
   public CancellationToken Cancellation { get; set; }
 

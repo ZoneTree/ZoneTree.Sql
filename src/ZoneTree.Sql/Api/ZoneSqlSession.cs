@@ -69,6 +69,50 @@ public sealed class ZoneSqlSession : IDisposable
 
   internal bool Durable => Synchronous == SynchronousMode.Full;
 
+  Transaction cachedRead;
+
+  long cachedReadStarted;
+
+  /// <summary>
+  /// A read-only transaction for an autocommit query. While no commit happened since the
+  /// session's previous one began, that one is reused: it reads the same snapshot a new
+  /// one would, and beginning a transaction costs about 150 ns of a point read
+  /// (docs/perf.md). A snapshot older than a second is not reused, so an idle session
+  /// pins old versions only briefly.
+  /// </summary>
+  internal Transaction AcquireReadTransaction()
+  {
+    var tree = Database.Store.Tree;
+    var cached = cachedRead;
+    if (cached != null)
+    {
+      cachedRead = null;
+      if (cached.SnapshotTimestamp == tree.Maintenance.LastCommitTimestamp &&
+          Environment.TickCount64 - cachedReadStarted < 1000)
+        return cached;
+      cached.Rollback();
+    }
+    cachedReadStarted = Environment.TickCount64;
+    return new Transaction(tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+  }
+
+  internal void ReleaseReadTransaction(Transaction tx)
+  {
+    if (cachedRead == null && !disposed && tx.IsReadOnly && !tx.IsEnded)
+    {
+      cachedRead = tx;
+      return;
+    }
+    tx.Rollback();
+  }
+
+  /// <summary>Ends the cached read snapshot, so the session pins no versions while idle.</summary>
+  public void ReleaseCachedSnapshot()
+  {
+    cachedRead?.Rollback();
+    cachedRead = null;
+  }
+
   /// <summary>Prepares one statement.</summary>
   public ZoneSqlStatement Prepare(string sql)
   {
@@ -513,5 +557,6 @@ public sealed class ZoneSqlSession : IDisposable
         s.Dispose();
     }
     statementCache.Clear();
+    ReleaseCachedSnapshot();
   }
 }

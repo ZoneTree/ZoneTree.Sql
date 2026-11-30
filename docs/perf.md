@@ -66,3 +66,29 @@ author, each with the SQL-layer workaround in use:
 | `TryAdd` in transactions | One seek per insert with a caller-given key | `TryGetForUpdate` then `Upsert` |
 | Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | Tombstone per key |
 | Savepoints in MVCC transactions | No undo log | Before-image undo log |
+
+## SQL layer against the floor (phase 2)
+
+`benchmarks/ZoneTree.Sql.Benchmarks` runs workloads O1–O7 over a profile table (1M rows,
+three secondary indexes) through prepared statements: ZoneTree.Sql's native API against
+raw SQLite. Measured after the bulk load and a checkpoint, on the data set above:
+
+| Measurement | Time |
+| --- | ---: |
+| Raw MVCC point read, sparse step 1024 | 1,290 ns |
+| Raw MVCC point read, sparse step 64 | 1,040 ns |
+| Raw MVCC point read, sparse step 16 | 960 ns |
+| Statement point select, sparse step 64 | 1,120 ns |
+| Raw MVCC bulk load: one read and four writes per row | 4,040 ns |
+| Statement bulk load per row (same work) | 5,100 ns |
+| SQLite bulk load per row | 2,400 ns |
+
+- **The statement layer adds 80–170 ns to a point read.** Point reads are bounded by the
+  engine's disk-segment search (sparse-array binary search, then a search inside the block).
+- **The sparse step is the read knob.** 64 is the default: 20% faster reads than ZoneTree's
+  1024, with a quarter of the sparse-array memory of 16. Disk compression costs nothing
+  measurable once blocks are cached.
+- **Large single-transaction loads are bounded by the engine's write cost** (about 900 ns
+  per write into a 4M-record tree with random keys). A larger memory segment helps 10%; the
+  async WAL does not help. Statement-level parallel writes inside one transaction are the
+  planned way past it.

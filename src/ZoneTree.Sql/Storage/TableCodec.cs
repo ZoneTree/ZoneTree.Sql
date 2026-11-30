@@ -19,6 +19,9 @@ internal sealed class TableCodec
 
   readonly KeyBuilder keys = new();
 
+  /// <summary>Index entry keys have their own builder, so a row key's bytes stay valid while entries are built.</summary>
+  readonly KeyBuilder entryKeys = new();
+
   readonly SqlValue[] layoutValues;
 
   byte[] collateScratch;
@@ -93,7 +96,7 @@ internal sealed class TableCodec
   /// </summary>
   public void IndexEntry(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix, out StoreKey key, out byte[] value)
   {
-    var b = keys;
+    var b = entryKeys;
     b.Clear();
     b.WriteInt64(index.StorageId);
     var hasNull = false;

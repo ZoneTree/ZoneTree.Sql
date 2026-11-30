@@ -45,6 +45,12 @@ internal sealed class InsertPlan : ExecutablePlan
   public ReturningPlan Returning { get; init; }
 
   public UpsertPlan Upsert { get; init; }
+
+  /// <summary>For INSERT ... VALUES: the value expressions of each row, evaluated without chunks.</summary>
+  public VExpr[][] ValuesRows { get; init; }
+
+  /// <summary>Per row slot: whether the source provides it.</summary>
+  public bool[] Targeted { get; init; }
 }
 
 internal sealed class UpsertPlan
@@ -927,11 +933,16 @@ internal sealed class Planner
         Where = i.Upsert.Where == null ? null : Compile(i.Upsert.Where),
       };
     }
+    var targeted = new bool[i.Table.Columns.Length + 1];
+    foreach (var t in i.TargetOrdinals)
+      targeted[t] = true;
     return new InsertPlan
     {
       Bound = i,
       Table = i.Table,
       Targets = i.TargetOrdinals,
+      Targeted = targeted,
+      ValuesRows = i.Source is LogicalValues values ? values.Rows.Select(r => r.Select(Compile).ToArray()).ToArray() : null,
       Source = BuildOperator(i.Source),
       Defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray(),
       Action = i.Action,

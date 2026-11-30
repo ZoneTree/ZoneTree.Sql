@@ -59,4 +59,18 @@ public sealed class ZoneSqlOptions
 
   /// <summary>Statements kept in the database-wide plan cache.</summary>
   public int PlanCacheCapacity { get; set; } = 4096;
+
+  /// <summary>Every n-th disk record is kept in memory to narrow searches. Smaller is faster and uses more memory: 64 reads points 20% faster than ZoneTree's default 1024 (docs/perf.md).</summary>
+  public int SparseArrayStepSize { get; set; } = 64;
+
+  /// <summary>Compresses disk segments with Zstd. Off reads faster and uses more disk.</summary>
+  public bool CompressDiskSegments { get; set; } = true;
+
+  /// <summary>The size of a compressed disk block, 1 MiB to 64 MiB.</summary>
+  public int CompressionBlockSize { get; set; } = 4 * 1024 * 1024;
+
+  /// <summary>Circular key and value cache slots per disk segment part.</summary>
+  public int KeyCacheSize { get; set; } = 1024;
+
+  public int ValueCacheSize { get; set; } = 1024;
 }
