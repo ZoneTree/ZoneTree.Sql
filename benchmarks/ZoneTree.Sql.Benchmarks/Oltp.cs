@@ -74,7 +74,15 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
   {
     var compress = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0";
     var block = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_BLOCK"), out var b) ? b : 4 << 20;
-    database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory, CompressDiskSegments = compress, CompressionBlockSize = block });
+    // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit, for reads over bottom segments.
+    var diskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
+    database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    {
+      DataDirectory = directory,
+      CompressDiskSegments = compress,
+      CompressionBlockSize = block,
+      DiskSegmentMaxItemCount = diskSegmentMax,
+    });
     owner = true;
     session = database.OpenSession();
     session.Execute(Schema.Create);
@@ -176,7 +184,16 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     delete.Execute();
   }
 
-  public void Stabilize() => database.Checkpoint();
+  public void Stabilize()
+  {
+    database.Checkpoint();
+    if (Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX") != null)
+    {
+      var maintenance = database.Store.Tree.Maintenance.ZoneTree.Maintenance;
+      Console.WriteLine($"disk segment {maintenance.DiskSegment.Length:N0} records, bottom segments: " +
+          string.Join(", ", maintenance.BottomSegments.Select(x => x.Length.ToString("N0"))));
+    }
+  }
 
   public IOltpEngine OpenWorker() => new ZoneTreeSqlEngine(database);
 
