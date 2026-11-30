@@ -46,6 +46,52 @@ internal sealed class Store : IDisposable
     InMemory = inMemory;
     treeMaintainer = tree.CreateMaintainer();
     systemMaintainer = system.CreateMaintainer();
+    tree.Maintenance.ZoneTree.Maintenance.OnMergeOperationEnded += (_, _) => MergeBottomSegments();
+  }
+
+  /// <summary>Bottom segments at which their merge starts.</summary>
+  const int BottomSegmentsToMerge = 4;
+
+  /// <summary>
+  /// Merges bottom segments, size-tiered, so reads consult few segments: from the newest,
+  /// each older segment joins while it holds at most twice the records gathered so far,
+  /// and the merge starts once four or more have joined. Every record is rewritten a
+  /// logarithmic number of times.
+  /// </summary>
+  void MergeBottomSegments()
+  {
+    try
+    {
+      var maintenance = Tree.Maintenance.ZoneTree.Maintenance;
+      if (maintenance.IsBottomSegmentsMerging)
+        return;
+      var bottoms = maintenance.BottomSegments;
+      if (bottoms.Count < BottomSegmentsToMerge)
+        return;
+      long gathered = bottoms[0].Length;
+      var to = 0;
+      for (var i = 1; i < bottoms.Count && bottoms[i].Length <= 2 * gathered; ++i)
+      {
+        gathered += bottoms[i].Length;
+        to = i;
+      }
+      if (to + 1 >= BottomSegmentsToMerge)
+        treeMaintainer.StartBottomSegmentsMerge(0, to);
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+  }
+
+  /// <summary>Moves memory segments to disk and merges every bottom segment into one: VACUUM.</summary>
+  public void Compact()
+  {
+    Checkpoint();
+    if (Tree.Maintenance.ZoneTree.Maintenance.BottomSegments.Count > 1)
+    {
+      treeMaintainer.StartBottomSegmentsMerge(0, int.MaxValue);
+      treeMaintainer.WaitForBackgroundThreads();
+    }
   }
 
   public static Store Open(ZoneSqlOptions options)
@@ -98,6 +144,8 @@ internal sealed class Store : IDisposable
             x.ValueCacheSize = options.ValueCacheSize;
             options.TuneDiskSegments?.Invoke(x);
           });
+      if (options.DiskSegmentMaxItemCount > 0)
+        factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
       if (options.Logger != null)
         factory.SetLogger(options.Logger);
       var tree = options.ReadOnly ? factory.OpenTransactional() : factory.OpenOrCreateTransactional();
@@ -139,6 +187,8 @@ internal sealed class Store : IDisposable
   public void Checkpoint()
   {
     treeMaintainer.EvictToDisk();
+    treeMaintainer.WaitForBackgroundThreads();
+    // A merge that ended may have started a bottom merge.
     treeMaintainer.WaitForBackgroundThreads();
     systemMaintainer.EvictToDisk();
     systemMaintainer.WaitForBackgroundThreads();

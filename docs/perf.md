@@ -261,7 +261,37 @@ Scale factor 1 (6M `lineitem` rows):
 | Q22 | 12.9 ms | 31.7 ms | 2.5x |
 | Total | 1,656.4 ms | 83,526.3 ms | 50x; 9.1x without Q7 |
 
-Loading takes 43.7 s against SQLite's 21.0 s: ZoneTree's WAL append lock serializes
+Scale factor 10 (60M `lineitem` rows). SQLite's Q7 did not run: its nested loops took 70 s
+at SF 1. SQLite's times come from a run of the same build of the benchmark before the
+bottom-segment fix below; its side did not change.
+
+| Query | ZoneTree.Sql | SQLite raw | Speedup |
+| --- | ---: | ---: | ---: |
+| Q1 | 952.0 ms | 32,954.2 ms | 35x |
+| Q2 | 29.8 ms | 103.0 ms | 3.5x |
+| Q3 | 665.6 ms | 10,956.0 ms | 16x |
+| Q4 | 258.7 ms | 1,845.0 ms | 7.1x |
+| Q5 | 1,290.6 ms | 7,605.4 ms | 5.9x |
+| Q6 | 574.5 ms | 3,902.5 ms | 6.8x |
+| Q7 | 975.0 ms | not run | |
+| Q8 | 251.2 ms | 1,019,146.8 ms | 4,057x |
+| Q9 | 2,325.1 ms | 26,577.3 ms | 11x |
+| Q10 | 476.6 ms | 23,923.4 ms | 50x |
+| Q11 | 331.7 ms | 1,306.3 ms | 3.9x |
+| Q12 | 714.3 ms | 8,720.0 ms | 12x |
+| Q13 | 5,098.1 ms | 22,103.4 ms | 4.3x |
+| Q14 | 879.6 ms | 120,467.8 ms | 137x |
+| Q15 | 568.9 ms | 5,051.0 ms | 8.9x |
+| Q16 | 602.1 ms | 979.6 ms | 1.6x |
+| Q17 | 168.7 ms | 478.5 ms | 2.8x |
+| Q18 | 970.5 ms | 5,222.5 ms | 5.4x |
+| Q19 | 68.6 ms | 294.2 ms | 4.3x |
+| Q20 | 280.9 ms | 1,507.9 ms | 5.4x |
+| Q21 | 1,729.2 ms | 13,781.6 ms | 8.0x |
+| Q22 | 77.7 ms | 343.5 ms | 4.4x |
+| Total without Q7 | 18,314.4 ms | 1,307,269.9 ms | 71x; 16x without Q8 too |
+
+Loading takes 420.9 s against SQLite's 256.2 s, and 43.7 s against 21.0 s at SF 1: ZoneTree's WAL append lock serializes
 bulk writes (see the engine proposals above). SQLite's Q7 joins `nation` twice under an
 `OR` and runs as nested loops over `lineitem`.
 
@@ -285,6 +315,13 @@ What got there, each step measured on these queries:
   operator buffers, most of the time spent in garbage collection: preparing a new
   statement for each run rebuilt every operator and its 1,024-row batches. Reusing the
   plan took Q2 from 27.0 ms to 4.4 ms.
+- **Every disk segment counts.** ZoneTree moves a disk segment past 20M records into its
+  bottom layer and leaves the active segment empty. At SF 10 every table lived there:
+  range splits and row estimates read only the active segment, so scans ran serially and
+  the planner guessed join orders. Q1 took 11.3 s, Q5 19.1 s, and 15 of 21 queries trailed
+  SQLite. Splits now take weighted quantiles of keys from every segment, row estimates
+  sum them, and the bottom layer merges size-tiered in the background (`VACUUM` merges it
+  into one segment).
 - **Invariant hash builds.** A hash join re-opened for each outer row of a correlated
   subquery keeps its table while its side reads no outer row and the transaction
   writes nothing.

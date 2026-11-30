@@ -97,8 +97,7 @@ public sealed class ZoneSqlStatement : IDisposable
       PragmaStatement => Kind.Pragma,
       ExplainStatement => Kind.Explain,
       AnalyzeStatement => Kind.Analyze,
-      VacuumStatement { Into: not null } => Kind.Vacuum,
-      VacuumStatement => Kind.NoOp,
+      VacuumStatement => Kind.Vacuum,
       ReindexStatement => Kind.Reindex,
       _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
@@ -582,6 +581,13 @@ public sealed class ZoneSqlStatement : IDisposable
           if (session.InTransaction)
             throw ZoneSqlException.Error("cannot VACUUM from within a transaction");
           var into = ((VacuumStatement)Syntax).Into;
+          if (into == null)
+          {
+            // VACUUM: memory segments to disk, and the disk segments merged into one.
+            session.Database.Store.Compact();
+            Done();
+            break;
+          }
           var target = into switch
           {
             LiteralExpr { Kind: LiteralKind.String } l => l.Text,

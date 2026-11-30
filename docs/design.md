@@ -581,8 +581,12 @@ query.Reset();
   transaction.
 - **Retrying transactions:** `session.Execute(tx => ..., maxAttempts)` runs a transaction body and retries it
   on conflict.
-- **User code:** user functions (scalar, aggregate, window, vectorized or per row) and collations are
-  registered on the database.
+- **User code:** scalar and aggregate functions are registered on the database
+  (`CreateFunction`, `CreateAggregate`); an aggregate also serves as a window function, and runs in
+  parallel when it can merge states. Collations are registered for the process
+  (`ZoneSqlDatabase.RegisterCollation`, from a sort-key function or a `CompareInfo`): comparisons and
+  index keys use them where no database is known. The catalog stores a registered collation by name, and a
+  database that uses one needs it registered, with the same order, before its statements run.
 
 ### 10.2 ADO.NET provider
 

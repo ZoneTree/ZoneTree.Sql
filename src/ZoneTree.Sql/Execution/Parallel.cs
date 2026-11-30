@@ -10,9 +10,11 @@ namespace ZoneTree.Sql.Execution;
 /// Splits a key range into partitions of about equal record counts, for parallel scans.
 /// </summary>
 /// <remarks>
-/// ZoneTree's disk segment reads keys by position, so evenly spaced positions between the
-/// range's ends give split keys that balance the stored records. Records in memory
-/// segments are not counted; they land in whichever partition holds their keys.
+/// ZoneTree's disk segments read keys by position, so evenly spaced positions between the
+/// range's ends give keys that balance the stored records. Each segment (the active one
+/// and the bottom ones) offers keys in proportion to its records; the split keys are their
+/// weighted quantiles. Records in memory segments are not counted; they land in whichever
+/// partition holds their keys.
 /// </remarks>
 internal static class RangeSplitter
 {
@@ -29,26 +31,50 @@ internal static class RangeSplitter
     var splits = new List<StoreKey>();
     try
     {
-      var segment = database.Store.Tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
-      if (segment == null || segment.Length == 0)
-        return splits;
-      var first = segment.GetFirstGreaterOrEqualPosition(VersionedKey<StoreKey>.Data(in lower, long.MaxValue));
-      var last = segment.GetFirstGreaterOrEqualPosition(VersionedKey<StoreKey>.Data(in upper, long.MaxValue));
-      var records = last - first;
+      var ranges = new List<(global::ZoneTree.Segments.IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> Segment, long First, long Records)>();
+      long records = 0;
+      foreach (var segment in Storage.Segments.Of(database.Store))
+      {
+        var first = Storage.Segments.Position(segment, in lower);
+        var count = Storage.Segments.Position(segment, in upper) - first;
+        if (count <= 0)
+          continue;
+        ranges.Add((segment, first, count));
+        records += count;
+      }
       if (records < database.Options.ParallelScanThreshold)
         return splits;
       var parts = (int)Math.Min(maximumPartitions, records / MinimumRecordsPerPartition);
-      for (var i = 1; i < parts; ++i)
+      if (parts < 2)
+        return splits;
+      // Keys from each segment, evenly spaced, each standing for its share of the records.
+      var candidates = new List<(StoreKey Key, double Weight)>();
+      foreach (var (segment, first, count) in ranges)
       {
-        var key = segment.GetKey(first + records * i / parts);
-        if (key.Kind != VersionedKeyKind.Data)
-          continue;
-        var k = key.Key;
-        if (StoreKey.Compare(in k, in lower) <= 0 || StoreKey.Compare(in k, in upper) >= 0)
-          continue;
-        if (splits.Count > 0 && StoreKey.Compare(in k, splits[^1]) <= 0)
-          continue;
-        splits.Add(k);
+        var n = (int)Math.Max(1, Math.Min(count, (long)Math.Ceiling(4.0 * parts * count / records)));
+        for (var j = 0; j < n; ++j)
+        {
+          var key = segment.GetKey(first + count * j / n);
+          if (key.Kind == VersionedKeyKind.Data)
+            candidates.Add((key.Key, (double)count / n));
+        }
+      }
+      candidates.Sort((a, b) => StoreKey.Compare(in a.Key, in b.Key));
+      double cumulative = 0;
+      var next = 1;
+      foreach (var (k, weight) in candidates)
+      {
+        if (next >= parts)
+          break;
+        if (cumulative >= (double)records * next / parts)
+        {
+          while (next < parts && cumulative >= (double)records * next / parts)
+            ++next;
+          if (StoreKey.Compare(in k, in lower) > 0 && StoreKey.Compare(in k, in upper) < 0 &&
+              (splits.Count == 0 || StoreKey.Compare(in k, splits[^1]) > 0))
+            splits.Add(k);
+        }
+        cumulative += weight;
       }
     }
     catch (Exception)

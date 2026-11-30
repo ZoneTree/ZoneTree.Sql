@@ -4,6 +4,10 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Catalog;
 
+/// <summary>
+/// A collation: the three built in, or, from <see cref="Collations.FirstRegistered"/> up,
+/// one an application registered, numbered in the process.
+/// </summary>
 internal enum Collation : byte
 {
   Binary,
@@ -13,7 +17,23 @@ internal enum Collation : byte
 
 internal static class Collations
 {
-  public static bool TryParse(string name, out Collation collation)
+  /// <summary>The number of the first registered collation; stored ones are found by name.</summary>
+  public const int FirstRegistered = 16;
+
+  sealed class Registered(string name, ZoneSqlCollation sortKey)
+  {
+    public readonly string Name = name;
+
+    public ZoneSqlCollation SortKey = sortKey;
+  }
+
+  static readonly object gate = new();
+
+  static Registered[] registered = [];
+
+  static Dictionary<string, Collation> byName = new(StringComparer.OrdinalIgnoreCase);
+
+  static bool BuiltIn(string name, out Collation collation)
   {
     switch (name.ToUpperInvariant())
     {
@@ -32,11 +52,74 @@ internal static class Collations
     }
   }
 
+  /// <summary>A collation by name: built in, or registered by the application.</summary>
+  public static bool TryParse(string name, out Collation collation)
+  {
+    if (BuiltIn(name, out collation))
+      return true;
+    if (byName.TryGetValue(name, out collation) && registered[(int)collation - FirstRegistered].SortKey != null)
+      return true;
+    collation = Collation.Binary;
+    return false;
+  }
+
+  /// <summary>
+  /// Registers a collation for the process. A name keeps its function: indexes store keys
+  /// in its order, so registering a name again with another function is an error.
+  /// </summary>
+  public static void Register(string name, ZoneSqlCollation sortKey)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(name);
+    ArgumentNullException.ThrowIfNull(sortKey);
+    if (BuiltIn(name, out _))
+      throw new ArgumentException($"{name} is a built-in collation", nameof(name));
+    lock (gate)
+    {
+      var collation = Resolve(name);
+      var entry = registered[(int)collation - FirstRegistered];
+      if (entry.SortKey != null && !ReferenceEquals(entry.SortKey, sortKey))
+        throw new InvalidOperationException($"the collation {name} is already registered");
+      entry.SortKey = sortKey;
+    }
+  }
+
+  /// <summary>
+  /// The number of a registered collation by name; a stored schema names one before the
+  /// application registers it, and using it before then is an error.
+  /// </summary>
+  public static Collation Resolve(string name)
+  {
+    if (BuiltIn(name, out var builtIn))
+      return builtIn;
+    lock (gate)
+    {
+      if (byName.TryGetValue(name, out var found))
+        return found;
+      if (FirstRegistered + registered.Length > byte.MaxValue)
+        throw ZoneSqlException.Error("too many collations");
+      var collation = (Collation)(FirstRegistered + registered.Length);
+      registered = [.. registered, new Registered(name, null)];
+      byName = new(byName, StringComparer.OrdinalIgnoreCase) { [name] = collation };
+      return collation;
+    }
+  }
+
+  public static bool IsRegistered(Collation collation) => (int)collation >= FirstRegistered;
+
+  /// <summary>The key of text under a registered collation: its byte order is the collation's.</summary>
+  public static byte[] SortKey(Collation collation, ReadOnlySpan<byte> text)
+  {
+    var entry = registered[(int)collation - FirstRegistered];
+    var sortKey = entry.SortKey ?? throw ZoneSqlException.Error($"no such collation sequence: {entry.Name}");
+    return sortKey(text);
+  }
+
   public static string Name(this Collation collation) => collation switch
   {
+    Collation.Binary => "BINARY",
     Collation.NoCase => "NOCASE",
     Collation.RTrim => "RTRIM",
-    _ => "BINARY",
+    _ => registered[(int)collation - FirstRegistered].Name,
   };
 }
 

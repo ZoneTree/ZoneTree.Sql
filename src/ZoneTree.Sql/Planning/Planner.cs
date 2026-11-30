@@ -652,7 +652,7 @@ internal sealed partial class Planner
   readonly Dictionary<int, long> rowEstimates = [];
 
   /// <summary>
-  /// The stored records of a relation over one table, counted by disk-segment position;
+  /// The stored records of a relation over one table, counted by disk-segment positions;
   /// -1 for any other relation. Records in memory segments are not counted.
   /// </summary>
   long EstimateRows(LogicalNode node)
@@ -667,16 +667,14 @@ internal sealed partial class Planner
     rows = -1;
     try
     {
-      var segment = database.Store.Tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
-      if (segment != null && segment.Length > 0)
+      if (Storage.Segments.Of(database.Store).Count > 0)
       {
         var b = new Storage.KeyBuilder();
         b.WriteInt64(id);
         var lower = b.ToKey();
         b.AppendPrefixEnd();
         var upper = b.ToKey();
-        rows = segment.GetFirstGreaterOrEqualPosition(ZoneTree.Transactional.Versioning.VersionedKey<Storage.StoreKey>.Data(in upper, long.MaxValue)) -
-            segment.GetFirstGreaterOrEqualPosition(ZoneTree.Transactional.Versioning.VersionedKey<Storage.StoreKey>.Data(in lower, long.MaxValue));
+        rows = Storage.Segments.Count(database.Store, in lower, in upper);
       }
     }
     catch (Exception)

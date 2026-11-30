@@ -41,7 +41,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | Generated `VIRTUAL` columns | Computed on read | Computed on write and stored, like `STORED` |
 | Application-defined functions in index expressions | Allowed when deterministic | Not allowed: index entries are computed where the application's functions are not known; CHECK constraints, generated columns and partial-index `WHERE` may use them |
 | `REINDEX` | Rebuilds indexes | Checks its argument; index entries are maintained with every write |
-| `VACUUM` | Rebuilds the file | Accepted; ZoneTree merges segments in the background |
+| `VACUUM` | Rebuilds the file | Writes memory segments to disk and merges the disk segments into one; without it they merge size-tiered in the background |
 | `VACUUM INTO 'path'` | Writes a compacted copy to a new file | Writes a compacted copy, from one snapshot, to a new directory; TEMP tables stay out, as in SQLite |
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
 | A database | One file | A directory |

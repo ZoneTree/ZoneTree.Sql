@@ -44,6 +44,20 @@ public sealed class ZoneSqlDatabase : IDisposable
       functions.AddScalar(name, arguments, returnType, function, deterministic);
 
   /// <summary>
+  /// Registers a collation for every database of the process, for COLLATE clauses, column
+  /// collations and indexes. Indexes store keys in its order: a database that uses it must
+  /// have it registered, with the same order, before its statements run.
+  /// </summary>
+  public static void RegisterCollation(string name, ZoneSqlCollation sortKey) => Collations.Register(name, sortKey);
+
+  /// <summary>Registers a collation that orders text as a culture does, through its sort keys.</summary>
+  public static void RegisterCollation(string name, System.Globalization.CompareInfo compareInfo, System.Globalization.CompareOptions options = System.Globalization.CompareOptions.None)
+  {
+    ArgumentNullException.ThrowIfNull(compareInfo);
+    Collations.Register(name, utf8 => compareInfo.GetSortKey(System.Text.Encoding.UTF8.GetString(utf8), options).KeyData);
+  }
+
+  /// <summary>
   /// Registers an aggregate function, also usable as a window function. Each group's state
   /// starts from <paramref name="seed"/> and folds rows through <paramref name="step"/>,
   /// NULL arguments included; <paramref name="result"/> gives the value. With

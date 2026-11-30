@@ -122,7 +122,7 @@ internal static class CatalogStore
         w.Write((byte)c.Type);
         w.Write(c.DeclaredType ?? "");
         w.Write(c.NotNull);
-        w.Write((byte)c.Collation);
+        WriteCollation(w, c.Collation);
         WriteExpr(w, c.Default, c.DefaultSql);
         w.Write(c.PrimaryKeyPosition);
         w.Write(c.DecimalPrecision);
@@ -135,7 +135,7 @@ internal static class CatalogStore
       {
         w.Write(k.Ordinal);
         w.Write(k.Descending);
-        w.Write((byte)k.Collation);
+        WriteCollation(w, k.Collation);
       }
       w.Write(table.Checks.Count);
       foreach (var c in table.Checks)
@@ -207,6 +207,20 @@ internal static class CatalogStore
     return core.Columns[0].Expression;
   }
 
+  /// <summary>A collation: its number, and for a registered one its name, which a later process numbers again.</summary>
+  static void WriteCollation(BinaryWriter w, Collation collation)
+  {
+    w.Write((byte)collation);
+    if (Collations.IsRegistered(collation))
+      w.Write(collation.Name());
+  }
+
+  static Collation ReadCollation(BinaryReader r)
+  {
+    var b = r.ReadByte();
+    return b < Collations.FirstRegistered ? (Collation)b : Collations.Resolve(r.ReadString());
+  }
+
   public static void WriteIndex(Transaction tx, IndexDef index)
   {
     var ms = new MemoryStream();
@@ -226,7 +240,7 @@ internal static class CatalogStore
       {
         w.Write(c.Ordinal);
         w.Write(c.Descending);
-        w.Write((byte)c.Collation);
+        WriteCollation(w, c.Collation);
       }
       WriteExpr(w, index.Where, index.WhereSql);
       w.Write(index.Include.Length);
@@ -324,7 +338,7 @@ internal static class CatalogStore
             var n = r.ReadInt32();
             index.Columns = new KeyColumn[n];
             for (var i = 0; i < n; ++i)
-              index.Columns[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), (Collation)r.ReadByte());
+              index.Columns[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), ReadCollation(r));
             index.Where = ReadExpr(r, out var whereSql);
             index.WhereSql = whereSql;
             var includes = r.ReadInt32();
@@ -400,7 +414,7 @@ internal static class CatalogStore
       };
       c.DeclaredType = NullIfEmpty(r.ReadString());
       c.NotNull = r.ReadBoolean();
-      c.Collation = (Collation)r.ReadByte();
+      c.Collation = ReadCollation(r);
       c.Default = ReadExpr(r, out var defaultSql);
       c.DefaultSql = defaultSql;
       c.PrimaryKeyPosition = r.ReadInt32();
@@ -414,7 +428,7 @@ internal static class CatalogStore
     t.Columns = columns;
     t.Key = new KeyColumn[r.ReadInt32()];
     for (var i = 0; i < t.Key.Length; ++i)
-      t.Key[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), (Collation)r.ReadByte());
+      t.Key[i] = new KeyColumn(r.ReadInt32(), r.ReadBoolean(), ReadCollation(r));
     var checks = r.ReadInt32();
     for (var i = 0; i < checks; ++i)
     {

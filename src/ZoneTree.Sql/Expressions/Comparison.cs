@@ -83,8 +83,10 @@ internal static class Comparison
         return a.SequenceCompareTo(b);
       case Collation.NoCase:
         return CompareNoCase(a, b);
-      default:
+      case Collation.RTrim:
         return a.TrimEnd((byte)' ').SequenceCompareTo(b.TrimEnd((byte)' '));
+      default:
+        return Collations.SortKey(collation, a).AsSpan().SequenceCompareTo(Collations.SortKey(collation, b));
     }
   }
 
@@ -140,8 +142,10 @@ internal static class Comparison
         }
       case Collation.RTrim:
         return text.TrimEnd((byte)' ');
-      default:
+      case Collation.Binary:
         return text;
+      default:
+        return Collations.SortKey(collation, text);
     }
   }
 }

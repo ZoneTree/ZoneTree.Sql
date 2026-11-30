@@ -7,6 +7,12 @@ namespace ZoneTree.Sql
   /// <summary>A scalar function for SQL to call: the argument values in, the result out.</summary>
   public delegate SqlValue ZoneSqlFunction(ReadOnlySpan<SqlValue> arguments);
 
+  /// <summary>
+  /// A collation's key for UTF-8 text: comparing keys byte by byte orders text as the
+  /// collation does, and equal keys mean equal text.
+  /// </summary>
+  public delegate byte[] ZoneSqlCollation(ReadOnlySpan<byte> utf8);
+
   /// <summary>Adds one row's argument values to an aggregate's state; returns the new state.</summary>
   public delegate TState ZoneSqlAggregateStep<TState>(TState state, ReadOnlySpan<SqlValue> arguments);
 }
