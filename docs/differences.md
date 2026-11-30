@@ -17,6 +17,8 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
 | `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
+| `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | TEXT: `'1'`, `'1.5'`, `'x'`, as PostgreSQL's `->>`; JSON `true` and `false` read `'1'` and `'0'`, so `CAST(j ->> 'n' AS INTEGER)` gives SQLite's number |
+| `json_each`, `json_tree`: `key` | INTEGER for array elements, TEXT for object members | TEXT for both: `'0'`, `'1'`, ...; `value` and `atom` are TEXT as `->>` returns them |
 
 ## Constraints
 
@@ -32,7 +34,8 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | --- | --- | --- |
 | Generated `VIRTUAL` columns | Computed on read | Computed on write and stored, like `STORED` |
 | `REINDEX` | Rebuilds indexes | Checks its argument; index entries are maintained with every write |
-| `VACUUM`, `ANALYZE` | Rebuild the file; gather statistics | Accepted |
+| `VACUUM` | Rebuilds the file | Accepted; ZoneTree merges segments in the background |
+| `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
 | A database | One file | A directory |
 
 ## Results in sqllogictest

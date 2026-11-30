@@ -1116,6 +1116,76 @@ internal sealed class VInList : VExpr
 
   bool ConstantList { get; }
 
+  // A constant list of text, blobs or reals, built once per execution: bytes are compared
+  // raw (collated first under a collation), reals by value.
+  long setExecution = -1;
+
+  bool setUsable;
+
+  byte[][] byteValues;
+
+  HashSet<ByteKey> byteSet;
+
+  HashSet<double> doubleSet;
+
+  bool collated;
+
+  byte[] collateScratch;
+
+  /// <summary>
+  /// Builds the constant set when every value has the operand's type; false sends the
+  /// comparison down the general path, which compares across types.
+  /// </summary>
+  bool TryConstantSet(DataChunk input, ExecContext context, SqlType type)
+  {
+    if (setExecution == context.ExecutionId && context.ExecutionId != 0)
+      return setUsable;
+    setExecution = context.ExecutionId;
+    setUsable = false;
+    setHasNull = false;
+    collated = type == SqlType.Text && collation != Collation.Binary;
+    var bytes = new List<byte[]>();
+    var doubles = new HashSet<double>();
+    foreach (var e in values)
+    {
+      var ev = e.Evaluate(input, context);
+      if (ev.IsNull(0))
+      {
+        setHasNull = true;
+        continue;
+      }
+      if (ev.Type != type)
+        return false;
+      if (type.Physical() == PhysicalType.Double)
+      {
+        var d = ev.F64[0];
+        doubles.Add(d == 0 ? 0 : d);
+        continue;
+      }
+      var span = ev.Bytes[0].Span;
+      if (collated)
+        span = Comparison.Collate(span, collation, ref collateScratch);
+      bytes.Add(span.ToArray());
+    }
+    doubleSet = doubles;
+    byteValues = [.. bytes];
+    byteSet = byteValues.Length > 8 ? new HashSet<ByteKey>(byteValues.Select(b => new ByteKey(b)), ByteKeyComparer.Instance) : null;
+    setUsable = true;
+    return true;
+  }
+
+  bool ContainsBytes(ReadOnlySpan<byte> span)
+  {
+    if (byteSet != null)
+      return byteSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(span);
+    foreach (var b in byteValues)
+    {
+      if (span.SequenceEqual(b))
+        return true;
+    }
+    return false;
+  }
+
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {
     var v = operand.Evaluate(input, context);
@@ -1143,6 +1213,38 @@ internal sealed class VInList : VExpr
           continue;
         }
         if (longSet.Contains(v.I64[i]))
+          o.I64[i] = not ? 0 : 1;
+        else if (setHasNull)
+          o.SetNull(i);
+        else
+          o.I64[i] = not ? 1 : 0;
+      }
+      return o;
+    }
+    if (ConstantList && v.Type.Physical() is PhysicalType.Bytes or PhysicalType.Double && TryConstantSet(input, context, v.Type))
+    {
+      for (var i = 0; i < count; ++i)
+      {
+        if (v.IsNull(i))
+        {
+          o.SetNull(i);
+          continue;
+        }
+        var r = v.IsConstant ? 0 : i;
+        bool found;
+        if (v.Type.Physical() == PhysicalType.Double)
+        {
+          var d = v.F64[r];
+          found = doubleSet.Contains(d == 0 ? 0 : d);
+        }
+        else
+        {
+          var span = v.Bytes[r].Span;
+          if (collated)
+            span = Comparison.Collate(span, collation, ref collateScratch);
+          found = ContainsBytes(span);
+        }
+        if (found)
           o.I64[i] = not ? 0 : 1;
         else if (setHasNull)
           o.SetNull(i);

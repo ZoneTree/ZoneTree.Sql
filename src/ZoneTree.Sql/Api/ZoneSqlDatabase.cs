@@ -48,8 +48,9 @@ public sealed class ZoneSqlDatabase : IDisposable
     Store = Store.Open(options);
     try
     {
-      using var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
-      catalog = CatalogStore.Load(tx);
+      using (var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
+        catalog = CatalogStore.Load(tx);
+      DropTemporaryData();
     }
     catch
     {
@@ -79,6 +80,40 @@ public sealed class ZoneSqlDatabase : IDisposable
   }
 
   internal long NextExecutionId() => Interlocked.Increment(ref executionId);
+
+  /// <summary>
+  /// Storage and object ids of TEMP objects start here: their keys sort after every stored
+  /// table's, so what a crash left of them is one key range.
+  /// </summary>
+  internal const int TemporaryIdStart = 1 << 30;
+
+  int temporaryId = TemporaryIdStart;
+
+  internal int NextTemporaryId() => Interlocked.Increment(ref temporaryId);
+
+  /// <summary>Deletes the rows of TEMP tables that sessions of a crashed process left.</summary>
+  void DropTemporaryData()
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(TemporaryIdStart);
+    var start = b.ToKey();
+    while (true)
+    {
+      using var tx = new Transaction(Store, readOnly: false, snapshotIsolation: false, recordUndo: false) { AllowWriteBehind = false };
+      var keys = new List<StoreKey>();
+      using (var it = tx.CreateIterator(false, 0, false))
+      {
+        it.Seek(in start);
+        while (keys.Count < 10_000 && it.Next())
+          keys.Add(it.CurrentKey);
+      }
+      if (keys.Count == 0)
+        return;
+      foreach (var k in keys)
+        tx.Delete(in k, null);
+      tx.TryCommit(durable: false);
+    }
+  }
 
   internal List<Statement> Parse(string sql)
   {

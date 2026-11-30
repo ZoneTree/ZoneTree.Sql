@@ -56,6 +56,9 @@ internal sealed class BoundConstant : BoundExpr
   /// <summary>A string literal as written, which adapts to the type its context needs.</summary>
   public bool IsLiteral { get; set; }
 
+  /// <summary>Folded from a JSON function: JSON text, which JSON functions embed as JSON.</summary>
+  public bool IsJson { get; set; }
+
   public override bool IsConstant => true;
 
   public override string ToString() => Value.ToString();

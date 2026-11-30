@@ -21,6 +21,9 @@ internal sealed class AggregateFunction
 
   /// <summary>count(*): counts rows, not values.</summary>
   public bool IsCountStar { get; init; }
+
+  /// <summary>For JSON aggregates: the states for arguments of which some are JSON values.</summary>
+  public Func<bool[], Func<Collation, AggregateState>> WithJsonArguments { get; init; }
 }
 
 /// <summary>
@@ -72,11 +75,13 @@ internal static class Aggregates
   /// </summary>
   public static bool CanMerge(string name) =>
       !name.Equals("group_concat", StringComparison.OrdinalIgnoreCase) &&
-      !name.Equals("string_agg", StringComparison.OrdinalIgnoreCase);
+      !name.Equals("string_agg", StringComparison.OrdinalIgnoreCase) &&
+      !name.StartsWith("json_group_", StringComparison.OrdinalIgnoreCase);
 
   static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
   {
     "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg", "any_value",
+    "json_group_array", "json_group_object",
   };
 
   public static bool IsAggregate(string name, int argumentCount)
@@ -134,6 +139,26 @@ internal static class Aggregates
         if (name.Equals("string_agg", StringComparison.OrdinalIgnoreCase) && types.Length != 2)
           throw ZoneSqlException.Error("wrong number of arguments to function string_agg()");
         return new AggregateFunction { Name = "group_concat", ReturnType = SqlType.Text, ArgumentTypes = types.Length == 1 ? [SqlType.Text] : [SqlType.Text, SqlType.Text], CreateState = _ => new GroupConcatState() };
+      case "json_group_array":
+        Expect(name, types, 1);
+        return new AggregateFunction
+        {
+          Name = "json_group_array",
+          ReturnType = SqlType.Text,
+          ArgumentTypes = [SqlType.Null],
+          CreateState = _ => new JsonGroupState(false, [false]),
+          WithJsonArguments = flags => _ => new JsonGroupState(false, flags),
+        };
+      case "json_group_object":
+        Expect(name, types, 2);
+        return new AggregateFunction
+        {
+          Name = "json_group_object",
+          ReturnType = SqlType.Text,
+          ArgumentTypes = [SqlType.Text, SqlType.Null],
+          CreateState = _ => new JsonGroupState(true, [false, false]),
+          WithJsonArguments = flags => _ => new JsonGroupState(true, flags),
+        };
       case "any_value":
         Expect(name, types, 1);
         return new AggregateFunction { Name = "any_value", ReturnType = types[0], ArgumentTypes = [types[0]], CreateState = _ => new AnyValueState(types[0]) };
@@ -761,6 +786,47 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
       inner.Update(one, single, 1);
     }
   }
+}
+
+/// <summary>json_group_array and json_group_object: each group's values, in input order.</summary>
+sealed class JsonGroupState(bool isObject, bool[] json) : AggregateState
+{
+  System.Text.Json.Nodes.JsonNode[] values = [];
+
+  protected override void Grow(int capacity)
+  {
+    Array.Resize(ref values, capacity);
+    groupCount = capacity;
+  }
+
+  public override void Update(int[] groups, Vector[] arguments, int count)
+  {
+    for (var i = 0; i < count; ++i)
+    {
+      var g = groups[i];
+      if (isObject)
+      {
+        if (arguments[0].IsNull(i))
+          continue;
+        var o = (System.Text.Json.Nodes.JsonObject)(values[g] ??= new System.Text.Json.Nodes.JsonObject());
+        o[arguments[0].Get(i).ToString()] = Json.FromSql(arguments[1].Get(i), json[1]);
+      }
+      else
+      {
+        var a = (System.Text.Json.Nodes.JsonArray)(values[g] ??= new System.Text.Json.Nodes.JsonArray());
+        a.Add(Json.FromSql(arguments[0].Get(i), json[0]));
+      }
+    }
+  }
+
+  public override SqlValue Result(int group)
+  {
+    var v = group < values.Length ? values[group] : null;
+    return Json.Text(v ?? (isObject ? new System.Text.Json.Nodes.JsonObject() : new System.Text.Json.Nodes.JsonArray()));
+  }
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count) =>
+      throw new InvalidOperationException("JSON aggregates depend on their input order and do not merge");
 }
 
 /// <summary>Bytes compared by value, for hash sets and dictionaries.</summary>

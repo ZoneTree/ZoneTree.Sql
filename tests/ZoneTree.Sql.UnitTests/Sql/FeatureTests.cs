@@ -234,3 +234,49 @@ public sealed class DistinctAggregateTests : SqlTestBase
     Assert.That(Query("SELECT count(DISTINCT n), sum(DISTINCT n) FROM e"), Is.EqualTo("0|NULL"));
   }
 }
+
+/// <summary>x IN (SELECT ...) seeking a key by the subquery's values.</summary>
+public sealed class InSubquerySeekTests : SqlTestBase
+{
+  [SetUp]
+  public void Fill()
+  {
+    Exec("CREATE TABLE big (k INTEGER NOT NULL, n INTEGER NOT NULL, v TEXT, PRIMARY KEY (k, n))");
+    Exec("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, big_k INTEGER)");
+    Exec("CREATE INDEX big_v ON big (v)");
+    Exec("BEGIN");
+    for (var k = 1; k <= 2000; ++k)
+    {
+      for (var n = 1; n <= 3; ++n)
+        Exec("INSERT INTO big VALUES (?, ?, ?)", k, n, "v" + (k % 50));
+    }
+    for (var i = 1; i <= 40; ++i)
+      Exec("INSERT INTO tags VALUES (?, ?, ?)", i, i % 4 == 0 ? "keep" : "drop", i % 7 == 0 ? null : i * 37 % 2100);
+    Exec("COMMIT");
+    Exec("ANALYZE");
+  }
+
+  string Plan(string sql)
+  {
+    var lines = new List<string>();
+    using var q = Session.Prepare("EXPLAIN QUERY PLAN " + sql);
+    while (q.Step())
+      lines.Add(q.GetValue(3).ToString());
+    return string.Join("\n", lines);
+  }
+
+  [Test]
+  public void SeeksByTheSubquerysValues()
+  {
+    const string sql = "SELECT k, n FROM big WHERE k IN (SELECT big_k FROM tags WHERE name = 'keep') ORDER BY k, n";
+    Assert.That(Plan(sql), Does.Contain("SEARCH big"));
+    var expected = Query("SELECT k, n FROM big WHERE k IN (SELECT big_k + 0 FROM tags WHERE name = 'keep') ORDER BY k, n");
+    Assert.That(Query(sql), Is.EqualTo(expected));
+    Assert.That(Query("SELECT count(*) FROM big WHERE k IN (SELECT big_k FROM tags)"), Is.EqualTo(Query("SELECT count(*) FROM big WHERE k + 0 IN (SELECT big_k FROM tags)")));
+    Assert.That(Query("SELECT count(*) FROM big WHERE v IN (SELECT 'v' || id FROM tags WHERE id < 3)"), Is.EqualTo("240"));
+    Assert.That(Query("SELECT count(*) FROM big WHERE k NOT IN (SELECT big_k FROM tags WHERE big_k IS NOT NULL)"),
+        Is.EqualTo(Query("SELECT count(*) FROM big WHERE k + 0 NOT IN (SELECT big_k FROM tags WHERE big_k IS NOT NULL)")));
+    Assert.That(Query("SELECT count(*) FROM tags t WHERE t.big_k IN (SELECT k FROM big WHERE big.n = t.id % 3 + 1)"),
+        Is.EqualTo(Query("SELECT count(*) FROM tags t WHERE t.big_k + 0 IN (SELECT k + 0 FROM big WHERE big.n = t.id % 3 + 1)")));
+  }
+}

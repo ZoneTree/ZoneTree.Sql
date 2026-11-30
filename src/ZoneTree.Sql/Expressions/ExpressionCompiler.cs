@@ -202,6 +202,35 @@ internal sealed class VSubquery : VExpr
 
   public void BuildPlan() => _ = Plan;
 
+  /// <summary>Runs an uncorrelated subquery once per execution, or takes a parallel query's shared result.</summary>
+  void EnsureRun(ExecContext context)
+  {
+    if (cachedExecution == context.ExecutionId)
+      return;
+    if (context.SharedSubqueries is { } shared)
+      Restore((Captured)shared.GetOrAdd(ResultKey, _ => new Lazy<object>(() =>
+      {
+        Run(context);
+        return Capture();
+      })).Value);
+    else
+      Run(context);
+    cachedExecution = context.ExecutionId;
+  }
+
+  /// <summary>
+  /// The distinct values an uncorrelated IN subquery returns, without NULL, typed as type:
+  /// the keys an index seek reads x IN (SELECT ...) by.
+  /// </summary>
+  public List<SqlValue> InValues(ExecContext context, SqlType type)
+  {
+    EnsureRun(context);
+    var values = new List<SqlValue>(cachedSet.Count);
+    foreach (var key in cachedSet)
+      values.Add(new Storage.KeyReader(key.Bytes).Read(type));
+    return values;
+  }
+
   public BoundSubquery Bound => subquery;
 
   /// <summary>
@@ -222,18 +251,7 @@ internal sealed class VSubquery : VExpr
     var operandVector = operand?.Evaluate(input, context);
     if (!subquery.Correlated)
     {
-      if (cachedExecution != context.ExecutionId)
-      {
-        if (context.SharedSubqueries is { } shared)
-          Restore((Captured)shared.GetOrAdd(ResultKey, _ => new Lazy<object>(() =>
-          {
-            Run(context);
-            return Capture();
-          })).Value);
-        else
-          Run(context);
-        cachedExecution = context.ExecutionId;
-      }
+      EnsureRun(context);
       if (subquery.Kind != SubqueryKind.In)
       {
         var c = ConstantResult();

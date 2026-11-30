@@ -26,13 +26,60 @@ internal sealed class DdlExecutor
   /// <summary>The tables this DDL replaced or created, whose versions are set at commit.</summary>
   public readonly List<TableDef> Changed;
 
-  public DdlExecutor(ZoneSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed)
+  /// <summary>
+  /// TEMP objects: catalog is the session's temporary objects, which are not stored, and
+  /// storage and object ids come from the temporary range.
+  /// </summary>
+  readonly bool temp;
+
+  /// <summary>For TEMP DDL: every object the session sees, which views and triggers may name.</summary>
+  readonly CatalogSnapshot visible;
+
+  public DdlExecutor(ZoneSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
   {
     this.database = database;
     this.tx = tx;
     this.catalog = catalog;
     this.sql = sql;
+    this.temp = temp;
+    this.visible = visible;
     Changed = changed;
+  }
+
+  void WriteTable(TableDef table)
+  {
+    table.Temporary = temp;
+    foreach (var index in table.Indexes)
+      index.Temporary = temp;
+    if (!temp)
+      CatalogStore.WriteTable(tx, table);
+  }
+
+  void WriteIndex(IndexDef index)
+  {
+    index.Temporary = temp;
+    if (!temp)
+      CatalogStore.WriteIndex(tx, index);
+  }
+
+  void WriteView(ViewDef view)
+  {
+    view.Temporary = temp;
+    if (!temp)
+      CatalogStore.WriteView(tx, view);
+  }
+
+  void WriteTrigger(TriggerDef trigger)
+  {
+    trigger.Temporary = temp;
+    if (!temp)
+      CatalogStore.WriteTrigger(tx, trigger);
+  }
+
+  void DeleteObject(int objectId)
+  {
+    if (!temp)
+      CatalogStore.Delete(tx, objectId);
   }
 
   string Text(SqlNode node) => sql[node.Start..node.End];
@@ -44,13 +91,13 @@ internal sealed class DdlExecutor
 
   CatalogStore.DatabaseRecord Record => record ??= CatalogStore.ReadDatabaseRecord(tx, forUpdate: true);
 
-  int NextObjectId() => Record.NextObjectId++;
+  int NextObjectId() => temp ? database.NextTemporaryId() : Record.NextObjectId++;
 
-  int NextStorageId() => Record.NextStorageId++;
+  int NextStorageId() => temp ? database.NextTemporaryId() : Record.NextStorageId++;
 
   void SaveRecord()
   {
-    if (record != null)
+    if (record != null && !temp)
       CatalogStore.WriteDatabaseRecord(tx, record);
   }
 
@@ -112,9 +159,9 @@ internal sealed class DdlExecutor
     catalog.Tables[table.Name] = table;
     foreach (var index in table.Indexes)
       catalog.Indexes[index.Name] = index;
-    CatalogStore.WriteTable(tx, table);
+    WriteTable(table);
     foreach (var index in table.Indexes)
-      CatalogStore.WriteIndex(tx, index);
+      WriteIndex(index);
     Changed.Add(table);
     if (s.AsSelect != null)
       PopulateFromSelect(table, s.AsSelect);
@@ -439,7 +486,7 @@ internal sealed class DdlExecutor
     }
     table.Indexes.Add(index);
     catalog.Indexes[name] = index;
-    CatalogStore.WriteIndex(tx, index);
+    WriteIndex(index);
     Backfill(table, index);
   }
 
@@ -503,14 +550,14 @@ internal sealed class DdlExecutor
       throw ZoneSqlException.Error($"view {name} already exists");
     }
     // Bind once to validate the query.
-    var binder = new Binder(catalog.Build(), sql, null, false);
+    var binder = new Binder(visible ?? catalog.Build(), sql, null, false);
     binder.Bind(new SelectStatement { Query = s.Query, Start = s.Query.Start, End = s.Query.End });
     var view = new ViewDef { Name = name, ObjectId = NextObjectId(), Columns = s.Columns, Query = s.Query, Sql = Text(s) };
     // The stored statement is reparsed on open; keep positions consistent by reparsing now.
     var reparsed = (CreateViewStatement)SqlParser.ParseOne(view.Sql);
     view.Query = reparsed.Query;
     catalog.Views[name] = view;
-    CatalogStore.WriteView(tx, view);
+    WriteView(view);
   }
 
   // ───────────────────────────── CREATE TRIGGER ─────────────────────────────
@@ -524,8 +571,8 @@ internal sealed class DdlExecutor
         return;
       throw ZoneSqlException.Error($"trigger {name} already exists");
     }
-    var isTable = catalog.Tables.ContainsKey(s.Table);
-    var isView = catalog.Views.ContainsKey(s.Table);
+    var isTable = catalog.Tables.ContainsKey(s.Table) || visible != null && visible.Tables.ContainsKey(s.Table);
+    var isView = catalog.Views.ContainsKey(s.Table) || visible != null && visible.Views.ContainsKey(s.Table);
     if (!isTable && !isView)
       throw ZoneSqlException.Error($"no such table: main.{s.Table}");
     if (isView && s.Time != TriggerTime.InsteadOf)
@@ -534,7 +581,7 @@ internal sealed class DdlExecutor
       throw ZoneSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
     var trigger = CatalogStore.TriggerFromSql(name, NextObjectId(), Text(s));
     catalog.Triggers[name] = trigger;
-    CatalogStore.WriteTrigger(tx, trigger);
+    WriteTrigger(trigger);
     if (catalog.Tables.TryGetValue(s.Table, out var table))
       Replace(table);
   }
@@ -558,15 +605,15 @@ internal sealed class DdlExecutor
           foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
           {
             catalog.Triggers.Remove(trigger.Name);
-            CatalogStore.Delete(tx, trigger.ObjectId);
+            DeleteObject(trigger.ObjectId);
           }
           foreach (var index in table.Indexes)
           {
             catalog.Indexes.Remove(index.Name);
-            CatalogStore.Delete(tx, index.ObjectId);
+            DeleteObject(index.ObjectId);
             DeleteStorage(index.StorageId);
           }
-          CatalogStore.Delete(tx, table.ObjectId);
+          DeleteObject(table.ObjectId);
           DeleteStorage(table.StorageId);
           Changed.Add(table);
           break;
@@ -584,7 +631,7 @@ internal sealed class DdlExecutor
           var table = Replace(index.Table);
           table.Indexes.RemoveAll(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
           catalog.Indexes.Remove(name);
-          CatalogStore.Delete(tx, index.ObjectId);
+          DeleteObject(index.ObjectId);
           DeleteStorage(index.StorageId);
           break;
         }
@@ -597,7 +644,7 @@ internal sealed class DdlExecutor
             throw ZoneSqlException.Error($"no such view: {name}");
           }
           catalog.Views.Remove(name);
-          CatalogStore.Delete(tx, view.ObjectId);
+          DeleteObject(view.ObjectId);
           break;
         }
       default:
@@ -609,7 +656,7 @@ internal sealed class DdlExecutor
             throw ZoneSqlException.Error($"no such trigger: {name}");
           }
           catalog.Triggers.Remove(name);
-          CatalogStore.Delete(tx, trigger.ObjectId);
+          DeleteObject(trigger.ObjectId);
           if (catalog.Tables.TryGetValue(trigger.Table, out var table))
             Replace(table);
           break;
@@ -658,9 +705,9 @@ internal sealed class DdlExecutor
           table.Name = s.NewName;
           table.Sql = RewriteName(table.Sql, s.NewName);
           catalog.Tables[table.Name] = table;
-          CatalogStore.WriteTable(tx, table);
+          WriteTable(table);
           foreach (var index in table.Indexes)
-            CatalogStore.WriteIndex(tx, index);
+            WriteIndex(index);
           break;
         }
       case AlterTableAction.AddColumn:
@@ -686,7 +733,7 @@ internal sealed class DdlExecutor
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
           table.Sql = AppendColumnSql(table.Sql, Text(cd));
-          CatalogStore.WriteTable(tx, table);
+          WriteTable(table);
           break;
         }
       case AlterTableAction.DropColumn:
@@ -714,9 +761,9 @@ internal sealed class DdlExecutor
             index.Columns = index.Columns.Select(c => c with { Ordinal = map[c.Ordinal] }).ToArray();
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
-          CatalogStore.WriteTable(tx, table);
+          WriteTable(table);
           foreach (var index in table.Indexes)
-            CatalogStore.WriteIndex(tx, index);
+            WriteIndex(index);
           break;
         }
       case AlterTableAction.RenameColumn:
@@ -726,7 +773,7 @@ internal sealed class DdlExecutor
           if (table.FindColumn(s.NewName) != null)
             throw ZoneSqlException.Error($"duplicate column name: {s.NewName}");
           column.Name = s.NewName;
-          CatalogStore.WriteTable(tx, table);
+          WriteTable(table);
           break;
         }
     }

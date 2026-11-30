@@ -1071,19 +1071,17 @@ internal sealed class Binder
       BoundExprs.Constant(SqlValue.Integer(root)),
       sql == null ? BoundExprs.Constant(SqlValue.NullOf(SqlType.Text)) : BoundExprs.Constant(SqlValue.Text(sql)),
     ]);
-    if (!temp)
+    // sqlite_schema lists the stored objects; sqlite_temp_schema the session's TEMP ones.
+    foreach (var t in catalog.Tables.Values.Where(t => t.Temporary == temp).OrderBy(t => t.ObjectId))
     {
-      foreach (var t in catalog.Tables.Values.OrderBy(t => t.ObjectId))
-      {
-        Add("table", t.Name, t.Name, t.StorageId, t.Sql);
-        foreach (var i in t.Indexes)
-          Add("index", i.Name, t.Name, i.StorageId, i.Sql);
-      }
-      foreach (var v in catalog.Views.Values.OrderBy(v => v.ObjectId))
-        Add("view", v.Name, v.Name, 0, v.Sql);
-      foreach (var tr in catalog.Triggers.Values.OrderBy(t => t.ObjectId))
-        Add("trigger", tr.Name, tr.Table, 0, tr.Sql);
+      Add("table", t.Name, t.Name, t.StorageId, t.Sql);
+      foreach (var i in t.Indexes)
+        Add("index", i.Name, t.Name, i.StorageId, i.Sql);
     }
+    foreach (var v in catalog.Views.Values.Where(v => v.Temporary == temp).OrderBy(v => v.ObjectId))
+      Add("view", v.Name, v.Name, 0, v.Sql);
+    foreach (var tr in catalog.Triggers.Values.Where(t => t.Temporary == temp).OrderBy(t => t.ObjectId))
+      Add("trigger", tr.Name, tr.Table, 0, tr.Sql);
     var columns = SchemaColumns("sqlite_schema");
     if (rows.Count == 0)
     {
@@ -1098,15 +1096,63 @@ internal sealed class Binder
     return new LogicalValues { Rows = rows, Columns = columns };
   }
 
-  LogicalNode BindTableFunction(TableFunctionReference f, Scope scope)
+  /// <summary>
+  /// Binds a table-valued function's arguments. After other FROM items they may read
+  /// those items' columns, as outer columns of depth 1: the function then runs once per
+  /// row of them (lateral). Arguments that read none bind as before, against the
+  /// enclosing query only.
+  /// </summary>
+  List<BoundExpr> BindTableFunctionArguments(TableFunctionReference f, Scope scope, Scope lateralSource, Func<BoundExpr, BoundExpr> convert, out bool lateral)
   {
+    lateral = false;
+    if (lateralSource is { Columns.Count: > 0 })
+    {
+      var args = f.Arguments.Select(a => convert(BindExpr(a, new Scope(lateralSource), ExprMode.Plain))).ToList();
+      if (args.Exists(a => BoundExprs.Any(a, x => x is BoundOuterColumn { Depth: 1 } || x is BoundSubquery { Correlated: true })))
+      {
+        lateral = true;
+        return args;
+      }
+    }
+    return f.Arguments.Select(a => convert(BindExpr(a, new Scope(scope.Parent), ExprMode.Plain))).ToList();
+  }
+
+  /// <param name="lateralSource">The scope of the FROM items before the function, whose columns its arguments may read.</param>
+  LogicalNode BindTableFunction(TableFunctionReference f, Scope scope, Scope lateralSource = null)
+  {
+    lateralSource ??= scope;
     var name = f.Name.Name.ToLowerInvariant();
+    if (name is "json_each" or "json_tree")
+    {
+      var jsonArgs = BindTableFunctionArguments(f, scope, lateralSource, a => ToText(a), out var jsonLateral);
+      if (jsonArgs.Count is < 1 or > 2)
+        throw ZoneSqlException.Error($"{name}() takes 1 or 2 arguments");
+      var alias = f.Alias ?? name;
+      var json = new LogicalJsonEach
+      {
+        Arguments = jsonArgs,
+        Tree = name == "json_tree",
+        Lateral = jsonLateral,
+        Columns =
+        [
+          new OutputColumn("key", SqlType.Text, alias),
+          new OutputColumn("value", SqlType.Text, alias),
+          new OutputColumn("type", SqlType.Text, alias),
+          new OutputColumn("atom", SqlType.Text, alias),
+          new OutputColumn("id", SqlType.Integer, alias),
+          new OutputColumn("parent", SqlType.Integer, alias),
+          new OutputColumn("fullkey", SqlType.Text, alias),
+          new OutputColumn("path", SqlType.Text, alias),
+        ],
+      };
+      return AddDerived(json, json.Columns, alias, scope);
+    }
     if (name != "generate_series")
       throw ZoneSqlException.Error($"no such table-valued function: {f.Name.Name}");
-    var args = f.Arguments.Select(a => Coerce(BindExpr(a, new Scope(scope.Parent), ExprMode.Plain), SqlType.Integer)).ToList();
+    var args = BindTableFunctionArguments(f, scope, lateralSource, a => Coerce(a, SqlType.Integer), out var lateral);
     if (args.Count is < 1 or > 3)
       throw ZoneSqlException.Error("generate_series() takes 1 to 3 arguments");
-    var node = new LogicalGenerateSeries { Arguments = args, Columns = [new OutputColumn("value", SqlType.Integer, f.Alias ?? "generate_series")] };
+    var node = new LogicalGenerateSeries { Arguments = args, Lateral = lateral, Columns = [new OutputColumn("value", SqlType.Integer, f.Alias ?? "generate_series")] };
     return AddDerived(node, node.Columns, f.Alias ?? "generate_series", scope);
   }
 
@@ -1116,7 +1162,8 @@ internal sealed class Binder
     var leftCount = scope.Columns.Count;
     var leftWidth = left.Columns.Count;
     var rightScope = new Scope(scope.Parent);
-    var right = BindFrom(j.Right, rightScope);
+    // A table function on the right may read the left side's columns (lateral).
+    var right = j.Right is TableFunctionReference tf ? BindTableFunction(tf, rightScope, scope) : BindFrom(j.Right, rightScope);
     // Shift the right side's column indexes after the left side's columns.
     var rightStart = scope.Columns.Count;
     foreach (var c in rightScope.Columns)
@@ -1422,8 +1469,9 @@ internal sealed class Binder
       case BinaryOperator.IsNot:
         return Compare(BinaryOp.IsNot, left, right);
       case BinaryOperator.JsonExtract:
+        return JsonOperator("->", left, right);
       case BinaryOperator.JsonExtractText:
-        throw ZoneSqlException.Error("JSON operators are not supported yet");
+        return JsonOperator("->>", left, right);
       default:
         throw ZoneSqlException.Error("unsupported binary operator");
     }
@@ -1683,6 +1731,21 @@ internal sealed class Binder
         if (function.ArgumentTypes[i] != SqlType.Null)
           args[i] = Coerce(args[i], function.ArgumentTypes[i]);
       }
+      if (function.WithJsonArguments != null)
+      {
+        var flags = args.Select(IsJsonValue).ToArray();
+        if (Array.IndexOf(flags, true) >= 0)
+        {
+          function = new AggregateFunction
+          {
+            Name = function.Name,
+            ReturnType = function.ReturnType,
+            ArgumentTypes = function.ArgumentTypes,
+            IsCountStar = function.IsCountStar,
+            CreateState = function.WithJsonArguments(flags),
+          };
+        }
+      }
       var filter = f.Filter == null ? null : ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
       return new BoundAggregate
       {
@@ -1705,8 +1768,43 @@ internal sealed class Binder
       if (target != SqlType.Null)
         arguments[i] = target == SqlType.Text ? ToText(arguments[i]) : Coerce(arguments[i], target);
     }
+    resolved = WithJsonArguments(resolved, arguments);
     var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
     return Fold(new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation });
+  }
+
+  /// <summary>
+  /// A JSON function whose arguments include JSON values, the results of JSON functions:
+  /// those embed as JSON, not as strings, as SQLite's JSON subtype does.
+  /// </summary>
+  static ScalarFunction WithJsonArguments(ScalarFunction f, List<BoundExpr> arguments)
+  {
+    if (f.WithJsonArguments == null)
+      return f;
+    var flags = arguments.Select(IsJsonValue).ToArray();
+    if (Array.IndexOf(flags, true) < 0)
+      return f;
+    return new ScalarFunction
+    {
+      Name = f.Name,
+      ReturnType = f.ReturnType,
+      ArgumentTypes = f.ArgumentTypes,
+      Deterministic = f.Deterministic,
+      PropagatesNull = f.PropagatesNull,
+      ProducesJson = f.ProducesJson,
+      Invoke = f.WithJsonArguments(flags),
+    };
+  }
+
+  static bool IsJsonValue(BoundExpr e) => e is BoundFunction { Function.ProducesJson: true } or BoundConstant { IsJson: true };
+
+  /// <summary>x -> path and x ->> path: the JSON at a path, or its SQL value as TEXT.</summary>
+  BoundExpr JsonOperator(string name, BoundExpr left, BoundExpr right)
+  {
+    if (left.Type is not (SqlType.Text or SqlType.Null))
+      throw ZoneSqlException.Error($"the left operand of {name} must be JSON text");
+    var function = Functions.Resolve(name, [left.Type, right.Type]);
+    return Fold(new BoundFunction { Function = function, Arguments = [left, right], Type = function.ReturnType });
   }
 
   // ───────────────────────────── Windows ─────────────────────────────
@@ -1953,7 +2051,13 @@ internal sealed class Binder
     try
     {
       var value = ConstantEvaluator.Evaluate(e);
-      return new BoundConstant { Value = value.IsNull ? SqlValue.NullOf(e.Type) : value, Type = e.Type, Collation = e.Collation };
+      return new BoundConstant
+      {
+        Value = value.IsNull ? SqlValue.NullOf(e.Type) : value,
+        Type = e.Type,
+        Collation = e.Collation,
+        IsJson = e is BoundFunction { Function.ProducesJson: true },
+      };
     }
     catch (ZoneSqlException)
     {
@@ -2322,6 +2426,23 @@ internal sealed class Binder
 internal sealed class LogicalGenerateSeries : LogicalNode
 {
   public List<BoundExpr> Arguments { get; set; }
+
+  /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>
+  public bool Lateral { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+/// <summary>json_each(json [, path]) and json_tree(json [, path]).</summary>
+internal sealed class LogicalJsonEach : LogicalNode
+{
+  public List<BoundExpr> Arguments { get; set; }
+
+  /// <summary>json_tree: every descendant, depth first; json_each: the children only.</summary>
+  public bool Tree { get; set; }
+
+  /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>
+  public bool Lateral { get; set; }
 
   public override IEnumerable<LogicalNode> Inputs => [];
 }

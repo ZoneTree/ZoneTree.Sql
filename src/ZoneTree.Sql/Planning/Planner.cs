@@ -195,6 +195,8 @@ internal sealed partial class Planner
           ColumnsWithOuter(j.Condition, all);
           RequireSubqueries(j.Condition);
           var width = j.Left.Columns.Count;
+          if (IsLateral(j.Right))
+            all.UnionWith(LateralReferences(j.Right));
           Require(j.Left, [.. all.Where(i => i < width)]);
           Require(j.Right, [.. all.Where(i => i >= width).Select(i => i - width)]);
           break;
@@ -256,7 +258,40 @@ internal sealed partial class Planner
       case LogicalCteRef c:
         RequireCte(c.Cte);
         break;
+      case LogicalJsonEach je:
+        je.Arguments.ForEach(RequireSubqueries);
+        break;
+      case LogicalGenerateSeries gs:
+        gs.Arguments.ForEach(RequireSubqueries);
+        break;
     }
+  }
+
+  /// <summary>A table function that reads columns of the FROM items before it.</summary>
+  static bool IsLateral(LogicalNode node) => node is LogicalJsonEach { Lateral: true } or LogicalGenerateSeries { Lateral: true };
+
+  /// <summary>The columns of the left side a lateral table function's arguments read.</summary>
+  static HashSet<int> LateralReferences(LogicalNode node)
+  {
+    var result = new HashSet<int>();
+    var args = node switch
+    {
+      LogicalJsonEach j => j.Arguments,
+      LogicalGenerateSeries g => g.Arguments,
+      _ => [],
+    };
+    foreach (var a in args)
+    {
+      BoundExprs.Any(a, x =>
+      {
+        if (x is BoundOuterColumn { Depth: 1 } o)
+          result.Add(o.Index);
+        if (x is BoundSubquery s)
+          OuterReferences(s.Plan, 2, result);
+        return false;
+      });
+    }
+    return result;
   }
 
   readonly HashSet<CteDefinition> requiredCtes = [];
@@ -313,19 +348,28 @@ internal sealed partial class Planner
   /// <summary>Collects the indexes of outer columns at a depth that a plan's expressions read.</summary>
   static void OuterReferences(LogicalNode node, int depth, HashSet<int> result)
   {
-    void Visit(BoundExpr e)
+    void Visit(BoundExpr e) => VisitAt(e, depth);
+    void VisitAt(BoundExpr e, int d)
     {
       BoundExprs.Any(e, x =>
       {
-        if (x is BoundOuterColumn o && o.Depth == depth)
+        if (x is BoundOuterColumn o && o.Depth == d)
           result.Add(o.Index);
         if (x is BoundSubquery s)
-          OuterReferences(s.Plan, depth + 1, result);
+          OuterReferences(s.Plan, d + 1, result);
         return false;
       });
     }
     switch (node)
     {
+      // A lateral function's arguments see the FROM rows before it at depth 1: the
+      // enclosing queries are one level further out.
+      case LogicalJsonEach je:
+        je.Arguments.ForEach(a => VisitAt(a, je.Lateral ? depth + 1 : depth));
+        break;
+      case LogicalGenerateSeries gs:
+        gs.Arguments.ForEach(a => VisitAt(a, gs.Lateral ? depth + 1 : depth));
+        break;
       case LogicalFilter f:
         Visit(f.Predicate);
         break;
@@ -421,6 +465,8 @@ internal sealed partial class Planner
         return new WorkingTableScanOp(r.Cte, r.Types);
       case LogicalGenerateSeries g:
         return new GenerateSeriesOp(g.Arguments.Select(Compile).ToArray());
+      case LogicalJsonEach je:
+        return new JsonEachOp(je.Arguments.Select(Compile).ToArray(), je.Tree);
       case LogicalWindow w:
         return new WindowOp(BuildOperator(w.Input), w.Windows.Select(x => new WindowSpecPlan
         {
@@ -516,6 +562,33 @@ internal sealed partial class Planner
         return false;
     }
     return a.GroupBy.TrueForAll(RowLocal) && IsParallelPipeline(a.Input);
+  }
+
+  /// <summary>
+  /// A hash join's build side, read in parallel when it is a pipeline over a table large
+  /// enough to split; built holds the side, already planned once.
+  /// </summary>
+  Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
+  {
+    if ((database?.Options.MaxDegreeOfParallelism ?? 1) <= 1 || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
+      return built;
+    var scan = node;
+    while (scan is LogicalFilter or LogicalProject or LogicalTrim)
+      scan = scan.Inputs.Single();
+    if (scan is not LogicalScan s || TableRows(s.Table) < database.Options.ParallelScanThreshold)
+      return built;
+    var first = built;
+    var shared = new List<VSubquery>();
+    return new ParallelGatherOp(() =>
+    {
+      if (first != null)
+      {
+        var op = first;
+        first = null;
+        return op;
+      }
+      return BuildPartition(() => BuildSide(node, predicates), shared);
+    }, shared);
   }
 
   /// <summary>Filters, projections and trims of one table scan, reading only the row.</summary>
@@ -799,6 +872,7 @@ internal sealed partial class Planner
     public BinaryOp Op;
     public BoundExpr Value;
     public List<BoundExpr> Values;
+    public BoundSubquery Subquery;
     public bool IsNull;
     public Collation Collation;
   }
@@ -810,7 +884,7 @@ internal sealed partial class Planner
     return index;
   }
 
-  static List<Sargable> FindSargable(LogicalScan scan, List<BoundExpr> conjuncts)
+  static List<Sargable> FindSargable(LogicalScan scan, List<BoundExpr> conjuncts, Func<BoundSubquery, bool> seekSubquery = null)
   {
     var result = new List<Sargable>();
     foreach (var c in conjuncts)
@@ -831,12 +905,58 @@ internal sealed partial class Planner
         case BoundIsNull { Not: false } n when n.Operand is BoundColumn nc:
           result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, nc.Index), Op = BinaryOp.Is, IsNull = true });
           break;
+        case BoundSubquery { Kind: SubqueryKind.In, Not: false, Correlated: false, NeverMatches: false, Operand: BoundColumn sc } s
+            when seekSubquery != null && s.Plan.Columns.Count == 1 && s.Plan.Columns[0].Type == sc.Type && seekSubquery(s):
+          result.Add(new Sargable { Conjunct = c, Column = ScanOrdinal(scan, sc.Index), Op = BinaryOp.Equal, Subquery = s, Collation = s.Collation });
+          break;
       }
     }
     return result;
   }
 
   static bool IsNullConstant(BoundExpr e) => e is BoundConstant { Value.IsNull: true };
+
+  /// <summary>
+  /// Whether x IN (SELECT ...) should seek a key by the subquery's values: when its rows are
+  /// estimated below a twentieth of the table's, a seek per value beats reading the table.
+  /// </summary>
+  bool SubquerySeekPays(BoundSubquery s, TableDef table)
+  {
+    var tableRows = TableRows(table);
+    var values = EstimateLogicalRows(s.Plan);
+    return tableRows >= 0 && values >= 0 && values * 20 < tableRows;
+  }
+
+  /// <summary>The rows a plan returns, estimated; -1 when unknown.</summary>
+  double EstimateLogicalRows(LogicalNode node)
+  {
+    switch (node)
+    {
+      case LogicalScan s:
+        return TableRows(s.Table);
+      case LogicalFilter { Input: LogicalScan scan } f:
+        {
+          var rows = TableRows(scan.Table);
+          return rows < 0 ? -1 : Math.Max(1, rows * Selectivity(f.Predicate, scan.Table, rows));
+        }
+      case LogicalFilter f:
+        {
+          var rows = EstimateLogicalRows(f.Input);
+          return rows < 0 ? -1 : Math.Max(1, rows * 0.25);
+        }
+      case LogicalProject p:
+        return EstimateLogicalRows(p.Input);
+      case LogicalDistinct d:
+        return EstimateLogicalRows(d.Input);
+      case LogicalAggregate a:
+        {
+          var rows = EstimateLogicalRows(a.Input);
+          return rows < 0 ? -1 : a.GroupBy.Count == 0 ? 1 : Math.Max(1, rows / 10);
+        }
+      default:
+        return -1;
+    }
+  }
 
   /// <summary>
   /// A value fixed while a scan runs: constants, parameters and columns of enclosing
@@ -882,6 +1002,13 @@ internal sealed partial class Planner
       }
       else if (eq.Op == BinaryOp.Is)
         break;
+      else if (eq.Subquery != null)
+      {
+        m.Used.Add(eq.Conjunct);
+        multiPoint = true;
+        var runner = (VSubquery)Compile(new BoundSubquery { Kind = SubqueryKind.In, Plan = eq.Subquery.Plan, Type = eq.Subquery.Type, Collation = eq.Subquery.Collation });
+        m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, ValuesFrom = runner });
+      }
       else
       {
         m.Used.Add(eq.Conjunct);
@@ -985,7 +1112,7 @@ internal sealed partial class Planner
     var emitRowRefs = rowRefScans.Contains(scan);
     var conjuncts = new List<BoundExpr>();
     BoundExprs.Conjuncts(predicate, conjuncts);
-    var sargables = FindSargable(scan, conjuncts);
+    var sargables = FindSargable(scan, conjuncts, s => SubquerySeekPays(s, table));
     var tableKey = table.IsRowidTable
         ? [new KeyColumn(table.RowidColumn >= 0 ? table.RowidColumn : table.Columns.Length, false, Collation.Binary)]
         : table.Key;
@@ -1075,7 +1202,8 @@ internal sealed partial class Planner
     var conjuncts = new List<BoundExpr>();
     Flatten(join, 0, relations, conjuncts);
     BoundExprs.Conjuncts(wherePredicate, conjuncts);
-    if (relations.Count > 64)
+    // A lateral table function reads the rows before it: the joins keep their FROM order.
+    if (relations.Count > 64 || relations.Exists(r => IsLateral(r.Node)))
       return BuildBinaryJoin(join, wherePredicate);
     // Which relations each conjunct reads.
     var masks = new List<ulong>();
@@ -1210,7 +1338,7 @@ internal sealed partial class Planner
         joined |= nextBit;
         continue;
       }
-      var right = BuildSide(rel.Node, rel.Local);
+      var right = GatherBuildSide(rel.Node, rel.Local, BuildSide(rel.Node, rel.Local));
       var relRows = step != null ? (long)Math.Min(step.RelationRows, long.MaxValue / 2) : EstimateRows(rel.Node);
       // A hash join builds its right side: build the smaller one, known from stored records.
       // The cost-based order already chose which side builds: the relation does.
@@ -1431,7 +1559,15 @@ internal sealed partial class Planner
         joinConjuncts.Add(c);
     }
     var left = BuildSide(join.Left, leftOnly);
-    var right = BuildSide(join.Right, rightOnly);
+    if (IsLateral(join.Right))
+    {
+      if (kind is not (JoinKind.Inner or JoinKind.Left))
+        throw ZoneSqlException.Error("a table-valued function that reads earlier tables cannot be the right side of a RIGHT or FULL join");
+      var applied = new ApplyOp(left, BuildSide(join.Right, rightOnly), kind,
+          joinConjuncts.Count == 0 ? null : Compile(joinConjuncts.Aggregate(BoundExprs.And)));
+      return above.Count == 0 ? applied : Filter(applied, above.Aggregate(BoundExprs.And));
+    }
+    var right = GatherBuildSide(join.Right, rightOnly, BuildSide(join.Right, rightOnly));
     // Equality conjuncts with one side's columns on each side become hash keys.
     var leftKeys = new List<BoundExpr>();
     var rightKeys = new List<BoundExpr>();

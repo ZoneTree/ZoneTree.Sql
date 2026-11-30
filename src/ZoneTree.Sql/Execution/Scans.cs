@@ -31,7 +31,10 @@ internal sealed class SeekColumn
 
   public bool HighInclusive;
 
-  public bool IsRange => Values == null && !IsNull;
+  /// <summary>Equality with the values of an uncorrelated IN subquery, run when the scan opens.</summary>
+  public VSubquery ValuesFrom;
+
+  public bool IsRange => Values == null && ValuesFrom == null && !IsNull;
 }
 
 /// <summary>
@@ -98,7 +101,7 @@ internal sealed class SeekSpec
     var single = true;
     foreach (var column in Columns)
     {
-      if (column.Values is { Length: > 1 })
+      if (column.Values is { Length: > 1 } || column.ValuesFrom != null)
       {
         single = false;
         break;
@@ -228,14 +231,19 @@ internal sealed class SeekSpec
         }
         continue;
       }
-      if (column.Values != null)
+      if (column.Values != null || column.ValuesFrom != null)
       {
         var values = new List<SqlValue>();
-        foreach (var e in column.Values)
+        if (column.ValuesFrom != null)
+          values = column.ValuesFrom.InValues(context, column.Type);
+        else
         {
-          var v = e.Evaluate(Empty, context).Get(0);
-          if (!v.IsNull)
-            values.Add(v);
+          foreach (var e in column.Values)
+          {
+            var v = e.Evaluate(Empty, context).Get(0);
+            if (!v.IsNull)
+              values.Add(v);
+          }
         }
         if (values.Count == 0)
           return ranges;

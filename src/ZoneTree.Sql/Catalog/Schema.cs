@@ -91,6 +91,9 @@ internal readonly record struct KeyColumn(int Ordinal, bool Descending, Collatio
 
 internal sealed class IndexDef
 {
+  /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
+  public bool Temporary { get; set; }
+
   public string Name { get; set; }
 
   public int ObjectId { get; set; }
@@ -149,6 +152,9 @@ internal sealed class ForeignKeyDef
 
 internal sealed class TableDef
 {
+  /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
+  public bool Temporary { get; set; }
+
   public string Name { get; set; }
 
   public int ObjectId { get; set; }
@@ -311,6 +317,9 @@ internal sealed class TableDef
 
 internal sealed class ViewDef
 {
+  /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
+  public bool Temporary { get; set; }
+
   public string Name { get; set; }
 
   public int ObjectId { get; set; }
@@ -324,6 +333,9 @@ internal sealed class ViewDef
 
 internal sealed class TriggerDef
 {
+  /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
+  public bool Temporary { get; set; }
+
   public string Name { get; set; }
 
   public int ObjectId { get; set; }

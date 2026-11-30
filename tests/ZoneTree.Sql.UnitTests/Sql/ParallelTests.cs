@@ -341,7 +341,7 @@ public sealed class AnalyzedJoinTests
     using var reference = ZoneSqlDatabase.OpenInMemory();
     using var plain = reference.OpenSession();
     Fill(plain);
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, MaxDegreeOfParallelism = parallel ? 4 : 1, ForceParallelPartitions = parallel ? 5 : 0 });
+    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, MaxDegreeOfParallelism = parallel ? 4 : 1, ForceParallelPartitions = parallel ? 5 : 0, ParallelScanThreshold = parallel ? 0 : 100_000 });
     using var analyzed = db.OpenSession();
     Fill(analyzed);
     analyzed.Execute("ANALYZE");

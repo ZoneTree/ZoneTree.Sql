@@ -65,7 +65,141 @@ public sealed class ZoneSqlSession : IDisposable
 
   public bool InTransaction => explicitActive;
 
-  internal CatalogSnapshot Catalog => pendingSnapshot ?? Database.Catalog;
+  /// <summary>The session's TEMP tables, indexes, views and triggers.</summary>
+  CatalogSnapshot temporary = CatalogSnapshot.Empty;
+
+  /// <summary>The TEMP objects when the explicit transaction began, restored by ROLLBACK.</summary>
+  CatalogSnapshot temporaryAtBegin;
+
+  CatalogSnapshot mergedShared;
+
+  CatalogSnapshot mergedTemporary;
+
+  CatalogSnapshot merged;
+
+  bool HasTemporary => temporary.Tables.Count + temporary.Views.Count + temporary.Indexes.Count + temporary.Triggers.Count > 0;
+
+  /// <summary>
+  /// The catalog statements bind against: the database's, with this session's TEMP objects
+  /// over it, as SQLite searches the temp schema first.
+  /// </summary>
+  internal CatalogSnapshot Catalog
+  {
+    get
+    {
+      var shared = pendingSnapshot ?? Database.Catalog;
+      if (!HasTemporary)
+        return shared;
+      if (!ReferenceEquals(mergedShared, shared) || !ReferenceEquals(mergedTemporary, temporary))
+      {
+        var b = shared.ToBuilder();
+        foreach (var (name, t) in temporary.Tables)
+          b.Tables[name] = t;
+        foreach (var (name, i) in temporary.Indexes)
+          b.Indexes[name] = i;
+        foreach (var (name, v) in temporary.Views)
+          b.Views[name] = v;
+        foreach (var (name, t) in temporary.Triggers)
+          b.Triggers[name] = t;
+        merged = b.Build();
+        mergedShared = shared;
+        mergedTemporary = temporary;
+      }
+      return merged;
+    }
+  }
+
+  static bool NamesTemp(ObjectName name) => name?.Schema != null && (name.Schema.Equals("temp", StringComparison.OrdinalIgnoreCase) || name.Schema.Equals("temporary", StringComparison.OrdinalIgnoreCase));
+
+  static bool NamesMain(ObjectName name) => name?.Schema != null && name.Schema.Equals("main", StringComparison.OrdinalIgnoreCase);
+
+  /// <summary>Whether DDL creates, changes or drops a TEMP object.</summary>
+  bool IsTemporaryDdl(Statement statement)
+  {
+    switch (statement)
+    {
+      case CreateTableStatement s:
+        return s.Temporary || NamesTemp(s.Name);
+      case CreateViewStatement s:
+        return s.Temporary || NamesTemp(s.Name);
+      case CreateTriggerStatement s:
+        return s.Temporary || NamesTemp(s.Name) || temporary.Tables.ContainsKey(s.Table);
+      case CreateIndexStatement s:
+        return !NamesMain(s.Name) && temporary.Tables.ContainsKey(s.Table);
+      case DropStatement s:
+        if (NamesMain(s.Name))
+          return false;
+        return s.Kind switch
+        {
+          ObjectKind.Table => temporary.Tables.ContainsKey(s.Name.Name),
+          ObjectKind.View => temporary.Views.ContainsKey(s.Name.Name),
+          ObjectKind.Index => temporary.Indexes.ContainsKey(s.Name.Name),
+          _ => temporary.Triggers.ContainsKey(s.Name.Name),
+        } || NamesTemp(s.Name);
+      case AlterTableStatement s:
+        return !NamesMain(s.Table) && temporary.Tables.ContainsKey(s.Table.Name);
+      default:
+        return false;
+    }
+  }
+
+  /// <summary>
+  /// TEMP DDL: changes only this session's objects, so it takes no DDL gate and publishes
+  /// nothing. Its row writes (a DROP's deletions, an index's entries) are transactional.
+  /// </summary>
+  void ExecuteTemporaryDdl(Statement statement, string sql)
+  {
+    var builder = temporary.ToBuilder();
+    var changed = new List<TableDef>();
+    var autocommit = !explicitActive;
+    var tx = autocommit ? new Transaction(Database.Store, false, false, recordUndo: false) : ExplicitTransaction(write: true);
+    var mark = autocommit ? 0 : tx.UndoMark;
+    try
+    {
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog).Execute(statement);
+      if (autocommit && !tx.TryCommit(Durable))
+        throw ZoneSqlException.Conflict();
+    }
+    catch
+    {
+      if (autocommit)
+        tx.Rollback();
+      else
+        tx.UndoTo(mark);
+      throw;
+    }
+    finally
+    {
+      if (!autocommit && !KeepsUndo)
+        tx.ReleaseUndo(mark);
+    }
+    var next = builder.Build();
+    foreach (var t in temporary.Tables.Values)
+    {
+      if (!next.Tables.TryGetValue(t.Name, out var now) || !ReferenceEquals(now, t))
+        t.IsCurrent = false;
+    }
+    temporary = next;
+  }
+
+  /// <summary>Drops every TEMP table, when the session closes.</summary>
+  void DropTemporary()
+  {
+    if (!HasTemporary)
+      return;
+    foreach (var name in temporary.Tables.Keys.ToList())
+    {
+      try
+      {
+        ExecuteTemporaryDdl(new DropStatement { Kind = ObjectKind.Table, Name = new ObjectName { Name = name }, IfExists = true }, "");
+      }
+      catch (ZoneSqlException)
+      {
+        // Rows left behind are dropped when the database next opens.
+      }
+    }
+    temporary = CatalogSnapshot.Empty;
+  }
 
   internal bool Durable => Synchronous == SynchronousMode.Full;
 
@@ -275,6 +409,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (explicitActive)
       throw ZoneSqlException.Error("cannot start a transaction within a transaction");
     explicitActive = true;
+    temporaryAtBegin = temporary;
     explicitReadOnly = statement.ReadOnly;
     explicitSnapshot = statement.Snapshot;
     if (statement.Mode != TransactionMode.Deferred && !explicitReadOnly)
@@ -303,6 +438,11 @@ public sealed class ZoneSqlSession : IDisposable
     try
     {
       CommitExplicit();
+    }
+    catch
+    {
+      RestoreTemporary();
+      throw;
     }
     finally
     {
@@ -373,11 +513,28 @@ public sealed class ZoneSqlSession : IDisposable
     if (!explicitActive)
       throw ZoneSqlException.Error("cannot rollback - no transaction is active");
     explicitTx?.Rollback();
+    RestoreTemporary();
     EndExplicit();
+  }
+
+  /// <summary>A rolled-back transaction's TEMP DDL is undone with it.</summary>
+  void RestoreTemporary()
+  {
+    if (temporaryAtBegin == null || ReferenceEquals(temporaryAtBegin, temporary))
+      return;
+    foreach (var t in temporary.Tables.Values)
+    {
+      if (!temporaryAtBegin.Tables.TryGetValue(t.Name, out var then) || !ReferenceEquals(then, t))
+        t.IsCurrent = false;
+    }
+    foreach (var t in temporaryAtBegin.Tables.Values)
+      t.IsCurrent = true;
+    temporary = temporaryAtBegin;
   }
 
   void EndExplicit()
   {
+    temporaryAtBegin = null;
     explicitActive = false;
     explicitTx = null;
     pendingCatalog = null;
@@ -428,6 +585,11 @@ public sealed class ZoneSqlSession : IDisposable
 
   internal void ExecuteDdl(Statement statement, string sql)
   {
+    if (IsTemporaryDdl(statement))
+    {
+      ExecuteTemporaryDdl(statement, sql);
+      return;
+    }
     if (explicitActive)
     {
       AcquireDdlGate();
@@ -556,8 +718,10 @@ public sealed class ZoneSqlSession : IDisposable
     if (explicitActive)
     {
       explicitTx?.Rollback();
+      RestoreTemporary();
       EndExplicit();
     }
+    DropTemporary();
     foreach (var stack in statementCache.Values)
     {
       foreach (var s in stack)

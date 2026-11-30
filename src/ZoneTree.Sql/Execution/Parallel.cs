@@ -169,7 +169,8 @@ internal static class ParallelScan
   public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree)
   {
     degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
-    if (degree <= 1 || context.Transaction is not { IsReadOnly: true })
+    // Inside a worker a query runs serially: its operators were planned for one thread.
+    if (degree <= 1 || inWorker || context.Transaction is not { IsReadOnly: true })
       return null;
     var scan = FindScan(pipeline);
     if (scan == null)
@@ -190,6 +191,14 @@ internal static class ParallelScan
     partitions.Add((previous, null));
     return partitions;
   }
+
+  /// <summary>True on a thread while it runs a parallel worker's partitions.</summary>
+  [ThreadStatic]
+  static bool inWorker;
+
+  public static bool InWorker => inWorker;
+
+  public static int Degree(ExecContext context) => context.Database?.Options.MaxDegreeOfParallelism ?? 1;
 
   /// <summary>A context for a worker: its own transaction, the statement's parameters and time.</summary>
   public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction, System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>> shared) => new()
@@ -268,6 +277,8 @@ internal static class ParallelScan
     {
       Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, w =>
       {
+        var was = inWorker;
+        inWorker = true;
         try
         {
           var worker = WorkerContext(context, transactions[w], shared);
@@ -278,6 +289,10 @@ internal static class ParallelScan
         catch (Exception e)
         {
           Interlocked.CompareExchange(ref failure, e, null);
+        }
+        finally
+        {
+          inWorker = was;
         }
       });
     }
@@ -723,4 +738,131 @@ internal static class ParallelSort
     }
     Array.Copy(merged, 0, items, start, length);
   }
+}
+
+/// <summary>
+/// The rows of a pipeline over a large table scan, read in parallel and returned in the
+/// serial order: partitions are key ranges in key order, and their rows come out
+/// partition by partition. Used for a hash join's build side, which reads all its input.
+/// </summary>
+/// <remarks>
+/// Copies of the pipeline are planned on first parallel use. That happens only outside
+/// a parallel worker, on the thread that plans; inside a worker the gather runs serially.
+/// </remarks>
+internal sealed class ParallelGatherOp : Operator
+{
+  readonly Func<Operator> factory;
+
+  readonly Operator serial;
+
+  readonly List<Operator> pipelines = [];
+
+  readonly List<Expressions.VSubquery> sharedSubqueries;
+
+  bool useSerial;
+
+  ColumnStore[] results;
+
+  int part;
+
+  int position;
+
+  DataChunk output;
+
+  public ParallelGatherOp(Func<Operator> factory, List<Expressions.VSubquery> sharedSubqueries)
+  {
+    this.factory = factory;
+    this.sharedSubqueries = sharedSubqueries;
+    serial = factory();
+    Types = serial.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [serial];
+
+  public override void Open(ExecContext context)
+  {
+    var partitions = ParallelScan.InWorker ? null : ParallelScan.Partitions(context, serial, out var degree);
+    useSerial = partitions == null;
+    if (useSerial)
+    {
+      serial.Open(context);
+      return;
+    }
+    var workers = Math.Min(ParallelScan.Degree(context), partitions.Count);
+    while (pipelines.Count < workers)
+      pipelines.Add(factory());
+    var used = pipelines.GetRange(0, workers);
+    var unshare = ParallelScan.ShareJoins(context, used);
+    var transactions = ParallelScan.Snapshots(context, workers);
+    if (transactions == null)
+    {
+      unshare();
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
+    results = new ColumnStore[partitions.Count];
+    try
+    {
+      ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+      {
+        var op = used[w];
+        ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper);
+        var rows = new ColumnStore(Types);
+        op.Open(worker);
+        try
+        {
+          DataChunk chunk;
+          while ((chunk = op.Next(worker)) != null)
+          {
+            if (chunk.Count > 0)
+              rows.Append(chunk);
+          }
+        }
+        finally
+        {
+          op.Close();
+        }
+        results[p] = rows;
+      }, sharedSubqueries);
+    }
+    finally
+    {
+      unshare();
+    }
+    part = 0;
+    position = 0;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (useSerial)
+      return serial.Next(context);
+    while (part < results.Length && position >= results[part].Count)
+    {
+      results[part] = null;
+      ++part;
+      position = 0;
+    }
+    if (part >= results.Length)
+      return null;
+    var rows = results[part];
+    var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    for (var r = 0; r < n; ++r)
+      rows.CopyRowTo(position + r, output, r);
+    output.Count = n;
+    position += n;
+    return output;
+  }
+
+  public override void Close()
+  {
+    if (useSerial)
+      serial.Close();
+    results = null;
+  }
+
+  public override string Describe() => serial.Describe();
 }

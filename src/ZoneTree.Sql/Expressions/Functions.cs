@@ -26,6 +26,12 @@ internal sealed class ScalarFunction
   public bool PropagatesNull { get; init; } = true;
 
   public ScalarInvoke Invoke { get; init; }
+
+  /// <summary>Returns JSON text: as an argument of a JSON function it is JSON, not a string.</summary>
+  public bool ProducesJson { get; init; }
+
+  /// <summary>For JSON functions: the invoke for arguments of which some are JSON values.</summary>
+  public Func<bool[], ScalarInvoke> WithJsonArguments { get; init; }
 }
 
 /// <summary>
@@ -43,6 +49,7 @@ internal static class Functions
   {
     RegisterBuiltIns();
     DateTimeFunctions.Register();
+    JsonFunctions.Register();
   }
 
   public static void Register(string name, int minArgs, int maxArgs, ScalarResolver resolver)
