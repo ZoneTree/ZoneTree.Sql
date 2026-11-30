@@ -60,6 +60,24 @@ internal sealed class DmlExecutor
 
   readonly Dictionary<TriggerDef, TriggerProgram> programs = [];
 
+  ForeignKeyEnforcer foreignKeys;
+
+  /// <summary>The foreign-key enforcer for the session's schema, or null when PRAGMA foreign_keys is off.</summary>
+  ForeignKeyEnforcer Keys(ExecContext context)
+  {
+    var session = context.Session;
+    if (session == null || !session.ForeignKeys)
+      return null;
+    if (foreignKeys == null || !ReferenceEquals(foreignKeysCatalog, session.Catalog))
+    {
+      foreignKeysCatalog = session.Catalog;
+      foreignKeys = new ForeignKeyEnforcer(database, foreignKeysCatalog);
+    }
+    return foreignKeys;
+  }
+
+  CatalogSnapshot foreignKeysCatalog;
+
   CatalogSnapshot programCatalog;
 
   [ThreadStatic]
@@ -339,11 +357,27 @@ internal sealed class DmlExecutor
       values[table.Columns.Length] = SqlValue.NullOf(SqlType.Integer);
   }
 
+  /// <summary>Computes the generated columns of a row from its other columns.</summary>
+  void ComputeGenerated((int Ordinal, VExpr Value)[] generated, SqlValue[] values, ExecContext context)
+  {
+    if (generated == null || generated.Length == 0)
+      return;
+    foreach (var (ordinal, expression) in generated)
+    {
+      ResetChunk(tableChunk);
+      PutRow(values, 0);
+      tableChunk.Count = 1;
+      var v = expression.Evaluate(tableChunk, context).Get(0);
+      values[ordinal] = v.IsNull ? SqlValue.NullOf(writer.Table.Columns[ordinal].Type) : v;
+    }
+  }
+
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result)
   {
     var table = plan.Table;
     var w = writer;
     var tx = context.Transaction;
+    ComputeGenerated(plan.Generated, values, context);
     if (plan.Upsert != null && TryUpsert(plan, context, values, result))
       return;
     // CHECK constraints run on the row with its rowid still unknown, as in SQLite.
@@ -376,6 +410,8 @@ internal sealed class DmlExecutor
       if (!Fire(context, table, before, null, preview, null))
         return;
     }
+    if (table.ForeignKeys.Count > 0)
+      Keys(context)?.CheckParents(table, values, context);
     if (!w.Insert(tx, values, action))
       return;
     ++result.Changes;
@@ -572,6 +608,7 @@ internal sealed class DmlExecutor
   void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result)
   {
     var table = plan.Table;
+    ComputeGenerated(plan.Generated, updated, context);
     if (plan.Checks.Length > 0)
     {
       ResetChunk(tableChunk);
@@ -594,9 +631,14 @@ internal sealed class DmlExecutor
       setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
     if (before.Length > 0 && !Fire(context, table, before, old, updated, setOrdinals))
       return;
+    var keys = Keys(context);
+    if (keys != null && table.ForeignKeys.Count > 0)
+      keys.CheckParents(table, updated, context, setOrdinals ?? plan.Sets.Select(x => x.Ordinal).ToHashSet());
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
       return;
     ++result.Changes;
+    if (keys != null && keys.Referencing(table).Count > 0)
+      keys.ParentChanged(table, old, updated, context);
     if (after.Length > 0)
       Fire(context, table, after, old, updated, setOrdinals);
     if (plan.Returning != null)
@@ -673,6 +715,9 @@ internal sealed class DmlExecutor
       }
       w.Delete(tx, in key, value, old);
       ++result.Changes;
+      var keys = Keys(context);
+      if (keys != null && keys.Referencing(table).Count > 0)
+        keys.ParentChanged(table, old, null, context);
       if (after.Length > 0)
         Fire(context, table, after, old, null, null);
       if (plan.Returning != null)

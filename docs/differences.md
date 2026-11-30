@@ -1,0 +1,47 @@
+# Differences from SQLite
+
+ZoneTree.Sql speaks SQLite's SQL with strict types. Where SQLite's behavior does not come
+from dynamic typing it is matched; where it does, ZoneTree.Sql follows SQLite `STRICT`
+tables; where neither defines it, the SQL standard, with PostgreSQL as the reference
+(docs/design.md §6). Each difference below has a test.
+
+## Typing
+
+| Behavior | SQLite | ZoneTree.Sql |
+| --- | --- | --- |
+| Column types | Any value in any column (affinity) | Every column has one type, as in `STRICT` tables; a value that does not convert losslessly is a `DataType` constraint error |
+| A column without a type | Allowed | An error: `missing datatype` |
+| `COALESCE`, `IFNULL`, `NULLIF`, `CASE`, `IIF`, scalar `MIN`/`MAX` results | The type of the value chosen | The common type of the arguments: `COALESCE(-14, AVG(x))` is `REAL`, so `69 / COALESCE(-14, AVG(x))` is a real division, as in PostgreSQL |
+| `'1' + 1` | 2 | 2: an untyped literal adapts to its context |
+| `text_column = integer_column` | Compares by affinity | A type error that suggests a `CAST` |
+| A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
+| Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
+| `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
+
+## Constraints
+
+| Behavior | SQLite | ZoneTree.Sql |
+| --- | --- | --- |
+| Foreign keys | Off unless `PRAGMA foreign_keys = ON` | On by default (`Foreign Keys=false` or the PRAGMA turns them off) |
+| Immediate foreign keys | Checked at the end of each statement | Checked per row, which rejects a statement that inserts a child before its parent |
+| Primary key columns | May hold NULL in rowid tables (a legacy bug) | `NOT NULL` |
+
+## Schema
+
+| Behavior | SQLite | ZoneTree.Sql |
+| --- | --- | --- |
+| Generated `VIRTUAL` columns | Computed on read | Computed on write and stored, like `STORED` |
+| `REINDEX` | Rebuilds indexes | Checks its argument; index entries are maintained with every write |
+| `VACUUM`, `ANALYZE` | Rebuild the file; gather statistics | Accepted |
+| A database | One file | A directory |
+
+## Results in sqllogictest
+
+SQLite's sqllogictest corpus, run by `tools/ZoneTree.Sql.Slt`:
+
+| Part | Records | Passed |
+| --- | ---: | ---: |
+| `select1`–`select5` | 10,706 | 100% |
+| `evidence` | 404 | 100% |
+| `index` | 2,058,307 | 100% |
+| `random` | 3,870,377 | 99.998%: the 82 others are the `COALESCE`/`CASE` typing difference above |

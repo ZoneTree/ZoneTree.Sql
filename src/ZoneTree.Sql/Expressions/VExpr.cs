@@ -1152,8 +1152,18 @@ internal sealed class VInList : VExpr
       return o;
     }
     var lists = new Vector[values.Length];
+    var allConstant = v.IsConstant;
     for (var e = 0; e < values.Length; ++e)
+    {
       lists[e] = values[e].Evaluate(input, context);
+      allConstant &= lists[e].IsConstant;
+    }
+    if (v.IsConstant && !allConstant)
+    {
+      // A constant operand against per-row values: one result per row.
+      count = input.Count;
+      o = Result(count);
+    }
     for (var i = 0; i < count; ++i)
     {
       if (v.IsNull(i))

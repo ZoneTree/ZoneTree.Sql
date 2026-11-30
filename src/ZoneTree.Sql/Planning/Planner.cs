@@ -51,6 +51,9 @@ internal sealed class InsertPlan : ExecutablePlan
 
   /// <summary>Per row slot: whether the source provides it.</summary>
   public bool[] Targeted { get; init; }
+
+  /// <summary>The generated columns, in the order they are computed.</summary>
+  public (int Ordinal, VExpr Value)[] Generated { get; init; }
 }
 
 internal sealed class UpsertPlan
@@ -84,6 +87,8 @@ internal sealed class UpdatePlan : ExecutablePlan
   public string[] CheckNames { get; init; }
 
   public ReturningPlan Returning { get; init; }
+
+  public (int Ordinal, VExpr Value)[] Generated { get; init; }
 }
 
 internal sealed class DeletePlan : ExecutablePlan
@@ -1148,6 +1153,48 @@ internal sealed class Planner
     return (checks, names);
   }
 
+  /// <summary>
+  /// The generated columns of a table, compiled over the table row, ordered so a column
+  /// is computed after the generated columns it reads.
+  /// </summary>
+  (int, VExpr)[] CompileGenerated(TableDef table)
+  {
+    var generated = table.Columns.Where(c => c.Generated != null).ToList();
+    if (generated.Count == 0)
+      return [];
+    var binder = new Binder(catalog, table.Sql, null, false);
+    var bound = generated.ToDictionary(c => c, c => binder.BindOverTable(c.Generated, table));
+    var ordered = new List<ColumnDef>();
+    var done = new HashSet<int>();
+    while (ordered.Count < generated.Count)
+    {
+      var progress = false;
+      foreach (var c in generated)
+      {
+        if (done.Contains(c.Ordinal))
+          continue;
+        var reads = new HashSet<int>();
+        BoundExprs.Columns(bound[c], reads);
+        if (reads.Any(r => r < table.Columns.Length && table.Columns[r].Generated != null && !done.Contains(r) && r != c.Ordinal))
+          continue;
+        if (reads.Contains(c.Ordinal))
+          throw ZoneSqlException.Error($"generated column loop on \"{c.Name}\"");
+        ordered.Add(c);
+        done.Add(c.Ordinal);
+        progress = true;
+      }
+      if (!progress)
+        throw ZoneSqlException.Error($"generated column loop on table {table.Name}");
+    }
+    return ordered.Select(c =>
+    {
+      var e = bound[c];
+      if (e.Type != c.Type && e.Type != SqlType.Null)
+        e = new BoundCast { Operand = e, Type = c.Type, Implicit = true, Store = true };
+      return (c.Ordinal, Compile(e));
+    }).ToArray();
+  }
+
   static string SqlTextOf(Expr e, TableDef table)
   {
     if (table.Sql != null && e.End > e.Start && e.End <= table.Sql.Length)
@@ -1191,6 +1238,7 @@ internal sealed class Planner
       CheckNames = names,
       Returning = BuildReturning(i.Returning),
       Upsert = upsert,
+      Generated = CompileGenerated(i.Table),
     };
   }
 
@@ -1233,6 +1281,7 @@ internal sealed class Planner
       Checks = checks,
       CheckNames = names,
       Returning = BuildReturning(u.Returning),
+      Generated = CompileGenerated(u.Table),
     };
   }
 

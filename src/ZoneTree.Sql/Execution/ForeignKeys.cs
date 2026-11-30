@@ -1,0 +1,231 @@
+using ZoneTree.Sql.Binding;
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.Execution;
+
+/// <summary>
+/// Enforces foreign keys for one statement's writes.
+/// </summary>
+/// <remarks>
+/// A child row needs its parent row. Deleting a parent row, or changing its key, applies
+/// the foreign key's action to its children. Checks and actions run as SQL statements
+/// planned once per statement, so they use indexes, fire triggers and cascade further.
+/// Constraints are checked per row, the strictest reading of immediate constraints.
+/// </remarks>
+internal sealed class ForeignKeyEnforcer
+{
+  readonly ZoneSqlDatabase database;
+
+  readonly CatalogSnapshot catalog;
+
+  readonly Dictionary<(TableDef, ForeignKeyDef, string), (ExecutablePlan Plan, int Parameters)> plans = [];
+
+  readonly DmlExecutor nested;
+
+  public ForeignKeyEnforcer(ZoneSqlDatabase database, CatalogSnapshot catalog)
+  {
+    this.database = database;
+    this.catalog = catalog;
+    nested = new DmlExecutor(database);
+  }
+
+  static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+  /// <summary>The parent's referenced columns: the named ones, or its primary key.</summary>
+  (TableDef Parent, int[] Columns) ParentKey(TableDef child, ForeignKeyDef fk)
+  {
+    var parent = catalog.FindTable(fk.ParentTable)
+        ?? throw ZoneSqlException.Error($"no such table: main.{fk.ParentTable}");
+    int[] columns;
+    if (fk.ParentColumns == null)
+    {
+      if (parent.IsRowidTable && parent.RowidColumn < 0)
+        throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+      columns = parent.IsRowidTable ? [parent.RowidColumn] : parent.Key.Select(k => k.Ordinal).ToArray();
+    }
+    else
+      columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
+    if (columns.Length != fk.Columns.Length)
+      throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+    return (parent, columns);
+  }
+
+  (ExecutablePlan Plan, int Parameters) Plan(TableDef table, ForeignKeyDef fk, string kind, Func<string> sql, ExecContext context)
+  {
+    if (plans.TryGetValue((table, fk, kind), out var plan))
+      return plan;
+    var text = sql();
+    var statement = SqlParser.ParseOne(text);
+    var binder = new Binder(catalog, text, null, false);
+    var bound = binder.Bind(statement);
+    var built = new Planner(database, catalog).Build(bound);
+    plan = (built, statement.Parameters.Count == 0 ? 0 : statement.Parameters.Max(p => p.Index));
+    plans[(table, fk, kind)] = plan;
+    return plan;
+  }
+
+  /// <summary>Checks that a child row's parents exist.</summary>
+  public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, HashSet<int> onlyIfChanged = null)
+  {
+    foreach (var fk in child.ForeignKeys)
+    {
+      if (onlyIfChanged != null && !fk.Columns.Any(onlyIfChanged.Contains))
+        continue;
+      if (fk.Columns.Any(c => row[c].IsNull))
+        continue;
+      var (parent, columns) = ParentKey(child, fk);
+      var (plan, count) = Plan(child, fk, "parent", () =>
+          $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
+          string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
+      var args = new SqlValue[count];
+      for (var i = 0; i < fk.Columns.Length; ++i)
+        args[i] = row[fk.Columns[i]];
+      if (!Exists((QueryPlan)plan, args, context))
+        throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+    }
+  }
+
+  bool Exists(QueryPlan plan, SqlValue[] args, ExecContext context)
+  {
+    var saved = context.Parameters;
+    context.Parameters = Convert(args, plan.Bound.ParameterTypes);
+    try
+    {
+      plan.Root.Open(context);
+      try
+      {
+        DataChunk chunk;
+        while ((chunk = plan.Root.Next(context)) != null)
+        {
+          if (chunk.Count > 0)
+            return true;
+        }
+        return false;
+      }
+      finally
+      {
+        plan.Root.Close();
+      }
+    }
+    finally
+    {
+      context.Parameters = saved;
+    }
+  }
+
+  static SqlValue[] Convert(SqlValue[] args, SqlType[] types)
+  {
+    var result = new SqlValue[args.Length];
+    for (var i = 0; i < args.Length; ++i)
+    {
+      var t = i < types.Length ? types[i] : SqlType.Null;
+      result[i] = t == SqlType.Null || args[i].IsNull || args[i].Type == t ? args[i] : Expressions.Conversions.ConvertImplicit(args[i], t);
+    }
+    return result;
+  }
+
+  readonly Dictionary<TableDef, List<(TableDef, ForeignKeyDef)>> referencing = [];
+
+  /// <summary>The foreign keys of other tables that reference a table.</summary>
+  public List<(TableDef Child, ForeignKeyDef Key)> Referencing(TableDef parent)
+  {
+    if (referencing.TryGetValue(parent, out var cached))
+      return cached;
+    var result = new List<(TableDef, ForeignKeyDef)>();
+    referencing[parent] = result;
+    foreach (var t in catalog.Tables.Values)
+    {
+      foreach (var fk in t.ForeignKeys)
+      {
+        if (string.Equals(fk.ParentTable, parent.Name, StringComparison.OrdinalIgnoreCase))
+          result.Add((t, fk));
+      }
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// Applies the actions of the foreign keys that reference a parent row that was deleted
+  /// (newRow null) or whose key changed.
+  /// </summary>
+  public void ParentChanged(TableDef parent, SqlValue[] oldRow, SqlValue[] newRow, ExecContext context)
+  {
+    foreach (var (child, fk) in Referencing(parent))
+    {
+      var (_, columns) = ParentKey(child, fk);
+      var oldKey = columns.Select(c => oldRow[c]).ToArray();
+      if (oldKey.Any(v => v.IsNull))
+        continue;
+      if (newRow != null && columns.All(c => Expressions.Comparison.Compare(oldRow[c], newRow[c], Collation.Binary) == 0 && oldRow[c].IsNull == newRow[c].IsNull))
+        continue;
+      var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
+      var where = string.Join(" AND ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{i + 1}"));
+      switch (action)
+      {
+        case ForeignKeyAction.Cascade when newRow == null:
+          RunDml(child, fk, "cascade-delete", () => $"DELETE FROM {Quote(child.Name)} WHERE {where}", oldKey, context);
+          break;
+        case ForeignKeyAction.Cascade:
+          {
+            var n = fk.Columns.Length;
+            var sets = string.Join(", ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{n + i + 1}"));
+            RunDml(child, fk, "cascade-update", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}",
+                [.. oldKey, .. columns.Select(c => newRow[c])], context);
+            break;
+          }
+        case ForeignKeyAction.SetNull:
+          {
+            var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = NULL"));
+            RunDml(child, fk, "set-null", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            break;
+          }
+        case ForeignKeyAction.SetDefault:
+          {
+            var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = {child.Columns[c].DefaultSql ?? "NULL"}"));
+            RunDml(child, fk, "set-default", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            break;
+          }
+        default:
+          {
+            var (plan, count) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
+            var args = new SqlValue[count];
+            Array.Copy(oldKey, args, oldKey.Length);
+            if (Exists((QueryPlan)plan, args, context))
+              throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+            break;
+          }
+      }
+    }
+  }
+
+  void RunDml(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)
+  {
+    var (plan, count) = Plan(child, fk, kind, sql, context);
+    var all = new SqlValue[count];
+    Array.Copy(args, all, Math.Min(args.Length, count));
+    var saved = context.Parameters;
+    var execution = context.ExecutionId;
+    context.Parameters = Convert(all, plan.Bound.ParameterTypes);
+    context.NewExecution(database.NextExecutionId());
+    try
+    {
+      switch (plan)
+      {
+        case UpdatePlan u:
+          nested.Update(u, context);
+          break;
+        case DeletePlan d:
+          nested.Delete(d, context);
+          break;
+      }
+    }
+    finally
+    {
+      context.Parameters = saved;
+      context.ExecutionId = execution;
+    }
+  }
+}

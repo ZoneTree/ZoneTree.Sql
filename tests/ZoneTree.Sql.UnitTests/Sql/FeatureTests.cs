@@ -69,3 +69,55 @@ public sealed class FeatureTests : SqlTestBase
     Assert.That(Query("SELECT id FROM a WHERE id = (SELECT max(a_id) FROM b)"), Is.EqualTo("3"));
   }
 }
+
+public sealed class ForeignKeyTests : SqlTestBase
+{
+  [Test]
+  public void ChildNeedsParent()
+  {
+    Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id), v TEXT)");
+    Exec("INSERT INTO p VALUES (1, 'a')");
+    Exec("INSERT INTO c VALUES (1, 1, 'x'), (2, NULL, 'y')");
+    var e = Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO c VALUES (3, 9, 'z')"));
+    Assert.That(e.Message, Is.EqualTo("FOREIGN KEY constraint failed"));
+    Assert.Catch<ZoneSqlException>(() => Exec("UPDATE c SET p_id = 5 WHERE id = 1"));
+    Assert.Catch<ZoneSqlException>(() => Exec("DELETE FROM p WHERE id = 1"));
+    Exec("PRAGMA foreign_keys = OFF");
+    Exec("INSERT INTO c VALUES (3, 9, 'z')");
+    Exec("PRAGMA foreign_keys = ON");
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("3"));
+  }
+
+  [Test]
+  public void Actions()
+  {
+    Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)");
+    Exec("CREATE TABLE c1 (id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE)");
+    Exec("CREATE TABLE c2 (id INTEGER PRIMARY KEY, code TEXT REFERENCES p(code) ON DELETE SET NULL)");
+    Exec("CREATE INDEX c1_p ON c1 (p_id)");
+    Exec("INSERT INTO p VALUES (1, 'a'), (2, 'b')");
+    Exec("INSERT INTO c1 VALUES (10, 1), (11, 1), (12, 2)");
+    Exec("INSERT INTO c2 VALUES (20, 'a'), (21, 'b')");
+    Exec("UPDATE p SET id = 3 WHERE id = 2");
+    Assert.That(Query("SELECT p_id FROM c1 WHERE id = 12"), Is.EqualTo("3"));
+    Exec("DELETE FROM p WHERE id = 1");
+    Assert.That(Query("SELECT id FROM c1"), Is.EqualTo("12"));
+    Assert.That(Query("SELECT id, code FROM c2"), Is.EqualTo("20|NULL\n21|b"));
+  }
+}
+
+public sealed class GeneratedColumnTests : SqlTestBase
+{
+  [Test]
+  public void ComputedOnWrite()
+  {
+    Exec("CREATE TABLE t (a INTEGER, b INTEGER, total INTEGER GENERATED ALWAYS AS (a + b) STORED, label TEXT AS ('#' || total))");
+    Exec("CREATE INDEX t_total ON t (total)");
+    Exec("INSERT INTO t (a, b) VALUES (1, 2), (10, 20)");
+    Assert.That(Query("SELECT a, b, total, label FROM t ORDER BY a"), Is.EqualTo("1|2|3|#3\n10|20|30|#30"));
+    Exec("UPDATE t SET b = 5 WHERE a = 1");
+    Assert.That(Query("SELECT label FROM t WHERE total = 6"), Is.EqualTo("#6"));
+    Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO t (a, b, total) VALUES (1, 1, 1)"));
+  }
+}

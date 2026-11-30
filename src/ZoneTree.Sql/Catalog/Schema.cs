@@ -233,8 +233,7 @@ internal sealed class TableDef
     var keyPositions = KeyPositions();
     foreach (var c in Columns)
     {
-      if (c.Generated != null && !c.GeneratedStored)
-        continue;
+      // Generated columns, virtual ones included, are computed on write and stored.
       var keyPos = keyPositions[c.Ordinal];
       if (keyPos >= 0 && Key[keyPos].Collation == Collation.Binary)
         continue;
