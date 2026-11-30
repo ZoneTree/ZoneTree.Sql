@@ -322,3 +322,25 @@ internal sealed class ViewDef
 
   public string Sql { get; set; }
 }
+
+internal sealed class TriggerDef
+{
+  public string Name { get; set; }
+
+  public int ObjectId { get; set; }
+
+  public string Table { get; set; }
+
+  public TriggerTime Time { get; set; }
+
+  public TriggerEvent Event { get; set; }
+
+  /// <summary>UPDATE OF columns, or null for any update.</summary>
+  public List<string> UpdateColumns { get; set; }
+
+  public Expr When { get; set; }
+
+  public List<Statement> Body { get; set; }
+
+  public string Sql { get; set; }
+}

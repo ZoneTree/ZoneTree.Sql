@@ -576,7 +576,12 @@ internal sealed class Planner
 
   static bool IsNullConstant(BoundExpr e) => e is BoundConstant { Value.IsNull: true };
 
-  static bool IsSeekValue(BoundExpr e) => e.IsConstant && !BoundExprs.Any(e, x => x is BoundSubquery);
+  /// <summary>
+  /// A value fixed while a scan runs: constants, parameters and columns of enclosing
+  /// queries (correlated subqueries and trigger rows push them before the scan opens).
+  /// </summary>
+  static bool IsSeekValue(BoundExpr e) =>
+      !BoundExprs.Any(e, x => x is BoundColumn or BoundSubquery or BoundAggregate or BoundWindow || x is BoundFunction { Function.Deterministic: false });
 
   sealed class PathMatch
   {
@@ -605,20 +610,19 @@ internal sealed class Planner
       var eq = sargables.FirstOrDefault(s => s.Column == column.Ordinal && (s.Op == BinaryOp.Equal || s.Op == BinaryOp.Is) && CollationFits(s, column, type));
       if (eq == null)
         break;
-      m.Used.Add(eq.Conjunct);
       if (eq.IsNull)
       {
+        // A rowid is never NULL: its IS NULL stays a residual filter, which is always false.
         if (index == null)
           break;
+        m.Used.Add(eq.Conjunct);
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, IsNull = true });
       }
       else if (eq.Op == BinaryOp.Is)
-      {
-        m.Used.Remove(eq.Conjunct);
         break;
-      }
       else
       {
+        m.Used.Add(eq.Conjunct);
         var values = eq.Values ?? [eq.Value];
         multiPoint |= values.Count > 1;
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, Values = values.Select(Compile).ToArray() });

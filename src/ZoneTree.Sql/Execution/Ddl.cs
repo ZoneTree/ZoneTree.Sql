@@ -38,7 +38,7 @@ internal sealed class DdlExecutor
   string Text(SqlNode node) => sql[node.Start..node.End];
 
   bool NameTaken(string name) =>
-      catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name);
+      catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name) || catalog.Triggers.ContainsKey(name);
 
   CatalogStore.DatabaseRecord record;
 
@@ -72,6 +72,9 @@ internal sealed class DdlExecutor
         break;
       case AlterTableStatement s:
         Alter(s);
+        break;
+      case CreateTriggerStatement s:
+        CreateTrigger(s);
         break;
       default:
         throw ZoneSqlException.Error($"unsupported DDL statement {statement.GetType().Name}");
@@ -510,6 +513,32 @@ internal sealed class DdlExecutor
     CatalogStore.WriteView(tx, view);
   }
 
+  // ───────────────────────────── CREATE TRIGGER ─────────────────────────────
+
+  void CreateTrigger(CreateTriggerStatement s)
+  {
+    var name = s.Name.Name;
+    if (catalog.Triggers.ContainsKey(name))
+    {
+      if (s.IfNotExists)
+        return;
+      throw ZoneSqlException.Error($"trigger {name} already exists");
+    }
+    var isTable = catalog.Tables.ContainsKey(s.Table);
+    var isView = catalog.Views.ContainsKey(s.Table);
+    if (!isTable && !isView)
+      throw ZoneSqlException.Error($"no such table: main.{s.Table}");
+    if (isView && s.Time != TriggerTime.InsteadOf)
+      throw ZoneSqlException.Error($"cannot create {(s.Time == TriggerTime.Before ? "BEFORE" : "AFTER")} trigger on view: main.{s.Table}");
+    if (isTable && s.Time == TriggerTime.InsteadOf)
+      throw ZoneSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
+    var trigger = CatalogStore.TriggerFromSql(name, NextObjectId(), Text(s));
+    catalog.Triggers[name] = trigger;
+    CatalogStore.WriteTrigger(tx, trigger);
+    if (catalog.Tables.TryGetValue(s.Table, out var table))
+      Replace(table);
+  }
+
   // ───────────────────────────── DROP ─────────────────────────────
 
   void Drop(DropStatement s)
@@ -526,6 +555,11 @@ internal sealed class DdlExecutor
             throw ZoneSqlException.Error($"no such table: {name}");
           }
           catalog.Tables.Remove(name);
+          foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
+          {
+            catalog.Triggers.Remove(trigger.Name);
+            CatalogStore.Delete(tx, trigger.ObjectId);
+          }
           foreach (var index in table.Indexes)
           {
             catalog.Indexes.Remove(index.Name);
@@ -567,9 +601,19 @@ internal sealed class DdlExecutor
           break;
         }
       default:
-        if (s.IfExists)
-          return;
-        throw ZoneSqlException.Error($"no such trigger: {name}");
+        {
+          if (!catalog.Triggers.TryGetValue(name, out var trigger))
+          {
+            if (s.IfExists)
+              return;
+            throw ZoneSqlException.Error($"no such trigger: {name}");
+          }
+          catalog.Triggers.Remove(name);
+          CatalogStore.Delete(tx, trigger.ObjectId);
+          if (catalog.Tables.TryGetValue(trigger.Table, out var table))
+            Replace(table);
+          break;
+        }
     }
   }
 

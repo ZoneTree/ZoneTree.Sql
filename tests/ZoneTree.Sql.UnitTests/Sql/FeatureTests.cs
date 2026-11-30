@@ -1,0 +1,71 @@
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+public sealed class FeatureTests : SqlTestBase
+{
+  [Test]
+  public void WindowFunctions()
+  {
+    Exec("CREATE TABLE s (dept TEXT, name TEXT, pay INTEGER)");
+    Exec("INSERT INTO s VALUES ('a', 'x', 10), ('a', 'y', 20), ('a', 'z', 20), ('b', 'p', 5), ('b', 'q', 7)");
+    Assert.That(Query("SELECT name, row_number() OVER (PARTITION BY dept ORDER BY pay DESC, name) FROM s ORDER BY name"),
+        Is.EqualTo("p|2\nq|1\nx|3\ny|1\nz|2"));
+    Assert.That(Query("SELECT name, rank() OVER w, dense_rank() OVER w FROM s WHERE dept = 'a' WINDOW w AS (ORDER BY pay) ORDER BY name"),
+        Is.EqualTo("x|1|1\ny|2|2\nz|2|2"));
+    Assert.That(Query("SELECT name, sum(pay) OVER (PARTITION BY dept ORDER BY name) FROM s ORDER BY name"),
+        Is.EqualTo("p|5\nq|12\nx|10\ny|30\nz|50"));
+    Assert.That(Query("SELECT name, sum(pay) OVER (ORDER BY name ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM s ORDER BY name"),
+        Is.EqualTo("p|12\nq|22\nx|37\ny|50\nz|40"));
+    Assert.That(Query("SELECT name, lag(pay) OVER (ORDER BY name), lead(pay, 1, 0) OVER (ORDER BY name) FROM s ORDER BY name"),
+        Is.EqualTo("p|NULL|7\nq|5|10\nx|7|20\ny|10|20\nz|20|0"));
+    Assert.That(Query("SELECT dept, count(*) OVER (), first_value(name) OVER (PARTITION BY dept ORDER BY pay) FROM s WHERE pay > 6 ORDER BY 3"),
+        Is.EqualTo("b|4|q\na|4|x\na|4|x\na|4|x"));
+    Assert.That(Query("SELECT dept, sum(pay), rank() OVER (ORDER BY sum(pay) DESC) FROM s GROUP BY dept ORDER BY 1"),
+        Is.EqualTo("a|50|1\nb|12|2"));
+  }
+
+  [Test]
+  public void Triggers()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    Exec("CREATE TABLE log (what TEXT, oldv INTEGER, newv INTEGER)");
+    Exec("CREATE TRIGGER t_ins AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('ins', NULL, new.v); END");
+    Exec("CREATE TRIGGER t_upd AFTER UPDATE OF v ON t WHEN new.v > old.v BEGIN INSERT INTO log VALUES ('up', old.v, new.v); END");
+    Exec("CREATE TRIGGER t_del BEFORE DELETE ON t BEGIN INSERT INTO log VALUES ('del', old.v, NULL); END");
+    Exec("CREATE TRIGGER t_guard BEFORE INSERT ON t WHEN new.v < 0 BEGIN SELECT RAISE(ABORT, 'negative'); END");
+    Exec("INSERT INTO t VALUES (1, 10), (2, 20)");
+    Exec("UPDATE t SET v = v + 1");
+    Exec("UPDATE t SET v = v - 5 WHERE id = 1");
+    Exec("DELETE FROM t WHERE id = 2");
+    Assert.That(Query("SELECT what, oldv, newv FROM log"), Is.EqualTo("ins|NULL|10\nins|NULL|20\nup|10|11\nup|20|21\ndel|21|NULL"));
+    var e = Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO t VALUES (3, -1)"));
+    Assert.That(e.Message, Is.EqualTo("negative"));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("1"));
+    Exec("DROP TRIGGER t_guard");
+    Exec("INSERT INTO t VALUES (3, -1)");
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void CrossTypeLiteralComparisons()
+  {
+    Exec("CREATE TABLE t (x INTEGER)");
+    Exec("INSERT INTO t VALUES (1), (2), (NULL)");
+    Assert.That(Query("SELECT 'hello' IN (SELECT x FROM t)"), Is.EqualTo("NULL"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE x = 'hello'"), Is.EqualTo("0"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE x < 'hello'"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT 'hello' IN (1, 2), 'hello' NOT IN (1, 2)"), Is.EqualTo("0|1"));
+    Assert.That(Query("SELECT x FROM t WHERE x IS NULL"), Is.EqualTo("NULL"));
+  }
+
+  [Test]
+  public void CorrelatedSubqueryUsesIndex()
+  {
+    Exec("CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)");
+    Exec("CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER, w INTEGER)");
+    Exec("CREATE INDEX b_a ON b (a_id)");
+    Exec("INSERT INTO a VALUES (1, 1), (2, 2), (3, 3)");
+    Exec("INSERT INTO b VALUES (1, 1, 5), (2, 1, 6), (3, 3, 7)");
+    Assert.That(Query("SELECT id, (SELECT sum(w) FROM b WHERE b.a_id = a.id) FROM a ORDER BY id"), Is.EqualTo("1|11\n2|NULL\n3|7"));
+    Assert.That(Query("SELECT id FROM a WHERE id = (SELECT max(a_id) FROM b)"), Is.EqualTo("3"));
+  }
+}

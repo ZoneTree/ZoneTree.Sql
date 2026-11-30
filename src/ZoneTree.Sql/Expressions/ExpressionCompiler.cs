@@ -225,6 +225,14 @@ internal sealed class VSubquery : VExpr
           break;
         default:
           {
+            if (subquery.NeverMatches)
+            {
+              if (cachedSetHasNull)
+                o.SetNull(i);
+              else
+                o.I64[i] = subquery.Not ? 1 : 0;
+              break;
+            }
             if (operandVector.IsNull(i))
             {
               if (cachedValues.Count == 0 && !cachedSetHasNull && cachedSet.Count == 0)

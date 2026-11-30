@@ -1,4 +1,5 @@
 using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
@@ -6,6 +7,13 @@ using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
+
+/// <summary>RAISE() inside a trigger. IGNORE skips the row that fired the trigger.</summary>
+internal sealed class TriggerRaiseException(ConflictAction action, string message)
+    : ZoneSqlException(action == ConflictAction.Ignore ? ZoneSqlErrorCode.Error : ZoneSqlErrorCode.Constraint, message)
+{
+  public ConflictAction Action { get; } = action;
+}
 
 /// <summary>
 /// The outcome of a DML statement: the rows changed and the RETURNING rows.
@@ -37,6 +45,154 @@ internal sealed class DmlExecutor
   public DmlExecutor(ZoneSqlDatabase database)
   {
     this.database = database;
+  }
+
+  // ───────────────────────────── Triggers ─────────────────────────────
+
+  sealed class TriggerProgram
+  {
+    public TriggerDef Definition;
+    public VExpr When;
+    public ExecutablePlan[] Steps;
+    public DmlExecutor Nested;
+    public DataChunk Row;
+  }
+
+  readonly Dictionary<TriggerDef, TriggerProgram> programs = [];
+
+  CatalogSnapshot programCatalog;
+
+  [ThreadStatic]
+  static HashSet<TriggerDef> active;
+
+  /// <summary>Returns the triggers of a table for an event and time, or an empty array.</summary>
+  static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev)
+  {
+    var all = context.Session?.Catalog.TriggersOf(table.Name) ?? [];
+    if (all.Length == 0)
+      return all;
+    return all.Where(t => t.Time == time && t.Event == ev).ToArray();
+  }
+
+  TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context)
+  {
+    var catalog = context.Session.Catalog;
+    if (!ReferenceEquals(programCatalog, catalog))
+    {
+      programs.Clear();
+      programCatalog = catalog;
+    }
+    if (programs.TryGetValue(trigger, out var program))
+      return program;
+    program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) };
+    var planner = new Planner(database, catalog);
+    if (trigger.When != null)
+    {
+      var binder = new Binding.Binder(catalog, trigger.Sql, null, context.Session.CaseSensitiveLike);
+      binder.UseTriggerScope(table);
+      program.When = planner.Compile(binder.BindStandaloneOuter(trigger.When));
+    }
+    program.Steps = trigger.Body.Select(step =>
+    {
+      var binder = new Binding.Binder(catalog, trigger.Sql, null, context.Session.CaseSensitiveLike);
+      binder.UseTriggerScope(table);
+      return planner.Build(binder.Bind(step));
+    }).ToArray();
+    var types = table.Columns.Select(c => c.Type).ToList();
+    if (table.IsRowidTable)
+      types.Add(SqlType.Integer);
+    program.Row = new DataChunk([.. types, .. types], 1);
+    programs[trigger] = program;
+    return program;
+  }
+
+  /// <summary>
+  /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
+  /// the row is skipped.
+  /// </summary>
+  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, HashSet<int> updated)
+  {
+    if (triggers.Length == 0)
+      return true;
+    active ??= [];
+    foreach (var trigger in triggers)
+    {
+      if (trigger.UpdateColumns != null && updated != null &&
+          !trigger.UpdateColumns.Any(c => table.FindColumn(c) is { } col && updated.Contains(col.Ordinal)))
+        continue;
+      // Without recursive triggers a trigger does not fire itself.
+      if (!active.Add(trigger))
+        continue;
+      var program = Program(trigger, table, context);
+      var row = program.Row;
+      var width = row.Columns.Length / 2;
+      for (var c = 0; c < width; ++c)
+      {
+        var o = oldRow == null || c >= oldRow.Length ? SqlValue.NullOf(row.Columns[c].Type) : oldRow[c];
+        var n = newRow == null || c >= newRow.Length ? SqlValue.NullOf(row.Columns[c].Type) : newRow[c];
+        row.Columns[c].HasNulls = false;
+        row.Columns[width + c].HasNulls = false;
+        row.Columns[c].Set(0, in o);
+        row.Columns[width + c].Set(0, in n);
+      }
+      row.Count = 1;
+      context.PushOuter(row, 0);
+      var execution = context.ExecutionId;
+      try
+      {
+        if (program.When != null)
+        {
+          var v = program.When.Evaluate(Empty, context);
+          if (v.IsNull(0) || v.I64[0] == 0)
+            continue;
+        }
+        foreach (var step in program.Steps)
+        {
+          context.NewExecution(database.NextExecutionId());
+          RunStep(step, program.Nested, context);
+        }
+      }
+      catch (TriggerRaiseException e) when (e.Action == ConflictAction.Ignore)
+      {
+        return false;
+      }
+      finally
+      {
+        context.PopOuter();
+        context.ExecutionId = execution;
+        active.Remove(trigger);
+      }
+    }
+    return true;
+  }
+
+  static void RunStep(ExecutablePlan step, DmlExecutor nested, ExecContext context)
+  {
+    switch (step)
+    {
+      case QueryPlan q:
+        q.Root.Open(context);
+        try
+        {
+          while (q.Root.Next(context) != null)
+          {
+          }
+        }
+        finally
+        {
+          q.Root.Close();
+        }
+        break;
+      case InsertPlan i:
+        nested.Insert(i, context);
+        break;
+      case UpdatePlan u:
+        nested.Update(u, context);
+        break;
+      case DeletePlan d:
+        nested.Delete(d, context);
+        break;
+    }
   }
 
   TableWriter Writer(TableDef table)
@@ -206,9 +362,26 @@ internal sealed class DmlExecutor
       }
     }
     var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
+    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert);
+    if (before.Length > 0)
+    {
+      // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
+      var preview = (SqlValue[])values.Clone();
+      if (table.IsRowidTable && preview[w.Codec.RowidSlot].IsNull && (table.RowidColumn < 0 || preview[table.RowidColumn].IsNull))
+      {
+        preview[w.Codec.RowidSlot] = SqlValue.Integer(-1);
+        if (table.RowidColumn >= 0)
+          preview[table.RowidColumn] = SqlValue.Integer(-1);
+      }
+      if (!Fire(context, table, before, null, preview, null))
+        return;
+    }
     if (!w.Insert(tx, values, action))
       return;
     ++result.Changes;
+    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
+    if (after.Length > 0)
+      Fire(context, table, after, null, values, null);
     context.Session.LastInsertRowid = table.IsRowidTable ? values[w.Codec.RowidSlot].Int64 : context.Session.LastInsertRowid;
     if (plan.Returning != null)
     {
@@ -414,9 +587,18 @@ internal sealed class DmlExecutor
       }
     }
     var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
+    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
+    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
+    HashSet<int> setOrdinals = null;
+    if (before.Length > 0 || after.Length > 0)
+      setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
+    if (before.Length > 0 && !Fire(context, table, before, old, updated, setOrdinals))
+      return;
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
       return;
     ++result.Changes;
+    if (after.Length > 0)
+      Fire(context, table, after, old, updated, setOrdinals);
     if (plan.Returning != null)
     {
       ResetChunk(tableChunk);
@@ -468,10 +650,31 @@ internal sealed class DmlExecutor
       plan.Source.Close();
     }
     // Deleting after the scan: the scan never meets its own deletions.
+    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
+    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     foreach (var (key, value, old) in targets)
     {
+      if (before.Length > 0)
+      {
+        if (!Fire(context, table, before, old, null, null))
+          continue;
+        // A BEFORE trigger may have deleted or changed the row.
+        if (!tx.TryGet(in key, out var current))
+          continue;
+        if (!ReferenceEquals(current, value))
+        {
+          w.Codec.DecodeRow(in key, current, old);
+          w.Delete(tx, in key, current, old);
+          ++result.Changes;
+          if (after.Length > 0)
+            Fire(context, table, after, old, null, null);
+          continue;
+        }
+      }
       w.Delete(tx, in key, value, old);
       ++result.Changes;
+      if (after.Length > 0)
+        Fire(context, table, after, old, null, null);
       if (plan.Returning != null)
       {
         ResetChunk(tableChunk);

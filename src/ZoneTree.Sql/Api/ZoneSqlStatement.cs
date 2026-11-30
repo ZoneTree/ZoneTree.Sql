@@ -36,6 +36,7 @@ public sealed class ZoneSqlStatement : IDisposable
     Pragma,
     Explain,
     NoOp,
+    Reindex,
   }
 
   readonly ZoneSqlSession session;
@@ -85,7 +86,7 @@ public sealed class ZoneSqlStatement : IDisposable
       InsertStatement => Kind.Insert,
       UpdateStatement => Kind.Update,
       DeleteStatement => Kind.Delete,
-      CreateTableStatement or CreateIndexStatement or CreateViewStatement or DropStatement or AlterTableStatement => Kind.Ddl,
+      CreateTableStatement or CreateIndexStatement or CreateViewStatement or DropStatement or AlterTableStatement or CreateTriggerStatement => Kind.Ddl,
       BeginStatement => Kind.Begin,
       CommitStatement => Kind.Commit,
       RollbackStatement => Kind.Rollback,
@@ -93,8 +94,8 @@ public sealed class ZoneSqlStatement : IDisposable
       ReleaseStatement => Kind.Release,
       PragmaStatement => Kind.Pragma,
       ExplainStatement => Kind.Explain,
-      AnalyzeStatement or VacuumStatement or ReindexStatement => Kind.NoOp,
-      CreateTriggerStatement => throw ZoneSqlException.Error("triggers are not supported yet"),
+      AnalyzeStatement or VacuumStatement => Kind.NoOp,
+      ReindexStatement => Kind.Reindex,
       _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
     var count = 0;
@@ -532,6 +533,16 @@ public sealed class ZoneSqlStatement : IDisposable
       case Kind.NoOp:
         Done();
         break;
+      case Kind.Reindex:
+        {
+          // Index entries are maintained with every write, so REINDEX only checks its argument.
+          var name = ((ReindexStatement)Syntax).Name?.Name;
+          var catalog = session.Catalog;
+          if (name != null && catalog.FindTable(name) == null && catalog.FindIndex(name) == null && !Catalog.Collations.TryParse(name, out _))
+            throw ZoneSqlException.Error("unable to identify the object to be reindexed");
+          Done();
+          break;
+        }
     }
   }
 

@@ -24,6 +24,8 @@ internal static class CatalogStore
 
   const byte ViewKind = 3;
 
+  const byte TriggerKind = 4;
+
   public const int FirstStorageId = 16;
 
   public sealed class DatabaseRecord
@@ -248,12 +250,44 @@ internal static class CatalogStore
     Put(tx, view.ObjectId, ms.ToArray());
   }
 
+  public static void WriteTrigger(Transaction tx, TriggerDef trigger)
+  {
+    var ms = new MemoryStream();
+    using (var w = new BinaryWriter(ms, Encoding.UTF8))
+    {
+      w.Write(FormatVersion);
+      w.Write(TriggerKind);
+      w.Write(trigger.Name);
+      w.Write(trigger.ObjectId);
+      w.Write(trigger.Sql);
+    }
+    Put(tx, trigger.ObjectId, ms.ToArray());
+  }
+
+  public static TriggerDef TriggerFromSql(string name, int objectId, string sql)
+  {
+    var statement = (CreateTriggerStatement)SqlParser.ParseOne(sql);
+    return new TriggerDef
+    {
+      Name = name,
+      ObjectId = objectId,
+      Table = statement.Table,
+      Time = statement.Time,
+      Event = statement.Event,
+      UpdateColumns = statement.UpdateColumns,
+      When = statement.When,
+      Body = statement.Body,
+      Sql = sql,
+    };
+  }
+
   /// <summary>Reads every descriptor and builds the catalog snapshot.</summary>
   public static CatalogSnapshot Load(Transaction tx)
   {
     var tables = new Dictionary<string, TableDef>(StringComparer.OrdinalIgnoreCase);
     var indexes = new Dictionary<string, IndexDef>(StringComparer.OrdinalIgnoreCase);
     var views = new Dictionary<string, ViewDef>(StringComparer.OrdinalIgnoreCase);
+    var triggers = new Dictionary<string, TriggerDef>(StringComparer.OrdinalIgnoreCase);
     var pendingIndexes = new List<(IndexDef Index, string Table)>();
     var lower = ObjectPrefix(out var upper);
     using var it = tx.CreateIterator(false, 0, true);
@@ -309,6 +343,14 @@ internal static class CatalogStore
             views[view.Name] = view;
             break;
           }
+        case TriggerKind:
+          {
+            var name = r.ReadString();
+            var id = r.ReadInt32();
+            var trigger = TriggerFromSql(name, id, r.ReadString());
+            triggers[trigger.Name] = trigger;
+            break;
+          }
       }
     }
     foreach (var (index, tableName) in pendingIndexes)
@@ -321,7 +363,7 @@ internal static class CatalogStore
     }
     foreach (var t in tables.Values)
       t.Indexes.Sort((a, b) => a.ObjectId.CompareTo(b.ObjectId));
-    return new CatalogSnapshot(tables, indexes, views, 1);
+    return new CatalogSnapshot(tables, indexes, views, 1, triggers);
   }
 
   static string NullIfEmpty(string s) => s.Length == 0 ? null : s;

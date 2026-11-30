@@ -111,6 +111,17 @@ internal sealed class Binder
 
   readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
 
+  /// <summary>The scope enclosing every statement: the OLD and NEW rows of a trigger, or null.</summary>
+  Scope rootScope;
+
+  /// <summary>Binds a trigger body: OLD.* and NEW.* name the row that fired it.</summary>
+  public void UseTriggerScope(TableDef table)
+  {
+    rootScope = new Scope(null);
+    AddTableToScope(rootScope, table, "old", 0);
+    AddTableToScope(rootScope, table, "new", table.Columns.Length + (table.IsRowidTable ? 1 : 0));
+  }
+
   public Binder(CatalogSnapshot catalog, string sql, SqlType[] parameterHints, bool caseSensitiveLike)
   {
     this.catalog = catalog;
@@ -140,6 +151,9 @@ internal sealed class Binder
     var e = BindExpr(expr, new Scope(null), ExprMode.Plain);
     return target == SqlType.Null ? e : Coerce(e, target);
   }
+
+  /// <summary>Binds an expression whose names resolve to the root scope: a trigger's WHEN.</summary>
+  public BoundExpr BindStandaloneOuter(Expr expr) => ToCondition(BindExpr(expr, new Scope(rootScope), ExprMode.Plain));
 
   /// <summary>Binds an expression over the columns of a table: CHECK, partial-index WHERE, generated columns.</summary>
   public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null)
@@ -278,7 +292,7 @@ internal sealed class Binder
 
   BoundQuery BindSelect(SelectQuery query)
   {
-    var (plan, columns) = BindQuery(query, null);
+    var (plan, columns) = BindQuery(query, rootScope);
     return new BoundQuery { Plan = plan, Columns = columns };
   }
 
@@ -1171,6 +1185,25 @@ internal sealed class Binder
             throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
           return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = visible[0].Type, Collation = visible[0].Collation };
         }
+      case RaiseExpr raise:
+        {
+          var message = raise.Message == null ? BoundExprs.Constant(SqlValue.Text("")) : ToText(BindExpr(raise.Message, scope, mode));
+          var action = raise.Action;
+          return new BoundFunction
+          {
+            Function = new ScalarFunction
+            {
+              Name = "raise",
+              ReturnType = SqlType.Null,
+              ArgumentTypes = [SqlType.Text],
+              PropagatesNull = false,
+              Deterministic = false,
+              Invoke = (a, _) => throw new Execution.TriggerRaiseException(action, a[0].IsNull ? "" : a[0].TextValue),
+            },
+            Arguments = [message],
+            Type = SqlType.Null,
+          };
+        }
       case RowValueExpr r:
         if (r.Items.Count == 1)
           return BindExpr(r.Items[0], scope, mode);
@@ -1210,7 +1243,7 @@ internal sealed class Binder
       case LiteralKind.String:
         return new BoundConstant { Value = SqlValue.Text(lit.Text), Type = SqlType.Text, IsLiteral = true };
       case LiteralKind.Blob:
-        return BoundExprs.Constant(SqlValue.Blob(lit.Blob));
+        return new BoundConstant { Value = SqlValue.Blob(lit.Blob), Type = SqlType.Blob, IsLiteral = true };
       case LiteralKind.True:
         return BoundExprs.Constant(SqlValue.Boolean(true));
       case LiteralKind.False:
@@ -1384,11 +1417,60 @@ internal sealed class Binder
   {
     left = Settle(left);
     right = Settle(right);
+    if (Unmatchable(left, right) is { } outcome)
+      return MismatchedComparison(op, left, right, outcome);
+    if (Unmatchable(right, left) is { } flipped)
+      return MismatchedComparison(op, right, left, -flipped);
     var type = ComparisonType(left, right);
     var collation = PickCollation(left, right);
     left = Coerce(left, type);
     right = Coerce(right, type);
     return Fold(new BoundBinary { Op = op, Left = left, Right = right, Type = SqlType.Boolean, Collation = collation });
+  }
+
+  /// <summary>
+  /// A literal that cannot become the other side's type compares as SQLite compares values
+  /// of different storage classes: numbers before text, text before blobs. Returns the sign
+  /// of literal against other, or null when the literal converts.
+  /// </summary>
+  static int? Unmatchable(BoundExpr literal, BoundExpr other)
+  {
+    if (literal is not BoundConstant { IsLiteral: true } c || c.Value.IsNull)
+      return null;
+    var target = other.Type;
+    if (target == SqlType.Null || target == c.Type || IsUntyped(other))
+      return null;
+    if (Conversions.TryConvertImplicit(c.Value, target, out _))
+      return null;
+    if (c.Type == SqlType.Text && target is SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean or SqlType.Blob)
+      return target == SqlType.Blob ? -1 : 1;
+    if (c.Type == SqlType.Blob)
+      return 1;
+    return null;
+  }
+
+  /// <summary>The comparison of a value of another storage class: NULL when the other side is NULL, otherwise fixed.</summary>
+  BoundExpr MismatchedComparison(BinaryOp op, BoundExpr literal, BoundExpr other, int sign)
+  {
+    var outcome = op switch
+    {
+      BinaryOp.Equal or BinaryOp.Is => false,
+      BinaryOp.NotEqual or BinaryOp.IsNot => true,
+      BinaryOp.Less => sign < 0,
+      BinaryOp.LessOrEqual => sign <= 0,
+      BinaryOp.Greater => sign > 0,
+      _ => sign >= 0,
+    };
+    var constant = BoundExprs.Constant(SqlValue.Boolean(outcome));
+    if (op is BinaryOp.Is or BinaryOp.IsNot)
+      return constant;
+    return new BoundCase
+    {
+      Whens = [new BoundIsNull { Operand = other, Type = SqlType.Boolean }],
+      Thens = [BoundExprs.Constant(SqlValue.NullOf(SqlType.Boolean))],
+      Else = constant,
+      Type = SqlType.Boolean,
+    };
   }
 
   static Collation PickCollation(BoundExpr left, BoundExpr right)
@@ -1440,6 +1522,11 @@ internal sealed class Binder
       var visible = sub.Columns.Where(c => !c.Hidden).ToList();
       if (visible.Count != 1)
         throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
+      if (Unmatchable(operand, new BoundColumn { Type = visible[0].Type }) != null)
+      {
+        // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.
+        return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = BoundExprs.Constant(SqlValue.NullOf(visible[0].Type)), Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, NeverMatches = true };
+      }
       var type = operand.Type == SqlType.Null ? visible[0].Type : visible[0].Type == SqlType.Null ? operand.Type : ComparisonType(operand, new BoundColumn { Type = visible[0].Type });
       operand = Coerce(operand, type);
       if (visible[0].Type != type && visible[0].Type != SqlType.Null)
@@ -1456,6 +1543,21 @@ internal sealed class Binder
     var values = i.Values.Select(v => Settle(BindExpr(v, scope, mode))).ToList();
     if (values.Count == 0)
       return BoundExprs.Constant(SqlValue.Boolean(i.Not));
+    // Values of another storage class never match: x IN (...) is then false, or NULL if a value is NULL.
+    if (values.Count > 0 && values.All(v => v.Type == SqlType.Null || Unmatchable(operand, v) != null || Unmatchable(v, operand) != null))
+    {
+      BoundExpr anyNull = null;
+      foreach (var v in values)
+        anyNull = anyNull == null ? new BoundIsNull { Operand = v, Type = SqlType.Boolean } : new BoundBinary { Op = BinaryOp.Or, Left = anyNull, Right = new BoundIsNull { Operand = v, Type = SqlType.Boolean }, Type = SqlType.Boolean };
+      return Fold(new BoundCase
+      {
+        Whens = [new BoundIsNull { Operand = operand, Type = SqlType.Boolean }, anyNull],
+        Thens = [BoundExprs.Constant(SqlValue.NullOf(SqlType.Boolean)), BoundExprs.Constant(SqlValue.NullOf(SqlType.Boolean))],
+        Else = BoundExprs.Constant(SqlValue.Boolean(i.Not)),
+        Type = SqlType.Boolean,
+      });
+    }
+    values = values.Where(v => Unmatchable(v, operand) == null && Unmatchable(operand, v) == null).ToList();
     var common = operand.Type;
     foreach (var v in values)
     {
@@ -1899,11 +2001,11 @@ internal sealed class Binder
               ? $"table {table.Name} has {targets.Length} columns but {row.Count} values were supplied"
               : $"{row.Count} values for {targets.Length} columns");
       }
-      source = BindValues(s.Values, null, targets.Select(TargetType).ToArray());
+      source = BindValues(s.Values, rootScope, targets.Select(TargetType).ToArray());
     }
     else
     {
-      var (plan, columns) = BindQuery(s.Select, null);
+      var (plan, columns) = BindQuery(s.Select, rootScope);
       var visible = columns.Count(c => !c.Hidden);
       if (visible != targets.Length)
         throw ZoneSqlException.Error(s.Columns == null
@@ -2060,7 +2162,7 @@ internal sealed class Binder
   /// <summary>The rows a DML statement targets: the table scan, filtered.</summary>
   LogicalNode BindTarget(TableDef table, string alias, Expr where, out Scope scope)
   {
-    scope = new Scope(null);
+    scope = new Scope(rootScope);
     AddTableToScope(scope, table, alias ?? table.Name, 0);
     var scan = new LogicalScan { Table = table, Alias = alias ?? table.Name };
     foreach (var c in table.Columns)

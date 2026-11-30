@@ -295,6 +295,9 @@ internal sealed class BoundSubquery : BoundExpr
   /// <summary>True when the subquery reads columns of an enclosing query.</summary>
   public bool Correlated { get; set; }
 
+  /// <summary>x IN (SELECT ...) where x is of a storage class no result value has.</summary>
+  public bool NeverMatches { get; set; }
+
   public override IEnumerable<BoundExpr> Children => Operand == null ? [] : [Operand];
 }
 
@@ -441,7 +444,7 @@ internal static class BoundExprs
       case BoundAggregate a:
         return new BoundAggregate { Function = a.Function, Arguments = a.Arguments.Select(x => MapColumns(x, map)).ToList(), Distinct = a.Distinct, Filter = MapColumns(a.Filter, map), OrderBy = a.OrderBy, Type = a.Type, Collation = a.Collation };
       case BoundSubquery s:
-        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = MapColumns(s.Operand, map), Not = s.Not, Correlated = s.Correlated, Type = s.Type };
+        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = MapColumns(s.Operand, map), Not = s.Not, Correlated = s.Correlated, Type = s.Type, NeverMatches = s.NeverMatches };
       default:
         return expr;
     }
