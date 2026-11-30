@@ -318,7 +318,7 @@ public static class Analytics
           best = Math.Min(best, run());
         return best;
       }
-      long rows = 0, sink = 0;
+      long scanned = 0, sink = 0;
       using var tx = new Transactions.Transaction(db.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
       double Raw()
       {
@@ -334,7 +334,7 @@ public static class Analytics
           sink += it.CurrentValue.Length;
           ++m;
         }
-        rows = m;
+        scanned = m;
         return sw.Elapsed.TotalNanoseconds / m;
       }
       double Statement(string sql)
@@ -343,7 +343,7 @@ public static class Analytics
         using var s = session.Prepare(sql);
         s.Step();
         sink += s.GetInt64(0);
-        return sw.Elapsed.TotalNanoseconds / rows;
+        return sw.Elapsed.TotalNanoseconds / scanned;
       }
       var raw = Best(Raw);
       var parallel = Best(() => Statement(A1));
