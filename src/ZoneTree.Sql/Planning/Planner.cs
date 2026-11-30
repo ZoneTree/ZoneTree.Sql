@@ -375,6 +375,8 @@ internal sealed class Planner
       case LogicalJoin j:
         return BuildJoin(j, null);
       case LogicalAggregate a:
+        if (SplitDistinct(a) is { } split)
+          return BuildOperator(split);
         if (CanAggregateInParallel(a))
           return new ParallelAggregateOp(() => BuildHashAggregate(a));
         return BuildHashAggregate(a);
@@ -429,6 +431,46 @@ internal sealed class Planner
     }
   }
 
+  static readonly HashSet<string> DistinctSplittable = new(StringComparer.OrdinalIgnoreCase) { "count", "sum", "total", "avg", "min", "max" };
+
+  /// <summary>
+  /// Rewrites aggregates that are all DISTINCT over one argument x, as count(DISTINCT x)
+  /// GROUP BY g, into plain aggregates over GROUP BY g, x: the distinct values become
+  /// groups, which a hash table finds faster than a set of encoded values, and which
+  /// aggregate in parallel over a large scan. Null when the aggregate does not qualify.
+  /// </summary>
+  static LogicalAggregate SplitDistinct(LogicalAggregate a)
+  {
+    if (a.Aggregates.Count == 0 || a.Aggregates[0].Arguments.Count != 1)
+      return null;
+    var argument = a.Aggregates[0].Arguments[0];
+    foreach (var x in a.Aggregates)
+    {
+      if (!x.Distinct || x.Filter != null || x.OrderBy is { Count: > 0 } || x.Arguments.Count != 1 ||
+          !DistinctSplittable.Contains(x.Function.Name) ||
+          x.Arguments[0].Collation != argument.Collation || !Binder.ExprEquals(x.Arguments[0], argument))
+        return null;
+    }
+    var groups = a.GroupBy.Count;
+    var inner = new LogicalAggregate { Input = a.Input, GroupBy = [.. a.GroupBy, argument] };
+    for (var i = 0; i < groups; ++i)
+      inner.Columns.Add(new OutputColumn($"g{i}", a.GroupBy[i].Type, Collation: a.GroupBy[i].Collation));
+    inner.Columns.Add(new OutputColumn("d", argument.Type, Collation: argument.Collation));
+    return new LogicalAggregate
+    {
+      Input = inner,
+      Columns = a.Columns,
+      GroupBy = a.GroupBy.Select((e, i) => (BoundExpr)new BoundColumn { Index = i, Type = e.Type, Name = $"g{i}", Collation = e.Collation }).ToList(),
+      Aggregates = a.Aggregates.Select(x => new BoundAggregate
+      {
+        Function = x.Function,
+        Arguments = [new BoundColumn { Index = groups, Type = argument.Type, Name = "d", Collation = argument.Collation }],
+        Type = x.Type,
+        Collation = x.Collation,
+      }).ToList(),
+    };
+  }
+
   HashAggregateOp BuildHashAggregate(LogicalAggregate a)
   {
     var input = BuildOperator(a.Input);
@@ -439,6 +481,7 @@ internal sealed class Planner
       Filter = x.Filter == null ? null : Compile(x.Filter),
       Distinct = x.Distinct,
       Collation = x.Collation,
+      ArgumentCollations = x.Arguments.Select(e => e.Collation).ToArray(),
     }).ToArray();
     return new HashAggregateOp(input, a.GroupBy.Select(Compile).ToArray(), specs, a.Types, a.GroupBy.Select(g => g.Collation).ToArray());
   }

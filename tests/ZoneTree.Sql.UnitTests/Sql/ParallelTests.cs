@@ -84,6 +84,34 @@ public sealed class ParallelAggregateTests
     return rows;
   }
 
+  static readonly string[] WindowQueries =
+  [
+    "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v) FROM t",
+    "SELECT id, rank() OVER (PARTITION BY s COLLATE NOCASE ORDER BY g), dense_rank() OVER (PARTITION BY s COLLATE NOCASE ORDER BY g) FROM t",
+    "SELECT id, sum(v) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT id, lag(v) OVER (ORDER BY r), lead(v, 2, -1) OVER (ORDER BY r) FROM t",
+    "SELECT id, ntile(4) OVER (PARTITION BY g ORDER BY v DESC), first_value(s) OVER (PARTITION BY g ORDER BY v) FROM t",
+    "SELECT id, count(*) OVER (PARTITION BY z), row_number() OVER (PARTITION BY z ORDER BY id) FROM t",
+    "SELECT id, avg(r) OVER (PARTITION BY g), max(s) OVER (PARTITION BY g ORDER BY v RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t",
+  ];
+
+  [Test]
+  public void ParallelWindowsMatchSerial()
+  {
+    using var serialDb = Open(false);
+    using var parallelDb = Open(true);
+    using var serial = serialDb.OpenSession();
+    using var parallel = parallelDb.OpenSession();
+    foreach (var s in new[] { serial, parallel })
+    {
+      Fill(s);
+      s.Execute("ALTER TABLE t ADD COLUMN z REAL");
+      s.Execute("UPDATE t SET z = CASE id % 3 WHEN 0 THEN 0.0 WHEN 1 THEN -0.0 ELSE NULL END");
+    }
+    foreach (var sql in WindowQueries)
+      Assert.That(Rows(parallel, sql, sort: false), Is.EqualTo(Rows(serial, sql, sort: false)), sql);
+  }
+
   [Test]
   public void ParallelSortsMatchSerialIncludingTies()
   {
@@ -210,5 +238,27 @@ public sealed class JoinEstimateTests
       if (Directory.Exists(directory))
         Directory.Delete(directory, true);
     }
+  }
+}
+
+public sealed class ParallelSortHelperTests
+{
+  [TestCase(1)]
+  [TestCase(3)]
+  [TestCase(8)]
+  public void ChunkedSortEqualsArraySort(int degree)
+  {
+    var random = new Random(degree);
+    var keys = Enumerable.Range(0, 300_000).Select(_ => random.Next(1000)).ToArray();
+    int Compare(int a, int b)
+    {
+      var c = keys[a].CompareTo(keys[b]);
+      return c != 0 ? c : a.CompareTo(b);
+    }
+    var items = Enumerable.Range(0, keys.Length).Reverse().ToArray();
+    var expected = (int[])items.Clone();
+    Array.Sort(expected, 5, expected.Length - 10, Comparer<int>.Create(Compare));
+    Execution.ParallelSort.Sort(items, 5, items.Length - 10, Compare, degree);
+    Assert.That(items, Is.EqualTo(expected));
   }
 }

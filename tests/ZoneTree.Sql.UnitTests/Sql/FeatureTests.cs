@@ -197,3 +197,40 @@ public sealed class SchemaAndUpdateFromTests : SqlTestBase
     Assert.That(Query("SELECT id FROM t WHERE v = 'd'"), Is.EqualTo("4"));
   }
 }
+
+/// <summary>DISTINCT aggregates, against results from SQLite 3.53.</summary>
+public sealed class DistinctAggregateTests : SqlTestBase
+{
+  [SetUp]
+  public void Fill()
+  {
+    Exec("CREATE TABLE t (g INTEGER, s TEXT, n INTEGER)");
+    Exec("INSERT INTO t VALUES (1,'a',1),(1,'A',1),(1,'b',2),(2,'B',NULL),(2,'b',3),(2,NULL,3)");
+    Exec("CREATE TABLE u (s TEXT COLLATE NOCASE)");
+    Exec("INSERT INTO u VALUES ('a'),('A'),('b')");
+    Exec("CREATE TABLE e (n INTEGER)");
+  }
+
+  [Test]
+  public void DistinctFollowsCollations()
+  {
+    Assert.That(Query("SELECT count(DISTINCT s COLLATE NOCASE), count(DISTINCT s) FROM t"), Is.EqualTo("2|4"));
+    Assert.That(Query("SELECT count(DISTINCT s), count(DISTINCT s COLLATE BINARY) FROM u"), Is.EqualTo("2|3"));
+    Assert.That(Query("SELECT count(DISTINCT s COLLATE NOCASE), count(*) FROM t"), Is.EqualTo("2|6"));
+  }
+
+  [Test]
+  public void DistinctKeepsOriginalValues()
+  {
+    Assert.That(Query("SELECT g, count(DISTINCT s COLLATE NOCASE), min(DISTINCT s COLLATE NOCASE), max(DISTINCT s) FROM t GROUP BY g ORDER BY g"),
+        Is.EqualTo("1|2|a|b\n2|1|B|b"));
+  }
+
+  [Test]
+  public void DistinctOverGroups()
+  {
+    Assert.That(Query("SELECT g, count(DISTINCT n), sum(DISTINCT n), avg(DISTINCT n), total(DISTINCT n) FROM t GROUP BY g ORDER BY g"),
+        Is.EqualTo("1|2|3|1.5|3\n2|1|3|3|3"));
+    Assert.That(Query("SELECT count(DISTINCT n), sum(DISTINCT n) FROM e"), Is.EqualTo("0|NULL"));
+  }
+}

@@ -921,8 +921,10 @@ internal sealed class Binder
       case BoundAggregate x:
         {
           var y = (BoundAggregate)b;
+          // count(DISTINCT s) and count(DISTINCT s COLLATE NOCASE) are different aggregates.
           return x.Function.Name == y.Function.Name && x.Distinct == y.Distinct && x.Function.IsCountStar == y.Function.IsCountStar &&
-              ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) && x.OrderBy == null && y.OrderBy == null;
+              ListEquals(x.Arguments, y.Arguments) && x.Arguments.Select(e => e.Collation).SequenceEqual(y.Arguments.Select(e => e.Collation)) &&
+              ExprEquals(x.Filter, y.Filter) && x.OrderBy == null && y.OrderBy == null;
         }
       case BoundCase x:
         {

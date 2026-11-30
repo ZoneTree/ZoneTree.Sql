@@ -683,13 +683,19 @@ sealed class AnyValueState(SqlType type) : AggregateState
 
 /// <summary>
 /// count(DISTINCT x) and other DISTINCT aggregates: passes each group's first
-/// occurrence of a value to the inner state.
+/// occurrence of a value to the inner state. Text arguments with a collation are told
+/// apart by their collated form, as in SQLite; the inner state sees the original value.
 /// </summary>
-internal sealed class DistinctState(AggregateState inner, SqlType[] types) : AggregateState
+internal sealed class DistinctState(AggregateState inner, SqlType[] types, Collation[] collations) : AggregateState
 {
-  readonly HashSet<(int, ByteKey)> seen = [];
+  /// <summary>Each group's values, by their collated encoding, with the encoding of the original value.</summary>
+  readonly Dictionary<(int, ByteKey), ByteKey> seen = [];
 
   readonly KeyBuilder builder = new();
+
+  readonly bool collated = collations != null && collations.Any(c => c != Collation.Binary);
+
+  byte[] collateScratch;
 
   int[] one = new int[1];
 
@@ -701,6 +707,20 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types) : Agg
     groupCount = capacity;
   }
 
+  ByteKey Encode(Vector[] arguments, int row, bool collate)
+  {
+    builder.Clear();
+    for (var a = 0; a < arguments.Length; ++a)
+    {
+      var v = arguments[a].Get(row);
+      if (collate && types[a] == SqlType.Text && collations[a] != Collation.Binary && !v.IsNull)
+        builder.WriteText(Comparison.Collate(v.Span, collations[a], ref collateScratch));
+      else
+        builder.Write(v, types[a], false);
+    }
+    return new ByteKey(builder.ToArray());
+  }
+
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
     single ??= types.Select(t => new Vector(t, 1)).ToArray();
@@ -708,14 +728,14 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types) : Agg
     {
       if (arguments[0].IsNull(i))
         continue;
-      builder.Clear();
-      for (var a = 0; a < arguments.Length; ++a)
-        builder.Write(arguments[a].Get(i), types[a], false);
-      if (!seen.Add((groups[i], new ByteKey(builder.ToArray()))))
+      var key = Encode(arguments, i, collated);
+      var group = groups[i];
+      if (seen.ContainsKey((group, key)))
         continue;
+      seen.Add((group, key), collated ? Encode(arguments, i, false) : key);
       for (var a = 0; a < arguments.Length; ++a)
         single[a].Set(0, arguments[a].Get(i));
-      one[0] = groups[i];
+      one[0] = group;
       inner.Update(one, single, 1);
     }
   }
@@ -730,11 +750,11 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types) : Agg
     for (var i = 0; i < count; ++i)
       map[sources[i]] = targets[i];
     single ??= types.Select(t => new Vector(t, 1)).ToArray();
-    foreach (var (group, key) in o.seen)
+    foreach (var ((group, key), original) in o.seen)
     {
-      if (!map.TryGetValue(group, out var t) || !seen.Add((t, key)))
+      if (!map.TryGetValue(group, out var t) || !seen.TryAdd((t, key), original))
         continue;
-      var reader = new KeyReader(key.Bytes);
+      var reader = new KeyReader(original.Bytes);
       for (var a = 0; a < types.Length; ++a)
         single[a].Set(0, reader.Read(types[a]));
       one[0] = t;

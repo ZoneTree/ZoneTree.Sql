@@ -777,7 +777,7 @@ internal sealed class HashAggregateOp : Operator
   public AggregateState[] NewStates() => aggregates.Select(a =>
   {
     var s = a.Function.CreateState(a.Collation);
-    return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray()) : s;
+    return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray(), a.ArgumentCollations) : s;
   }).ToArray();
 
   /// <summary>Aggregates the input, opened for one range, into new groups and states.</summary>
@@ -806,6 +806,8 @@ internal sealed class HashAggregateOp : Operator
     public VExpr Filter;
     public bool Distinct;
     public Collation Collation;
+    /// <summary>The arguments' collations: DISTINCT tells text apart by them.</summary>
+    public Collation[] ArgumentCollations;
   }
 
   public HashAggregateOp(Operator input, VExpr[] groupBy, AggregateSpec[] aggregates, SqlType[] types, Collation[] groupCollations)

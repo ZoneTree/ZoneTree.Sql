@@ -154,3 +154,56 @@ O3, `SELECT id, name, reputation ... WHERE country = ? AND status = ? ORDER BY i
   write-behind workers spend their time in `SharedWalStore.Append`'s lock and B+tree
   leaf locks, and 1, 2, 4 or 8 workers, routed by key hash or by table, all load at the
   same rate. The unique-email check costs 700 ns of the 3.8 µs.
+
+## Analytics (A1–A7)
+
+`benchmarks/ZoneTree.Sql.Benchmarks analytics [rows]`: a fact table (`facts`: integer
+key, a dimension reference, a 10-value group, a rows/10-value group, a real amount, an
+integer quantity, a short text label) and a 100K-row dimension (`dims`), loaded through
+prepared inserts in one transaction, then checkpointed. Best of 3 after one warm-up run,
+checksums equal across engines. 2M fact rows:
+
+| Workload | ZoneTree.Sql | SQLite raw | Speedup |
+| --- | ---: | ---: | ---: |
+| A1 `count`, `sum`, `avg`, `min`, `max` | 13.7 ms | 103.3 ms | 7.5x |
+| A2 `GROUP BY`, 10 groups | 12.9 ms | 654.9 ms | 51x |
+| A2 `GROUP BY`, 200K groups | 46.6 ms | 977.7 ms | 21x |
+| A3 top 100 by a column | 13.9 ms | 51.6 ms | 3.7x |
+| A3 full sort of 1M rows | 175.5 ms | 541.1 ms | 3.1x |
+| A4 fact ⋈ dimension, filter, `GROUP BY` | 30.9 ms | 573.7 ms | 19x |
+| A6 `count(DISTINCT)` | 22.1 ms | 387.5 ms | 18x |
+| A6 `row_number() OVER (PARTITION BY ... ORDER BY ...)` | 430.2 ms | 1,541.5 ms | 3.6x |
+| A7 `LIKE 'prefix%'` | 16.6 ms | 57.6 ms | 3.5x |
+| A7 `LIKE '%infix%'` | 19.6 ms | 73.0 ms | 3.7x |
+
+What got there, each step measured on the same data:
+
+- **Scans fill the block cache.** A scan that did not add the blocks it read
+  decompressed every block again on every query: 205 ns per row against 55 ns once the
+  blocks were cached. A1 went from 449 to 151 ms on one thread. `ScanCacheBudget` caps
+  it; the default has no cap.
+- **Parallel aggregates.** An aggregate over filters, projections and hash-join probes
+  of one table splits the scan into key ranges at evenly spaced disk-segment positions.
+  Each range aggregates into its own groups; the groups merge by hash bucket in
+  parallel, in range order, so results do not depend on scheduling. Every aggregate
+  state merges exactly (compensated sums, DISTINCT sets) except `group_concat`.
+- **One transaction per worker.** Sharing the statement's transaction made 16 threads
+  no faster than one: ZoneTree counts every iterator step on one field of the
+  transaction, and the threads fought over its cache line. Each worker reads through
+  its own read-only transaction at the statement's snapshot timestamp, which sees the
+  same versions; if a commit lands in between, the query runs serially.
+- **Parallel sorts.** Each range sorts its rows, or keeps its first rows for a top-N,
+  and the sorted runs merge with ties broken by range. The ranges are in key order and
+  the sorts are stable, so the result is the serial one, ties included.
+- **Hash joins build on the smaller side.** The planner counts a table's stored records
+  by disk-segment position; A4 had been building its hash table over the 2M facts.
+  Parallel probes share one table built at the statement's snapshot.
+- **DISTINCT aggregates become groups.** `count(DISTINCT x) ... GROUP BY g` runs as
+  `count(x)` over `GROUP BY g, x`: a hash table of groups instead of a set of encoded
+  values, and parallel.
+- **Window partitions in parallel.** Rows are grouped by partition key, the partitions
+  put in key order, and each sorted and computed on its own thread.
+
+The sqllogictest corpus runs with every eligible scan forced into partitions
+(`ZTSQL_FORCE_PARALLEL=3`) with the same results as serially. Tests compare forced
+parallel aggregates, sorts, windows and joins with serial runs row by row.

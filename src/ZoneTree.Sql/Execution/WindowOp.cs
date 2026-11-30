@@ -136,6 +136,13 @@ internal sealed class WindowOp : Operator
     var filterVector = spec.Filter == null ? null : store.Columns[offset + p + o + spec.Arguments.Length];
     var partitionComparer = new RowComparer(partitionVectors, new bool[p], Enumerable.Repeat(true, p).ToArray(), spec.PartitionCollations);
     var orderComparer = new RowComparer(orderVectors, spec.Descending, spec.NullsFirst, spec.Collations);
+    var startOffset = spec.StartOffset == null ? 0 : LimitOp.Evaluate(spec.StartOffset, context, 0);
+    var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
+    if (startOffset < 0 || endOffset < 0)
+      throw ZoneSqlException.Error("frame starting offset must be a non-negative integer");
+    var degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+    if (degree > 1 && (n >= ParallelRows || context.Database.Options.ForceParallelPartitions > 1))
+      return EvaluateInParallel(spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
     var order = new int[n];
     for (var i = 0; i < n; ++i)
       order[i] = i;
@@ -147,10 +154,6 @@ internal sealed class WindowOp : Operator
       c = orderComparer.Compare(a, b);
       return c != 0 ? c : a.CompareTo(b);
     });
-    var startOffset = spec.StartOffset == null ? 0 : LimitOp.Evaluate(spec.StartOffset, context, 0);
-    var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
-    if (startOffset < 0 || endOffset < 0)
-      throw ZoneSqlException.Error("frame starting offset must be a non-negative integer");
     var start = 0;
     while (start < n)
     {
@@ -160,6 +163,71 @@ internal sealed class WindowOp : Operator
       EvaluatePartition(spec, order, start, end, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result);
       start = end;
     }
+    return order;
+  }
+
+  /// <summary>Rows below which a window is computed on one thread.</summary>
+  const int ParallelRows = 65_536;
+
+  /// <summary>
+  /// The window over partitions computed in parallel. Rows are grouped by their partition
+  /// key, the partitions put in key order, and each partition sorted and computed on its
+  /// own thread. The order is the serial one: partitions by key, rows by the window's
+  /// order, then by input position.
+  /// </summary>
+  int[] EvaluateInParallel(WindowSpecPlan spec, Vector[] partitionVectors, RowComparer partitionComparer, RowComparer orderComparer,
+      Vector[] args, Vector filter, Vector[] orderVectors, long startOffset, long endOffset, SqlValue[] result, int degree)
+  {
+    var n = store.Count;
+    var groups = new GroupTable(partitionVectors.Select(v => v.Type).ToArray(), spec.PartitionCollations);
+    var groupOf = new int[Math.Max(n, 1)];
+    groups.Assign(partitionVectors, n, groupOf);
+    var groupCount = n == 0 ? 0 : groups.Count;
+    var first = new int[groupCount];
+    Array.Fill(first, -1);
+    for (var i = 0; i < n; ++i)
+    {
+      if (first[groupOf[i]] < 0)
+        first[groupOf[i]] = i;
+    }
+    var sorted = Enumerable.Range(0, groupCount).ToArray();
+    Array.Sort(sorted, (a, b) =>
+    {
+      var c = partitionComparer.Compare(first[a], first[b]);
+      return c != 0 ? c : first[a].CompareTo(first[b]);
+    });
+    // Groups the comparer finds equal (as 0.0 and -0.0) form one partition.
+    var partitionOf = new int[groupCount];
+    var partitions = 0;
+    for (var k = 0; k < sorted.Length; ++k)
+    {
+      if (k > 0 && partitionComparer.Compare(first[sorted[k - 1]], first[sorted[k]]) != 0)
+        ++partitions;
+      partitionOf[sorted[k]] = partitions;
+    }
+    if (groupCount > 0)
+      ++partitions;
+    var starts = new int[partitions + 1];
+    for (var i = 0; i < n; ++i)
+      ++starts[partitionOf[groupOf[i]] + 1];
+    for (var q = 0; q < partitions; ++q)
+      starts[q + 1] += starts[q];
+    var order = new int[n];
+    var fill = (int[])starts.Clone();
+    for (var i = 0; i < n; ++i)
+      order[fill[partitionOf[groupOf[i]]]++] = i;
+    int Compare(int a, int b)
+    {
+      var c = orderComparer.Compare(a, b);
+      return c != 0 ? c : a.CompareTo(b);
+    }
+    ParallelScan.ForEach(degree, partitions, q =>
+    {
+      var ps = starts[q];
+      var pe = starts[q + 1];
+      ParallelSort.Sort(order, ps, pe - ps, Compare, Math.Max(1, degree / partitions));
+      EvaluatePartition(spec, order, ps, pe, orderComparer, args, filter, orderVectors, startOffset, endOffset, result);
+    });
     return order;
   }
 
