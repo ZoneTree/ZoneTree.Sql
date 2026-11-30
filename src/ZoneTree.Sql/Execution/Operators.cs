@@ -410,30 +410,66 @@ internal sealed class SortOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
+  public Operator Input => input;
+
+  /// <summary>The input's columns, then the sort keys: the layout of a sorted run.</summary>
+  public ColumnStore NewStore() => new([.. Types, .. keys.Select(k => k.Type)]);
+
+  /// <summary>Compares rows of a store laid out as NewStore makes them, by the sort order.</summary>
+  public RowComparer ComparerFor(ColumnStore rows) => new(rows.Columns[Types.Length..], descending, nullsFirst, collations);
+
+  /// <summary>The rows LIMIT returns and OFFSET skips; take is long.MaxValue without a limit.</summary>
+  public (long Take, long Skip) Bounds(ExecContext context)
+  {
+    if (limit == null)
+      return (long.MaxValue, 0);
+    var take = LimitOp.Evaluate(limit, context, long.MaxValue);
+    if (take < 0)
+      take = long.MaxValue;
+    return (take, Math.Max(0, LimitOp.Evaluate(offset, context, 0)));
+  }
+
+  /// <summary>One partition's rows in sort order: the first count slots of order in store.</summary>
+  internal readonly record struct Run(ColumnStore Store, int[] Order, int Count);
+
+  /// <summary>Sorts the input, opened for one range, keeping its first keep rows.</summary>
+  public Run SortRun(ExecContext context, long keep)
+  {
+    input.Open(context);
+    try
+    {
+      store = NewStore();
+      Fill(context, keep);
+      return new Run(store, order, (int)Math.Min(keep, order.Length));
+    }
+    finally
+    {
+      input.Close();
+      store = null;
+      order = null;
+    }
+  }
+
   public override void Open(ExecContext context)
   {
     input.Open(context);
+    var (take, skip) = Bounds(context);
+    store ??= NewStore();
+    Fill(context, take == long.MaxValue ? long.MaxValue : take + skip);
+    position = (int)Math.Min(skip, order.Length);
+    end = take == long.MaxValue ? order.Length : (int)Math.Min(order.Length, position + take);
+  }
+
+  /// <summary>Reads the input into the store and orders it, keeping the first heapSize rows.</summary>
+  void Fill(ExecContext context, long heapSize)
+  {
     var width = Types.Length;
-    store ??= new ColumnStore([.. Types, .. keys.Select(k => k.Type)]);
     store.Clear();
     var keyVectors = new Vector[keys.Length];
-    var take = long.MaxValue;
-    long skip = 0;
-    if (limit != null)
-    {
-      take = LimitOp.Evaluate(limit, context, long.MaxValue);
-      if (take < 0)
-        take = long.MaxValue;
-      skip = Math.Max(0, LimitOp.Evaluate(offset, context, 0));
-    }
-    var heapSize = take == long.MaxValue ? long.MaxValue : take + skip;
     var comparer = new RowComparer(store.Columns[width..], descending, nullsFirst, collations);
     if (heapSize <= 100_000)
     {
       TopN(context, (int)heapSize, keyVectors, comparer);
-      skip = Math.Min(skip, store.Count);
-      position = (int)skip;
-      end = store.Count;
       return;
     }
     DataChunk chunk;
@@ -454,8 +490,6 @@ internal sealed class SortOp : Operator
       var c = comparer.Compare(a, b);
       return c != 0 ? c : a.CompareTo(b);
     });
-    position = (int)Math.Min(skip, order.Length);
-    end = take == long.MaxValue ? order.Length : (int)Math.Min(order.Length, position + take);
   }
 
   void TopN(ExecContext context, int n, Vector[] keyVectors, RowComparer comparer)
@@ -513,15 +547,9 @@ internal sealed class SortOp : Operator
     }
     var kept = heap.ToArray();
     Array.Sort(kept, (a, b) => Cmp(a, b));
+    // order indexes store slots; the scratch slot is not in it.
     order = kept;
-    store.Count = Math.Min(store.Count, store.Count);
-    end = kept.Length;
-    store.Count = Math.Max(store.Count, 0);
-    // order indexes slots; the logical count is the number of kept rows.
-    Kept = kept.Length;
   }
-
-  int Kept;
 
   static void SiftUp(List<int> heap, int i, Func<int, int, int> cmp)
   {

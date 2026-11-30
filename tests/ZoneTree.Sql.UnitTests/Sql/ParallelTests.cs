@@ -51,7 +51,20 @@ public sealed class ParallelAggregateTests
     s.Execute("COMMIT");
   }
 
-  static List<string> Rows(ZoneSqlSession s, string sql)
+  static readonly string[] SortQueries =
+  [
+    "SELECT id, g, v FROM t ORDER BY g",
+    "SELECT id, v, r FROM t ORDER BY v DESC, r",
+    "SELECT id, s FROM t ORDER BY s COLLATE NOCASE NULLS LAST, id DESC",
+    "SELECT id, g FROM t ORDER BY g NULLS FIRST LIMIT 30",
+    "SELECT id, v FROM t ORDER BY v LIMIT 25 OFFSET 40",
+    "SELECT id, r FROM t WHERE v > 100 ORDER BY r DESC LIMIT 10",
+    "SELECT id, v % 10 AS m FROM t WHERE id <= 1500 ORDER BY m, v",
+    "SELECT id FROM t ORDER BY g LIMIT 0",
+    "SELECT id FROM t ORDER BY d LIMIT 5 OFFSET 5000",
+  ];
+
+  static List<string> Rows(ZoneSqlSession s, string sql, bool sort = true)
   {
     var rows = new List<string>();
     using var q = s.Prepare(sql);
@@ -66,8 +79,22 @@ public sealed class ParallelAggregateTests
       }
       rows.Add(string.Join("|", cells));
     }
-    rows.Sort(StringComparer.Ordinal);
+    if (sort)
+      rows.Sort(StringComparer.Ordinal);
     return rows;
+  }
+
+  [Test]
+  public void ParallelSortsMatchSerialIncludingTies()
+  {
+    using var serialDb = Open(false);
+    using var parallelDb = Open(true);
+    using var serial = serialDb.OpenSession();
+    using var parallel = parallelDb.OpenSession();
+    Fill(serial);
+    Fill(parallel);
+    foreach (var sql in SortQueries)
+      Assert.That(Rows(parallel, sql, sort: false), Is.EqualTo(Rows(serial, sql, sort: false)), sql);
   }
 
   [Test]

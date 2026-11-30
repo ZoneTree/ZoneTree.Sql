@@ -406,3 +406,156 @@ internal sealed class ParallelAggregateOp : Operator
 
   public override string Describe() => serial.Describe();
 }
+
+/// <summary>
+/// A sort, or a top-N, over a large table scan, computed in parallel: each partition of
+/// the scan sorts its rows, or keeps its first rows, then the sorted runs merge.
+/// </summary>
+/// <remarks>
+/// The partitions are key ranges in key order and each run is sorted stably, so a merge
+/// that breaks ties by run returns exactly the rows of a serial stable sort, in the same
+/// order, ties included.
+/// </remarks>
+internal sealed class ParallelSortOp : Operator
+{
+  readonly Func<SortOp> factory;
+
+  readonly SortOp serial;
+
+  readonly List<SortOp> pipelines = [];
+
+  bool useSerial;
+
+  ColumnStore rows;
+
+  int[] merged;
+
+  int position;
+
+  int end;
+
+  DataChunk output;
+
+  public ParallelSortOp(Func<SortOp> factory)
+  {
+    this.factory = factory;
+    serial = factory();
+    Types = serial.Types;
+  }
+
+  public override IEnumerable<Operator> Children => [serial];
+
+  public override void Open(ExecContext context)
+  {
+    var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
+    var workers = partitions == null ? 0 : Math.Min(degree, partitions.Count);
+    var transactions = partitions == null ? null : ParallelScan.Snapshots(context, workers);
+    useSerial = transactions == null;
+    if (useSerial)
+    {
+      serial.Open(context);
+      return;
+    }
+    while (pipelines.Count < workers)
+      pipelines.Add(factory());
+    var (take, skip) = serial.Bounds(context);
+    var keep = take == long.MaxValue ? long.MaxValue : take + skip;
+    var runs = new SortOp.Run[partitions.Count];
+    ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+    {
+      var op = pipelines[w];
+      ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+      runs[p] = op.SortRun(worker, keep);
+    });
+    // The runs, one after another in partition order, each in its sort order.
+    rows = serial.NewStore();
+    var starts = new int[runs.Length + 1];
+    var chunk = new DataChunk(rows.Types, DataChunk.DefaultCapacity);
+    for (var p = 0; p < runs.Length; ++p)
+    {
+      starts[p] = rows.Count;
+      var run = runs[p];
+      for (var i = 0; i < run.Count; i += DataChunk.DefaultCapacity)
+      {
+        var n = Math.Min(DataChunk.DefaultCapacity, run.Count - i);
+        run.Store.Gather(run.Order.AsSpan(i, n), chunk, rows.Types.Length);
+        rows.Append(chunk);
+      }
+      runs[p] = default;
+    }
+    starts[runs.Length] = rows.Count;
+    merged = Merge(serial.ComparerFor(rows), starts, (int)Math.Min(keep, rows.Count));
+    position = (int)Math.Min(skip, merged.Length);
+    end = take == long.MaxValue ? merged.Length : (int)Math.Min(merged.Length, position + take);
+  }
+
+  /// <summary>Merges the sorted runs [starts[r], starts[r + 1]) into the first count rows of the whole order.</summary>
+  static int[] Merge(RowComparer comparer, int[] starts, int count)
+  {
+    var runCount = starts.Length - 1;
+    var heads = new int[runCount];
+    var heap = new int[runCount];
+    var size = 0;
+    for (var r = 0; r < runCount; ++r)
+    {
+      heads[r] = starts[r];
+      if (starts[r] < starts[r + 1])
+        heap[size++] = r;
+    }
+    // A min-heap of runs by their head row; ties go to the earlier run, so the merge is stable.
+    bool Less(int a, int b)
+    {
+      var c = comparer.Compare(heads[a], heads[b]);
+      return c != 0 ? c < 0 : a < b;
+    }
+    void Down(int i)
+    {
+      while (true)
+      {
+        var l = 2 * i + 1;
+        if (l >= size)
+          return;
+        var m = l + 1 < size && Less(heap[l + 1], heap[l]) ? l + 1 : l;
+        if (!Less(heap[m], heap[i]))
+          return;
+        (heap[i], heap[m]) = (heap[m], heap[i]);
+        i = m;
+      }
+    }
+    for (var i = size / 2 - 1; i >= 0; --i)
+      Down(i);
+    var result = new int[count];
+    for (var n = 0; n < count && size > 0; ++n)
+    {
+      var r = heap[0];
+      result[n] = heads[r]++;
+      if (heads[r] == starts[r + 1])
+        heap[0] = heap[--size];
+      Down(0);
+    }
+    return result;
+  }
+
+  public override DataChunk Next(ExecContext context)
+  {
+    if (useSerial)
+      return serial.Next(context);
+    if (position >= end)
+      return null;
+    var n = Math.Min(DataChunk.DefaultCapacity, end - position);
+    output ??= NewChunk(Types);
+    rows.Gather(merged.AsSpan(position, n), output, Types.Length);
+    position += n;
+    return output;
+  }
+
+  public override void Close()
+  {
+    if (useSerial)
+      serial.Close();
+    rows = null;
+    merged = null;
+  }
+
+  public override string Describe() => serial.Describe();
+}

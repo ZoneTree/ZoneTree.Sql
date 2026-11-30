@@ -455,9 +455,12 @@ internal sealed class Planner
       if (!Aggregates.CanMerge(x.Function.Name) || x.OrderBy is { Count: > 0 } || !RowLocal(x.Filter) || !x.Arguments.TrueForAll(RowLocal))
         return false;
     }
-    if (!a.GroupBy.TrueForAll(RowLocal))
-      return false;
-    var node = a.Input;
+    return a.GroupBy.TrueForAll(RowLocal) && IsParallelPipeline(a.Input);
+  }
+
+  /// <summary>Filters, projections and trims of one table scan, reading only the row.</summary>
+  static bool IsParallelPipeline(LogicalNode node)
+  {
     while (true)
     {
       switch (node)
@@ -491,15 +494,31 @@ internal sealed class Planner
         return input;
       return new LimitOp(input, limit, offset);
     }
-    return new SortOp(
-        input,
-        s.Keys.Select(k => Compile(k.Expression)).ToArray(),
-        s.Keys.Select(k => k.Descending).ToArray(),
-        s.Keys.Select(k => k.NullsFirst).ToArray(),
-        s.Keys.Select(k => k.Expression.Collation).ToArray(),
-        limit,
-        offset);
+    if (CanSortInParallel(s))
+    {
+      var first = input;
+      return new ParallelSortOp(() =>
+      {
+        var pipeline = first ?? TryOrderedAccess(s, out _);
+        first = null;
+        return NewSort(s, pipeline, limit, offset);
+      });
+    }
+    return NewSort(s, input, limit, offset);
   }
+
+  SortOp NewSort(LogicalSort s, Operator input, VExpr limit, VExpr offset) => new(
+      input,
+      s.Keys.Select(k => Compile(k.Expression)).ToArray(),
+      s.Keys.Select(k => k.Descending).ToArray(),
+      s.Keys.Select(k => k.NullsFirst).ToArray(),
+      s.Keys.Select(k => k.Expression.Collation).ToArray(),
+      limit,
+      offset);
+
+  /// <summary>Whether a sort may run over parallel partitions of a scan: see CanAggregateInParallel.</summary>
+  static bool CanSortInParallel(LogicalSort s) =>
+      s.Keys.TrueForAll(k => RowLocal(k.Expression)) && IsParallelPipeline(s.Input);
 
   /// <summary>
   /// Builds the sort's input; when an access path returns rows already in the sort's
