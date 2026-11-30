@@ -73,4 +73,11 @@ public sealed class ZoneSqlOptions
   public int KeyCacheSize { get; set; } = 1024;
 
   public int ValueCacheSize { get; set; } = 1024;
+
+  /// <summary>
+  /// Rows and index entries that read-only statements fetch by key, kept for the next
+  /// read: a hit costs a few nanoseconds where a point read of the tree costs about
+  /// 500 ns. 0 turns the cache off.
+  /// </summary>
+  public int RowCacheSize { get; set; } = 65_536;
 }

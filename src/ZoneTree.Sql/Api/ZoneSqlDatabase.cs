@@ -48,7 +48,7 @@ public sealed class ZoneSqlDatabase : IDisposable
     Store = Store.Open(options);
     try
     {
-      using var tx = new Transaction(Store.Tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+      using var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
       catalog = CatalogStore.Load(tx);
     }
     catch

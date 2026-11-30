@@ -14,7 +14,7 @@ internal static class IntegrityCheck
   public static List<string> Run(ZoneSqlDatabase database, CatalogSnapshot catalog)
   {
     var problems = new List<string>();
-    using var tx = new Transaction(database.Store.Tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    using var tx = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
     foreach (var table in catalog.Tables.Values)
     {
       var codec = new TableCodec(table);

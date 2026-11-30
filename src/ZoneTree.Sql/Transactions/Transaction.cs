@@ -37,18 +37,34 @@ internal sealed class Transaction : IDisposable
   /// <summary>Hands the rest of a large transaction's writes to background workers.</summary>
   public bool AllowWriteBehind { get; set; } = true;
 
+  readonly RowCache cache;
+
+  /// <summary>A reader's snapshot, for the row cache.</summary>
+  readonly long snapshot;
+
+  /// <summary>A writer's row-cache buckets, one per write, until it writes too many.</summary>
+  int[] written;
+
+  int writtenCount;
+
+  bool writtenAll;
+
   public Transaction(
-      ITransactionalZoneTree<StoreKey, byte[]> tree,
+      Store store,
       bool readOnly,
       bool snapshotIsolation,
       bool recordUndo)
   {
-    this.tree = tree;
+    tree = store.Tree;
+    cache = store.RowCache;
     IsReadOnly = readOnly;
     SnapshotIsolation = snapshotIsolation;
     RecordUndo = recordUndo;
     if (readOnly)
+    {
       reader = tree.BeginReadOnlyTransaction();
+      snapshot = reader.SnapshotTimestamp;
+    }
     else
     {
       writer = tree.BeginTransaction(snapshotIsolation ? TransactionIsolationLevel.Snapshot : TransactionIsolationLevel.Serializable);
@@ -89,10 +105,44 @@ internal sealed class Transaction : IDisposable
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool TryGet(in StoreKey key, out byte[] value)
   {
+    if (writer == null && cache != null)
+      return TryGetCached(in key, out value);
     if (behind != null && behind.TryGetPending(in key, out value, out var found))
       return found;
     return reader.TryGet(in key, out value);
   }
+
+  bool TryGetCached(in StoreKey key, out byte[] value)
+  {
+    if (cache.TryGet(in key, snapshot, out value))
+      return true;
+    if (!reader.TryGet(in key, out value))
+      return false;
+    cache.Add(in key, value, snapshot);
+    return true;
+  }
+
+  /// <summary>Records a written key's row-cache bucket, for the commit.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  void Track(in StoreKey key)
+  {
+    if (cache == null || writtenAll)
+      return;
+    if (writtenCount == RowCache.MaximumTrackedWrites)
+    {
+      writtenAll = true;
+      return;
+    }
+    written ??= new int[16];
+    if (writtenCount == written.Length)
+      Array.Resize(ref written, written.Length * 2);
+    written[writtenCount++] = cache.BucketOf(in key);
+  }
+
+  void BeginCacheCommit() => cache?.BeginCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll);
+
+  void EndCacheCommit(bool committed) =>
+      cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll, committed ? writer.CommitTimestamp : 0);
 
   /// <summary>
   /// Reads a key and protects it like a written key: a later commit of it by another
@@ -115,6 +165,7 @@ internal sealed class Transaction : IDisposable
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
+    Track(in key);
     if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
       behind.Put(in key, value);
     else
@@ -152,6 +203,7 @@ internal sealed class Transaction : IDisposable
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
+    Track(in key);
     if (behind != null)
       behind.Put(in key, WriteBehind.Tombstone);
     else
@@ -205,6 +257,45 @@ internal sealed class Transaction : IDisposable
     undo.RemoveRange(mark, undo.Count - mark);
   }
 
+  /// <summary>A read-only transaction's idle iterators, by their options.</summary>
+  List<(ITransactionIterator<StoreKey, byte[]> Iterator, int Options)> idleIterators;
+
+  static int IteratorOptions(bool reverse, int prefetch, bool contributeToCache) =>
+      prefetch << 2 | (reverse ? 2 : 0) | (contributeToCache ? 1 : 0);
+
+  /// <summary>
+  /// An iterator for a scan: a read-only transaction reuses one a finished scan
+  /// returned, which saves creating its segment iterators (docs/perf.md).
+  /// </summary>
+  public ITransactionIterator<StoreKey, byte[]> RentIterator(bool reverse, int prefetch, bool contributeToCache)
+  {
+    var idle = idleIterators;
+    if (idle != null && writer == null)
+    {
+      var options = IteratorOptions(reverse, prefetch, contributeToCache);
+      for (var i = idle.Count - 1; i >= 0; --i)
+      {
+        if (idle[i].Options != options)
+          continue;
+        var iterator = idle[i].Iterator;
+        idle.RemoveAt(i);
+        return iterator;
+      }
+    }
+    return CreateIterator(reverse, prefetch, contributeToCache);
+  }
+
+  /// <summary>Takes back a rented iterator; ending the transaction disposes the idle ones.</summary>
+  public void ReturnIterator(ITransactionIterator<StoreKey, byte[]> iterator, bool reverse, int prefetch, bool contributeToCache)
+  {
+    if (writer == null && !IsEnded && (idleIterators ??= []).Count < 8)
+    {
+      idleIterators.Add((iterator, IteratorOptions(reverse, prefetch, contributeToCache)));
+      return;
+    }
+    iterator.Dispose();
+  }
+
   public ITransactionIterator<StoreKey, byte[]> CreateIterator(bool reverse, int prefetch, bool contributeToCache)
   {
     // An iterator reads the tree: the background writes must be in it.
@@ -225,6 +316,7 @@ internal sealed class Transaction : IDisposable
     if (IsEnded)
       return true;
     IsEnded = true;
+    idleIterators = null;
     if (writer == null)
     {
       reader.Dispose();
@@ -256,9 +348,19 @@ internal sealed class Transaction : IDisposable
         writer.Rollback();
         return true;
       }
-      return durable
-          ? writer.TryCommitDurableAsync().GetAwaiter().GetResult()
-          : writer.TryCommit();
+      BeginCacheCommit();
+      var committed = false;
+      try
+      {
+        committed = durable
+            ? writer.TryCommitDurableAsync().GetAwaiter().GetResult()
+            : writer.TryCommit();
+      }
+      finally
+      {
+        EndCacheCommit(committed);
+      }
+      return committed;
     }
     finally
     {
@@ -275,12 +377,16 @@ internal sealed class Transaction : IDisposable
 
     async Task<bool> CommitDurable()
     {
+      BeginCacheCommit();
+      var committed = false;
       try
       {
-        return await writer.TryCommitDurableAsync().ConfigureAwait(false);
+        committed = await writer.TryCommitDurableAsync().ConfigureAwait(false);
+        return committed;
       }
       finally
       {
+        EndCacheCommit(committed);
         writer.Dispose();
       }
     }
@@ -291,6 +397,7 @@ internal sealed class Transaction : IDisposable
     if (IsEnded)
       return;
     IsEnded = true;
+    idleIterators = null;
     if (behind != null)
     {
       // No background write may land after the rollback.

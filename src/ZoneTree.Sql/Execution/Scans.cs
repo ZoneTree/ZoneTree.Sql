@@ -87,13 +87,134 @@ internal sealed class SeekSpec
 
   static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
-  /// <summary>Builds the byte ranges for this execution's parameter values, in key order.</summary>
-  public List<(StoreKey Lower, StoreKey Upper)> Ranges(ExecContext context, TableCodec codec)
+  /// <summary>
+  /// Builds the byte ranges for this execution's parameter values, in key order, into
+  /// ranges. One equality value per column, with an optional range last, is the common
+  /// case and allocates nothing.
+  /// </summary>
+  public List<(StoreKey Lower, StoreKey Upper)> Ranges(ExecContext context, TableCodec codec, KeyBuilder builder, List<(StoreKey Lower, StoreKey Upper)> ranges)
   {
-    var builder = new KeyBuilder();
+    ranges.Clear();
+    var single = true;
+    foreach (var column in Columns)
+    {
+      if (column.Values is { Length: > 1 })
+      {
+        single = false;
+        break;
+      }
+    }
+    if (!single)
+      return MultipleRanges(context, codec, builder, ranges);
+    builder.Clear();
+    builder.WriteInt64(StorageId);
+    foreach (var column in Columns)
+    {
+      if (column.IsNull)
+      {
+        builder.WriteNull(column.Descending);
+        continue;
+      }
+      if (column.Values != null)
+      {
+        var v = column.Values[0].Evaluate(Empty, context).Get(0);
+        if (v.IsNull)
+          return ranges;
+        codec.WriteKeyValue(builder, in v, column.Type, column.Descending, column.Collation);
+        continue;
+      }
+      // A range: the last seek column.
+      if (!Bounds(column, context, out var low, out var high))
+        return ranges;
+      AddRange(codec, builder, builder.Length, column, in low, in high, ranges);
+      return ranges;
+    }
+    var lower = builder.ToKey();
+    builder.AppendPrefixEnd();
+    ranges.Add((lower, builder.ToKey()));
+    return ranges;
+  }
+
+  static bool Bounds(SeekColumn column, ExecContext context, out SqlValue low, out SqlValue high)
+  {
+    low = default;
+    high = default;
+    if (column.Low != null)
+    {
+      low = column.Low.Evaluate(Empty, context).Get(0);
+      if (low.IsNull)
+        return false;
+    }
+    if (column.High != null)
+    {
+      high = column.High.Evaluate(Empty, context).Get(0);
+      if (high.IsNull)
+        return false;
+    }
+    return true;
+  }
+
+  /// <summary>Adds the range of the last seek column after the prefix the builder holds.</summary>
+  static void AddRange(TableCodec codec, KeyBuilder builder, int prefixLength, SeekColumn column, in SqlValue low, in SqlValue high, List<(StoreKey Lower, StoreKey Upper)> ranges)
+  {
+    var hasLow = column.Low != null;
+    var hasHigh = column.High != null;
+    // In value order: [low, high]. A descending column reverses the bytes.
+    StoreKey lower, upper;
+    if (!column.Descending)
+    {
+      builder.Truncate(prefixLength);
+      if (hasLow)
+      {
+        codec.WriteKeyValue(builder, in low, column.Type, false, column.Collation);
+        if (!column.LowInclusive)
+          builder.AppendPrefixEnd();
+      }
+      else
+        builder.AppendRaw([KeyTags.Bytes]);
+      lower = builder.ToKey();
+      builder.Truncate(prefixLength);
+      if (hasHigh)
+      {
+        codec.WriteKeyValue(builder, in high, column.Type, false, column.Collation);
+        if (column.HighInclusive)
+          builder.AppendPrefixEnd();
+      }
+      else
+        builder.AppendPrefixEnd();
+      upper = builder.ToKey();
+    }
+    else
+    {
+      builder.Truncate(prefixLength);
+      if (hasHigh)
+      {
+        codec.WriteKeyValue(builder, in high, column.Type, true, column.Collation);
+        if (!column.HighInclusive)
+          builder.AppendPrefixEnd();
+      }
+      lower = builder.ToKey();
+      builder.Truncate(prefixLength);
+      if (hasLow)
+      {
+        codec.WriteKeyValue(builder, in low, column.Type, true, column.Collation);
+        if (column.LowInclusive)
+          builder.AppendPrefixEnd();
+      }
+      else
+        builder.AppendRaw([unchecked((byte)~KeyTags.Null)]);
+      upper = builder.ToKey();
+    }
+    if (StoreKey.Compare(in lower, in upper) < 0)
+      ranges.Add((lower, upper));
+  }
+
+  /// <summary>Ranges for IN lists: the cross product of the values, in key order.</summary>
+  List<(StoreKey Lower, StoreKey Upper)> MultipleRanges(ExecContext context, TableCodec codec, KeyBuilder builder, List<(StoreKey Lower, StoreKey Upper)> ranges)
+  {
+    builder.Clear();
     builder.WriteInt64(StorageId);
     var prefixes = new List<byte[]> { builder.ToArray() };
-    var ranges = new List<(StoreKey, StoreKey)>();
     foreach (var column in Columns)
     {
       if (column.IsNull)
@@ -134,76 +255,13 @@ internal sealed class SeekSpec
         prefixes = next.Where((x, i) => i == 0 || !x.AsSpan().SequenceEqual(next[i - 1])).ToList();
         continue;
       }
-      // A range: the last seek column.
-      SqlValue low = default, high = default;
-      var hasLow = column.Low != null;
-      var hasHigh = column.High != null;
-      if (hasLow)
-      {
-        low = column.Low.Evaluate(Empty, context).Get(0);
-        if (low.IsNull)
-          return ranges;
-      }
-      if (hasHigh)
-      {
-        high = column.High.Evaluate(Empty, context).Get(0);
-        if (high.IsNull)
-          return ranges;
-      }
+      if (!Bounds(column, context, out var low, out var high))
+        return ranges;
       foreach (var prefix in prefixes)
       {
-        // In value order: [low, high]. A descending column reverses the bytes.
-        StoreKey lower, upper;
-        if (!column.Descending)
-        {
-          builder.Clear();
-          builder.AppendRaw(prefix);
-          if (hasLow)
-          {
-            codec.WriteKeyValue(builder, in low, column.Type, false, column.Collation);
-            if (!column.LowInclusive)
-              builder.AppendPrefixEnd();
-          }
-          else
-            builder.AppendRaw([KeyTags.Bytes]);
-          lower = builder.ToKey();
-          builder.Clear();
-          builder.AppendRaw(prefix);
-          if (hasHigh)
-          {
-            codec.WriteKeyValue(builder, in high, column.Type, false, column.Collation);
-            if (column.HighInclusive)
-              builder.AppendPrefixEnd();
-          }
-          else
-            builder.AppendPrefixEnd();
-          upper = builder.ToKey();
-        }
-        else
-        {
-          builder.Clear();
-          builder.AppendRaw(prefix);
-          if (hasHigh)
-          {
-            codec.WriteKeyValue(builder, in high, column.Type, true, column.Collation);
-            if (!column.HighInclusive)
-              builder.AppendPrefixEnd();
-          }
-          lower = builder.ToKey();
-          builder.Clear();
-          builder.AppendRaw(prefix);
-          if (hasLow)
-          {
-            codec.WriteKeyValue(builder, in low, column.Type, true, column.Collation);
-            if (column.LowInclusive)
-              builder.AppendPrefixEnd();
-          }
-          else
-            builder.AppendRaw([unchecked((byte)~KeyTags.Null)]);
-          upper = builder.ToKey();
-        }
-        if (StoreKey.Compare(in lower, in upper) < 0)
-          ranges.Add((lower, upper));
+        builder.Clear();
+        builder.AppendRaw(prefix);
+        AddRange(codec, builder, prefix.Length, column, in low, in high, ranges);
       }
       return ranges;
     }
@@ -242,9 +300,13 @@ internal sealed class TableScanOp : Operator
 
   List<(StoreKey Lower, StoreKey Upper)> ranges;
 
+  readonly KeyBuilder rangeBuilder = new();
+
   int rangeIndex;
 
   ITransactionIterator<StoreKey, byte[]> iterator;
+
+  Transactions.Transaction iteratorOwner;
 
   bool positioned;
 
@@ -278,10 +340,16 @@ internal sealed class TableScanOp : Operator
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
-    ranges = seek.Ranges(context, codec);
+    ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
-    iterator?.Dispose();
-    iterator = context.Transaction.CreateIterator(reverse, expectLarge && limitHint > 4096 ? 64 : 0, !expectLarge);
+    var prefetch = expectLarge && limitHint > 4096 ? 64 : 0;
+    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch)
+    {
+      ReturnIterator();
+      iteratorOwner = context.Transaction;
+      iteratorPrefetch = prefetch;
+      iterator = iteratorOwner.RentIterator(reverse, prefetch, !expectLarge);
+    }
     positioned = false;
     batch = (int)Math.Clamp(limitHint, 1, DataChunk.DefaultCapacity);
   }
@@ -353,11 +421,18 @@ internal sealed class TableScanOp : Operator
     positioned = false;
   }
 
-  public override void Close()
+  int iteratorPrefetch;
+
+  void ReturnIterator()
   {
-    iterator?.Dispose();
+    if (iterator == null)
+      return;
+    iteratorOwner.ReturnIterator(iterator, reverse, iteratorPrefetch, !expectLarge);
     iterator = null;
+    iteratorOwner = null;
   }
+
+  public override void Close() => ReturnIterator();
 
   public override string Describe() =>
       seek.IsFullScan ? $"SCAN {table.Name}" : $"SEARCH {table.Name} USING PRIMARY KEY ({seek.Columns.Count} columns)";
@@ -387,9 +462,13 @@ internal sealed class IndexScanOp : Operator
 
   List<(StoreKey Lower, StoreKey Upper)> ranges;
 
+  readonly KeyBuilder rangeBuilder = new();
+
   int rangeIndex;
 
   ITransactionIterator<StoreKey, byte[]> iterator;
+
+  Transactions.Transaction iteratorOwner;
 
   bool positioned;
 
@@ -426,10 +505,14 @@ internal sealed class IndexScanOp : Operator
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
-    ranges = seek.Ranges(context, codec);
+    ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
-    iterator?.Dispose();
-    iterator = context.Transaction.CreateIterator(reverse, 0, true);
+    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction))
+    {
+      ReturnIterator();
+      iteratorOwner = context.Transaction;
+      iterator = iteratorOwner.RentIterator(reverse, 0, true);
+    }
     positioned = false;
     // Row fetches cost a point read each: start small and grow, so LIMIT stops early.
     batch = (int)Math.Clamp(covering ? Math.Max(limitHint, 256) : limitHint, 1, DataChunk.DefaultCapacity);
@@ -564,11 +647,16 @@ internal sealed class IndexScanOp : Operator
     positioned = false;
   }
 
-  public override void Close()
+  void ReturnIterator()
   {
-    iterator?.Dispose();
+    if (iterator == null)
+      return;
+    iteratorOwner.ReturnIterator(iterator, reverse, 0, true);
     iterator = null;
+    iteratorOwner = null;
   }
+
+  public override void Close() => ReturnIterator();
 
   public override string Describe() =>
       $"SEARCH {table.Name} USING {(covering ? "COVERING " : "")}INDEX {index.Name} ({seek.Columns.Count} columns)";
@@ -593,6 +681,8 @@ internal sealed class PointGetOp : Operator
   TableCodec codec;
 
   List<(StoreKey Lower, StoreKey Upper)> keys;
+
+  readonly KeyBuilder rangeBuilder = new();
 
   bool done;
 
@@ -629,7 +719,7 @@ internal sealed class PointGetOp : Operator
       keys = null;
     }
     else
-      keys = seek.Ranges(context, codec);
+      keys = seek.Ranges(context, codec, rangeBuilder, keys ?? []);
     done = false;
   }
 

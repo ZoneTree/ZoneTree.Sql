@@ -29,14 +29,19 @@ internal sealed class Store : IDisposable
 
   public bool InMemory { get; }
 
+  /// <summary>The row cache, or null when it is off.</summary>
+  public RowCache RowCache { get; }
+
   Store(
       ITransactionalZoneTree<StoreKey, byte[]> tree,
       IZoneTree<StoreKey, byte[]> system,
       FileStream lockFile,
-      bool inMemory)
+      bool inMemory,
+      int rowCacheSize)
   {
     Tree = tree;
     System = system;
+    RowCache = rowCacheSize > 0 ? new RowCache(rowCacheSize) : null;
     this.lockFile = lockFile;
     InMemory = inMemory;
     treeMaintainer = tree.CreateMaintainer();
@@ -111,7 +116,7 @@ internal sealed class Store : IDisposable
             x.CompressionMethod = CompressionMethod.None;
           });
       var system = systemFactory.OpenOrCreate();
-      return new Store(tree, system, lockFile, inMemory);
+      return new Store(tree, system, lockFile, inMemory, options.RowCacheSize);
     }
     catch
     {

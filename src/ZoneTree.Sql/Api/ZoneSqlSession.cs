@@ -93,7 +93,7 @@ public sealed class ZoneSqlSession : IDisposable
       cached.Rollback();
     }
     cachedReadStarted = Environment.TickCount64;
-    return new Transaction(tree, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    return new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
   }
 
   internal void ReleaseReadTransaction(Transaction tx)
@@ -223,7 +223,7 @@ public sealed class ZoneSqlSession : IDisposable
         throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
       if (!explicitReadOnly && write && Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
         AcquireWriterGate();
-      explicitTx = new Transaction(Database.Store.Tree, explicitReadOnly, explicitSnapshot, recordUndo: true);
+      explicitTx = new Transaction(Database.Store, explicitReadOnly, explicitSnapshot, recordUndo: true);
       return explicitTx;
     }
     if (write)
@@ -284,7 +284,7 @@ public sealed class ZoneSqlSession : IDisposable
         // IMMEDIATE takes the writer gate before the snapshot, so the transaction cannot conflict.
         if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
           AcquireWriterGate();
-        explicitTx = new Transaction(Database.Store.Tree, false, explicitSnapshot, recordUndo: true);
+        explicitTx = new Transaction(Database.Store, false, explicitSnapshot, recordUndo: true);
       }
       catch
       {
@@ -460,7 +460,7 @@ public sealed class ZoneSqlSession : IDisposable
       var deadline = DateTime.UtcNow + BusyTimeout;
       while (true)
       {
-        var tx = new Transaction(Database.Store.Tree, false, false, recordUndo: false);
+        var tx = new Transaction(Database.Store, false, false, recordUndo: false);
         var committed = false;
         try
         {
@@ -519,7 +519,7 @@ public sealed class ZoneSqlSession : IDisposable
         AcquireWriterGate();
       try
       {
-        var tx = new Transaction(Database.Store.Tree, false, false, recordUndo: false);
+        var tx = new Transaction(Database.Store, false, false, recordUndo: false);
         try
         {
           var result = run(tx);
