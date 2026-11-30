@@ -289,6 +289,12 @@ internal sealed class Binder
   /// </summary>
   public Action<ColumnExpr, ColumnDef> OnColumn { get; init; }
 
+  /// <summary>
+  /// Called for each table name that resolves to a table: FROM items (with their alias,
+  /// or null) and DML targets. ALTER TABLE RENAME TO finds references with it.
+  /// </summary>
+  public Action<ObjectName, TableDef, string> OnTable { get; init; }
+
   /// <summary>The reference being resolved, for OnColumn.</summary>
   ColumnExpr resolving;
 
@@ -1061,6 +1067,8 @@ internal sealed class Binder
     if (table != null)
     {
       tables.Add(table);
+      if (OnTable != null && insideView == 0)
+        OnTable(t.Name, table, t.Alias);
       var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
       AddTableToScope(scope, table, alias, offset);
       var scan = new LogicalScan { Table = table, Alias = alias };
@@ -2176,6 +2184,8 @@ internal sealed class Binder
       throw ZoneSqlException.Error($"no such table: {name}");
     }
     tables.Add(table);
+    if (OnTable != null && insideView == 0)
+      OnTable(name, table, null);
     return table;
   }
 

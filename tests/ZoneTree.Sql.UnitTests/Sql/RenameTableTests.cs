@@ -1,0 +1,41 @@
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+/// <summary>ALTER TABLE RENAME TO rewrites the schema that names the table, against SQLite 3.53.</summary>
+public sealed class RenameTableTests : SqlTestBase
+{
+  [Test]
+  public void RewritesReferences()
+  {
+    Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id), FOREIGN KEY (id) REFERENCES p)");
+    Exec("CREATE VIEW v AS SELECT p.name, x.id FROM p JOIN c AS x ON x.pid = p.id WHERE p.id > 0");
+    Exec("CREATE TRIGGER tp AFTER INSERT ON p BEGIN INSERT INTO c (pid) SELECT NEW.id WHERE NEW.id > 100; UPDATE p SET name = upper(p.name) WHERE p.id = NEW.id; END");
+    Exec("CREATE TRIGGER tc AFTER DELETE ON c BEGIN DELETE FROM p WHERE id = OLD.pid AND NOT EXISTS (SELECT 1 FROM c WHERE pid = OLD.pid); END");
+    Exec("CREATE INDEX p_name ON p (name)");
+    Exec("ALTER TABLE p RENAME TO parent");
+    Assert.That(Query("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name"), Is.EqualTo(
+        "table|c|c|CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES \"parent\" (id), FOREIGN KEY (id) REFERENCES \"parent\")\n" +
+        "index|p_name|parent|CREATE INDEX p_name ON \"parent\" (name)\n" +
+        "table|parent|parent|CREATE TABLE \"parent\" (id INTEGER PRIMARY KEY, name TEXT)\n" +
+        "trigger|tc|c|CREATE TRIGGER tc AFTER DELETE ON c BEGIN DELETE FROM \"parent\" WHERE id = OLD.pid AND NOT EXISTS (SELECT 1 FROM c WHERE pid = OLD.pid); END\n" +
+        "trigger|tp|parent|CREATE TRIGGER tp AFTER INSERT ON \"parent\" BEGIN INSERT INTO c (pid) SELECT NEW.id WHERE NEW.id > 100; UPDATE \"parent\" SET name = upper(\"parent\".name) WHERE \"parent\".id = NEW.id; END\n" +
+        "view|v|v|CREATE VIEW v AS SELECT \"parent\".name, x.id FROM \"parent\" JOIN c AS x ON x.pid = \"parent\".id WHERE \"parent\".id > 0"));
+    // The rewritten schema works: triggers fire, the view reads, foreign keys check.
+    Exec("INSERT INTO parent VALUES (101, 'a')");
+    Assert.That(Query("SELECT name, id FROM v"), Is.EqualTo("A|1"));
+    Assert.That(() => Exec("INSERT INTO c VALUES (5, 999)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY"));
+    Exec("DELETE FROM c");
+    Assert.That(Query("SELECT count(*) FROM parent"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void AliasesKeepTheirQualifiers()
+  {
+    Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("CREATE VIEW v AS SELECT p.name FROM p AS p WHERE p.id > 0");
+    Exec("ALTER TABLE p RENAME TO q");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name = 'v'"), Is.EqualTo("CREATE VIEW v AS SELECT p.name FROM \"q\" AS p WHERE p.id > 0"));
+    Exec("INSERT INTO q VALUES (1, 'x')");
+    Assert.That(Query("SELECT name FROM v"), Is.EqualTo("x"));
+  }
+}

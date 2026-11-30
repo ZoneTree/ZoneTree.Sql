@@ -105,6 +105,9 @@ public sealed class ZoneSqlOptions
   /// <summary>For measurements: adjusts the data tree's disk segment options last.</summary>
   internal Action<ZoneTree.Options.DiskSegmentOptions> TuneDiskSegments { get; set; }
 
+  /// <summary>Tests: false leaves dropped tables' keys for a later open to purge.</summary>
+  internal bool PurgeDroppedStorage { get; set; } = true;
+
   /// <summary>Tests: ZoneTree's disk segment limit, past which segments join the bottom layer; 0 keeps its default.</summary>
   internal int DiskSegmentMaxItemCount { get; set; }
 }

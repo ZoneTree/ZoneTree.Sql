@@ -60,6 +60,49 @@ internal static class ColumnRenamer
     return -1;
   }
 
+  /// <summary>A table name as SQLite writes it after ALTER TABLE RENAME TO: always quoted.</summary>
+  public static string QuoteTable(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+  /// <summary>The name after the first ON keyword, if it is the table: CREATE INDEX and CREATE TRIGGER headers.</summary>
+  public static IEnumerable<(int Start, int End, string Text)> TableAfterOn(string sql, string table, string newName)
+  {
+    var tokens = Lexer.Tokenize(sql);
+    var on = tokens.FindIndex(t => t.Keyword == Keyword.On);
+    if (on < 0)
+      yield break;
+    var i = on + 1;
+    // A schema qualifier: main.t.
+    if (i + 2 < tokens.Count && tokens[i + 1].Kind == TokenKind.Dot)
+      i += 2;
+    if (i < tokens.Count && Name(sql, tokens[i]) is { } name && Is(name, table))
+      yield return (tokens[i].Start, tokens[i].End, QuoteTable(newName));
+  }
+
+  /// <summary>A CREATE TABLE statement whose REFERENCES clauses name a renamed table, rewritten.</summary>
+  public static string ReferencedTable(string sql, string table, string newName)
+  {
+    if (sql == null)
+      return null;
+    var s = (CreateTableStatement)SqlParser.ParseOne(sql);
+    var tokens = Lexer.Tokenize(sql);
+    var edits = new List<(int Start, int End, string Text)>();
+    IEnumerable<ForeignKeyClause> clauses = s.Columns.SelectMany(c => c.Constraints).Select(c => c.ForeignKey)
+        .Concat(s.Constraints.Select(c => c.ForeignKey)).Where(fk => fk != null && Is(fk.Table, table));
+    foreach (var fk in clauses)
+    {
+      // REFERENCES name: the first name of the clause.
+      for (var i = TokenAt(tokens, fk.Start); i < tokens.Count && tokens[i].Start < fk.End; ++i)
+      {
+        if (Name(sql, tokens[i]) is { } name && Is(name, table))
+        {
+          edits.Add((tokens[i].Start, tokens[i].End, QuoteTable(newName)));
+          break;
+        }
+      }
+    }
+    return Apply(sql, edits);
+  }
+
   /// <summary>Column references found by binding, renamed: their qualifiers stay.</summary>
   public static IEnumerable<(int Start, int End, string Text)> Renamed(IEnumerable<ColumnExpr> references, string newName) =>
       references.Select(c => (c.Start, c.End,

@@ -70,7 +70,7 @@ internal static class DatabaseRegistry
 /// <summary>
 /// An ADO.NET connection to a ZoneTree.Sql database.
 /// </summary>
-public sealed class ZoneSqlConnection : DbConnection
+public sealed partial class ZoneSqlConnection : DbConnection
 {
   string connectionString = "";
 

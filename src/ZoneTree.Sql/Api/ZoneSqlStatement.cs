@@ -583,7 +583,8 @@ public sealed class ZoneSqlStatement : IDisposable
           var into = ((VacuumStatement)Syntax).Into;
           if (into == null)
           {
-            // VACUUM: memory segments to disk, and the disk segments merged into one.
+            // VACUUM: dropped tables purged, memory segments to disk, and the disk segments merged into one.
+            session.Database.Purger.Wait();
             session.Database.Store.Compact();
             Done();
             break;

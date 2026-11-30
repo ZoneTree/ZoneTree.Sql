@@ -88,6 +88,9 @@ public sealed class ZoneSqlDatabase : IDisposable
       using (var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
         catalog = CatalogStore.Load(tx, functions);
       DropTemporaryData();
+      Purger = new StoragePurger(Store);
+      // Drops that committed before a restart finish now.
+      SchedulePurge();
     }
     catch
     {
@@ -242,7 +245,17 @@ public sealed class ZoneSqlDatabase : IDisposable
       t.IsCurrent = true;
     partialIndexPredicates.Clear();
     catalog = snapshot;
+    SchedulePurge();
   }
+
+  void SchedulePurge()
+  {
+    if (Options.PurgeDroppedStorage)
+      Purger.Schedule();
+  }
+
+  /// <summary>Deletes the keys of dropped tables and indexes in the background.</summary>
+  internal StoragePurger Purger { get; private set; }
 
   /// <summary>Moves memory segments to disk and waits for the merges.</summary>
   public void Checkpoint() => Store.Checkpoint();
@@ -251,6 +264,7 @@ public sealed class ZoneSqlDatabase : IDisposable
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)
       return;
+    Purger?.Dispose();
     Store.Dispose();
     SchemaLock.Dispose();
   }

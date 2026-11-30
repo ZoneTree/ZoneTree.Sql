@@ -33,6 +33,8 @@ internal static class Vacuum
     b.WriteInt64(ZoneSqlDatabase.TemporaryIdStart);
     var end = b.ToKey();
     using var source = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    // Dropped tables' keys still waiting for the purger stay behind, with their records.
+    var dropped = Catalog.CatalogStore.ReadPendingDrops(source).ToHashSet();
     using var store = Store.Open(options);
     try
     {
@@ -47,6 +49,8 @@ internal static class Vacuum
             var key = it.CurrentKey;
             if (StoreKey.Compare(in key, in end) >= 0)
               break;
+            if (dropped.Count > 0 && Dropped(in key, dropped))
+              continue;
             tx ??= new Transaction(store, readOnly: false, snapshotIsolation: false, recordUndo: false);
             tx.Put(in key, it.CurrentValue, null);
             if (++count == BatchSize)
@@ -85,6 +89,17 @@ internal static class Vacuum
       }
       throw;
     }
+  }
+
+  /// <summary>Whether a key belongs to a dropped storage id, or is the record of one.</summary>
+  static bool Dropped(in StoreKey key, HashSet<int> dropped)
+  {
+    var bytes = key.ToArray();
+    var reader = new KeyReader(bytes, 0, bytes.Length);
+    var first = reader.ReadInt64();
+    if (first != 0)
+      return dropped.Contains((int)first);
+    return reader.ReadInt64() == 4;
   }
 
   static void Commit(Transaction tx)

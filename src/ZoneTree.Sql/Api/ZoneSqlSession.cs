@@ -490,6 +490,57 @@ public sealed class ZoneSqlSession : IDisposable
 
   public void BeginTransaction() => Begin(new BeginStatement());
 
+  /// <summary>
+  /// Runs a body in a transaction and commits it. On a conflict (<see cref="ZoneSqlErrorCode.Busy"/>,
+  /// from a statement or from the commit) the transaction rolls back and the whole body runs
+  /// again, up to <paramref name="maxAttempts"/> times, with a short jittered wait from the
+  /// second retry. The body must be safe to run again: its database work rolls back with
+  /// each failed attempt, but its other side effects do not. Any other error rolls back and
+  /// propagates.
+  /// </summary>
+  public T Execute<T>(Func<ZoneSqlSession, T> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+    ObjectDisposedException.ThrowIf(disposed, this);
+    if (InTransaction)
+      throw new InvalidOperationException("A transaction is already active.");
+    for (var attempt = 1; ; ++attempt)
+    {
+      BeginTransaction();
+      try
+      {
+        var result = body(this);
+        Commit();
+        return result;
+      }
+      catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy && attempt < maxAttempts)
+      {
+        if (InTransaction)
+          Rollback();
+        if (attempt >= 2)
+          Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt * 2, 20)));
+      }
+      catch
+      {
+        if (InTransaction)
+          Rollback();
+        throw;
+      }
+    }
+  }
+
+  /// <summary>Runs a body in a transaction and commits it, retrying it on a conflict (see <see cref="Execute{T}"/>).</summary>
+  public void Execute(Action<ZoneSqlSession> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    Execute<object>(s =>
+    {
+      body(s);
+      return null;
+    }, maxAttempts);
+  }
+
   public void Commit()
   {
     if (!explicitActive)

@@ -55,6 +55,56 @@ internal static class CatalogStore
     return lower;
   }
 
+  /// <summary>A dropped table's or index's storage id whose keys are still to be deleted: (0, 4, id).</summary>
+  static StoreKey PendingDropKey(int storageId)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(0);
+    b.WriteInt64(4);
+    b.WriteInt64(storageId);
+    return b.ToKey();
+  }
+
+  public static void WritePendingDrop(Transaction tx, int storageId)
+  {
+    var key = PendingDropKey(storageId);
+    tx.TryGet(key, out var before);
+    tx.Put(key, [], before);
+  }
+
+  public static void DeletePendingDrop(Transaction tx, int storageId)
+  {
+    var key = PendingDropKey(storageId);
+    if (tx.TryGet(key, out var before))
+      tx.Delete(key, before);
+  }
+
+  /// <summary>The storage ids whose keys are still to be deleted, ascending.</summary>
+  public static List<int> ReadPendingDrops(Transaction tx)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(0);
+    b.WriteInt64(4);
+    var lower = b.ToKey();
+    b.AppendPrefixEnd();
+    var upper = b.ToKey();
+    var ids = new List<int>();
+    using var it = tx.CreateIterator(false, 0, false);
+    it.Seek(in lower);
+    while (it.Next())
+    {
+      var key = it.CurrentKey;
+      if (StoreKey.Compare(in key, in upper) >= 0)
+        break;
+      var bytes = key.ToArray();
+      var reader = new KeyReader(bytes, 0, bytes.Length);
+      reader.ReadInt64();
+      reader.ReadInt64();
+      ids.Add((int)reader.ReadInt64());
+    }
+    return ids;
+  }
+
   static readonly StoreKey DatabaseKey = MakeDatabaseKey();
 
   static StoreKey MakeDatabaseKey()

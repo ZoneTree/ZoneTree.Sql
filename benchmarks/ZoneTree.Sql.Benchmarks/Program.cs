@@ -1,18 +1,24 @@
 using SQLitePCL;
 using ZoneTree.Sql.Benchmarks;
 
+// Benchmark data goes under ZTSQL_BENCH_DATA when it is set (a path on disk: /tmp may be
+// RAM), else next to the binary.
+var dataRoot = Environment.GetEnvironmentVariable("ZTSQL_BENCH_DATA") is { Length: > 0 } benchData
+    ? benchData
+    : Path.Combine(AppContext.BaseDirectory, "bench-data");
+
 // OLTP benchmarks O1-O7 against SQLite. Run with DOTNET_TieredCompilation=0.
 //   dotnet run -c Release -- [rows] [ops] [engines: zonetree-sql-native,sqlite-raw]
 if (args.Length > 0 && args[0] == "scan")
 {
-  ZoneTree.Sql.Benchmarks.Analytics.Scan(Path.Combine(AppContext.BaseDirectory, "bench-data"), args.Length > 1 ? int.Parse(args[1]) : 2_000_000);
+  ZoneTree.Sql.Benchmarks.Analytics.Scan(dataRoot, args.Length > 1 ? int.Parse(args[1]) : 2_000_000);
   return;
 }
 if (args.Length > 0 && args[0] == "tpch-explain")
 {
   // tpch-explain [scale] [queries, as 1,5,9]
   ZoneTree.Sql.Benchmarks.Tpch.Explain(
-      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      dataRoot,
       args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 0.1,
       args.Length > 2 ? args[2].Split(',').Select(int.Parse).ToArray() : []);
   return;
@@ -22,7 +28,7 @@ if (args.Length > 0 && args[0] == "tpch")
   // tpch [scale] [engines] [repeats] [queries, as 1,5,9]
   Batteries_V2.Init();
   ZoneTree.Sql.Benchmarks.Tpch.Run(
-      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      dataRoot,
       args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 0.1,
       (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
       args.Length > 3 ? int.Parse(args[3]) : 1,
@@ -34,7 +40,7 @@ if (args.Length > 0 && args[0] == "analytics")
   // analytics [rows] [engines] [repeats]
   Batteries_V2.Init();
   ZoneTree.Sql.Benchmarks.Analytics.Run(
-      Path.Combine(AppContext.BaseDirectory, "bench-data"),
+      dataRoot,
       args.Length > 1 ? int.Parse(args[1]) : 2_000_000,
       (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
       args.Length > 3 ? int.Parse(args[3]) : 3);
@@ -42,7 +48,7 @@ if (args.Length > 0 && args[0] == "analytics")
 }
 if (args.Length > 0 && args[0] == "breakdown")
 {
-  var dir = Path.Combine(AppContext.BaseDirectory, "bench-data", "breakdown");
+  var dir = Path.Combine(dataRoot, "breakdown");
   if (Directory.Exists(dir))
     Directory.Delete(dir, true);
   ZoneTree.Sql.Benchmarks.Breakdown.Run(dir, args.Length > 1 ? int.Parse(args[1]) : 1_000_000, args.Length > 2 ? int.Parse(args[2]) : 200, args.Length > 3 ? int.Parse(args[3]) : 0);
@@ -52,7 +58,7 @@ var rows = args.Length > 0 ? int.Parse(args[0]) : 200_000;
 var ops = args.Length > 1 ? int.Parse(args[1]) : 100_000;
 var engines = (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(',');
 Batteries_V2.Init();
-var root = Path.Combine(AppContext.BaseDirectory, "bench-data");
+var root = dataRoot;
 var all = new Dictionary<string, Dictionary<string, (long Ops, TimeSpan Time, long Checksum)>>();
 foreach (var name in engines)
 {

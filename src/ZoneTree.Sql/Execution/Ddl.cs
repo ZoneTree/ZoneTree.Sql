@@ -692,6 +692,13 @@ internal sealed class DdlExecutor
   /// <summary>Deletes every key of a storage object. Storage ids are never reused.</summary>
   void DeleteStorage(int storageId)
   {
+    // The keys of a stored table or index go in the background after the commit: the
+    // drop takes the same time for any size (Storage/StoragePurger.cs).
+    if (!temp)
+    {
+      CatalogStore.WritePendingDrop(tx, storageId);
+      return;
+    }
     var b = new KeyBuilder();
     b.WriteInt64(storageId);
     var lower = b.ToKey();
@@ -725,14 +732,7 @@ internal sealed class DdlExecutor
         {
           if (NameTaken(s.NewName))
             throw ZoneSqlException.Error($"there is already another table or index with this name: {s.NewName}");
-          var table = Replace(original);
-          catalog.Tables.Remove(original.Name);
-          table.Name = s.NewName;
-          table.Sql = RewriteName(table.Sql, s.NewName);
-          catalog.Tables[table.Name] = table;
-          WriteTable(table);
-          foreach (var index in table.Indexes)
-            WriteIndex(index);
+          RenameTable(original, s.NewName);
           break;
         }
       case AlterTableAction.AddColumn:
@@ -961,6 +961,147 @@ internal sealed class DdlExecutor
     }
   }
 
+  /// <summary>The references to a table that binding a view or trigger found.</summary>
+  sealed class TableRefs
+  {
+    public readonly List<ObjectName> Names = [];
+    public readonly List<ColumnExpr> Qualified = [];
+    public bool AliasedAsOld;
+
+    public static (Action<ObjectName, TableDef, string> OnTable, Action<ColumnExpr, ColumnDef> OnColumn) Hooks(TableDef table, string old, TableRefs refs) => (
+        (name, t, alias) =>
+        {
+          if (ReferenceEquals(t, table) && !refs.Names.Contains(name))
+            refs.Names.Add(name);
+          if (alias != null && string.Equals(alias, old, StringComparison.OrdinalIgnoreCase))
+            refs.AliasedAsOld = true;
+        },
+        (c, source) =>
+        {
+          if (c.Table != null && string.Equals(c.Table, old, StringComparison.OrdinalIgnoreCase) && table.Columns.Contains(source) && !refs.Qualified.Contains(c))
+            refs.Qualified.Add(c);
+        });
+
+    /// <summary>The rewrites: the table's names, and the qualifiers that name it rather than an alias.</summary>
+    public IEnumerable<(int Start, int End, string Text)> Edits(string newName) =>
+        Names.Select(n => (n.Start, n.End, (n.Schema != null ? ColumnRenamer.Quote(n.Schema) + "." : "") + ColumnRenamer.QuoteTable(newName)))
+            .Concat(AliasedAsOld ? [] : Qualified.Select(c => (c.Start, c.End,
+                (c.Schema != null ? ColumnRenamer.Quote(c.Schema) + "." : "") + ColumnRenamer.QuoteTable(newName) + "." + ColumnRenamer.Quote(c.Column))));
+  }
+
+  /// <summary>
+  /// Renames a table and rewrites the stored SQL that names it, as SQLite does: its
+  /// statement and its indexes', REFERENCES clauses of every table, and the views and
+  /// triggers that read or write it. A view or trigger that bound before must bind after.
+  /// </summary>
+  void RenameTable(TableDef original, string newName)
+  {
+    var old = original.Name;
+    var snapshot = visible ?? catalog.Build();
+    var current = snapshot.FindTable(old);
+    var views = new List<(ViewDef View, string Sql)>();
+    var boundViews = new List<string>();
+    foreach (var view in catalog.Views.Values.ToList())
+    {
+      var refs = new TableRefs();
+      var (onTable, onColumn) = TableRefs.Hooks(current, old, refs);
+      try
+      {
+        new Binder(snapshot, view.Sql, null, false) { OnTable = onTable, OnColumn = onColumn }
+            .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
+      }
+      catch (ZoneSqlException)
+      {
+        continue;
+      }
+      boundViews.Add(view.Name);
+      var edits = refs.Edits(newName).ToList();
+      if (edits.Count > 0)
+        views.Add((view, ColumnRenamer.Apply(view.Sql, edits)));
+    }
+    var triggers = new List<(TriggerDef Trigger, string Sql)>();
+    var boundTriggers = new List<string>();
+    foreach (var trigger in catalog.Triggers.Values.ToList())
+    {
+      var refs = new TableRefs();
+      var (onTable, onColumn) = TableRefs.Hooks(current, old, refs);
+      if (!Binds(trigger, snapshot, onColumn, out _, onTable))
+        continue;
+      boundTriggers.Add(trigger.Name);
+      var edits = refs.Edits(newName).ToList();
+      if (string.Equals(trigger.Table, old, StringComparison.OrdinalIgnoreCase))
+        edits.AddRange(ColumnRenamer.TableAfterOn(trigger.Sql, old, newName));
+      if (edits.Count > 0)
+        triggers.Add((trigger, ColumnRenamer.Apply(trigger.Sql, edits)));
+    }
+    var table = Replace(original);
+    catalog.Tables.Remove(old);
+    table.Name = newName;
+    table.Sql = RewriteName(table.Sql, newName);
+    catalog.Tables[table.Name] = table;
+    foreach (var index in table.Indexes)
+    {
+      if (index.Sql != null)
+        index.Sql = ColumnRenamer.Apply(index.Sql, ColumnRenamer.TableAfterOn(index.Sql, old, newName));
+      WriteIndex(index);
+    }
+    // REFERENCES clauses, of this table too.
+    foreach (var other in catalog.Tables.Values.ToList())
+    {
+      if (!other.ForeignKeys.Any(fk => string.Equals(fk.ParentTable, old, StringComparison.OrdinalIgnoreCase)))
+      {
+        if (ReferenceEquals(other, table))
+          WriteTable(table);
+        continue;
+      }
+      var copy = Replace(other);
+      for (var i = 0; i < copy.ForeignKeys.Count; ++i)
+      {
+        if (!string.Equals(copy.ForeignKeys[i].ParentTable, old, StringComparison.OrdinalIgnoreCase))
+          continue;
+        var fk = copy.ForeignKeys[i].CopyMembers();
+        fk.ParentTable = newName;
+        copy.ForeignKeys[i] = fk;
+      }
+      copy.Sql = ColumnRenamer.ReferencedTable(copy.Sql, old, newName);
+      WriteTable(copy);
+    }
+    foreach (var (view, sql) in views)
+    {
+      var statement = (CreateViewStatement)SqlParser.ParseOne(sql);
+      var renamed = new ViewDef { Name = view.Name, ObjectId = view.ObjectId, Temporary = view.Temporary, Columns = statement.Columns, Query = statement.Query, Sql = sql };
+      catalog.Views[view.Name] = renamed;
+      WriteView(renamed);
+    }
+    foreach (var (trigger, sql) in triggers)
+    {
+      var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
+      renamed.Temporary = trigger.Temporary;
+      catalog.Triggers[trigger.Name] = renamed;
+      WriteTrigger(renamed);
+    }
+    if (visible != null)
+      return;
+    var after = catalog.Build();
+    foreach (var name in boundViews)
+    {
+      var view = catalog.Views[name];
+      try
+      {
+        new Binder(after, view.Sql, null, false).Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
+      }
+      catch (ZoneSqlException e)
+      {
+        throw ZoneSqlException.Error($"error in view {name} after rename: {e.Message}");
+      }
+    }
+    foreach (var name in boundTriggers)
+    {
+      if (!Binds(catalog.Triggers[name], after, null, out var message))
+        throw ZoneSqlException.Error($"error in trigger {name} after rename: {message}");
+    }
+  }
+
   /// <summary>Collects the references that resolve to a column with its old name.</summary>
   static Action<ColumnExpr, ColumnDef> Collector(ColumnDef column, string old, List<ColumnExpr> found) => (c, source) =>
   {
@@ -991,7 +1132,8 @@ internal sealed class DdlExecutor
   }
 
   /// <summary>Binds a trigger's WHEN and body over its table or view; false, with the error, when it does not bind.</summary>
-  static bool Binds(TriggerDef trigger, CatalogSnapshot snapshot, Action<ColumnExpr, ColumnDef> onColumn, out string message)
+  static bool Binds(TriggerDef trigger, CatalogSnapshot snapshot, Action<ColumnExpr, ColumnDef> onColumn, out string message,
+      Action<ObjectName, TableDef, string> onTable = null)
   {
     message = null;
     var target = snapshot.FindTable(trigger.Table);
@@ -1000,7 +1142,7 @@ internal sealed class DdlExecutor
       return false;
     Binder NewBinder()
     {
-      var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn };
+      var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn, OnTable = onTable };
       if (target != null)
         b.UseTriggerScope(target);
       else
@@ -1047,7 +1189,7 @@ internal sealed class DdlExecutor
     try
     {
       var statement = (CreateTableStatement)SqlParser.ParseOne(createSql);
-      return createSql[..statement.Name.Start] + Quote(newName) + createSql[statement.Name.End..];
+      return createSql[..statement.Name.Start] + ColumnRenamer.QuoteTable(newName) + createSql[statement.Name.End..];
     }
     catch (SqlSyntaxException)
     {
