@@ -16,9 +16,10 @@
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <Version>0.1.0</Version>
-    <!-- Selects the ZoneTree reference: the NuGet package by default, or the sibling
-         source tree with -p:ZoneTreeSource=local to develop engine changes. -->
-    <ZoneTreeSource Condition="'$(ZoneTreeSource)' == ''">package</ZoneTreeSource>
+    <!-- Selects the ZoneTree reference: the sibling source tree (its perf-backlog branch) by
+         default, because ZoneTree.Sql uses engine APIs that no ZoneTree release has yet; the
+         NuGet package with -p:ZoneTreeSource=package once one does. -->
+    <ZoneTreeSource Condition="'$(ZoneTreeSource)' == ''">local</ZoneTreeSource>
     <ZoneTreeLocalPath Condition="'$(ZoneTreeLocalPath)' == ''">$(MSBuildThisFileDirectory)../ZoneTree</ZoneTreeLocalPath>
   </PropertyGroup>
 
