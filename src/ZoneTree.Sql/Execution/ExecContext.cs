@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Transactions;
 using ZoneTree.Sql.Types;
@@ -41,8 +42,8 @@ internal sealed class ExecContext
     statementTime = default;
   }
 
-  /// <summary>Set by ZoneSqlSession.Interrupt: long loops check it between chunks of rows.</summary>
-  public CancellationToken Cancellation { get; set; }
+  /// <summary>The session's interrupt and the statement's timeout: long loops check them between chunks of rows.</summary>
+  public Interruption Interruption { get; set; }
 
   /// <summary>
   /// In a parallel query's workers: the results of uncorrelated subqueries, computed once
@@ -66,11 +67,39 @@ internal sealed class ExecContext
 
   public (DataChunk Chunk, int Row) OuterRow(int depth) => outerRows[outerRows.Count - depth];
 
-  public void CheckCancellation() => CheckCancellation(Cancellation);
+  public void CheckCancellation() => Interruption.Check();
+}
 
-  public static void CheckCancellation(CancellationToken cancellation)
+/// <summary>
+/// What stops a statement: the session's interrupt, and its deadline when it has a timeout.
+/// Parallel workers copy it and share the deadline.
+/// </summary>
+internal readonly struct Interruption(CancellationToken token, StatementDeadline deadline)
+{
+  public StatementDeadline Deadline => deadline;
+
+  public void Check()
   {
-    if (cancellation.IsCancellationRequested)
+    if (token.IsCancellationRequested)
       throw ZoneSqlException.Interrupted();
+    if (deadline != null && deadline.Expired)
+      throw ZoneSqlException.TimedOut(deadline.Limit);
   }
+}
+
+/// <summary>
+/// A statement's timeout. Each step of its work restarts it: the start, which runs DML and
+/// DDL, and each fetch of a chunk of rows; time the caller spends between rows does not count.
+/// </summary>
+internal sealed class StatementDeadline(TimeSpan limit)
+{
+  readonly long ticks = (long)Math.Min(limit.TotalSeconds * Stopwatch.Frequency, long.MaxValue / 4);
+
+  long expires;
+
+  public TimeSpan Limit => limit;
+
+  public void Restart() => Volatile.Write(ref expires, Stopwatch.GetTimestamp() + ticks);
+
+  public bool Expired => Stopwatch.GetTimestamp() > Volatile.Read(ref expires);
 }

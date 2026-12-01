@@ -193,7 +193,7 @@ internal static class ParallelScan
     Transaction = transaction,
     Parameters = context.Parameters,
     StatementTime = context.StatementTime,
-    Cancellation = context.Cancellation,
+    Interruption = context.Interruption,
     ExecutionId = context.ExecutionId,
     SharedSubqueries = shared,
   };

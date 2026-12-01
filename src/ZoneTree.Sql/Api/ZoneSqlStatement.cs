@@ -77,8 +77,28 @@ public sealed class ZoneSqlStatement : IDisposable
 
   SqlValue[] converted;
 
-  /// <summary>The session's interrupt for the current execution.</summary>
-  CancellationToken cancellation;
+  /// <summary>The session's interrupt and the timeout's deadline, for the current execution.</summary>
+  Interruption interruption;
+
+  StatementDeadline deadline;
+
+  TimeSpan timeout;
+
+  /// <summary>
+  /// Limits each step of the statement's work: its start, which runs DML and DDL and opens a
+  /// query, and each fetch of a chunk of rows. Work that runs longer fails with
+  /// <see cref="ZoneSqlErrorCode.Interrupt"/>; time the caller spends between rows does not
+  /// count. <see cref="TimeSpan.Zero"/>, the default, sets no limit.
+  /// </summary>
+  public TimeSpan Timeout
+  {
+    get => timeout;
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+      timeout = value;
+    }
+  }
 
   internal ZoneSqlStatement(ZoneSqlSession session, string sql, Statement syntax)
   {
@@ -461,7 +481,7 @@ public sealed class ZoneSqlStatement : IDisposable
     context ??= new ExecContext { Database = session.Database, Session = session };
     context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = converted ?? [];
-    context.Cancellation = cancellation;
+    context.Interruption = interruption;
     return context;
   }
 
@@ -471,7 +491,15 @@ public sealed class ZoneSqlStatement : IDisposable
     if (!started)
     {
       started = true;
-      cancellation = session.StartExecution();
+      StatementDeadline limit = null;
+      if (timeout > TimeSpan.Zero)
+      {
+        if (deadline == null || deadline.Limit != timeout)
+          deadline = new StatementDeadline(timeout);
+        limit = deadline;
+        limit.Restart();
+      }
+      interruption = new Interruption(session.StartExecution(), limit);
       try
       {
         Start();
@@ -495,6 +523,7 @@ public sealed class ZoneSqlStatement : IDisposable
           Finish(failed: false);
           return false;
         }
+        interruption.Deadline?.Restart();
         chunk = root.Next(context);
         row = -1;
         if (chunk == null)
@@ -539,7 +568,7 @@ public sealed class ZoneSqlStatement : IDisposable
         RunDml();
         break;
       case Kind.Ddl:
-        session.ExecuteDdl(Syntax, Sql, cancellation);
+        session.ExecuteDdl(Syntax, Sql, interruption);
         Done();
         break;
       case Kind.Begin:
@@ -578,7 +607,7 @@ public sealed class ZoneSqlStatement : IDisposable
         Done();
         break;
       case Kind.Analyze:
-        Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax, cancellation);
+        Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax, interruption);
         Done();
         break;
       case Kind.Vacuum:
@@ -601,7 +630,7 @@ public sealed class ZoneSqlStatement : IDisposable
             ParameterExpr p => parameters[p.Index - 1].IsNull ? null : parameters[p.Index - 1].ToString(),
             _ => throw ZoneSqlException.Error("VACUUM INTO takes a string or a parameter"),
           };
-          Execution.Vacuum.Into(session.Database, target, cancellation);
+          Execution.Vacuum.Into(session.Database, target, interruption);
           Done();
           break;
         }

@@ -572,11 +572,17 @@ reverse direction is verified, a write driven by a reverse scan always spools.
 Morsel-driven: pipelines split their sources into key ranges and run on worker threads. The split points come
 from engine ask E6. Parallel scans inside a read-write transaction need E8.
 
-### 9.7 Cancellation
+### 9.7 Cancellation and timeouts
 
 `ZoneSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement
 execution takes the session's cancellation token when it starts; an interrupt cancels it, and a statement
 that starts after an interrupt no statement took gets a new one, so an interrupt while idle stops nothing.
+
+`ZoneSqlStatement.Timeout` limits each step of a statement's work: its start, which runs DML and DDL and opens
+a query, and each fetch of a chunk of rows. The deadline restarts at each step, so time the caller spends
+between rows does not count, and a result read slowly is never cut off; it is checked at the same places as
+the interrupt, parallel workers sharing it. Work past it fails with `Interrupt` (`timed out: ...`). It costs a
+clock read per step and per check, and nothing without a timeout, the native API's default.
 
 - **Checks** come between chunks of rows, where a loop could otherwise run unbounded: table and index scans
   (after full chunks), the pairs of nested-loop and hash joins (a chunk of the left side can make millions),
@@ -587,7 +593,9 @@ that starts after an interrupt no statement took gets a new one, so an interrupt
   is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
 - **ADO.NET:** `ZoneSqlCommand.Cancel` and `ZoneSqlBatch.Cancel` interrupt the connection's session, and the
   async methods' cancellation tokens call them while the command runs, as `DbCommand`'s do.
-  `CommandTimeout` is accepted and not enforced.
+  `CommandTimeout` and `DbBatch.Timeout` set the statements' timeout: 30 seconds by default, as other
+  providers, and 0 for none. A statement back in the session's cache drops it. (`Default Timeout` in the
+  connection string stays Microsoft.Data.Sqlite's alias of `Busy Timeout`.)
 
 ## 10. APIs
 

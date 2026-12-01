@@ -80,6 +80,9 @@ public class ZoneSqlException : DbException
 
   internal static ZoneSqlException Interrupted() => new(ZoneSqlErrorCode.Interrupt, "interrupted");
 
+  internal static ZoneSqlException TimedOut(TimeSpan limit) =>
+      new(ZoneSqlErrorCode.Interrupt, $"timed out: the statement's work ran past its timeout of {limit.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} s");
+
   internal static ZoneSqlException Conflict() =>
       new(ZoneSqlErrorCode.Busy, "The transaction conflicts with a transaction that committed after it began. Retry it.");
 }

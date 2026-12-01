@@ -88,7 +88,18 @@ public sealed class ZoneSqlBatch : DbBatch
 
   protected override DbBatchCommandCollection DbBatchCommands => commands;
 
-  public override int Timeout { get; set; } = 30;
+  int timeout = 30;
+
+  /// <summary>Seconds each step of a statement's work may take, as ZoneSqlCommand.CommandTimeout; 0 sets no limit.</summary>
+  public override int Timeout
+  {
+    get => timeout;
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfNegative(value);
+      timeout = value;
+    }
+  }
 
   public new ZoneSqlConnection Connection { get; set; }
 
@@ -108,7 +119,7 @@ public sealed class ZoneSqlBatch : DbBatch
 
   ZoneSqlCommand Command(ZoneSqlBatchCommand batchCommand)
   {
-    var command = new ZoneSqlCommand(batchCommand.CommandText, Connection) { Transaction = Transaction };
+    var command = new ZoneSqlCommand(batchCommand.CommandText, Connection) { Transaction = Transaction, CommandTimeout = Timeout };
     foreach (ZoneSqlParameter p in batchCommand.Parameters)
       command.Parameters.Add(p);
     return command;

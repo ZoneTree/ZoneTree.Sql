@@ -248,7 +248,22 @@ public sealed class ZoneSqlCommand : DbCommand
     }
   }
 
-  public override int CommandTimeout { get; set; } = 30;
+  int commandTimeout = 30;
+
+  /// <summary>
+  /// Seconds each step of a statement's work may take, 30 by default; 0 sets no limit (see
+  /// <see cref="ZoneSqlStatement.Timeout"/>). Work that runs longer fails with
+  /// <see cref="ZoneSqlErrorCode.Interrupt"/>.
+  /// </summary>
+  public override int CommandTimeout
+  {
+    get => commandTimeout;
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfNegative(value);
+      commandTimeout = value;
+    }
+  }
 
   public override CommandType CommandType
   {
@@ -319,15 +334,19 @@ public sealed class ZoneSqlCommand : DbCommand
   internal List<ZoneSqlStatement> Statements()
   {
     var session = Session;
-    if (statements != null && ReferenceEquals(statementsSession, session) && statementsText == commandText)
-      return statements;
-    ReturnStatements();
-    var parsed = session.Database.Parse(commandText);
-    statements = new List<ZoneSqlStatement>(parsed.Count);
-    foreach (var s in parsed)
-      statements.Add(session.RentStatement(commandText, s));
-    statementsSession = session;
-    statementsText = commandText;
+    if (statements == null || !ReferenceEquals(statementsSession, session) || statementsText != commandText)
+    {
+      ReturnStatements();
+      var parsed = session.Database.Parse(commandText);
+      statements = new List<ZoneSqlStatement>(parsed.Count);
+      foreach (var s in parsed)
+        statements.Add(session.RentStatement(commandText, s));
+      statementsSession = session;
+      statementsText = commandText;
+    }
+    var timeout = commandTimeout == 0 ? TimeSpan.Zero : TimeSpan.FromSeconds(commandTimeout);
+    foreach (var s in statements)
+      s.Timeout = timeout;
     return statements;
   }
 

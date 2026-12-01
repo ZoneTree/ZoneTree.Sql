@@ -11,7 +11,7 @@ internal static class Vacuum
 {
   const int BatchSize = 50_000;
 
-  public static void Into(ZoneSqlDatabase database, string target, CancellationToken cancellation = default)
+  public static void Into(ZoneSqlDatabase database, string target, Interruption interruption = default)
   {
     if (string.IsNullOrWhiteSpace(target))
       throw ZoneSqlException.Error("VACUUM INTO needs a directory");
@@ -52,7 +52,7 @@ internal static class Vacuum
             if (dropped.Count > 0 && Dropped(in key, dropped))
               continue;
             if ((count & 0xFFF) == 0)
-              ExecContext.CheckCancellation(cancellation);
+              interruption.Check();
             tx ??= new Transaction(store, readOnly: false, snapshotIsolation: false, recordUndo: false);
             tx.Put(in key, it.CurrentValue, null);
             if (++count == BatchSize)

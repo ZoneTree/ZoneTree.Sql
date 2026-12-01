@@ -224,7 +224,7 @@ public sealed class ZoneSqlSession : IDisposable
   /// TEMP DDL: changes only this session's objects, so it takes no DDL gate and publishes
   /// nothing. Its row writes (a DROP's deletions, an index's entries) are transactional.
   /// </summary>
-  void ExecuteTemporaryDdl(Statement statement, string sql, CancellationToken cancellation = default)
+  void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default)
   {
     var builder = temporary.ToBuilder();
     var changed = new List<TableDef>();
@@ -233,7 +233,7 @@ public sealed class ZoneSqlSession : IDisposable
     var mark = autocommit ? 0 : tx.UndoMark;
     try
     {
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Cancellation = cancellation }.Execute(statement);
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption }.Execute(statement);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneSqlException.Conflict();
     }
@@ -440,6 +440,7 @@ public sealed class ZoneSqlSession : IDisposable
   internal void ReturnStatement(ZoneSqlStatement statement)
   {
     statement.Reset();
+    statement.Timeout = TimeSpan.Zero;
     if (cachedStatements >= 256 || statement.IsBroken)
     {
       statement.Dispose();
@@ -899,12 +900,12 @@ public sealed class ZoneSqlSession : IDisposable
     }
   }
 
-  internal void ExecuteDdl(Statement statement, string sql, CancellationToken cancellation = default)
+  internal void ExecuteDdl(Statement statement, string sql, Interruption interruption = default)
   {
     EnsureWritable();
     if (IsTemporaryDdl(statement))
     {
-      ExecuteTemporaryDdl(statement, sql, cancellation);
+      ExecuteTemporaryDdl(statement, sql, interruption);
       return;
     }
     if (explicitActive)
@@ -916,7 +917,7 @@ public sealed class ZoneSqlSession : IDisposable
       var mark = tx.UndoMark;
       try
       {
-        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Cancellation = cancellation }.Execute(statement);
+        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption }.Execute(statement);
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
       }
@@ -945,7 +946,7 @@ public sealed class ZoneSqlSession : IDisposable
         {
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
-          new DdlExecutor(Database, tx, builder, sql, changed) { Cancellation = cancellation }.Execute(statement);
+          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption }.Execute(statement);
           var snapshot = builder.Build();
           Database.SchemaLock.EnterWriteLock();
           try

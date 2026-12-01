@@ -119,4 +119,45 @@ public sealed class ReadOnlyAndCancelTests
       Assert.That(() => batch.ExecuteNonQueryAsync(cancelled.Token), Throws.InstanceOf<OperationCanceledException>());
     }
   }
+
+  [Test]
+  public void CommandTimeoutStopsWorkThatRunsLonger()
+  {
+    using var c = new ZoneSqlConnection("Data Source=:memory:");
+    c.Open();
+    using var command = c.CreateCommand();
+    Assert.That(command.CommandTimeout, Is.EqualTo(30));
+    Assert.Throws<ArgumentOutOfRangeException>(() => command.CommandTimeout = -1);
+    command.CommandText = Endless;
+    command.CommandTimeout = 1;
+    var watch = Stopwatch.StartNew();
+    var e = Assert.Throws<ZoneSqlException>(() => command.ExecuteScalar());
+    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    Assert.That(e.Message, Does.StartWith("timed out"));
+    Assert.That(watch.Elapsed, Is.InRange(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20)));
+
+    using var batch = new ZoneSqlBatch(c) { Timeout = 1 };
+    batch.BatchCommands.Add(new ZoneSqlBatchCommand { CommandText = Endless });
+    e = Assert.Throws<ZoneSqlException>(() => batch.ExecuteScalar());
+    Assert.That(e.Message, Does.StartWith("timed out"));
+  }
+
+  [Test]
+  public void CommandTimeoutStaysWithTheCommand()
+  {
+    using var c = new ZoneSqlConnection("Data Source=:memory:");
+    c.Open();
+    const string Sql = "SELECT 1";
+    using (var command = c.CreateCommand())
+    {
+      command.CommandText = Sql;
+      command.CommandTimeout = 1;
+      Assert.That(command.ExecuteScalar(), Is.EqualTo(1L));
+    }
+    // The statement went back to the session's cache; whoever takes it next has no timeout.
+    var session = c.NativeSession;
+    var statement = session.RentStatement(Sql, session.Database.Parse(Sql)[0]);
+    Assert.That(statement.Timeout, Is.EqualTo(TimeSpan.Zero));
+    session.ReturnStatement(statement);
+  }
 }
