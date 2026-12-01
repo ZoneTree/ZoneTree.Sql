@@ -5,7 +5,7 @@ Where the right value can only come from a measurement, the section says which p
 
 ## 1. Database, files and lifecycle
 
-A database is a directory:
+A database is a directory, or one file (§2.7):
 
 ```text
 <dir>/
@@ -16,7 +16,7 @@ A database is a directory:
 
 **Opening:**
 
-1. Take the lock.
+1. Take the lock: the `LOCK` file, or the database file itself.
 2. Open the system tree.
 3. Open the transactional tree. ZoneTree recovers its WAL.
 4. Read the catalog in one read-only transaction and build the catalog snapshot (§4).
@@ -33,7 +33,8 @@ to tune.
 `None`. `Data Source=name;Mode=Memory;Cache=Shared` gives a named in-memory database shared within the
 process, as in SQLite.
 
-**Closing:** end the sessions, wait for the maintainers, dispose the trees, release the lock.
+**Closing:** end the sessions, wait for the maintainers, dispose the trees, release the lock. A single-file
+database's container syncs once and records a clean close as it releases its lock.
 
 **Defaults:** the mutable segment size, caches and prefetch are chosen in phase 0 from the floor
 measurements, for SQL-shaped rows rather than ZoneTree's generic defaults. Server GC is the documented
@@ -136,6 +137,45 @@ key-value seam: get, get for update, put, delete, a bounded scan in either direc
 ZoneTree.Cluster domain: per-table trees committed atomically, which scale writes in parallel and drop a
 table by dropping its column. The seam is a module boundary rather than an interface in hot paths. An
 interface is introduced when the second backend arrives.
+
+### 2.7 Single-file databases
+
+`ZoneSqlOptions.SingleFile`, or `Single File=True` in the connection string
+(`Data Source=app.ztdb;Single File=True`), keeps the whole database in one file: a ZoneTree single-file
+container (`SingleFileStreamProvider`). Both trees open on the container, with `data/` and `system/` as name
+prefixes inside it, so nothing else in the SQL layer changes. An existing database file opens as one without
+the option. The container holds an exclusive lock (`FileShare.None`: `flock` on Linux and macOS, a share mode
+on Windows), which takes the place of the `LOCK` file.
+
+**The container:**
+
+```text
+[0, 4K)     header slot 0      generation, snapshot and journal locations, checksum
+[4K, 8K)    header slot 1      a checkpoint writes the slot that is not current
+[8K, ...)   4 KiB blocks       the journal region (8 MiB), the snapshot, and the files' extents
+```
+
+- **Files** are lists of extents, block ranges that double with the file's size up to 4 MiB and grow in place
+  when the space after them is free. Data goes straight to its extents and is never written twice.
+- **Metadata** (create, delete, rename, replace, directories, extents, lengths) is a journal of checksummed
+  records, one per operation, so each operation survives a crash completely or not at all. A record reaches
+  the operating system before the operation returns, as a file system's metadata does: a crash of the process
+  loses no completed operation, which is what `synchronous=NORMAL` promises (§5.5).
+- **Lengths:** a length record states bytes that were durable when it was written; an extension record claims
+  appended bytes with their hash, and recovery extends a file over them only while they match. A power loss
+  therefore never exposes the stale bytes of a deleted file, and `Flush(true)` makes a file's data and length
+  durable in one step.
+- **Syncs:** a WAL sync is one `fdatasync` of the container when other files have little unsynced data, and
+  otherwise two range-limited durable writes (`RWF_DSYNC`) of the WAL's new bytes and the journal group, so a
+  commit under `synchronous=FULL` does not wait for megabytes a merge has in the page cache.
+- **Free space:** extents of deleted or truncated files become free once the record that frees them is
+  durable, and the file shrinks when its free tail reaches 16 MiB. There is no relocation of live extents:
+  `VACUUM INTO` a new file compacts.
+- **Recovery** replays the journal over the snapshot, verifies the claims, syncs once, and checkpoints. A
+  clean close leaves nothing to recover, so the next open reads no file data and writes nothing.
+
+`VACUUM INTO` writes a copy in the source's layout. A target of SQLite's URI form `file:path?single_file=1` (or
+`0`) chooses the layout.
 
 ## 3. Row format
 

@@ -48,7 +48,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `VACUUM` | Rebuilds the file | Writes memory segments to disk and merges the disk segments into one; without it they merge size-tiered in the background |
 | `VACUUM INTO 'path'` | Writes a compacted copy to a new file | Writes a compacted copy, from one snapshot, to a new directory; TEMP tables stay out, as in SQLite |
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
-| A database | One file | A directory |
+| A database | One file | A directory, or one file with `Single File=True` (a ZoneTree single-file container, design §2.7) |
 
 ## Results in sqllogictest
 
