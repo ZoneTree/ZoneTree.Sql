@@ -1,0 +1,194 @@
+using ZoneTree.Sql.Cli;
+
+namespace ZoneTree.Sql.Cli.Tests;
+
+public class ShellTests
+{
+  sealed record Outcome(int Code, string Out, string Error);
+
+  string directory;
+
+  [SetUp]
+  public void SetUp() => directory = Path.Combine(Path.GetTempPath(), $"zsql-tests-{Guid.NewGuid():N}");
+
+  [TearDown]
+  public void TearDown()
+  {
+    if (Directory.Exists(directory))
+      Directory.Delete(directory, true);
+  }
+
+  /// <summary>Runs zsql as a pipe would: no terminal, so no colors, banner or status lines.</summary>
+  static Outcome Run(string directory, string input, params string[] args)
+  {
+    var options = Arguments.Parse(directory != null ? [directory, .. args] : args, out _);
+    var output = new StringWriter();
+    var error = new StringWriter();
+    var console = new ShellConsole { Out = output, Error = error, In = new StringReader(input ?? "") };
+    int code;
+    using (var shell = new Shell(options, console))
+    {
+      shell.Open();
+      code = shell.Run();
+    }
+    return new Outcome(code, output.ToString().Replace("\r\n", "\n"), error.ToString());
+  }
+
+  [Test]
+  public void RunsCommandsAndPrintsCsv()
+  {
+    var result = Run(directory, null, "--csv",
+        "-c", "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES (1, 'a,b'), (2, NULL);",
+        "-c", "SELECT * FROM t ORDER BY id");
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Code, Is.Zero);
+    Assert.That(result.Out, Is.EqualTo("id,name\n1,\"a,b\"\n2,\n"));
+  }
+
+  [Test]
+  public void KeepsDataBetweenRuns()
+  {
+    Run(directory, null, "-c", "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (42);");
+    var result = Run(directory, null, "--csv", "--no-header", "SELECT x FROM t");
+    Assert.That(result.Out, Is.EqualTo("42\n"));
+  }
+
+  [Test]
+  public void ReadsScriptsFromStandardInputWithDotCommands()
+  {
+    var result = Run(null, ".mode json\nSELECT 1 AS a,\n  'x' AS b;\n.mode list\n.headers off\nSELECT 2, 3\n", "--memory");
+    Assert.That(result.Out, Is.EqualTo("[\n  {\"a\": 1, \"b\": \"x\"}\n]\n2|3\n"));
+    Assert.That(result.Code, Is.Zero);
+  }
+
+  [Test]
+  public void ReportsErrorsWithACaretAndASuggestion()
+  {
+    var result = Run(directory, null, "-c", "CREATE TABLE customers (id INTEGER)", "-c", "SELECT * FORM customers", "-c", "SELECT * FROM customer");
+    Assert.That(result.Code, Is.EqualTo(1));
+    Assert.That(result.Error, Does.Contain("Syntax error: near \"FORM\": syntax error"));
+    Assert.That(result.Error, Does.Contain("SELECT * FORM customers\n").And.Contain("         ^^^^\n"));
+    Assert.That(result.Error, Does.Contain("no such table: customer").And.Contain("Did you mean customers?"));
+  }
+
+  [Test]
+  public void BailStopsAtTheFirstError()
+  {
+    var script = "SELECT 1;\nSELECT * FROM nope;\nSELECT 2;\n";
+    Assert.That(Run(null, script, "--memory", "--csv", "--no-header").Out, Is.EqualTo("1\n2\n"));
+    Assert.That(Run(null, script, "--memory", "--csv", "--no-header", "--bail").Out, Is.EqualTo("1\n"));
+  }
+
+  [Test]
+  public void ReadOnlyRefusesWrites()
+  {
+    Run(directory, null, "-c", "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);");
+    var result = Run(directory, null, "-r", "--csv", "--no-header", "DELETE FROM t", "SELECT count(*) FROM t");
+    Assert.That(result.Error, Does.Contain("read-only"));
+    Assert.That(result.Out, Is.EqualTo("1\n"));
+  }
+
+  [Test]
+  public void DumpRebuildsTheDatabase()
+  {
+    Run(directory, null, "-c", """
+        CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL, g INTEGER GENERATED ALWAYS AS (id * 10) STORED);
+        CREATE TABLE c (id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id), amount DECIMAL(10,2), at TIMESTAMP);
+        INSERT INTO c VALUES (1, 2, 9.99, '2024-01-01 10:00:00');
+        INSERT INTO p (id, name) VALUES (2, 'it''s'), (3, 'line
+        two');
+        CREATE INDEX c_p ON c(p_id);
+        CREATE VIEW totals AS SELECT p_id, sum(amount) AS total FROM c GROUP BY p_id;
+        """);
+    var dump = Run(directory, null, "-c", ".dump").Out;
+    Assert.That(dump, Does.Contain("PRAGMA foreign_keys = OFF;").And.Contain("INSERT INTO p (id, name) VALUES (2, 'it''s');"));
+
+    var copy = directory + "-copy";
+    try
+    {
+      var reload = Run(copy, dump);
+      Assert.That(reload.Error, Is.Empty);
+      const string Query = "SELECT p.id, p.name, p.g, c.amount, c.at, t.total FROM p LEFT JOIN c ON c.p_id = p.id LEFT JOIN totals t ON t.p_id = p.id ORDER BY p.id";
+      Assert.That(Run(copy, null, "--json", Query).Out, Is.EqualTo(Run(directory, null, "--json", Query).Out));
+      Assert.That(Run(copy, null, "-c", ".dump").Out.Split('\n').Skip(1), Is.EqualTo(dump.Split('\n').Skip(1)));
+    }
+    finally
+    {
+      if (Directory.Exists(copy))
+        Directory.Delete(copy, true);
+    }
+  }
+
+  [Test]
+  public void PrintsTablesThatFitNoTerminal()
+  {
+    var result = Run(null, null, "--memory", "SELECT 1 AS id, 'Ada' AS name, NULL AS missing");
+    Assert.That(result.Out, Is.EqualTo("""
+        ╭─────────┬──────┬─────────╮
+        │      id │ name │ missing │
+        │ integer │ text │ null    │
+        ├─────────┼──────┼─────────┤
+        │       1 │ Ada  │ NULL    │
+        ╰─────────┴──────┴─────────╯
+
+        """));
+  }
+
+  [Test]
+  public void PrintsQueryPlansAsTrees()
+  {
+    var result = Run(null, null, "--memory", "-c", "CREATE TABLE t (a INTEGER, b TEXT); CREATE INDEX t_a ON t(a);", "-c", "EXPLAIN QUERY PLAN SELECT b FROM t WHERE a = 1");
+    Assert.That(result.Out, Does.StartWith("QUERY PLAN\n└── "));
+    Assert.That(result.Out, Does.Contain("t_a"));
+  }
+
+  [Test]
+  public void RefusesADirectoryThatHoldsOtherFiles()
+  {
+    Directory.CreateDirectory(directory);
+    File.WriteAllText(Path.Combine(directory, "notes.txt"), "mine");
+    var e = Assert.Throws<ShellException>(() => Run(directory, null, "SELECT 1"));
+    Assert.That(e.Message, Does.Contain("not empty"));
+    Assert.That(Directory.GetFileSystemEntries(directory), Has.Length.EqualTo(1));
+  }
+
+  [Test]
+  public void TakesSqlForADirectoryOnlyWhenItIsOne()
+  {
+    var e = Assert.Throws<ShellException>(() => Arguments.Parse(["SELECT 1 + 1"], out _));
+    Assert.That(e.Message, Does.Contain("--memory"));
+    var options = Arguments.Parse(["./shop", "SELECT 1", "-m", "json"], out _);
+    Assert.That(options.Directory, Is.EqualTo("./shop"));
+    Assert.That(options.Scripts, Is.EqualTo(new[] { (false, "SELECT 1") }));
+    Assert.That(options.Mode, Is.EqualTo(OutputMode.Json));
+    Assert.That(Arguments.Parse([":memory:", "SELECT 1"], out _).Directory, Is.Null);
+  }
+
+  [TestCase(new[] { "CREATE", "UNIQUE", "INDEX" }, 0, "Index created")]
+  [TestCase(new[] { "DROP", "VIEW" }, 0, "View dropped")]
+  [TestCase(new[] { "INSERT", "INTO" }, 1, "1 row inserted")]
+  [TestCase(new[] { "DELETE", "FROM" }, 1234, "1,234 rows deleted")]
+  [TestCase(new[] { "ROLLBACK", "TO" }, 0, "Rolled back to the savepoint")]
+  public void DescribesStatementsThatReturnNoRows(string[] words, long changes, string message) =>
+      Assert.That(Shell.Describe([.. words], changes), Is.EqualTo(message));
+
+  [TestCase("users", "%ser%", true)]
+  [TestCase("users", "u*", true)]
+  [TestCase("users", "user_", true)]
+  [TestCase("users", "ser", true)]
+  [TestCase("users", "x%", false)]
+  public void MatchesPatterns(string name, string pattern, bool matches) =>
+      Assert.That(Shell.Matches(name, pattern), Is.EqualTo(matches));
+
+  [Test]
+  public void SplitsCommandArgumentsWithQuotes() =>
+      Assert.That(Shell.SplitArguments(".import \"my file.csv\" 'my table'"), Is.EqualTo(new[] { ".import", "my file.csv", "my table" }));
+
+  [Test]
+  public void SuggestsCloseNames()
+  {
+    Assert.That(Shell.Closest("nmae", ["id", "name", "email"]), Is.EqualTo("name"));
+    Assert.That(Shell.Closest("custmers", ["customers", "orders"]), Is.EqualTo("customers"));
+    Assert.That(Shell.Closest("zzz", ["customers", "orders"]), Is.Null);
+  }
+}
