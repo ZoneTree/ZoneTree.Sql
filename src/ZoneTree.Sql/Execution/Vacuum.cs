@@ -4,25 +4,63 @@ using ZoneTree.Sql.Transactions;
 namespace ZoneTree.Sql.Execution;
 
 /// <summary>
-/// VACUUM INTO: writes a consistent copy of the database to a new directory, as of one
-/// snapshot, while sessions go on reading and writing. It is SQLite's online backup.
+/// VACUUM INTO: writes a consistent copy of the database to a new directory or database file, as
+/// of one snapshot, while sessions go on reading and writing. It is SQLite's online backup.
 /// </summary>
+/// <remarks>
+/// The copy has the source's layout: one file for a single-file database, a directory for any
+/// other. A target of the form <c>file:path?single_file=1</c> (or <c>=0</c>), SQLite's URI
+/// filename syntax, chooses it.
+/// </remarks>
 internal static class Vacuum
 {
   const int BatchSize = 50_000;
 
+  /// <summary>Splits a target into its path and an explicit layout, if it names one.</summary>
+  static (string Path, bool? SingleFile) ParseTarget(string target)
+  {
+    if (!target.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+      return (target, null);
+    var rest = target[5..];
+    var query = rest.IndexOf('?');
+    if (query < 0)
+      return (rest, null);
+    bool? singleFile = null;
+    foreach (var parameter in rest[(query + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+    {
+      var equals = parameter.IndexOf('=');
+      var name = equals < 0 ? parameter : parameter[..equals];
+      var value = equals < 0 ? "" : parameter[(equals + 1)..];
+      if (!name.Equals("single_file", StringComparison.OrdinalIgnoreCase))
+        throw ZoneSqlException.Error($"unknown VACUUM INTO option: {name}");
+      singleFile = value.ToLowerInvariant() switch
+      {
+        "1" or "true" or "yes" or "on" => true,
+        "0" or "false" or "no" or "off" => false,
+        _ => throw ZoneSqlException.Error($"invalid single_file value: {value}"),
+      };
+    }
+    return (rest[..query], singleFile);
+  }
+
   public static void Into(ZoneSqlDatabase database, string target, Interruption interruption = default)
   {
     if (string.IsNullOrWhiteSpace(target))
-      throw ZoneSqlException.Error("VACUUM INTO needs a directory");
-    var path = Path.GetFullPath(target);
-    if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any() || File.Exists(path))
-      throw ZoneSqlException.Error($"output file already exists: {target}");
+      throw ZoneSqlException.Error("VACUUM INTO needs a directory or a file name");
+    var (name, explicitSingleFile) = ParseTarget(target);
+    if (string.IsNullOrWhiteSpace(name))
+      throw ZoneSqlException.Error("VACUUM INTO needs a directory or a file name");
+    var singleFile = explicitSingleFile ?? database.Store.SingleFile;
+    var path = Path.GetFullPath(name);
+    if (Directory.Exists(path) && (singleFile || Directory.EnumerateFileSystemEntries(path).Any()) || File.Exists(path))
+      throw ZoneSqlException.Error($"output file already exists: {name}");
     if (database.Store.InMemory == false && string.Equals(path, Path.GetFullPath(database.Options.DataDirectory), StringComparison.Ordinal))
       throw ZoneSqlException.Error("VACUUM INTO cannot write over its own database");
     var options = new ZoneSqlOptions
     {
       DataDirectory = path,
+      SingleFile = singleFile,
+      SingleFileOptions = database.Options.SingleFileOptions,
       CompressDiskSegments = database.Options.CompressDiskSegments,
       CompressionBlockSize = database.Options.CompressionBlockSize,
       SparseArrayStepSize = database.Options.SparseArrayStepSize,
@@ -84,7 +122,10 @@ internal static class Vacuum
       store.Dispose();
       try
       {
-        Directory.Delete(path, true);
+        if (singleFile)
+          File.Delete(path);
+        else
+          Directory.Delete(path, true);
       }
       catch (IOException)
       {

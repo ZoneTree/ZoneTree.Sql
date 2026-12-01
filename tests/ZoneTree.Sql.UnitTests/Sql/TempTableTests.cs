@@ -1,8 +1,16 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>TEMP tables, views, indexes and triggers: one session's, dropped when it closes.</summary>
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class TempTableTests : SqlTestBase
 {
+  public TempTableTests(string storage)
+      : base(storage)
+  {
+  }
+
   static long Count(ZoneSqlSession s, string sql)
   {
     using var q = s.Prepare(sql);

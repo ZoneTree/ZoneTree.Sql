@@ -4,8 +4,16 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// Indexes on expressions, and ALTER TABLE RENAME COLUMN rewriting the SQL that names a
 /// column, against results from SQLite 3.53.
 /// </summary>
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class ExpressionIndexTests : SqlTestBase
 {
+  public ExpressionIndexTests(string storage)
+      : base(storage)
+  {
+  }
+
   [SetUp]
   public void Fill()
   {

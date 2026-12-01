@@ -4,8 +4,16 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// Deferred foreign keys, against SQLite 3.53: DEFERRABLE INITIALLY DEFERRED keys and
 /// PRAGMA defer_foreign_keys are checked when the transaction commits.
 /// </summary>
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class DeferredForeignKeyTests : SqlTestBase
 {
+  public DeferredForeignKeyTests(string storage)
+      : base(storage)
+  {
+  }
+
   [SetUp]
   public void CreateTables()
   {

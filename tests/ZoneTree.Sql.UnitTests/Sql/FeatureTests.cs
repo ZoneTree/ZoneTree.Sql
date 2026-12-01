@@ -1,7 +1,15 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class FeatureTests : SqlTestBase
 {
+  public FeatureTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void WindowFunctions()
   {
@@ -70,8 +78,16 @@ public sealed class FeatureTests : SqlTestBase
   }
 }
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class ForeignKeyTests : SqlTestBase
 {
+  public ForeignKeyTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void ChildNeedsParent()
   {
@@ -107,8 +123,16 @@ public sealed class ForeignKeyTests : SqlTestBase
   }
 }
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class GeneratedColumnTests : SqlTestBase
 {
+  public GeneratedColumnTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void ComputedOnWrite()
   {
@@ -122,8 +146,16 @@ public sealed class GeneratedColumnTests : SqlTestBase
   }
 }
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class WriteBehindTests : SqlTestBase
 {
+  public WriteBehindTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void LargeTransactionsStayCorrect()
   {
@@ -163,8 +195,16 @@ public sealed class WriteBehindTests : SqlTestBase
   }
 }
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class SchemaAndUpdateFromTests : SqlTestBase
 {
+  public SchemaAndUpdateFromTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void SqliteSchema()
   {

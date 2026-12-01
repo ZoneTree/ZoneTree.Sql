@@ -31,8 +31,21 @@ public enum WriteConcurrency : byte
 /// </summary>
 public sealed class ZoneSqlOptions
 {
-  /// <summary>The database directory. Ignored for an in-memory database.</summary>
+  /// <summary>
+  /// Where the database lives: a directory, or with <see cref="SingleFile"/> one file. Ignored for an in-memory
+  /// database.
+  /// </summary>
   public string DataDirectory { get; set; }
+
+  /// <summary>
+  /// Keeps the whole database in the one file at <see cref="DataDirectory"/>, a ZoneTree single-file container, instead
+  /// of a directory of files. An existing database file opens as one even without this option. The file holds
+  /// an exclusive lock while the database is open, so another process cannot open it.
+  /// </summary>
+  public bool SingleFile { get; set; }
+
+  /// <summary>The options of the single-file container: extent and journal sizes and sync tuning.</summary>
+  public ZoneTree.AbstractFileStream.SingleFile.SingleFileOptions SingleFileOptions { get; set; }
 
   /// <summary>Keeps the database in memory only.</summary>
   public bool InMemory { get; set; }

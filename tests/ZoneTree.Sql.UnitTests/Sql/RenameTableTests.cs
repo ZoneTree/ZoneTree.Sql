@@ -1,8 +1,16 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>ALTER TABLE RENAME TO rewrites the schema that names the table, against SQLite 3.53.</summary>
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class RenameTableTests : SqlTestBase
 {
+  public RenameTableTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void RewritesReferences()
   {

@@ -18,7 +18,7 @@ public enum ZoneSqlCacheMode
 }
 
 /// <summary>
-/// Connection string keys: Data Source, Mode, Cache, Synchronous, Write Concurrency,
+/// Connection string keys: Data Source, Single File, Mode, Cache, Synchronous, Write Concurrency,
 /// Busy Timeout, Foreign Keys, Pooling.
 /// </summary>
 public sealed class ZoneSqlConnectionStringBuilder : DbConnectionStringBuilder
@@ -46,6 +46,16 @@ public sealed class ZoneSqlConnectionStringBuilder : DbConnectionStringBuilder
   {
     get => Get("Data Source", "DataSource", "Filename");
     set => this["Data Source"] = value;
+  }
+
+  /// <summary>
+  /// Keeps the database in the one file that Data Source names instead of a directory:
+  /// <c>Data Source=app.ztdb;Single File=True</c>. An existing database file opens as one without it.
+  /// </summary>
+  public bool SingleFile
+  {
+    get => bool.TryParse(Get("Single File", "SingleFile"), out var b) && b;
+    set => this["Single File"] = value;
   }
 
   public ZoneSqlOpenMode Mode

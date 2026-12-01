@@ -1,7 +1,15 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class BasicSqlTests : SqlTestBase
 {
+  public BasicSqlTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void SelectWithoutFrom()
   {

@@ -153,7 +153,8 @@ public sealed partial class ZoneSqlConnection : DbConnection
     else
     {
       var path = Path.GetFullPath(source);
-      if (builder.Mode == ZoneSqlOpenMode.ReadWrite && !Directory.Exists(path))
+      options.SingleFile = builder.SingleFile || File.Exists(path);
+      if (builder.Mode == ZoneSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database: {path}");
       // Read-only creates nothing.
       if (readOnly && !Storage.Store.Exists(path))

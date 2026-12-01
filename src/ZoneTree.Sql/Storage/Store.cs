@@ -1,4 +1,5 @@
 using ZoneTree.AbstractFileStream;
+using ZoneTree.AbstractFileStream.SingleFile;
 using ZoneTree.Options;
 using ZoneTree.Serializers;
 using ZoneTree.Transactional;
@@ -14,10 +15,18 @@ namespace ZoneTree.Sql.Storage;
 /// every transaction (rowid reservations, statistics): inside the transactional tree
 /// they would be conflict hot spots, and they are monotonic or recomputable, so they
 /// need no atomicity with user transactions.
+/// <para>
+/// A database is a directory with the trees' directories <c>data/</c> and <c>system/</c> and a <c>LOCK</c> file
+/// held open with <see cref="FileShare.None"/>, or one ZoneTree single-file container that holds both trees under
+/// the same names and is itself held with an exclusive lock.
+/// </para>
 /// </remarks>
 internal sealed class Store : IDisposable
 {
   readonly FileStream lockFile;
+
+  // The single-file container both trees live in, or null.
+  readonly SingleFileStreamProvider container;
 
   public ITransactionalZoneTree<StoreKey, byte[]> Tree { get; }
 
@@ -32,8 +41,11 @@ internal sealed class Store : IDisposable
   /// <summary>Opened with ZoneSqlOptions.ReadOnly: no transaction may write, and ZoneTree refuses writes too.</summary>
   public bool ReadOnly { get; init; }
 
-  /// <summary>Whether a directory holds a database: its data tree.</summary>
-  public static bool Exists(string directory) => Directory.Exists(Path.Combine(directory, "data"));
+  /// <summary>Whether a path holds a database: a single-file container, or a directory with its data tree.</summary>
+  public static bool Exists(string path) => File.Exists(path) || Directory.Exists(Path.Combine(path, "data"));
+
+  /// <summary>Whether the database is one single-file container.</summary>
+  public bool SingleFile => container != null;
 
   /// <summary>The row cache, or null when it is off.</summary>
   public RowCache RowCache { get; }
@@ -59,6 +71,7 @@ internal sealed class Store : IDisposable
       ITransactionalZoneTree<StoreKey, byte[]> tree,
       IZoneTree<StoreKey, byte[]> system,
       FileStream lockFile,
+      SingleFileStreamProvider container,
       bool inMemory,
       int rowCacheSize)
   {
@@ -66,6 +79,7 @@ internal sealed class Store : IDisposable
     System = system;
     RowCache = rowCacheSize > 0 ? new RowCache(rowCacheSize) : null;
     this.lockFile = lockFile;
+    this.container = container;
     InMemory = inMemory;
     // ZoneTree's maintainer merges the bottom segments size-tiered (its default), so reads
     // consult few segments.
@@ -84,12 +98,38 @@ internal sealed class Store : IDisposable
   {
     var inMemory = options.InMemory;
     FileStream lockFile = null;
+    SingleFileStreamProvider container = null;
     IFileStreamProvider provider = null;
     string root;
     if (inMemory)
     {
       provider = new InMemoryFileStreamProvider();
       root = "memory";
+    }
+    else if (options.SingleFile || File.Exists(options.DataDirectory))
+    {
+      var path = Path.GetFullPath(options.DataDirectory);
+      if (Directory.Exists(path))
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database file '{path}': it is a directory.");
+      // A read-only open creates nothing, and opens the container read-only: it writes nothing to it, not even
+      // the recovery of a crashed session, and shares it with other read-only opens but not with a writer.
+      if (options.ReadOnly && !File.Exists(path))
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{path}' to open read-only.");
+      try
+      {
+        // The container's lock takes the place of the LOCK file.
+        container = options.ReadOnly
+            ? SingleFileStreamProvider.OpenReadOnly(path, options.SingleFileOptions)
+            : SingleFileStreamProvider.Open(path, options.SingleFileOptions);
+      }
+      catch (IOException e)
+      {
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen,
+            $"unable to open database file '{path}', which may be open in another process: {e.Message}", e);
+      }
+      provider = container;
+      // The trees' directories are names inside the container.
+      root = "";
     }
     else
     {
@@ -163,7 +203,7 @@ internal sealed class Store : IDisposable
         tree.IsReadOnly = true;
         system.IsReadOnly = true;
       }
-      return new Store(tree, system, lockFile, inMemory, options.RowCacheSize)
+      return new Store(tree, system, lockFile, container, inMemory, options.RowCacheSize)
       {
         ReadOnly = options.ReadOnly,
         IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
@@ -172,14 +212,17 @@ internal sealed class Store : IDisposable
     }
     catch (ZoneTree.Exceptions.DatabaseNotFoundException e)
     {
+      var location = container?.ContainerPath ?? root;
       tree?.Dispose();
       lockFile?.Dispose();
-      throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{root}' to open read-only.", e);
+      container?.Dispose();
+      throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{location}' to open read-only.", e);
     }
     catch
     {
       tree?.Dispose();
       lockFile?.Dispose();
+      container?.Dispose();
       throw;
     }
   }
@@ -191,6 +234,8 @@ internal sealed class Store : IDisposable
     Tree.Dispose();
     System.Dispose();
     lockFile?.Dispose();
+    // Closing the container syncs what the trees left unsynced and records a clean close.
+    container?.Dispose();
   }
 
   /// <summary>Moves memory segments to disk and waits for the merges (tests, VACUUM).</summary>

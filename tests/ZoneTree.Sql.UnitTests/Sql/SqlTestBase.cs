@@ -4,18 +4,41 @@ using System.Text;
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
-/// Runs SQL against a fresh in-memory database per test.
+/// Runs SQL against a fresh database per test: in memory, or for fixtures constructed with
+/// "single-file", in a single-file database in a temporary file.
 /// </summary>
 public abstract class SqlTestBase
 {
+  readonly string storage;
+
+  string path;
+
   protected ZoneSqlDatabase Database;
 
   protected ZoneSqlSession Session;
 
+  protected SqlTestBase()
+      : this("memory")
+  {
+  }
+
+  protected SqlTestBase(string storage)
+  {
+    this.storage = storage;
+  }
+
   [SetUp]
   public void OpenDatabase()
   {
-    Database = ZoneSqlDatabase.OpenInMemory();
+    if (storage == "single-file")
+    {
+      path = Path.Combine(Path.GetTempPath(), "ztsql-test-" + Guid.NewGuid().ToString("N") + ".ztdb");
+      Database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, SingleFile = true });
+    }
+    else
+    {
+      Database = ZoneSqlDatabase.OpenInMemory();
+    }
     Session = Database.OpenSession();
   }
 
@@ -31,6 +54,11 @@ public abstract class SqlTestBase
     {
       Session.Dispose();
       Database.Dispose();
+      if (path != null)
+      {
+        File.Delete(path);
+        path = null;
+      }
     }
   }
 

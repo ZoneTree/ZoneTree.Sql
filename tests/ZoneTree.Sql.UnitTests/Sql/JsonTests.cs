@@ -4,8 +4,16 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// JSON functions, against results from SQLite 3.53. Values extracted to SQL are TEXT
 /// here (docs/differences.md): SQLite's 1, 1.5 and NULL read "1", "1.5" and NULL.
 /// </summary>
+/// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
+[TestFixture("memory")]
+[TestFixture("single-file")]
 public sealed class JsonTests : SqlTestBase
 {
+  public JsonTests(string storage)
+      : base(storage)
+  {
+  }
+
   [Test]
   public void Normalizes()
   {
