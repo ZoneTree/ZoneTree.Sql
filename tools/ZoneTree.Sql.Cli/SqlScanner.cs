@@ -450,51 +450,6 @@ static class SqlScanner
   /// <summary>Whether text is a SQL keyword, for matching the user's letter case in completions.</summary>
   public static bool IsKeyword(string word) => Keywords.Contains(word) || Constants.Contains(word);
 
-  /// <summary>
-  /// Whether a statement may change the database: anything but queries, EXPLAIN, transaction
-  /// control, PRAGMA reads and VACUUM INTO. A WITH statement writes when its main statement does.
-  /// </summary>
-  public static bool IsWrite(string sql)
-  {
-    var tokens = Tokenize(sql).Where(t => !t.IsTrivia).ToList();
-    string Word(SqlToken t) => t.Kind == SqlTokenKind.Word ? sql.Substring(t.Start, t.Length).ToUpperInvariant() : null;
-    if (tokens.Count == 0)
-      return false;
-    switch (Word(tokens[0]))
-    {
-      case "SELECT":
-      case "VALUES":
-      case "EXPLAIN":
-      case "BEGIN":
-      case "COMMIT":
-      case "END":
-      case "ROLLBACK":
-      case "SAVEPOINT":
-      case "RELEASE":
-        return false;
-      case "PRAGMA":
-        return tokens.Any(t => t.Kind == SqlTokenKind.Operator && sql[t.Start] == '=');
-      case "VACUUM":
-        return !tokens.Any(t => Word(t) == "INTO");
-      case "WITH":
-        {
-          var depth = 0;
-          foreach (var t in tokens)
-          {
-            if (t.Kind == SqlTokenKind.LeftParen)
-              ++depth;
-            else if (t.Kind == SqlTokenKind.RightParen)
-              --depth;
-            else if (depth == 0 && Word(t) is "INSERT" or "UPDATE" or "DELETE" or "REPLACE")
-              return true;
-          }
-          return false;
-        }
-      default:
-        return true;
-    }
-  }
-
   /// <summary>A name without its quotes: "a""b" is a"b.</summary>
   public static string Unquote(string name)
   {

@@ -297,9 +297,12 @@ public sealed class ZoneSqlCommand : DbCommand
 
   protected override DbParameter CreateDbParameter() => CreateParameter();
 
-  public override void Cancel()
-  {
-  }
+  /// <summary>
+  /// Interrupts the statement running on the connection, from any thread; it fails with
+  /// <see cref="ZoneSqlErrorCode.Interrupt"/>. The base class's async methods call it when
+  /// their cancellation token is cancelled.
+  /// </summary>
+  public override void Cancel() => connection?.Session?.Interrupt();
 
   public override void Prepare() => Statements();
 

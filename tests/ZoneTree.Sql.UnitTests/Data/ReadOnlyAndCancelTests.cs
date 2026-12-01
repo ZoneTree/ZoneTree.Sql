@@ -1,0 +1,122 @@
+using System.Diagnostics;
+
+namespace ZoneTree.Sql.UnitTests.Data;
+
+/// <summary>ADO.NET: Mode=ReadOnly connections, Cancel and cancellation tokens.</summary>
+public sealed class ReadOnlyAndCancelTests
+{
+  string root;
+
+  [SetUp]
+  public void SetUp() => root = Path.Combine(Path.GetTempPath(), "ztsql-adoro-" + Guid.NewGuid().ToString("N"));
+
+  [TearDown]
+  public void TearDown()
+  {
+    ZoneSqlConnection.ClearAllPools();
+    if (Directory.Exists(root))
+      Directory.Delete(root, true);
+  }
+
+  ZoneSqlConnection Open(string mode)
+  {
+    var c = new ZoneSqlConnection($"Data Source={root};Mode={mode}");
+    c.Open();
+    return c;
+  }
+
+  static object Scalar(ZoneSqlConnection c, string sql)
+  {
+    using var command = c.CreateCommand();
+    command.CommandText = sql;
+    return command.ExecuteScalar();
+  }
+
+  static ZoneSqlException Fails(ZoneSqlConnection c, string sql) =>
+      Assert.Throws<ZoneSqlException>(() => Scalar(c, sql));
+
+  [TestCase(false, TestName = "Read-only connection opened after a writing one")]
+  [TestCase(true, TestName = "Read-only connection opened before a writing one")]
+  public void ReadOnlyConnectionSharesTheDatabaseWithAWritingOne(bool readOnlyFirst)
+  {
+    using (var create = Open("ReadWriteCreate"))
+      Scalar(create, "CREATE TABLE t (x INTEGER)");
+    ZoneSqlConnection.ClearAllPools();
+    var first = Open(readOnlyFirst ? "ReadOnly" : "ReadWrite");
+    var second = Open(readOnlyFirst ? "ReadWrite" : "ReadOnly");
+    var (reader, writer) = readOnlyFirst ? (first, second) : (second, first);
+    try
+    {
+      Assert.That(Fails(reader, "INSERT INTO t VALUES (1)").Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly));
+      Assert.That(Fails(reader, "CREATE TABLE u (x INTEGER)").Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly));
+      Scalar(writer, "INSERT INTO t VALUES (1)");
+      Assert.That(Scalar(reader, "SELECT count(*) FROM t"), Is.EqualTo(1L));
+    }
+    finally
+    {
+      first.Dispose();
+      second.Dispose();
+    }
+  }
+
+  [Test]
+  public void ReadOnlyConnectionCreatesNothing()
+  {
+    var e = Assert.Throws<ZoneSqlException>(() => Open("ReadOnly"));
+    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    Assert.That(Directory.Exists(root), Is.False);
+    Directory.CreateDirectory(root);
+    Assert.Throws<ZoneSqlException>(() => Open("ReadOnly"));
+    Assert.That(Directory.GetFileSystemEntries(root), Is.Empty);
+  }
+
+  const string Endless = "SELECT count(*) FROM generate_series(1, 9223372036854775807)";
+
+  [Test]
+  public void CancelInterruptsTheRunningCommand()
+  {
+    using var c = new ZoneSqlConnection("Data Source=:memory:");
+    c.Open();
+    using var command = c.CreateCommand();
+    command.CommandText = Endless;
+    var task = Task.Run(command.ExecuteScalar);
+    var watch = Stopwatch.StartNew();
+    while (!task.IsCompleted)
+    {
+      Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+      command.Cancel();
+      ((IAsyncResult)task).AsyncWaitHandle.WaitOne(20);
+    }
+    var e = Assert.Throws<AggregateException>(task.Wait).InnerException as ZoneSqlException;
+    Assert.That(e?.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    command.CommandText = "SELECT 1";
+    Assert.That(command.ExecuteScalar(), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public void CancellationTokensInterruptAsyncCommandsAndBatches()
+  {
+    using var c = new ZoneSqlConnection("Data Source=:memory:");
+    c.Open();
+    using var command = c.CreateCommand();
+    command.CommandText = Endless;
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+    {
+      var e = Assert.ThrowsAsync<ZoneSqlException>(() => command.ExecuteScalarAsync(cancel.Token));
+      Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    }
+    using var batch = new ZoneSqlBatch(c);
+    batch.BatchCommands.Add(new ZoneSqlBatchCommand { CommandText = Endless });
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+    {
+      var e = Assert.ThrowsAsync<ZoneSqlException>(() => batch.ExecuteScalarAsync(cancel.Token));
+      Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    }
+    // A token cancelled beforehand runs nothing.
+    using (var cancelled = new CancellationTokenSource())
+    {
+      cancelled.Cancel();
+      Assert.That(() => batch.ExecuteNonQueryAsync(cancelled.Token), Throws.InstanceOf<OperationCanceledException>());
+    }
+  }
+}

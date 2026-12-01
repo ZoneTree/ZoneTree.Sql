@@ -77,6 +77,9 @@ public sealed class ZoneSqlStatement : IDisposable
 
   SqlValue[] converted;
 
+  /// <summary>The session's interrupt for the current execution.</summary>
+  CancellationToken cancellation;
+
   internal ZoneSqlStatement(ZoneSqlSession session, string sql, Statement syntax)
   {
     this.session = session;
@@ -458,6 +461,7 @@ public sealed class ZoneSqlStatement : IDisposable
     context ??= new ExecContext { Database = session.Database, Session = session };
     context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = converted ?? [];
+    context.Cancellation = cancellation;
     return context;
   }
 
@@ -467,6 +471,7 @@ public sealed class ZoneSqlStatement : IDisposable
     if (!started)
     {
       started = true;
+      cancellation = session.StartExecution();
       try
       {
         Start();
@@ -534,7 +539,7 @@ public sealed class ZoneSqlStatement : IDisposable
         RunDml();
         break;
       case Kind.Ddl:
-        session.ExecuteDdl(Syntax, Sql);
+        session.ExecuteDdl(Syntax, Sql, cancellation);
         Done();
         break;
       case Kind.Begin:
@@ -573,7 +578,7 @@ public sealed class ZoneSqlStatement : IDisposable
         Done();
         break;
       case Kind.Analyze:
-        Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax);
+        Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax, cancellation);
         Done();
         break;
       case Kind.Vacuum:
@@ -584,6 +589,7 @@ public sealed class ZoneSqlStatement : IDisposable
           if (into == null)
           {
             // VACUUM: dropped tables purged, memory segments to disk, and the disk segments merged into one.
+            session.EnsureWritable();
             session.Database.Purger.Wait();
             session.Database.Store.Compact();
             Done();
@@ -595,7 +601,7 @@ public sealed class ZoneSqlStatement : IDisposable
             ParameterExpr p => parameters[p.Index - 1].IsNull ? null : parameters[p.Index - 1].ToString(),
             _ => throw ZoneSqlException.Error("VACUUM INTO takes a string or a parameter"),
           };
-          Execution.Vacuum.Into(session.Database, target);
+          Execution.Vacuum.Into(session.Database, target, cancellation);
           Done();
           break;
         }
@@ -679,6 +685,7 @@ public sealed class ZoneSqlStatement : IDisposable
 
   void RunDml()
   {
+    session.EnsureWritable();
     for (var attempt = 0; ; ++attempt)
     {
       EnsurePlan();

@@ -35,6 +35,9 @@ internal sealed class DdlExecutor
   /// <summary>For TEMP DDL: every object the session sees, which views and triggers may name.</summary>
   readonly CatalogSnapshot visible;
 
+  /// <summary>The session's interrupt: CREATE INDEX and CREATE TABLE AS stop at it.</summary>
+  public CancellationToken Cancellation { get; init; }
+
   public DdlExecutor(ZoneSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
   {
     this.database = database;
@@ -400,7 +403,7 @@ internal sealed class DdlExecutor
     var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
     var planner = new Planner(database, snapshot);
     var plan = (QueryPlan)planner.Build(bound);
-    var context = new ExecContext { Database = database, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId() };
+    var context = new ExecContext { Database = database, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Cancellation = Cancellation };
     var writer = new TableWriter(database, table);
     var row = new SqlValue[writer.Codec.RowWidth];
     plan.Root.Open(context);
@@ -616,12 +619,15 @@ internal sealed class DdlExecutor
   {
     var codec = entries.Codec;
     var row = entries.Row;
+    var count = 0;
     it.Seek(from);
     while (it.Next())
     {
       var key = it.CurrentKey;
       if (StoreKey.Compare(in key, in upper) >= 0)
         break;
+      if ((++count & 0xFFF) == 0)
+        ExecContext.CheckCancellation(Cancellation);
       var value = it.CurrentValue;
       Array.Clear(row);
       codec.DecodeRow(in key, value, row);
@@ -644,7 +650,7 @@ internal sealed class DdlExecutor
     var degree = database.Options.MaxDegreeOfParallelism;
     if (degree <= 1 || ParallelScan.InWorker)
       return null;
-    var context = new ExecContext { Database = database, Transaction = tx };
+    var context = new ExecContext { Database = database, Transaction = tx, Cancellation = Cancellation };
     var splits = RangeSplitter.Split(context, lower, upper, degree * 4);
     if (splits.Count == 0)
       return null;

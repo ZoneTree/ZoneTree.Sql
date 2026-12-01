@@ -110,7 +110,11 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   int? exitCode;
 
-  volatile bool executing;
+  /// <summary>Running an input, a script or the command line's work: Ctrl+C stops it.</summary>
+  volatile bool busy;
+
+  /// <summary>Cancelled by Ctrl+C: scripts and imports, which run many statements, stop at it.</summary>
+  CancellationTokenSource stop = new();
 
   DateTime interruptArmed;
 
@@ -195,17 +199,19 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     Console.CancelKeyPress += OnCancelKeyPress;
     try
     {
+      busy = true;
       foreach (var (isFile, text) in options.Scripts)
       {
         var ok = isFile ? RunFile(text) : RunScript(new StringReader(text), null, null);
-        if ((!ok && bail) || exitCode != null)
+        if ((!ok && bail) || exitCode != null || stop.IsCancellationRequested)
           break;
       }
-      if (exitCode == null)
+      if (exitCode == null && !stop.IsCancellationRequested)
       {
         var hasScripts = options.Scripts.Count > 0;
         if (console.InIsTerminal && (!hasScripts || options.Interactive))
         {
+          busy = false;
           RunInteractive();
           exitCode ??= 0;
         }
@@ -217,40 +223,43 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     }
     finally
     {
+      busy = false;
       Console.CancelKeyPress -= OnCancelKeyPress;
       stdout.Flush();
     }
     return exitCode ?? (errors > 0 ? 1 : 0);
   }
 
+  /// <summary>
+  /// Ctrl+C while work runs interrupts the statement and stops the script or import around it.
+  /// A second press within 3 seconds, while the work still runs, quits.
+  /// </summary>
   void OnCancelKeyPress(object sender, ConsoleCancelEventArgs e)
   {
-    // Output to a file or pipe gets no escape sequences or warnings: Ctrl+C quits at once.
+    // Output to a file or pipe gets no escape sequences or messages: Ctrl+C quits at once.
     if (!console.OutIsTerminal)
       return;
-    if (!executing)
+    var now = DateTime.UtcNow;
+    if (!busy || now - interruptArmed < TimeSpan.FromSeconds(3))
     {
       lock (stdout)
       {
-        stdout.Write("\u001b[?25h");
+        stdout.Write("\r\u001b[K\u001b[?25h");
         stdout.Flush();
       }
       return;
     }
-    var now = DateTime.UtcNow;
-    lock (stdout)
-    {
-      if (now - interruptArmed < TimeSpan.FromSeconds(3))
-      {
-        stdout.Write("\r\u001b[K\u001b[?25h");
-        stdout.Flush();
-        return;
-      }
-      interruptArmed = now;
-      e.Cancel = true;
-      stdout.Write("\r\u001b[K" + theme.Paint(theme.Warning, $"{glyphs.Warn} A running statement cannot be interrupted. Press Ctrl+C again to quit; committed data is safe.") + "\n");
-      stdout.Flush();
-    }
+    interruptArmed = now;
+    e.Cancel = true;
+    stop.Cancel();
+    session?.Interrupt();
+  }
+
+  /// <summary>After work that Ctrl+C stopped, the next work starts uncancelled.</summary>
+  void ResetStop()
+  {
+    if (stop.IsCancellationRequested)
+      stop = new CancellationTokenSource();
   }
 
   void RunInteractive()
@@ -268,7 +277,16 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       if (input.Trim().Length == 0)
         continue;
       history.Add(input);
-      RunInput(input);
+      busy = true;
+      try
+      {
+        RunInput(input);
+      }
+      finally
+      {
+        busy = false;
+        ResetStop();
+      }
     }
     if (exitCode == null && decorate)
       stdout.Write(theme.Paint(theme.Muted, "Bye.") + "\n");
@@ -333,7 +351,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     try
     {
       string line;
-      while (exitCode == null && (line = reader.ReadLine()) != null)
+      while (exitCode == null && !stop.IsCancellationRequested && (line = reader.ReadLine()) != null)
       {
         if (!pendingHasSql && IsCommandLine(line))
         {
@@ -356,7 +374,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
         if (!ok && bail)
           return false;
       }
-      if (exitCode == null && pendingHasSql)
+      if (exitCode == null && pendingHasSql && !stop.IsCancellationRequested)
       {
         var ok = ExecuteSql(pending.ToString(), quiet, out var count);
         statements += count;
@@ -373,10 +391,14 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var failed = errors - errorsBefore;
     if (quiet && decorate)
     {
-      var summary = $"Ran {Terminal.Count(statements, "statement")} from {name}";
+      var summary = stop.IsCancellationRequested
+          ? $"Stopped {name} after {Terminal.Count(statements, "statement")}"
+          : $"Ran {Terminal.Count(statements, "statement")} from {name}";
       var time = timer ? theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}") : "";
-      if (failed == 0)
+      if (failed == 0 && !stop.IsCancellationRequested)
         stdout.Write(theme.Paint(theme.Success, glyphs.Check) + " " + summary + time + "\n");
+      else if (failed == 0)
+        stdout.Write(theme.Paint(theme.Warning, glyphs.Warn) + " " + summary + time + "\n");
       else
         stdout.Write(theme.Paint(theme.Warning, glyphs.Warn) + " " + summary + ", " + theme.Paint(theme.Error, Terminal.Count(failed, "error")) + time + "\n");
       stdout.Flush();
@@ -418,14 +440,10 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var first = words.Count > 0 ? words[0] : "";
     var watch = Stopwatch.StartNew();
     using var status = LiveStatus.Start(stdout, theme, glyphs, decorate && scriptStatus is not { IsRunning: true },
-        elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)}"));
+        elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"));
     List<ZoneSqlStatement> prepared = null;
-    executing = true;
     try
     {
-      // ZoneSqlOptions.ReadOnly opens without creating but does not refuse writes: the shell does.
-      if (options.ReadOnly && SqlScanner.IsWrite(sql))
-        throw new ShellException("the database is open read-only (-r); this statement would change it");
       prepared = session.PrepareScript(sql);
       foreach (var statement in prepared)
       {
@@ -455,7 +473,6 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     }
     finally
     {
-      executing = false;
       if (prepared != null)
       {
         foreach (var s in prepared)
@@ -607,6 +624,9 @@ sealed partial class Shell : IDisposable, ILineEditorHost
             AppendCaret(sb, sql, syntax.Position, t);
           break;
         }
+      case ZoneSqlException { Code: ZoneSqlErrorCode.Interrupt }:
+        sb.Append(cross).Append(t.Paint(t.Error, "Interrupted")).Append('\n');
+        break;
       case ZoneSqlException z:
         {
           sb.Append(cross).Append(t.Paint(t.Error, z.Message)).Append('\n');
@@ -806,7 +826,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     else
     {
       stdout.Write(theme.Paint(theme.Success, glyphs.Check) + " Opened " + theme.Paint(theme.Accent, DisplayPath(directory)) +
-          theme.Paint(theme.Muted, $" {glyphs.Dot} {ObjectCounts()}" + (options.ReadOnly ? $" {glyphs.Dot} read-only" : "")) + "\n");
+          theme.Paint(theme.Muted, $" {glyphs.Dot} {ObjectCounts()}" + (session.ReadOnly ? $" {glyphs.Dot} read-only" : "")) + "\n");
     }
   }
 

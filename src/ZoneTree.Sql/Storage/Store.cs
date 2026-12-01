@@ -29,6 +29,12 @@ internal sealed class Store : IDisposable
 
   public bool InMemory { get; }
 
+  /// <summary>Opened with ZoneSqlOptions.ReadOnly: no transaction may write, and ZoneTree refuses writes too.</summary>
+  public bool ReadOnly { get; init; }
+
+  /// <summary>Whether a directory holds a database: its data tree.</summary>
+  public static bool Exists(string directory) => Directory.Exists(Path.Combine(directory, "data"));
+
   /// <summary>The row cache, or null when it is off.</summary>
   public RowCache RowCache { get; }
 
@@ -88,6 +94,9 @@ internal sealed class Store : IDisposable
     else
     {
       root = Path.GetFullPath(options.DataDirectory);
+      // A read-only open creates nothing: no directory, lock file or tree.
+      if (options.ReadOnly && !Exists(root))
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{root}' to open read-only.");
       Directory.CreateDirectory(root);
       try
       {
@@ -98,6 +107,7 @@ internal sealed class Store : IDisposable
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"The database at '{root}' is open in another process.", e);
       }
     }
+    ITransactionalZoneTree<StoreKey, byte[]> tree = null;
     try
     {
       var walMode = inMemory
@@ -129,7 +139,8 @@ internal sealed class Store : IDisposable
         factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
       if (options.Logger != null)
         factory.SetLogger(options.Logger);
-      var tree = options.ReadOnly ? factory.OpenTransactional() : factory.OpenOrCreateTransactional();
+      // An in-memory database opened read-only is a new, empty one.
+      tree = options.ReadOnly && !inMemory ? factory.OpenTransactional() : factory.OpenOrCreateTransactional();
       if (options.AutoSyncInterval > TimeSpan.Zero)
         tree.AutoSyncInterval = options.AutoSyncInterval;
 
@@ -145,15 +156,29 @@ internal sealed class Store : IDisposable
             x.Mode = inMemory ? WriteAheadLogMode.None : WriteAheadLogMode.Private;
             x.CompressionMethod = CompressionMethod.None;
           });
-      var system = systemFactory.OpenOrCreate();
+      var system = options.ReadOnly && !inMemory ? systemFactory.Open() : systemFactory.OpenOrCreate();
+      if (options.ReadOnly)
+      {
+        // ZoneTree refuses writing transactions and writes too: a guard below the SQL layer's.
+        tree.IsReadOnly = true;
+        system.IsReadOnly = true;
+      }
       return new Store(tree, system, lockFile, inMemory, options.RowCacheSize)
       {
+        ReadOnly = options.ReadOnly,
         IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
         IngestThresholdKeys = (int)Math.Min(int.MaxValue, 16L * options.MutableSegmentMaxItemCount),
       };
     }
+    catch (ZoneTree.Exceptions.DatabaseNotFoundException e)
+    {
+      tree?.Dispose();
+      lockFile?.Dispose();
+      throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{root}' to open read-only.", e);
+    }
     catch
     {
+      tree?.Dispose();
       lockFile?.Dispose();
       throw;
     }

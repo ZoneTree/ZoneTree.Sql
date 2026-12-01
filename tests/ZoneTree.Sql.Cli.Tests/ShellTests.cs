@@ -84,7 +84,7 @@ public class ShellTests
   {
     Run(directory, null, "-c", "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);");
     var result = Run(directory, null, "-r", "--csv", "--no-header", "DELETE FROM t", "SELECT count(*) FROM t");
-    Assert.That(result.Error, Does.Contain("read-only"));
+    Assert.That(result.Error, Does.Contain("attempt to write a readonly database"));
     Assert.That(result.Out, Is.EqualTo("1\n"));
   }
 

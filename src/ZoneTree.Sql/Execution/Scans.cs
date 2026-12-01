@@ -700,6 +700,8 @@ internal sealed class IndexScanOp : Operator
     output.Count = n;
     if (n == 0)
       return null;
+    if ((n & 0x3FF) == 0)
+      context.CheckCancellation();
     return output;
   }
 

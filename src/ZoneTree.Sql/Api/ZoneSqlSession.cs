@@ -94,6 +94,54 @@ public sealed class ZoneSqlSession : IDisposable
 
   public bool InTransaction => explicitActive;
 
+  bool readOnly;
+
+  /// <summary>
+  /// Refuses changes to the database, as SQLite's PRAGMA query_only: INSERT, UPDATE, DELETE,
+  /// DDL (TEMP objects too), ANALYZE and VACUUM fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>,
+  /// while queries, transactions, savepoints and VACUUM INTO run. Always true on a database
+  /// opened read-only.
+  /// </summary>
+  public bool ReadOnly
+  {
+    get => readOnly || Database.IsReadOnly;
+    set => readOnly = value;
+  }
+
+  internal void EnsureWritable()
+  {
+    if (ReadOnly)
+      throw ZoneSqlException.ReadOnlyDatabase();
+  }
+
+  // ───────────────────────────── Interrupts ─────────────────────────────
+
+  CancellationTokenSource interrupt = new();
+
+  /// <summary>
+  /// Stops the statements running in this session; safe to call from any thread, such as a
+  /// Ctrl+C handler. Each fails with <see cref="ZoneSqlErrorCode.Interrupt"/> at its next check,
+  /// which comes between chunks of rows. An interrupted statement fails as any other does: in
+  /// an explicit transaction its own changes are undone and the transaction stays open. A
+  /// statement that starts after the call runs as usual.
+  /// </summary>
+  public void Interrupt() => Volatile.Read(ref interrupt).Cancel();
+
+  /// <summary>
+  /// The cancellation of a statement execution that starts now. An interrupt that came while
+  /// no statement ran does not stop it: the used source is replaced.
+  /// </summary>
+  internal CancellationToken StartExecution()
+  {
+    var source = interrupt;
+    if (source.IsCancellationRequested)
+    {
+      source = new CancellationTokenSource();
+      Volatile.Write(ref interrupt, source);
+    }
+    return source.Token;
+  }
+
   /// <summary>The session's TEMP tables, indexes, views and triggers.</summary>
   CatalogSnapshot temporary = CatalogSnapshot.Empty;
 
@@ -176,7 +224,7 @@ public sealed class ZoneSqlSession : IDisposable
   /// TEMP DDL: changes only this session's objects, so it takes no DDL gate and publishes
   /// nothing. Its row writes (a DROP's deletions, an index's entries) are transactional.
   /// </summary>
-  void ExecuteTemporaryDdl(Statement statement, string sql)
+  void ExecuteTemporaryDdl(Statement statement, string sql, CancellationToken cancellation = default)
   {
     var builder = temporary.ToBuilder();
     var changed = new List<TableDef>();
@@ -185,7 +233,7 @@ public sealed class ZoneSqlSession : IDisposable
     var mark = autocommit ? 0 : tx.UndoMark;
     try
     {
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog).Execute(statement);
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Cancellation = cancellation }.Execute(statement);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneSqlException.Conflict();
     }
@@ -416,7 +464,7 @@ public sealed class ZoneSqlSession : IDisposable
         throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
       if (!explicitReadOnly && write && Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
         AcquireWriterGate();
-      explicitTx = new Transaction(Database.Store, explicitReadOnly, explicitSnapshot, recordUndo: true);
+      explicitTx = new Transaction(Database.Store, explicitReadOnly || ReadOnly, explicitSnapshot, recordUndo: true);
       return explicitTx;
     }
     if (write)
@@ -472,7 +520,7 @@ public sealed class ZoneSqlSession : IDisposable
     temporaryAtBegin = temporary;
     explicitReadOnly = statement.ReadOnly;
     explicitSnapshot = statement.Snapshot;
-    if (statement.Mode != TransactionMode.Deferred && !explicitReadOnly)
+    if (statement.Mode != TransactionMode.Deferred && !explicitReadOnly && !ReadOnly)
     {
       try
       {
@@ -671,7 +719,7 @@ public sealed class ZoneSqlSession : IDisposable
       Begin(new BeginStatement());
       started = true;
     }
-    var tx = ExplicitTransaction(write: true);
+    var tx = ExplicitTransaction(write: !ReadOnly);
     savepoints.Add((name, tx.UndoMark, started));
   }
 
@@ -851,11 +899,12 @@ public sealed class ZoneSqlSession : IDisposable
     }
   }
 
-  internal void ExecuteDdl(Statement statement, string sql)
+  internal void ExecuteDdl(Statement statement, string sql, CancellationToken cancellation = default)
   {
+    EnsureWritable();
     if (IsTemporaryDdl(statement))
     {
-      ExecuteTemporaryDdl(statement, sql);
+      ExecuteTemporaryDdl(statement, sql, cancellation);
       return;
     }
     if (explicitActive)
@@ -867,7 +916,7 @@ public sealed class ZoneSqlSession : IDisposable
       var mark = tx.UndoMark;
       try
       {
-        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged).Execute(statement);
+        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Cancellation = cancellation }.Execute(statement);
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
       }
@@ -896,7 +945,7 @@ public sealed class ZoneSqlSession : IDisposable
         {
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
-          new DdlExecutor(Database, tx, builder, sql, changed).Execute(statement);
+          new DdlExecutor(Database, tx, builder, sql, changed) { Cancellation = cancellation }.Execute(statement);
           var snapshot = builder.Build();
           Database.SchemaLock.EnterWriteLock();
           try

@@ -172,11 +172,27 @@ public sealed class ZoneSqlBatch : DbBatch
   }
 
   protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
-      Task.FromResult(ExecuteDbDataReader(behavior));
+      RunAsync(() => ExecuteDbDataReader(behavior), cancellationToken);
 
-  public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken = default) => Task.FromResult(ExecuteNonQuery());
+  public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken = default) => RunAsync(ExecuteNonQuery, cancellationToken);
 
-  public override Task<object> ExecuteScalarAsync(CancellationToken cancellationToken = default) => Task.FromResult(ExecuteScalar());
+  public override Task<object> ExecuteScalarAsync(CancellationToken cancellationToken = default) => RunAsync(ExecuteScalar, cancellationToken);
+
+  /// <summary>Runs synchronously, as DbCommand's async methods do: a cancelled token interrupts the batch.</summary>
+  Task<T> RunAsync<T>(Func<T> run, CancellationToken cancellationToken)
+  {
+    if (cancellationToken.IsCancellationRequested)
+      return Task.FromCanceled<T>(cancellationToken);
+    using var registration = cancellationToken.CanBeCanceled ? cancellationToken.Register(Cancel) : default;
+    try
+    {
+      return Task.FromResult(run());
+    }
+    catch (Exception e)
+    {
+      return Task.FromException<T>(e);
+    }
+  }
 
   public override void Prepare()
   {
@@ -184,9 +200,8 @@ public sealed class ZoneSqlBatch : DbBatch
 
   public override Task PrepareAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-  public override void Cancel()
-  {
-  }
+  /// <summary>Interrupts the statement running on the connection, from any thread.</summary>
+  public override void Cancel() => Connection?.Session?.Interrupt();
 
   protected override DbBatchCommand CreateDbBatchCommand() => new ZoneSqlBatchCommand();
 }

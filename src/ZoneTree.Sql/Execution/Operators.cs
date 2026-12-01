@@ -1285,6 +1285,7 @@ internal sealed class HashJoinOp : Operator
     {
       if (pairLeft.Count == 0)
         return;
+      context.CheckCancellation();
       var c = Rent();
       for (var p = 0; p < pairLeft.Count; ++p)
       {
@@ -1534,6 +1535,7 @@ internal sealed class NestedLoopJoinOp : Operator
     {
       if (pairLeft.Count == 0)
         return;
+      context.CheckCancellation();
       var c = Rent();
       for (var p = 0; p < pairLeft.Count; ++p)
       {
@@ -1809,6 +1811,7 @@ internal sealed class CteScanOp : Operator
   {
     if (position >= rows.Count)
       return null;
+    context.CheckCancellation();
     var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
     output ??= NewChunk(Types);
     Span<int> sel = stackalloc int[n];
@@ -1844,6 +1847,7 @@ internal sealed class WorkingTableScanOp : Operator
     var rows = RecursiveCteOp.WorkingTable(context, cte);
     if (rows == null || position >= rows.Count)
       return null;
+    context.CheckCancellation();
     var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
     output ??= NewChunk(Types);
     Span<int> sel = stackalloc int[n];
@@ -1942,6 +1946,7 @@ internal sealed class RecursiveCteOp : Operator
         return output;
       }
       // Everything produced so far was returned: produce the next step.
+      context.CheckCancellation();
       var step = new ColumnStore(Types);
       if (!initialDone)
       {
@@ -2014,6 +2019,7 @@ internal sealed class GenerateSeriesOp : Operator
   {
     if (done)
       return null;
+    context.CheckCancellation();
     output ??= NewChunk(Types);
     var n = 0;
     var values = output.Columns[0].I64;

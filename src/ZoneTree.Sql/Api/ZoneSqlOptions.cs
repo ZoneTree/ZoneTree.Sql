@@ -37,6 +37,13 @@ public sealed class ZoneSqlOptions
   /// <summary>Keeps the database in memory only.</summary>
   public bool InMemory { get; set; }
 
+  /// <summary>
+  /// Opens an existing database without changing it: statements that write (DML, DDL,
+  /// TEMP tables included, ANALYZE, VACUUM) fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>,
+  /// a missing database is not created, and dropped tables are not purged. Queries and
+  /// VACUUM INTO run. For one read-only session of a writable database, see
+  /// <see cref="ZoneSqlSession.ReadOnly"/>.
+  /// </summary>
   public bool ReadOnly { get; set; }
 
   public SynchronousMode Synchronous { get; set; } = SynchronousMode.Normal;

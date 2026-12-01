@@ -73,6 +73,18 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   public ZoneSqlOptions Options { get; }
 
+  /// <summary>
+  /// Opened with <see cref="ZoneSqlOptions.ReadOnly"/>: every session is read-only, and
+  /// statements that would change the database fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>.
+  /// </summary>
+  public bool IsReadOnly { get; }
+
+  internal void EnsureWritable()
+  {
+    if (IsReadOnly)
+      throw ZoneSqlException.ReadOnlyDatabase();
+  }
+
   /// <summary>Serializes DDL transactions.</summary>
   internal SemaphoreSlim DdlGate { get; } = new(1, 1);
 
@@ -85,12 +97,15 @@ public sealed class ZoneSqlDatabase : IDisposable
   ZoneSqlDatabase(ZoneSqlOptions options)
   {
     Options = options;
+    IsReadOnly = options.ReadOnly;
     Store = Store.Open(options);
     try
     {
       using (var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
         catalog = CatalogStore.Load(tx, functions);
-      DropTemporaryData();
+      // A read-only database leaves what a crash or a drop left: it writes nothing.
+      if (!IsReadOnly)
+        DropTemporaryData();
       Purger = new StoragePurger(Store);
       // Drops that committed before a restart finish now.
       SchedulePurge();
@@ -195,8 +210,11 @@ public sealed class ZoneSqlDatabase : IDisposable
   /// Reserves rowids up to a high-water mark. The system tree is not transactional: the
   /// mark only grows, so a rolled-back insert leaves a gap and no rowid is ever reused.
   /// </summary>
-  internal void WriteRowidHighWater(int storageId, long value) =>
-      Store.System.Upsert(HighWaterKey(storageId), BitConverter.GetBytes(value));
+  internal void WriteRowidHighWater(int storageId, long value)
+  {
+    EnsureWritable();
+    Store.System.Upsert(HighWaterKey(storageId), BitConverter.GetBytes(value));
+  }
 
   readonly ConcurrentDictionary<int, TableStatistics> statistics = new();
 
@@ -214,6 +232,7 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   internal void SaveStatistics(TableDef table, TableStatistics value)
   {
+    EnsureWritable();
     Store.System.Upsert(StatisticsKey(table.StorageId), value.Serialize());
     statistics[table.StorageId] = value;
   }
@@ -262,15 +281,19 @@ public sealed class ZoneSqlDatabase : IDisposable
 
   void SchedulePurge()
   {
-    if (Options.PurgeDroppedStorage)
+    if (Options.PurgeDroppedStorage && !IsReadOnly)
       Purger.Schedule();
   }
 
   /// <summary>Deletes the keys of dropped tables and indexes in the background.</summary>
   internal StoragePurger Purger { get; private set; }
 
-  /// <summary>Moves memory segments to disk and waits for the merges.</summary>
-  public void Checkpoint() => Store.Checkpoint();
+  /// <summary>Moves memory segments to disk and waits for the merges. A read-only database refuses it.</summary>
+  public void Checkpoint()
+  {
+    EnsureWritable();
+    Store.Checkpoint();
+  }
 
   public void Dispose()
   {

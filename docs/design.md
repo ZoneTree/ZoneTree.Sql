@@ -341,6 +341,23 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
     the rows are deleted one by one.
 - **Engine ask E4** replaces the reaper's tombstones with a prefix drop during merges.
 
+### 5.9 Read-only databases and sessions
+
+- **A read-only database** (`ZoneSqlOptions.ReadOnly`) opens an existing database and changes no file. A
+  missing directory, or one without a database, fails with `CantOpen` and is left as it was: no directory,
+  lock file or tree is created. Both ZoneTree trees are set read-only, and the transaction wrapper refuses
+  a writing transaction first, with SQLite's `attempt to write a readonly database` (`ReadOnly`). Dropped
+  storage is not purged and TEMP rows a crash left are not deleted; a later writable open does both.
+  `Checkpoint` and `VACUUM` fail; `VACUUM INTO` writes its copy.
+- **A read-only session** (`ZoneSqlSession.ReadOnly`, `PRAGMA query_only`) is SQLite's per-connection
+  switch: DML, DDL (TEMP objects too, which are stored in the database's tree), `ANALYZE` and `VACUUM`
+  fail with `ReadOnly`, while other sessions of the database write. Queries, `EXPLAIN`, pragmas that read,
+  transactions and savepoints run: an explicit transaction of a read-only session reads, and `BEGIN
+  IMMEDIATE` takes no writer gate. Every session of a read-only database is read-only.
+- **ADO.NET's `Mode=ReadOnly`** makes the connection's session read-only. Connections to a path share one
+  database, which a read-only connection therefore does not open read-only: a writing connection may share
+  it, as in SQLite. The database must exist.
+
 ## 6. Types and semantics
 
 | SQL type names | Type | .NET | Row slot |
@@ -555,10 +572,22 @@ reverse direction is verified, a write driven by a reverse scan always spools.
 Morsel-driven: pipelines split their sources into key ranges and run on worker threads. The split points come
 from engine ask E6. Parallel scans inside a read-write transaction need E8.
 
-### 9.7 Cancellation and timeouts
+### 9.7 Cancellation
 
-`DbCommand.Cancel`, cancellation tokens and `CommandTimeout` are checked at chunk boundaries and between seeks
-of direct paths. A cancelled statement fails with `Interrupt` and is undone (§5.2).
+`ZoneSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement
+execution takes the session's cancellation token when it starts; an interrupt cancels it, and a statement
+that starts after an interrupt no statement took gets a new one, so an interrupt while idle stops nothing.
+
+- **Checks** come between chunks of rows, where a loop could otherwise run unbounded: table and index scans
+  (after full chunks), the pairs of nested-loop and hash joins (a chunk of the left side can make millions),
+  CTE and working-table scans, each step of a recursive CTE, `generate_series`, and every 4,096 rows of
+  `CREATE INDEX`'s backfill, `CREATE TABLE ... AS`, `ANALYZE` and `VACUUM INTO`. Parallel workers check the
+  same token.
+- **An interrupted statement** fails with `Interrupt` (`interrupted`) and is undone as any failed statement
+  is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
+- **ADO.NET:** `ZoneSqlCommand.Cancel` and `ZoneSqlBatch.Cancel` interrupt the connection's session, and the
+  async methods' cancellation tokens call them while the command runs, as `DbCommand`'s do.
+  `CommandTimeout` is accepted and not enforced.
 
 ## 10. APIs
 
@@ -610,7 +639,7 @@ query.Reset();
 | Key | Values |
 | --- | --- |
 | `Data Source` | A directory path, or `:memory:` |
-| `Mode` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly`, `Memory` |
+| `Mode` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly` (a read-only session, §5.9), `Memory` |
 | `Cache` | `Private` or `Shared` (in-memory databases) |
 | `Synchronous` | `Off`, `Normal`, `Full` |
 | `Write Concurrency` | `Optimistic`, `Serialized` |

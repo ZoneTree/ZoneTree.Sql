@@ -25,8 +25,10 @@ internal static class Analyzer
     public long[] Nulls;
   }
 
-  public static void Analyze(ZoneSqlSession session, AnalyzeStatement statement)
+  public static void Analyze(ZoneSqlSession session, AnalyzeStatement statement, CancellationToken cancellation = default)
   {
+    // The statistics are written: a read-only session measures nothing.
+    session.EnsureWritable();
     var database = session.Database;
     var catalog = session.Catalog;
     List<TableDef> tables;
@@ -49,17 +51,17 @@ internal static class Analyzer
     }
     using var transaction = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
     foreach (var table in tables)
-      database.SaveStatistics(table, Measure(database, transaction, table));
+      database.SaveStatistics(table, Measure(database, transaction, table, cancellation));
   }
 
-  static TableStatistics Measure(ZoneSqlDatabase database, Transaction transaction, TableDef table)
+  static TableStatistics Measure(ZoneSqlDatabase database, Transaction transaction, TableDef table, CancellationToken cancellation)
   {
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
     var lower = b.ToKey();
     b.AppendPrefixEnd();
     var upper = b.ToKey();
-    var context = new ExecContext { Database = database, Transaction = transaction };
+    var context = new ExecContext { Database = database, Transaction = transaction, Cancellation = cancellation };
     var degree = Math.Max(1, database.Options.MaxDegreeOfParallelism);
     var splits = degree > 1 ? RangeSplitter.Split(context, lower, upper, degree * 4) : [];
     var bounds = new List<(StoreKey Lower, StoreKey Upper)>();
@@ -74,12 +76,12 @@ internal static class Analyzer
     var transactions = bounds.Count > 1 ? ParallelScan.Snapshots(context, Math.Min(degree, bounds.Count)) : null;
     if (transactions == null)
     {
-      parts = [Scan(table, transaction, lower, upper)];
+      parts = [Scan(table, transaction, lower, upper, cancellation)];
     }
     else
     {
       ParallelScan.Run(context, transactions, bounds.Count, (_, p, worker) =>
-          parts[p] = Scan(table, worker.Transaction, bounds[p].Lower, bounds[p].Upper));
+          parts[p] = Scan(table, worker.Transaction, bounds[p].Lower, bounds[p].Upper, cancellation));
     }
     var result = new TableStatistics();
     var sketches = table.Columns.Select(_ => new HyperLogLog()).ToArray();
@@ -101,7 +103,7 @@ internal static class Analyzer
     return result;
   }
 
-  static Part Scan(TableDef table, Transaction transaction, StoreKey lower, StoreKey upper)
+  static Part Scan(TableDef table, Transaction transaction, StoreKey lower, StoreKey upper, CancellationToken cancellation)
   {
     var codec = new TableCodec(table);
     var width = table.Columns.Length;
@@ -120,7 +122,8 @@ internal static class Analyzer
         break;
       Array.Clear(row);
       codec.DecodeRow(in key, it.CurrentValue, row);
-      ++part.Rows;
+      if ((++part.Rows & 0xFFF) == 0)
+        ExecContext.CheckCancellation(cancellation);
       for (var c = 0; c < width; ++c)
       {
         if (row[c].IsNull)

@@ -35,6 +35,8 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
 | A subquery in `UPDATE ... SET` or `WHERE` that reads the updated table | Each row sees the rows updated before it | Every row sees the table as the statement began, as in PostgreSQL |
+| An interrupted `INSERT`, `UPDATE` or `DELETE` in an explicit transaction | Rolls the whole transaction back | Undoes the statement only, as any failed statement; the transaction stays open |
+| TEMP tables on a read-only database or session | Allowed: the temp schema is a separate file | Refused with `ReadOnly`: TEMP rows are stored in the database's tree |
 
 ## Schema
 

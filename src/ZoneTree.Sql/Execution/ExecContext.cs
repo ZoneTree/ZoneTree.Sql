@@ -41,6 +41,7 @@ internal sealed class ExecContext
     statementTime = default;
   }
 
+  /// <summary>Set by ZoneSqlSession.Interrupt: long loops check it between chunks of rows.</summary>
   public CancellationToken Cancellation { get; set; }
 
   /// <summary>
@@ -65,9 +66,11 @@ internal sealed class ExecContext
 
   public (DataChunk Chunk, int Row) OuterRow(int depth) => outerRows[outerRows.Count - depth];
 
-  public void CheckCancellation()
+  public void CheckCancellation() => CheckCancellation(Cancellation);
+
+  public static void CheckCancellation(CancellationToken cancellation)
   {
-    if (Cancellation.IsCancellationRequested)
-      throw new ZoneSqlException(ZoneSqlErrorCode.Interrupt, "interrupted");
+    if (cancellation.IsCancellationRequested)
+      throw ZoneSqlException.Interrupted();
   }
 }

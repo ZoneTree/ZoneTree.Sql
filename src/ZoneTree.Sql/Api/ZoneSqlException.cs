@@ -76,6 +76,10 @@ public class ZoneSqlException : DbException
 
   internal static ZoneSqlException Error(string message) => new(ZoneSqlErrorCode.Error, message);
 
+  internal static ZoneSqlException ReadOnlyDatabase() => new(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly database");
+
+  internal static ZoneSqlException Interrupted() => new(ZoneSqlErrorCode.Interrupt, "interrupted");
+
   internal static ZoneSqlException Conflict() =>
       new(ZoneSqlErrorCode.Busy, "The transaction conflicts with a transaction that committed after it began. Retry it.");
 }

@@ -244,6 +244,8 @@ internal static class Pragmas
         return Boolean(session, argument, v => session.ForeignKeys = v, () => session.ForeignKeys, "foreign_keys");
       case "defer_foreign_keys":
         return Boolean(session, argument, v => session.DeferForeignKeys = v, () => session.DeferForeignKeys, "defer_foreign_keys");
+      case "query_only":
+        return Boolean(session, argument, v => session.ReadOnly = v, () => session.ReadOnly, "query_only");
       case "case_sensitive_like":
         return Boolean(session, argument, v => session.CaseSensitiveLike = v, () => session.CaseSensitiveLike, "case_sensitive_like");
       case "busy_timeout":

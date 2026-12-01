@@ -62,6 +62,8 @@ internal sealed class Transaction : IDisposable
       bool snapshotIsolation,
       bool recordUndo)
   {
+    if (!readOnly && store.ReadOnly)
+      throw ZoneSqlException.ReadOnlyDatabase();
     tree = store.Tree;
     cache = store.RowCache;
     canIngest = store.IngestLargeTransactions;

@@ -47,20 +47,6 @@ public class SqlScannerTests
   public void LeadingWordsStopAtPunctuation() =>
       Assert.That(SqlScanner.LeadingWords("  create unique index i on t(x)", 6), Is.EqualTo(new[] { "CREATE", "UNIQUE", "INDEX", "I", "ON", "T" }));
 
-  [TestCase("SELECT * FROM t", false)]
-  [TestCase("  explain delete from t", false)]
-  [TestCase("PRAGMA table_info(t)", false)]
-  [TestCase("PRAGMA user_version = 3", true)]
-  [TestCase("WITH x AS (SELECT 1) SELECT * FROM x", false)]
-  [TestCase("WITH x AS (SELECT 1) DELETE FROM t WHERE id IN x", true)]
-  [TestCase("WITH x AS (DELETE FROM t RETURNING *) SELECT 1", false)]
-  [TestCase("VACUUM INTO '/tmp/copy'", false)]
-  [TestCase("VACUUM", true)]
-  [TestCase("insert into t values (1)", true)]
-  [TestCase("CREATE TABLE t (x INTEGER)", true)]
-  [TestCase("ANALYZE", true)]
-  public void RecognizesWrites(string sql, bool write) => Assert.That(SqlScanner.IsWrite(sql), Is.EqualTo(write));
-
   [Test]
   public void FindsGeneratedColumns()
   {

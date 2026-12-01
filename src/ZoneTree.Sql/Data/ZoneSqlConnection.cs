@@ -132,8 +132,10 @@ public sealed partial class ZoneSqlConnection : DbConnection
       WriteConcurrency = builder.WriteConcurrency,
       BusyTimeout = TimeSpan.FromSeconds(builder.BusyTimeout),
       ForeignKeys = builder.ForeignKeys,
-      ReadOnly = builder.Mode == ZoneSqlOpenMode.ReadOnly,
     };
+    // Connections to a path share one database, so read-only is the session's, as it is a
+    // connection's in SQLite: a writing connection may share the database with it.
+    var readOnly = builder.Mode == ZoneSqlOpenMode.ReadOnly;
     ZoneSqlDatabase database;
     var memory = source == ":memory:" || builder.Mode == ZoneSqlOpenMode.Memory;
     if (memory && (source == ":memory:" || builder.Cache == ZoneSqlCacheMode.Private))
@@ -153,11 +155,15 @@ public sealed partial class ZoneSqlConnection : DbConnection
       var path = Path.GetFullPath(source);
       if (builder.Mode == ZoneSqlOpenMode.ReadWrite && !Directory.Exists(path))
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database: {path}");
+      // Read-only creates nothing.
+      if (readOnly && !Storage.Store.Exists(path))
+        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database: {path}");
       options.DataDirectory = path;
       registryKey = "file:" + path;
       database = DatabaseRegistry.Acquire(registryKey, () => ZoneSqlDatabase.Open(options), builder.Pooling);
     }
     Session = database.OpenSession();
+    Session.ReadOnly = readOnly;
     Session.Synchronous = builder.Synchronous;
     Session.BusyTimeout = options.BusyTimeout;
     Session.ForeignKeys = options.ForeignKeys;

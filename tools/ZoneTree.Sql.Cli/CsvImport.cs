@@ -232,8 +232,15 @@ sealed class ImportResult
 /// </summary>
 static class CsvImport
 {
-  public static ImportResult Run(ZoneSqlSession session, SchemaCache schema, string path, string table, ImportProgress progress)
+  public static ImportResult Run(ZoneSqlSession session, SchemaCache schema, string path, string table, ImportProgress progress,
+      CancellationToken cancellation = default)
   {
+    // Each row is its own short statement, which a session interrupt would miss: the import checks.
+    void CheckCancellation(long records)
+    {
+      if ((records & 0x3FF) == 0 && cancellation.IsCancellationRequested)
+        throw new ZoneSqlException(ZoneSqlErrorCode.Interrupt, "interrupted");
+    }
     if (!File.Exists(path))
       throw new ShellException($"no such file: {path}");
     string firstLine;
@@ -262,8 +269,10 @@ static class CsvImport
       csv.Read(fields);
       var names = ColumnNames(fields.Select(f => f.Text.Trim()).ToList());
       var guesses = names.Select(_ => new TypeGuess()).ToArray();
+      long scanned = 0;
       while (csv.Read(fields))
       {
+        CheckCancellation(++scanned);
         CheckWidth(fields, names.Count, csv.RecordLine);
         for (var c = 0; c < fields.Count; ++c)
         {
@@ -305,6 +314,7 @@ static class CsvImport
         csv.Read(fields);
       while (csv.Read(fields))
       {
+        CheckCancellation(rows + 1);
         CheckWidth(fields, columnCount, csv.RecordLine);
         for (var c = 0; c < columnCount; ++c)
         {

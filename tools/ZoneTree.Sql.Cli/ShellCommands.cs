@@ -551,13 +551,12 @@ sealed partial class Shell
 
   void Import(string path, string table)
   {
-    if (options.ReadOnly)
-      throw new ShellException("the database is open read-only (-r); .import would change it");
+    if (session.ReadOnly)
+      throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly database");
     var progress = new ImportProgress();
     var file = Path.GetFileName(path);
     var watch = Stopwatch.StartNew();
     ImportResult result;
-    executing = true;
     try
     {
       using var status = LiveStatus.Start(stdout, theme, glyphs, decorate, _ =>
@@ -568,11 +567,10 @@ sealed partial class Shell
             LiveStatus.Bar(fraction, 24, glyphs, theme) + $" {fraction * 100:0}%" +
             theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.Count(Interlocked.Read(ref progress.Rows), "row")}");
       }, delay: 200);
-      result = CsvImport.Run(session, schema, path, table, progress);
+      result = CsvImport.Run(session, schema, path, table, progress, stop.Token);
     }
     finally
     {
-      executing = false;
       schema.Invalidate();
     }
     watch.Stop();
@@ -708,7 +706,7 @@ sealed partial class Shell
     var sqlite = SchemaCache.Query(session, "SELECT sqlite_version()")[0][0];
     rows.Add(("Engine", $"ZoneTree.Sql {Version()} {glyphs.Dot} SQLite {sqlite} syntax with strict types"));
     var foreignKeys = SchemaCache.Query(session, "PRAGMA foreign_keys")[0][0] == "1";
-    rows.Add(("Settings", $"{(options.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {database.Options.Synchronous.ToString().ToLowerInvariant()} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
+    rows.Add(("Settings", $"{(session.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {database.Options.Synchronous.ToString().ToLowerInvariant()} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
     rows.Add(("Session", session.InTransaction ? "in a transaction" : "no open transaction"));
     rows.Add(("Output", $"{ModeName(print.Mode)}{(outputPath != null ? " to " + outputPath : "")} {glyphs.Dot} max rows {(print.MaxRows == 0 ? "all" : print.MaxRows.ToString(CultureInfo.InvariantCulture))} {glyphs.Dot} timer {(timer ? "on" : "off")}"));
     rows.Add(("History", Environment.GetEnvironmentVariable("ZSQL_HISTORY") ?? "~/.zsql_history"));
@@ -722,16 +720,8 @@ sealed partial class Shell
   void Checkpoint()
   {
     var watch = Stopwatch.StartNew();
-    executing = true;
-    try
-    {
-      using var status = LiveStatus.Start(stdout, theme, glyphs, decorate, e => theme.Paint(theme.Muted, $"Checkpoint {glyphs.Dot} {Terminal.FormatElapsed(e)}"));
+    using (LiveStatus.Start(stdout, theme, glyphs, decorate, e => theme.Paint(theme.Muted, $"Checkpoint {glyphs.Dot} {Terminal.FormatElapsed(e)}")))
       database.Checkpoint();
-    }
-    finally
-    {
-      executing = false;
-    }
     Success("Memory segments are on disk" + theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}"));
   }
 
