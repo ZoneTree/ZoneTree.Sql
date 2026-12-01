@@ -152,7 +152,7 @@ on Windows), which takes the place of the `LOCK` file.
 ```text
 [0, 4K)     header slot 0      generation, snapshot and journal locations, checksum
 [4K, 8K)    header slot 1      a checkpoint writes the slot that is not current
-[8K, ...)   4 KiB blocks       the journal region (8 MiB), the snapshot, and the files' extents
+[8K, ...)   4 KiB blocks       the journal region (1 MiB), the snapshot, and the files' extents
 ```
 
 - **Files** are lists of extents, block ranges that double with the file's size up to 4 MiB and grow in place
@@ -167,7 +167,12 @@ on Windows), which takes the place of the `LOCK` file.
   durable in one step.
 - **Syncs:** a WAL sync is one `fdatasync` of the container when other files have little unsynced data, and
   otherwise two range-limited durable writes (`RWF_DSYNC`) of the WAL's new bytes and the journal group, so a
-  commit under `synchronous=FULL` does not wait for megabytes a merge has in the page cache.
+  commit under `synchronous=FULL` does not wait for megabytes a merge has in the page cache. The container keeps
+  space allocated ahead of its used end (`fallocate`, an eighth of its size up to 256 MiB), so appends change no
+  file size and allocate no blocks, and ext4 has no ordered data to write back before such a sync.
+- **The WAL tail** is memory-mapped, as on a local disk: an append under `synchronous=NORMAL` is a store into
+  the page cache, not a system call. The container maps the tail file's own extent, after moving the file into
+  one extent and making it durable.
 - **Free space:** extents of deleted or truncated files become free once the record that frees them is
   durable, and the file shrinks when its free tail reaches 16 MiB. There is no relocation of live extents:
   `VACUUM INTO` a new file compacts.
