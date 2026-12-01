@@ -1,0 +1,31 @@
+namespace ZoneTree.Sql.Benchmarks;
+
+/// <summary>
+/// The database layout of a benchmark run: a directory, or with ZTSQL_SINGLE_FILE=1 one single-file database. A
+/// single-file database is the file db.ztdb inside the directory a benchmark names, so cleaning up the directory
+/// removes it as before.
+/// </summary>
+static class BenchStorage
+{
+  public static readonly bool SingleFile = Environment.GetEnvironmentVariable("ZTSQL_SINGLE_FILE") == "1";
+
+  /// <summary>Points the options at the single-file database in the directory, when the run uses one.</summary>
+  public static ZoneSqlOptions Apply(ZoneSqlOptions options)
+  {
+    if (!SingleFile)
+      return options;
+    Directory.CreateDirectory(options.DataDirectory);
+    options.DataDirectory = Path.Combine(options.DataDirectory, "db.ztdb");
+    options.SingleFile = true;
+    return options;
+  }
+
+  /// <summary>The connection string of the database in the directory.</summary>
+  public static string ConnectionString(string directory)
+  {
+    if (!SingleFile)
+      return $"Data Source={directory}";
+    Directory.CreateDirectory(directory);
+    return $"Data Source={Path.Combine(directory, "db.ztdb")};Single File=True";
+  }
+}

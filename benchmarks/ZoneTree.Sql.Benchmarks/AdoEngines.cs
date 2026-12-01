@@ -175,7 +175,7 @@ public sealed class ZoneSqlAdoEngine : AdoEngine
   {
     this.directory = directory;
     CreateSchema = create;
-    Initialize(new ZoneSqlConnection($"Data Source={directory}"), null);
+    Initialize(new ZoneSqlConnection(BenchStorage.ConnectionString(directory)), null);
   }
 
   public override string Name => "zonetree-sql-ado";
@@ -298,7 +298,7 @@ public sealed class ZoneSqlDapperEngine : DapperEngine
   {
     this.directory = directory;
     CreateSchema = create;
-    Initialize(new ZoneSqlConnection($"Data Source={directory}"), null);
+    Initialize(new ZoneSqlConnection(BenchStorage.ConnectionString(directory)), null);
   }
 
   public override string Name => "zonetree-sql-dapper";

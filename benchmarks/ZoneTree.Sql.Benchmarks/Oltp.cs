@@ -76,13 +76,13 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     var block = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_BLOCK"), out var b) ? b : 4 << 20;
     // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit, for reads over bottom segments.
     var diskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
-    database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    database = ZoneSqlDatabase.Open(BenchStorage.Apply(new ZoneSqlOptions
     {
       DataDirectory = directory,
       CompressDiskSegments = compress,
       CompressionBlockSize = block,
       DiskSegmentMaxItemCount = diskSegmentMax,
-    });
+    }));
     owner = true;
     session = database.OpenSession();
     session.Execute(Schema.Create);

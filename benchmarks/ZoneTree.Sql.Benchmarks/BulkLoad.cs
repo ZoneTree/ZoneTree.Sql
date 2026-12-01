@@ -18,7 +18,7 @@ internal static class BulkLoad
     {
       if (Directory.Exists(directory))
         Directory.Delete(directory, true);
-      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory }))
+      using (var db = ZoneSqlDatabase.Open(BenchStorage.Apply(new ZoneSqlOptions { DataDirectory = directory })))
       using (var session = db.OpenSession())
       {
         session.Execute(Schema.Create);

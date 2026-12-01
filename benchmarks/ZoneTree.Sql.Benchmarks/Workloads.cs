@@ -55,11 +55,11 @@ sealed class ZtWDatabase : IWDatabase
 
   public ZtWDatabase(string directory, bool serialized)
   {
-    database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    database = ZoneSqlDatabase.Open(BenchStorage.Apply(new ZoneSqlOptions
     {
       DataDirectory = directory,
       WriteConcurrency = serialized ? WriteConcurrency.Serialized : WriteConcurrency.Optimistic,
-    });
+    }));
     owner = true;
     session = database.OpenSession();
   }
