@@ -163,7 +163,7 @@ primary-key read, and an index range read.
   paths: `PointGet`, `IndexPointGet`, range scan with a filter. The database-wide plan cache.
 - **Native API v1** and **ADO.NET v1:** connection, command, parameter, data reader, transaction and provider
   factory, enough for Dapper. Settle the type prefix.
-- **CLI shell v1** (`zt-sql <dir>`): a read-eval loop, `.tables`, `.schema`, `.timer`.
+- **CLI shell v1** (`ztsql <dir>`): a read-eval loop, `.tables`, `.schema`, `.timer`.
 - **Benchmarks:** O1–O7 against SQLite through both API layers.
 
 **Gate:** O1–O7 meet their targets at 1 and 16 threads, through ADO.NET and the native API. A miss is fixed

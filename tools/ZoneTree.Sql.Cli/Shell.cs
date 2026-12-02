@@ -52,7 +52,7 @@ sealed class ShellConsole
 }
 
 /// <summary>
-/// The zsql shell: runs SQL and dot commands from the terminal, files and the command line
+/// The ztsql shell: runs SQL and dot commands from the terminal, files and the command line
 /// against one open database, and prints what they return.
 /// </summary>
 sealed partial class Shell : IDisposable, ILineEditorHost
@@ -98,7 +98,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   bool outputOnce;
 
-  bool timer = true;
+  bool timer;
 
   bool echo;
 
@@ -644,7 +644,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
         break;
       default:
         sb.Append(cross).Append(t.Paint(t.Error, $"{e.GetType().Name}: {e.Message}")).Append('\n');
-        if (Environment.GetEnvironmentVariable("ZSQL_DEBUG") == "1")
+        if (Environment.GetEnvironmentVariable("ZTSQL_DEBUG") == "1")
           sb.Append(t.Paint(t.Muted, e.StackTrace ?? "")).Append('\n');
         break;
     }
@@ -797,7 +797,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   void Banner()
   {
-    stdout.Write(theme.Paint(theme.Prompt, "zsql") + theme.Paint(theme.Muted, $" {glyphs.Dot} ZoneTree.Sql {Version()} {glyphs.Dot} SQLite syntax, strict types") + "\n");
+    stdout.Write(theme.Paint(theme.Prompt, "ztsql") + theme.Paint(theme.Muted, $" {glyphs.Dot} ZoneTree.Sql {Version()} {glyphs.Dot} SQLite syntax, strict types") + "\n");
     OpenedMessage();
     // As many tips as fit on one line.
     var tips = new[] { "Statements end with ;", ".help lists commands", "Tab completes", "Ctrl+R searches history", "Ctrl+D exits" };
@@ -817,7 +817,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     if (directory == null)
     {
       stdout.Write(theme.Paint(theme.Warning, glyphs.Warn) + " In-memory database: nothing is saved. " +
-          theme.Paint(theme.Muted, "Use .open DIRECTORY or start zsql with a directory to keep your data.") + "\n");
+          theme.Paint(theme.Muted, "Use .open DIRECTORY or start ztsql with a directory to keep your data.") + "\n");
     }
     else if (created)
     {

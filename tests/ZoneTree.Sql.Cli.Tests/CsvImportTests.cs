@@ -69,7 +69,7 @@ public class CsvImportTests
   [Test]
   public void ImportsIntoANewTableWithInferredTypesAndIntoAnExistingOne()
   {
-    var path = Path.Combine(Path.GetTempPath(), $"zsql-import-{Guid.NewGuid():N}.csv");
+    var path = Path.Combine(Path.GetTempPath(), $"ztsql-import-{Guid.NewGuid():N}.csv");
     try
     {
       File.WriteAllText(path, "id,zip,score,born\n1,02134,1.5,2024-01-31\n2,,2,\n");
@@ -97,7 +97,7 @@ public class CsvImportTests
   [Test]
   public void FailedImportLeavesNothingBehind()
   {
-    var path = Path.Combine(Path.GetTempPath(), $"zsql-import-{Guid.NewGuid():N}.csv");
+    var path = Path.Combine(Path.GetTempPath(), $"ztsql-import-{Guid.NewGuid():N}.csv");
     try
     {
       File.WriteAllText(path, "a,b\n1,2\n3\n");

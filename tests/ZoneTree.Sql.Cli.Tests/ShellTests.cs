@@ -9,7 +9,7 @@ public class ShellTests
   string directory;
 
   [SetUp]
-  public void SetUp() => directory = Path.Combine(Path.GetTempPath(), $"zsql-tests-{Guid.NewGuid():N}");
+  public void SetUp() => directory = Path.Combine(Path.GetTempPath(), $"ztsql-tests-{Guid.NewGuid():N}");
 
   [TearDown]
   public void TearDown()
@@ -18,7 +18,7 @@ public class ShellTests
       Directory.Delete(directory, true);
   }
 
-  /// <summary>Runs zsql as a pipe would: no terminal, so no colors, banner or status lines.</summary>
+  /// <summary>Runs ztsql as a pipe would: no terminal, so no colors, banner or status lines.</summary>
   static Outcome Run(string directory, string input, params string[] args)
   {
     var options = Arguments.Parse(directory != null ? [directory, .. args] : args, out _);
@@ -198,5 +198,16 @@ public class ShellTests
     var result = Run(null, ".info\n", "--memory");
     Assert.That(result.Out, Does.Match(@"Engine\s+ZoneTree\.Sql \S+ on ZoneTree . not SQLite"));
     Assert.That(result.Out, Does.Match(@"Dialect\s+SQLite SQL with strict types . sqlite_version\(\) reports 3\.\d+\.\d+, the SQLite feature level tools can rely on"));
+  }
+
+  [Test]
+  public void TheTimerStartsOffAndInfoShowsIt()
+  {
+    Assert.That(Run(null, ".info\n", "--memory").Out, Does.Match(@"Output\s+.* timer off\n"));
+    // `.timer` alone reports the state and keeps it; `.timer on` and `.timer off` change it.
+    var result = Run(null, ".timer\n.info\n.timer on\n.timer\n.info\n.timer off\n.info\n", "--memory");
+    var states = System.Text.RegularExpressions.Regex.Matches(result.Out, @"Output\s+.* timer (on|off)\n")
+        .Select(m => m.Groups[1].Value);
+    Assert.That(states, Is.EqualTo(new[] { "off", "on", "off" }));
   }
 }

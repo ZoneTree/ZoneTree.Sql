@@ -19,7 +19,7 @@ try
   }
   if (action == Arguments.Action.Version)
   {
-    stdout.Write($"zsql {typeof(ZoneTreeSqlDatabase).Assembly.GetName().Version?.ToString(3)}\n");
+    stdout.Write($"ztsql {typeof(ZoneTreeSqlDatabase).Assembly.GetName().Version?.ToString(3)}\n");
     stdout.Flush();
     return 0;
   }
@@ -27,7 +27,7 @@ try
 catch (ShellException e)
 {
   var t = Terminal.WantsColors(Console.IsErrorRedirected) ? Theme.Colored : Theme.Plain;
-  stderr.Write(t.Paint(t.Error, "zsql: " + e.Message) + "\n" + t.Paint(t.Muted, "Run zsql --help for usage.") + "\n");
+  stderr.Write(t.Paint(t.Error, "ztsql: " + e.Message) + "\n" + t.Paint(t.Muted, "Run ztsql --help for usage.") + "\n");
   return 2;
 }
 
@@ -48,7 +48,7 @@ try
 catch (Exception e) when (e is ShellException or ZoneTreeSqlException or IOException or UnauthorizedAccessException)
 {
   var t = Terminal.WantsColors(Console.IsErrorRedirected) ? Theme.Colored : Theme.Plain;
-  stderr.Write(t.Paint(t.Error, "zsql: " + e.Message) + "\n");
+  stderr.Write(t.Paint(t.Error, "ztsql: " + e.Message) + "\n");
   return 1;
 }
 return shell.Run();
@@ -180,10 +180,10 @@ namespace ZoneTree.Sql.Cli
         }
         else
         {
-          // `zsql "SELECT 1"` would make a directory named after the query: say what was meant instead.
+          // `ztsql "SELECT 1"` would make a directory named after the query: say what was meant instead.
           var word = first.TrimStart().Split([' ', '\t', '\n', ';', '('], 2)[0];
           if (SqlWords.Contains(word) && first.Trim().Contains(' ') && !Directory.Exists(first))
-            throw new ShellException($"the first argument is the database directory, and \"{Shorten(first)}\" looks like SQL; for an in-memory database use: zsql --memory \"{Shorten(first)}\"");
+            throw new ShellException($"the first argument is the database directory, and \"{Shorten(first)}\" looks like SQL; for an in-memory database use: ztsql --memory \"{Shorten(first)}\"");
           options.Directory = first;
           positional.RemoveAt(0);
         }
@@ -200,10 +200,10 @@ namespace ZoneTree.Sql.Cli
       string A(string text) => t.Paint(t.Accent, text);
       string M(string text) => t.Paint(t.Muted, text);
       return $"""
-        {t.Paint(t.Prompt, "zsql")} {M("— an interactive shell for ZoneTree.Sql databases")}
+        {t.Paint(t.Prompt, "ztsql")} {M("— an interactive shell for ZoneTree.Sql databases")}
 
         {H("Usage")}
-          zsql [options] [DIRECTORY] [SQL...]
+          ztsql [options] [DIRECTORY] [SQL...]
 
           Opens the database in DIRECTORY, creating it when the directory is new or empty,
           and starts the shell. SQL arguments run and exit. Without DIRECTORY the database
@@ -227,12 +227,12 @@ namespace ZoneTree.Sql.Cli
           {A("-h, --help")}           Show this help
 
         {H("Examples")}
-          zsql ./shop                                  {M("Start the shell on ./shop")}
-          zsql ./shop "SELECT * FROM orders LIMIT 5"   {M("Run a query and exit")}
-          zsql ./shop -f schema.sql                    {M("Run a script")}
-          zsql ./shop --csv "SELECT * FROM orders" > orders.csv
-          zsql ./shop -c ".import orders.csv"          {M("Load a CSV file into a new table")}
-          zsql ./shop -c .dump > shop.sql              {M("Back up as SQL")}
+          ztsql ./shop                                  {M("Start the shell on ./shop")}
+          ztsql ./shop "SELECT * FROM orders LIMIT 5"   {M("Run a query and exit")}
+          ztsql ./shop -f schema.sql                    {M("Run a script")}
+          ztsql ./shop --csv "SELECT * FROM orders" > orders.csv
+          ztsql ./shop -c ".import orders.csv"          {M("Load a CSV file into a new table")}
+          ztsql ./shop -c .dump > shop.sql              {M("Back up as SQL")}
 
         In the shell, .help lists the commands and keys.
 

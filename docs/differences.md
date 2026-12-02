@@ -49,7 +49,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `VACUUM INTO 'path'` | Writes a compacted copy to a new file | Writes a compacted copy, from one snapshot, to a new directory; TEMP tables stay out, as in SQLite |
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
 | A database | One file | A directory, or one file with `Single File=True` (a ZoneTree single-file container, design §2.7) |
-| `sqlite_version()` | The version of the SQLite library | Always `3.46.0`: the SQLite feature level ZoneTree.Sql speaks, for tools and ORMs that check the version before they use newer syntax such as `RETURNING`, `DROP COLUMN`, `STRICT` tables or `->>`. It is not the engine. `zonetree_sql_version()` returns ZoneTree.Sql's own version, and zsql's `.info` shows both |
+| `sqlite_version()` | The version of the SQLite library | Always `3.46.0`: the SQLite feature level ZoneTree.Sql speaks, for tools and ORMs that check the version before they use newer syntax such as `RETURNING`, `DROP COLUMN`, `STRICT` tables or `->>`. It is not the engine. `zonetree_sql_version()` returns ZoneTree.Sql's own version, and ztsql's `.info` shows both |
 
 ## Results in sqllogictest
 

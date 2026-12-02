@@ -41,7 +41,7 @@ sealed class LiveStatus : IDisposable
       stopped = true;
       return;
     }
-    thread = new Thread(Run) { IsBackground = true, Name = "zsql status" };
+    thread = new Thread(Run) { IsBackground = true, Name = "ztsql status" };
     thread.Start();
   }
 

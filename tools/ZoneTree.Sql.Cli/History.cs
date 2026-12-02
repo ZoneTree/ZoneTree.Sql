@@ -29,18 +29,18 @@ sealed class History
   public static History InMemory() => new(null);
 
   /// <summary>
-  /// The history at ZSQL_HISTORY, or ~/.zsql_history. An unreadable file gives an empty
+  /// The history at ZTSQL_HISTORY, or ~/.ztsql_history. An unreadable file gives an empty
   /// history: history is a convenience, never a reason to fail.
   /// </summary>
   public static History Load(string path = null)
   {
-    path ??= Environment.GetEnvironmentVariable("ZSQL_HISTORY");
+    path ??= Environment.GetEnvironmentVariable("ZTSQL_HISTORY");
     if (string.IsNullOrEmpty(path))
     {
       var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
       if (string.IsNullOrEmpty(home))
         return InMemory();
-      path = Path.Combine(home, ".zsql_history");
+      path = Path.Combine(home, ".ztsql_history");
     }
     var history = new History(path);
     try

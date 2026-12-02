@@ -752,7 +752,7 @@ handling ports easily:
 
 ### 10.4 CLI shell
 
-`zt-sql <dir>`: a read-eval loop, dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode`,
+`ztsql <dir>`: a read-eval loop, dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode`,
 `.import` for CSV, `.dump`), and `EXPLAIN` output. It is the everyday tool for working on the engine.
 
 ## 11. Observability

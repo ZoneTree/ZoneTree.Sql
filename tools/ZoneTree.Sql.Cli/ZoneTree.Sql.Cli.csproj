@@ -3,12 +3,12 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFrameworks>net11.0</TargetFrameworks>
-    <AssemblyName>zsql</AssemblyName>
+    <AssemblyName>ztsql</AssemblyName>
     <RootNamespace>ZoneTree.Sql.Cli</RootNamespace>
     <PackageId>ZoneTree.Sql.Cli</PackageId>
-    <Description>zsql: an interactive shell for ZoneTree.Sql databases.</Description>
+    <Description>ztsql: an interactive shell for ZoneTree.Sql databases.</Description>
     <PackAsTool>true</PackAsTool>
-    <ToolCommandName>zsql</ToolCommandName>
+    <ToolCommandName>ztsql</ToolCommandName>
     <IsAotCompatible>true</IsAotCompatible>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>

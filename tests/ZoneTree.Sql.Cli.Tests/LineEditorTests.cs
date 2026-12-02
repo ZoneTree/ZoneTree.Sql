@@ -163,7 +163,7 @@ public class LineEditorTests
   [Test]
   public void HistoryKeepsMultiLineEntriesAcrossSessions()
   {
-    var path = Path.Combine(Path.GetTempPath(), $"zsql-history-{Guid.NewGuid():N}");
+    var path = Path.Combine(Path.GetTempPath(), $"ztsql-history-{Guid.NewGuid():N}");
     try
     {
       var history = History.Load(path);

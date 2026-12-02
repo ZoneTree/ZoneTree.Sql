@@ -146,8 +146,14 @@ sealed partial class Shell
           Success($"NULL shows as '{print.NullText}'");
           break;
         case "timer":
-          timer = Toggle(args, timer);
-          Success($"Timer is {(timer ? "on" : "off")}");
+          // `.timer` alone reports the state: flipping it would turn the timer off for someone checking it.
+          if (args.Count > 0)
+          {
+            timer = Toggle(args, timer);
+            Success($"Timer is {(timer ? "on" : "off")}");
+          }
+          else
+            Note($"Timer is {(timer ? "on" : "off")}; .timer on or .timer off changes it");
           break;
         case "echo":
           echo = Toggle(args, echo);
@@ -711,7 +717,7 @@ sealed partial class Shell
     rows.Add(("Settings", $"{(session.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {database.Options.Synchronous.ToString().ToLowerInvariant()} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
     rows.Add(("Session", session.InTransaction ? "in a transaction" : "no open transaction"));
     rows.Add(("Output", $"{ModeName(print.Mode)}{(outputPath != null ? " to " + outputPath : "")} {glyphs.Dot} max rows {(print.MaxRows == 0 ? "all" : print.MaxRows.ToString(CultureInfo.InvariantCulture))} {glyphs.Dot} timer {(timer ? "on" : "off")}"));
-    rows.Add(("History", Environment.GetEnvironmentVariable("ZSQL_HISTORY") ?? "~/.zsql_history"));
+    rows.Add(("History", Environment.GetEnvironmentVariable("ZTSQL_HISTORY") ?? "~/.ztsql_history"));
     var width = rows.Max(r => r.Item1.Length) + 2;
     var sb = new StringBuilder();
     foreach (var (key, value) in rows)
