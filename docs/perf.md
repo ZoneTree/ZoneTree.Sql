@@ -6,7 +6,8 @@ so it can be rerun.
 ## Machine
 
 Intel Core Ultra 7 265KF (20 cores), 62 GB RAM, NVMe SSD, Linux, .NET 10, server GC,
-`DOTNET_TieredCompilation=0`.
+`DOTNET_TieredCompilation=0`. The numbers below were measured on .NET 10; the benchmark
+projects now target .NET 11, so later runs use it.
 
 The OLTP, workload, analytics and TPC-H scale factor 1 tables below come from one pass on an
 idle machine on 2026-11-30, against ZoneTree's perf-backlog branch (e722215) and
@@ -27,8 +28,8 @@ mmap. Rerun:
 ```bash
 cd benchmarks/ZoneTree.Sql.Floor
 dotnet build -c Release
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Floor.dll 1000000
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Floor.dll 1000000 keys
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Floor.dll 1000000
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Floor.dll 1000000 keys
 ```
 
 | Operation | ZoneTree MVCC | SQLite raw | Microsoft.Data.Sqlite |
@@ -132,9 +133,9 @@ measured 0.94x (400K against 427K rows/s) and the checkpoint after it 2.36 s.
 Rerun, one pair of engines per process:
 
 ```bash
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-native,sqlite-raw
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-ado,sqlite-ado
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-dapper,sqlite-dapper
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-native,sqlite-raw
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-ado,sqlite-ado
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Benchmarks.dll 1000000 100000 zonetree-sql-dapper,sqlite-dapper
 ```
 
 - **Writes that commit win by an order of magnitude**: ZoneTree's WAL appends, where SQLite
@@ -149,7 +150,7 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dl
 their engine and SQL parts on the same keys (1M rows):
 
 ```bash
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll breakdown 1000000 200
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Benchmarks.dll breakdown 1000000 200
 ```
 
 O3, `SELECT id, name, reputation ... WHERE country = ? AND status = ? ORDER BY id LIMIT 50`:
@@ -305,7 +306,7 @@ engines. Rerun:
 ```bash
 cd benchmarks/ZoneTree.Sql.Benchmarks
 dotnet build -c Release
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/ZoneTree.Sql.Benchmarks.dll tpch 1 zonetree-sql-native,sqlite-raw 2
+DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Benchmarks.dll tpch 1 zonetree-sql-native,sqlite-raw 2
 ```
 
 Scale factor 1 (6M `lineitem` rows):
