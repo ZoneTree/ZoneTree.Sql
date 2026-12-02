@@ -166,16 +166,19 @@ on Windows), which takes the place of the `LOCK` file.
   therefore never exposes the stale bytes of a deleted file, and `Flush(true)` makes a file's data and length
   durable in one step.
 - **Syncs:** a WAL sync is one `fdatasync` of the container when other files have little unsynced data, and
-  otherwise two range-limited durable writes (`RWF_DSYNC`) of the WAL's new bytes and the journal group, so a
-  commit under `synchronous=FULL` does not wait for megabytes a merge has in the page cache. The container keeps
+  otherwise a range sync of the WAL's bytes (`msync` over a mapping of the range, which Linux serves as an
+  `fdatasync` of that range alone, the mapped tail included) together with a durable write (`RWF_DSYNC`) of the
+  journal group when the file has new records, so a commit under `synchronous=FULL` does not wait for megabytes
+  a merge has in the page cache. The container keeps
   space allocated ahead of its used end (`fallocate`, an eighth of its size up to 256 MiB), so appends change no
   file size and allocate no blocks, and ext4 has no ordered data to write back before such a sync.
 - **The WAL tail** is memory-mapped, as on a local disk: an append under `synchronous=NORMAL` is a store into
   the page cache, not a system call. The container maps the tail file's own extent, after moving the file into
   one extent and making it durable.
 - **Free space:** extents of deleted or truncated files become free once the record that frees them is
-  durable, and the file shrinks when its free tail reaches 16 MiB. There is no relocation of live extents:
-  `VACUUM INTO` a new file compacts.
+  durable, and the file shrinks when its free tail reaches 16 MiB. `SingleFileOptions.PunchThreshold` (off by
+  default) also punches freed extents out of the file, so its disk use follows its live data. There is no
+  relocation of live extents: `VACUUM INTO` a new file compacts.
 - **Recovery** replays the journal over the snapshot, verifies the claims, syncs once, and checkpoints. A
   clean close leaves nothing to recover, so the next open reads no file data and writes nothing.
 - **Read-only** (`ZoneSqlOptions.ReadOnly`, §5.9) opens the container read-only, with a shared lock instead
