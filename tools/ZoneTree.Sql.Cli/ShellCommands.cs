@@ -703,8 +703,10 @@ sealed partial class Shell
     var schemaRows = SchemaRows();
     int Count(string type) => schemaRows.Count(r => r[0] == type);
     rows.Add(("Objects", $"{Terminal.Count(Count("table"), "table")} {glyphs.Dot} {Terminal.Count(Count("index"), "index", "indexes")} {glyphs.Dot} {Terminal.Count(Count("view"), "view")} {glyphs.Dot} {Terminal.Count(Count("trigger"), "trigger")}"));
+    // sqlite_version() is not the engine: it is the SQLite feature level that tools can count on.
     var sqlite = SchemaCache.Query(session, "SELECT sqlite_version()")[0][0];
-    rows.Add(("Engine", $"ZoneTree.Sql {Version()} {glyphs.Dot} SQLite {sqlite} syntax with strict types"));
+    rows.Add(("Engine", $"ZoneTree.Sql {Version()} on ZoneTree {glyphs.Dot} not SQLite"));
+    rows.Add(("Dialect", $"SQLite SQL with strict types {glyphs.Dot} sqlite_version() reports {sqlite}, the SQLite feature level tools can rely on"));
     var foreignKeys = SchemaCache.Query(session, "PRAGMA foreign_keys")[0][0] == "1";
     rows.Add(("Settings", $"{(session.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {database.Options.Synchronous.ToString().ToLowerInvariant()} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
     rows.Add(("Session", session.InTransaction ? "in a transaction" : "no open transaction"));

@@ -191,4 +191,12 @@ public class ShellTests
     Assert.That(Shell.Closest("custmers", ["customers", "orders"]), Is.EqualTo("customers"));
     Assert.That(Shell.Closest("zzz", ["customers", "orders"]), Is.Null);
   }
+
+  [Test]
+  public void InfoSaysTheEngineIsNotSqliteAndWhatSqliteVersionMeans()
+  {
+    var result = Run(null, ".info\n", "--memory");
+    Assert.That(result.Out, Does.Match(@"Engine\s+ZoneTree\.Sql \S+ on ZoneTree . not SQLite"));
+    Assert.That(result.Out, Does.Match(@"Dialect\s+SQLite SQL with strict types . sqlite_version\(\) reports 3\.\d+\.\d+, the SQLite feature level tools can rely on"));
+  }
 }
