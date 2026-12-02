@@ -167,6 +167,146 @@ public sealed class SingleFileDatabaseTests
     }
   }
 
+  sealed record FileState(byte[] Bytes, DateTime Written);
+
+  static FileState Snapshot(string path) => new(File.ReadAllBytes(path), File.GetLastWriteTimeUtc(path));
+
+  static void AssertUnchanged(string path, FileState before)
+  {
+    var now = Snapshot(path);
+    Assert.That(now.Bytes, Is.EqualTo(before.Bytes), path);
+    Assert.That(now.Written, Is.EqualTo(before.Written), path);
+  }
+
+  static ZoneSqlDatabase OpenReadOnly(string path) => Open(path, options => options.ReadOnly = true);
+
+  [Test]
+  public void AReadOnlyOpenRefusesEveryWriteAndChangesNothing()
+  {
+    var path = Path.Combine(root, "readonly.ztdb");
+    using (var db = Open(path))
+    using (var s = db.OpenSession())
+    {
+      s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+      s.Execute("CREATE INDEX t_v ON t(v)");
+      s.Execute("CREATE VIEW odd AS SELECT id FROM t WHERE id % 2 = 1");
+      s.Execute("INSERT INTO t SELECT value, 'v' || value FROM generate_series(1, 2000)");
+    }
+    var before = Snapshot(path);
+    for (var round = 0; round < 2; ++round)
+    {
+      // An existing file opens as a single-file database without the option, read-only too.
+      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, ReadOnly = true }))
+      using (var s = db.OpenSession())
+      {
+        Assert.That(db.IsReadOnly, Is.True);
+        foreach (var sql in ReadOnlyTests.Writes)
+          ReadOnlyTests.AssertReadOnly(s, sql);
+        Assert.That(Assert.Throws<ZoneSqlException>(db.Checkpoint).Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly));
+        Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(2000L));
+        Assert.That(Scalar(s, "SELECT count(*) FROM odd"), Is.EqualTo(1000L));
+        Assert.That(Scalar(s, "SELECT v FROM t WHERE v = 'v7'"), Is.EqualTo("v7"));
+        Assert.That(Scalar(s, "PRAGMA integrity_check"), Is.EqualTo("ok"));
+        // VACUUM INTO writes another database, in the source's layout.
+        s.Execute("VACUUM INTO ?", Path.Combine(root, "copy" + round + ".ztdb"));
+      }
+      AssertUnchanged(path, before);
+      using (var copy = Open(Path.Combine(root, "copy" + round + ".ztdb")))
+      using (var s = copy.OpenSession())
+        Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(2000L));
+    }
+    using (var db = Open(path))
+    using (var s = db.OpenSession())
+    {
+      s.Execute("INSERT INTO t (v) VALUES ('x')");
+      Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(2001L));
+    }
+  }
+
+  [Test]
+  public void AReadOnlyOpenOfAMissingFileCreatesNothing()
+  {
+    var path = Path.Combine(root, "missing", "none.ztdb");
+    var e = Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose());
+    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    Assert.That(Directory.GetFileSystemEntries(root), Is.Empty);
+    // A container that holds no database is not one either.
+    path = Path.Combine(root, "empty.ztdb");
+    ZoneTree.AbstractFileStream.SingleFile.SingleFileStreamProvider.Open(path).Dispose();
+    var before = Snapshot(path);
+    e = Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose());
+    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    AssertUnchanged(path, before);
+  }
+
+  [Test]
+  public void ReadOnlyProcessesShareTheFileAndExcludeAWriter()
+  {
+    var path = Path.Combine(root, "shared.ztdb");
+    using (var db = Open(path))
+    using (var s = db.OpenSession())
+    {
+      s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+      s.Execute("INSERT INTO t VALUES (1), (2)");
+    }
+    foreach (var mode in new[] { "readonly", "write" })
+    {
+      using var child = TestProcess.Start("hold", path, mode);
+      // The message reads the child's errors only when the assertion fails: it would wait for the child to exit.
+      Assert.That(child.StandardOutput.ReadLine(), Is.EqualTo("ready"), () => child.StandardError.ReadToEnd());
+      if (mode == "readonly")
+      {
+        using (var db = OpenReadOnly(path))
+        using (var s = db.OpenSession())
+          Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(2L));
+      }
+      else
+      {
+        Assert.That(Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose()).Code,
+            Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+      }
+      Assert.That(Assert.Throws<ZoneSqlException>(() => Open(path).Dispose()).Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+      child.StandardInput.WriteLine("done");
+      child.StandardInput.Flush();
+      Assert.That(child.WaitForExit(60_000), Is.True);
+      Assert.That(child.ExitCode, Is.Zero);
+    }
+  }
+
+  [Test]
+  public void AReadOnlyOpenAfterACrashRecoversWithoutWriting()
+  {
+    var path = Path.Combine(root, "crash.ztdb");
+    long returned = 0;
+    using (var child = TestProcess.Start("write", path, nameof(SynchronousMode.Normal), "1500"))
+    {
+      string line;
+      while ((line = child.StandardOutput.ReadLine()) != null)
+        returned = long.Parse(line, System.Globalization.CultureInfo.InvariantCulture);
+      Assert.That(child.WaitForExit(60_000), Is.True);
+      Assert.That(child.ExitCode, Is.EqualTo(3), () => child.StandardError.ReadToEnd());
+    }
+    Assert.That(returned, Is.GreaterThan(0));
+    var before = Snapshot(path);
+    for (var round = 0; round < 2; ++round)
+    {
+      using (var db = OpenReadOnly(path))
+      using (var s = db.OpenSession())
+      {
+        Assert.That((long)Scalar(s, "SELECT count(*) FROM t WHERE id <= " + returned), Is.EqualTo(returned));
+        Assert.That((long)Scalar(s, "SELECT max(id) FROM t"), Is.InRange(returned, returned + 1));
+        Assert.That(Scalar(s, "PRAGMA integrity_check"), Is.EqualTo("ok"));
+      }
+      AssertUnchanged(path, before);
+    }
+    using (var db = Open(path))
+    using (var s = db.OpenSession())
+    {
+      Assert.That((long)Scalar(s, "SELECT count(*) FROM t WHERE id <= " + returned), Is.EqualTo(returned));
+      Assert.That(Scalar(s, "PRAGMA integrity_check"), Is.EqualTo("ok"));
+    }
+  }
+
   [Test]
   public void VacuumIntoKeepsTheLayoutOrTheOneItNames()
   {

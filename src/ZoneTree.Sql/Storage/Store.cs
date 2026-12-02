@@ -112,7 +112,9 @@ internal sealed class Store : IDisposable
       if (Directory.Exists(path))
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database file '{path}': it is a directory.");
       // A read-only open creates nothing, and opens the container read-only: it writes nothing to it, not even
-      // the recovery of a crashed session, and shares it with other read-only opens but not with a writer.
+      // the recovery of a crashed session, and shares it with other read-only opens but not with a writer. The
+      // trees open on a copy-on-write view of it, because loading a tree that a crash left behind writes (the
+      // operation index, the logs): those writes stay in memory, as the directory layout's would reach its files.
       if (options.ReadOnly && !File.Exists(path))
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{path}' to open read-only.");
       try
@@ -127,7 +129,7 @@ internal sealed class Store : IDisposable
         throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen,
             $"unable to open database file '{path}', which may be open in another process: {e.Message}", e);
       }
-      provider = container;
+      provider = options.ReadOnly ? new CopyOnWriteFileStreamProvider(container) : container;
       // The trees' directories are names inside the container.
       root = "";
     }

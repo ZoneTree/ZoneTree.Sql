@@ -25,14 +25,14 @@ public sealed class ReadOnlyTests
       Directory.GetFiles(root, "*", SearchOption.AllDirectories)
           .ToDictionary(path => path, path => (new FileInfo(path).Length, File.GetLastWriteTimeUtc(path)));
 
-  static void AssertReadOnly(ZoneSqlSession session, string sql)
+  internal static void AssertReadOnly(ZoneSqlSession session, string sql)
   {
     var e = Assert.Throws<ZoneSqlException>(() => session.Execute(sql), sql);
     Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly), sql);
     Assert.That(e.Message, Is.EqualTo("attempt to write a readonly database"), sql);
   }
 
-  static readonly string[] Writes =
+  internal static readonly string[] Writes =
   [
     "INSERT INTO t (v) VALUES ('x')",
     "INSERT INTO t (v) VALUES ('x') RETURNING id",

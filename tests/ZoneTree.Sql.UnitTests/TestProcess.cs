@@ -9,7 +9,8 @@ namespace ZoneTree.Sql.UnitTests;
 public static class TestProcess
 {
   /// <summary>
-  /// <c>hold PATH</c> opens the single-file database, prints "ready", and closes it when a line arrives on its input.
+  /// <c>hold PATH [readonly]</c> opens the single-file database, read-only if asked, prints "ready", and closes it
+  /// when a line arrives on its input.
   /// <c>write PATH SYNCHRONOUS MILLISECONDS</c> inserts rows one autocommit at a time, printing each id after its
   /// commit returns, and ends the process abruptly after the given time, without closing anything.
   /// </summary>
@@ -21,7 +22,12 @@ public static class TestProcess
     switch (args[0])
     {
       case "hold":
-        using (var database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, SingleFile = true }))
+        using (var database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+        {
+          DataDirectory = path,
+          SingleFile = true,
+          ReadOnly = args.Length > 2 && args[2] == "readonly",
+        }))
         {
           Console.WriteLine("ready");
           Console.In.ReadLine();

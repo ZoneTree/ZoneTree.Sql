@@ -178,6 +178,13 @@ on Windows), which takes the place of the `LOCK` file.
   `VACUUM INTO` a new file compacts.
 - **Recovery** replays the journal over the snapshot, verifies the claims, syncs once, and checkpoints. A
   clean close leaves nothing to recover, so the next open reads no file data and writes nothing.
+- **Read-only** (`ZoneSqlOptions.ReadOnly`, §5.9) opens the container read-only, with a shared lock instead
+  of the exclusive one: read-only opens, from any number of processes, share the file, and a writer and they
+  exclude each other. The container then writes nothing, not even recovery: after a crash it recovers the
+  files in memory, as a writable open would, and leaves the durable recovery to the next writable open. The
+  trees open on a copy-on-write view of the container (`CopyOnWriteFileStreamProvider`), because loading a
+  tree that a crash left behind writes its operation index and may rewrite its logs; those writes stay in
+  memory and are dropped at close. A directory's read-only open writes them to its files.
 
 `VACUUM INTO` writes a copy in the source's layout. A target of SQLite's URI form `file:path?single_file=1` (or
 `0`) chooses the layout.
@@ -393,7 +400,8 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   lock file or tree is created. Both ZoneTree trees are set read-only, and the transaction wrapper refuses
   a writing transaction first, with SQLite's `attempt to write a readonly database` (`ReadOnly`). Dropped
   storage is not purged and TEMP rows a crash left are not deleted; a later writable open does both.
-  `Checkpoint` and `VACUUM` fail; `VACUUM INTO` writes its copy.
+  `Checkpoint` and `VACUUM` fail; `VACUUM INTO` writes its copy. A single-file database opens its container
+  read-only, which other read-only processes may share (§2.7); a directory's `LOCK` file is exclusive.
 - **A read-only session** (`ZoneSqlSession.ReadOnly`, `PRAGMA query_only`) is SQLite's per-connection
   switch: DML, DDL (TEMP objects too, which are stored in the database's tree), `ANALYZE` and `VACUUM`
   fail with `ReadOnly`, while other sessions of the database write. Queries, `EXPLAIN`, pragmas that read,
