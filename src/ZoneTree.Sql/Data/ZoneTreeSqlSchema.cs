@@ -12,7 +12,7 @@ namespace ZoneTree.Sql;
 /// (TEMP objects included). Restrictions filter by catalog, schema, then names, in the
 /// order <c>GetSchema("Restrictions")</c> lists; a null restriction matches anything.
 /// </summary>
-public sealed partial class ZoneSqlConnection
+public sealed partial class ZoneTreeSqlConnection
 {
   static readonly (string Name, string[] Restrictions)[] Collections =
   [

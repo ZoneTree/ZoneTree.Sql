@@ -31,14 +31,14 @@ internal static class Json
   public static Document Parse(in SqlValue text)
   {
     if (text.Type == SqlType.Blob)
-      throw ZoneSqlException.Error("JSON cannot hold BLOB values");
+      throw ZoneTreeSqlException.Error("JSON cannot hold BLOB values");
     try
     {
       return new Document(JsonNode.Parse(text.Span, nodeOptions: null, documentOptions: DocumentOptions));
     }
     catch (JsonException)
     {
-      throw ZoneSqlException.Error("malformed JSON");
+      throw ZoneTreeSqlException.Error("malformed JSON");
     }
   }
 
@@ -164,7 +164,7 @@ internal static class Json
       case SqlType.Decimal:
         return JsonNode.Parse(Encoding.UTF8.GetBytes(v.ToString()));
       case SqlType.Blob:
-        throw ZoneSqlException.Error("JSON cannot hold BLOB values");
+        throw ZoneTreeSqlException.Error("JSON cannot hold BLOB values");
       case SqlType.Text when isJson:
         return Parse(v).Root;
       default:
@@ -243,7 +243,7 @@ internal static class Json
     return [.. steps];
   }
 
-  static ZoneSqlException BadPath(string path) => ZoneSqlException.Error($"bad JSON path: '{path}'");
+  static ZoneTreeSqlException BadPath(string path) => ZoneTreeSqlException.Error($"bad JSON path: '{path}'");
 
   /// <summary>The path of an -> or ->> operand: a path, an object key, or an array index (negative from the end).</summary>
   public static Step[] OperatorPath(in SqlValue v)
@@ -461,7 +461,7 @@ internal static class JsonFunctions
     Functions.Register("json_object", 0, int.MaxValue, t =>
     {
       if (t.Length % 2 != 0)
-        throw ZoneSqlException.Error("json_object() requires an even number of arguments");
+        throw ZoneTreeSqlException.Error("json_object() requires an even number of arguments");
       return Make("json_object", SqlType.Text, t.Length, Object(new bool[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: Object);
     });
     foreach (var (name, mode) in new[] { ("json_insert", Json.SetMode.Insert), ("json_replace", Json.SetMode.Replace), ("json_set", Json.SetMode.Set) })
@@ -469,7 +469,7 @@ internal static class JsonFunctions
       Functions.Register(name, 1, int.MaxValue, t =>
       {
         if (t.Length % 2 != 1)
-          throw ZoneSqlException.Error($"{name}() needs an odd number of arguments");
+          throw ZoneTreeSqlException.Error($"{name}() needs an odd number of arguments");
         return Make(name, SqlType.Text, t.Length, Set(mode, new bool[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: f => Set(mode, f));
       });
     }
@@ -509,7 +509,7 @@ internal static class JsonFunctions
     for (var i = 0; i < a.Length; i += 2)
     {
       if (a[i].Type != SqlType.Text || a[i].IsNull)
-        throw ZoneSqlException.Error("json_object() labels must be TEXT");
+        throw ZoneTreeSqlException.Error("json_object() labels must be TEXT");
       o[a[i].ToString()] = Json.FromSql(a[i + 1], json[i + 1]);
     }
     return Json.Text(o);

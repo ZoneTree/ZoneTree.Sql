@@ -30,14 +30,14 @@ public sealed class ParallelAggregateTests
     "SELECT count(*) FROM t WHERE g IN (SELECT g FROM t t2 WHERE t2.v < 50) AND v > (SELECT avg(v) FROM t)",
   ];
 
-  static ZoneSqlDatabase Open(bool parallel) => ZoneSqlDatabase.Open(new ZoneSqlOptions
+  static ZoneTreeSqlDatabase Open(bool parallel) => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
   {
     InMemory = true,
     MaxDegreeOfParallelism = parallel ? 4 : 1,
     ForceParallelPartitions = parallel ? 7 : 0,
   });
 
-  static void Fill(ZoneSqlSession s)
+  static void Fill(ZoneTreeSqlSession s)
   {
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER, r REAL, s TEXT, d DECIMAL)");
     var random = new Random(5);
@@ -70,7 +70,7 @@ public sealed class ParallelAggregateTests
     "SELECT id, (SELECT count(*) FROM t t2 WHERE t2.g = t.g) AS c FROM t WHERE id % 7 = 0 ORDER BY c DESC, id",
   ];
 
-  static List<string> Rows(ZoneSqlSession s, string sql, bool sort = true)
+  static List<string> Rows(ZoneTreeSqlSession s, string sql, bool sort = true)
   {
     var rows = new List<string>();
     using var q = s.Prepare(sql);
@@ -184,7 +184,7 @@ public sealed class JoinEstimateTests
     "SELECT d.region, count(f.id) FROM dims d LEFT JOIN facts f ON f.dim = d.id GROUP BY d.region",
   ];
 
-  static void Fill(ZoneSqlSession s)
+  static void Fill(ZoneTreeSqlSession s)
   {
     s.Execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, dim INTEGER, cat INTEGER, qty INTEGER, amount REAL)");
     s.Execute("CREATE TABLE dims (id INTEGER PRIMARY KEY, region TEXT, weight INTEGER)");
@@ -200,7 +200,7 @@ public sealed class JoinEstimateTests
     s.Execute("COMMIT");
   }
 
-  static List<string> Rows(ZoneSqlSession s, string sql)
+  static List<string> Rows(ZoneTreeSqlSession s, string sql)
   {
     var rows = new List<string>();
     using var q = s.Prepare(sql);
@@ -222,13 +222,13 @@ public sealed class JoinEstimateTests
     var directory = Path.Combine(Path.GetTempPath(), "ztsql-join-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using var reference = ZoneSqlDatabase.OpenInMemory();
+      using var reference = ZoneTreeSqlDatabase.OpenInMemory();
       using var referenceSession = reference.OpenSession();
       Fill(referenceSession);
-      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = directory }))
+      using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = directory }))
       using (var s = db.OpenSession())
         Fill(s);
-      using var file = ZoneSqlDatabase.Open(new ZoneSqlOptions
+      using var file = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
       {
         DataDirectory = directory,
         MaxDegreeOfParallelism = parallel ? 4 : 1,
@@ -287,7 +287,7 @@ public sealed class AnalyzedJoinTests
     "SELECT d.id, count(f.id) FROM dims d LEFT JOIN facts f ON f.dim = d.id WHERE d.weight > 90 GROUP BY d.id",
   ];
 
-  static void Fill(ZoneSqlSession s)
+  static void Fill(ZoneTreeSqlSession s)
   {
     s.Execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, dim INTEGER, cat INTEGER, qty INTEGER, amount REAL)");
     s.Execute("CREATE TABLE dims (id INTEGER PRIMARY KEY, region TEXT, weight INTEGER)");
@@ -310,7 +310,7 @@ public sealed class AnalyzedJoinTests
     s.Execute("COMMIT");
   }
 
-  static List<string> Rows(ZoneSqlSession s, string sql)
+  static List<string> Rows(ZoneTreeSqlSession s, string sql)
   {
     var rows = new List<string>();
     using var q = s.Prepare(sql);
@@ -325,7 +325,7 @@ public sealed class AnalyzedJoinTests
     return rows;
   }
 
-  static string Plan(ZoneSqlSession s, string sql)
+  static string Plan(ZoneTreeSqlSession s, string sql)
   {
     using var q = s.Prepare("EXPLAIN QUERY PLAN " + sql);
     var lines = new List<string>();
@@ -338,10 +338,10 @@ public sealed class AnalyzedJoinTests
   [TestCase(true)]
   public void AnalyzedJoinsMatch(bool parallel)
   {
-    using var reference = ZoneSqlDatabase.OpenInMemory();
+    using var reference = ZoneTreeSqlDatabase.OpenInMemory();
     using var plain = reference.OpenSession();
     Fill(plain);
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, MaxDegreeOfParallelism = parallel ? 4 : 1, ForceParallelPartitions = parallel ? 5 : 0, ParallelScanThreshold = parallel ? 0 : 100_000 });
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, MaxDegreeOfParallelism = parallel ? 4 : 1, ForceParallelPartitions = parallel ? 5 : 0, ParallelScanThreshold = parallel ? 0 : 100_000 });
     using var analyzed = db.OpenSession();
     Fill(analyzed);
     analyzed.Execute("ANALYZE");
@@ -358,7 +358,7 @@ public sealed class AnalyzedJoinTests
   [Test]
   public void AnalyzeRecordsStatistics()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     Fill(s);
     s.Execute("ANALYZE facts");
@@ -369,7 +369,7 @@ public sealed class AnalyzedJoinTests
     Assert.That(stats.Columns[cat.ColumnId].Distinct, Is.EqualTo(8));
     Assert.That(stats.Columns[dim.ColumnId].Distinct, Is.InRange(124, 132));
     Assert.That(stats.Columns[dim.ColumnId].Nulls, Is.InRange(200, 400));
-    Assert.That(() => s.Execute("ANALYZE nope"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => s.Execute("ANALYZE nope"), Throws.TypeOf<ZoneTreeSqlException>());
     s.Execute("ANALYZE facts_dim");
     s.Execute("ANALYZE main");
   }

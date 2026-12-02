@@ -13,7 +13,7 @@ public sealed class OpenCloseTests
     var root = Path.Combine(Path.GetTempPath(), "ztsql-openclose-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
@@ -22,7 +22,7 @@ public sealed class OpenCloseTests
       var before = Files(root);
       for (var round = 0; round < 2; ++round)
       {
-        using (var db = ZoneSqlDatabase.Open(root))
+        using (var db = ZoneTreeSqlDatabase.Open(root))
         using (var s = db.OpenSession())
           Assert.That(s.ExecuteScalar("SELECT v FROM t WHERE id = 7"), Is.EqualTo("v7"));
         Assert.That(Files(root), Is.EqualTo(before), $"round {round}");

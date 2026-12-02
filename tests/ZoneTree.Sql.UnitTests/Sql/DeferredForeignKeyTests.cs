@@ -24,7 +24,7 @@ public sealed class DeferredForeignKeyTests : SqlTestBase
   }
 
   static void Fails(Action action) =>
-      Assert.That(action, Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY constraint failed"));
+      Assert.That(action, Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("FOREIGN KEY constraint failed"));
 
   [Test]
   public void ChecksAtCommit()

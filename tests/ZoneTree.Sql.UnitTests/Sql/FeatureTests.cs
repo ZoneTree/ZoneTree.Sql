@@ -45,7 +45,7 @@ public sealed class FeatureTests : SqlTestBase
     Exec("UPDATE t SET v = v - 5 WHERE id = 1");
     Exec("DELETE FROM t WHERE id = 2");
     Assert.That(Query("SELECT what, oldv, newv FROM log"), Is.EqualTo("ins|NULL|10\nins|NULL|20\nup|10|11\nup|20|21\ndel|21|NULL"));
-    var e = Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO t VALUES (3, -1)"));
+    var e = Assert.Catch<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES (3, -1)"));
     Assert.That(e.Message, Is.EqualTo("negative"));
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("1"));
     Exec("DROP TRIGGER t_guard");
@@ -95,10 +95,10 @@ public sealed class ForeignKeyTests : SqlTestBase
     Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id), v TEXT)");
     Exec("INSERT INTO p VALUES (1, 'a')");
     Exec("INSERT INTO c VALUES (1, 1, 'x'), (2, NULL, 'y')");
-    var e = Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO c VALUES (3, 9, 'z')"));
+    var e = Assert.Catch<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES (3, 9, 'z')"));
     Assert.That(e.Message, Is.EqualTo("FOREIGN KEY constraint failed"));
-    Assert.Catch<ZoneSqlException>(() => Exec("UPDATE c SET p_id = 5 WHERE id = 1"));
-    Assert.Catch<ZoneSqlException>(() => Exec("DELETE FROM p WHERE id = 1"));
+    Assert.Catch<ZoneTreeSqlException>(() => Exec("UPDATE c SET p_id = 5 WHERE id = 1"));
+    Assert.Catch<ZoneTreeSqlException>(() => Exec("DELETE FROM p WHERE id = 1"));
     Exec("PRAGMA foreign_keys = OFF");
     Exec("INSERT INTO c VALUES (3, 9, 'z')");
     Exec("PRAGMA foreign_keys = ON");
@@ -142,7 +142,7 @@ public sealed class GeneratedColumnTests : SqlTestBase
     Assert.That(Query("SELECT a, b, total, label FROM t ORDER BY a"), Is.EqualTo("1|2|3|#3\n10|20|30|#30"));
     Exec("UPDATE t SET b = 5 WHERE a = 1");
     Assert.That(Query("SELECT label FROM t WHERE total = 6"), Is.EqualTo("#6"));
-    Assert.Catch<ZoneSqlException>(() => Exec("INSERT INTO t (a, b, total) VALUES (1, 1, 1)"));
+    Assert.Catch<ZoneTreeSqlException>(() => Exec("INSERT INTO t (a, b, total) VALUES (1, 1, 1)"));
   }
 }
 
@@ -175,10 +175,10 @@ public sealed class WriteBehindTests : SqlTestBase
       insert.Bind(1, 20_001L);
       insert.Bind(2, "u19999@x");
       insert.Bind(3, 1L);
-      Assert.Catch<ZoneSqlException>(() => insert.Execute());
+      Assert.Catch<ZoneTreeSqlException>(() => insert.Execute());
       insert.Bind(1, 19_998L);
       insert.Bind(2, "new@x");
-      Assert.Catch<ZoneSqlException>(() => insert.Execute());
+      Assert.Catch<ZoneTreeSqlException>(() => insert.Execute());
     }
     Exec("UPDATE t SET v = v + 1000 WHERE id > 19990");
     Exec("SAVEPOINT s");

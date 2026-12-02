@@ -13,7 +13,7 @@ namespace ZoneTree.Sql;
 /// <summary>
 /// An open database. Thread-safe: sessions on any threads share it.
 /// </summary>
-public sealed class ZoneSqlDatabase : IDisposable
+public sealed class ZoneTreeSqlDatabase : IDisposable
 {
   volatile CatalogSnapshot catalog;
 
@@ -43,7 +43,7 @@ public sealed class ZoneSqlDatabase : IDisposable
   /// index expression, which must bind without the application.
   /// </summary>
   /// <param name="arguments">The number of arguments, or -1 for any.</param>
-  public void CreateFunction(string name, int arguments, SqlType returnType, ZoneSqlFunction function, bool deterministic = true) =>
+  public void CreateFunction(string name, int arguments, SqlType returnType, ZoneTreeSqlFunction function, bool deterministic = true) =>
       functions.AddScalar(name, arguments, returnType, function, deterministic);
 
   /// <summary>
@@ -51,7 +51,7 @@ public sealed class ZoneSqlDatabase : IDisposable
   /// collations and indexes. Indexes store keys in its order: a database that uses it must
   /// have it registered, with the same order, before its statements run.
   /// </summary>
-  public static void RegisterCollation(string name, ZoneSqlCollation sortKey) => Collations.Register(name, sortKey);
+  public static void RegisterCollation(string name, ZoneTreeSqlCollation sortKey) => Collations.Register(name, sortKey);
 
   /// <summary>Registers a collation that orders text as a culture does, through its sort keys.</summary>
   public static void RegisterCollation(string name, System.Globalization.CompareInfo compareInfo, System.Globalization.CompareOptions options = System.Globalization.CompareOptions.None)
@@ -67,22 +67,22 @@ public sealed class ZoneSqlDatabase : IDisposable
   /// <paramref name="merge"/>, which combines the states of disjoint rows, the aggregate
   /// runs in parallel over large tables.
   /// </summary>
-  public void CreateAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+  public void CreateAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneTreeSqlAggregateStep<TState> step,
       Func<TState, SqlValue> result, Func<TState, TState, TState> merge = null) =>
       functions.AddAggregate(name, arguments, returnType, seed, step, result, merge);
 
-  public ZoneSqlOptions Options { get; }
+  public ZoneTreeSqlOptions Options { get; }
 
   /// <summary>
-  /// Opened with <see cref="ZoneSqlOptions.ReadOnly"/>: every session is read-only, and
-  /// statements that would change the database fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>.
+  /// Opened with <see cref="ZoneTreeSqlOptions.ReadOnly"/>: every session is read-only, and
+  /// statements that would change the database fail with <see cref="ZoneTreeSqlErrorCode.ReadOnly"/>.
   /// </summary>
   public bool IsReadOnly { get; }
 
   internal void EnsureWritable()
   {
     if (IsReadOnly)
-      throw ZoneSqlException.ReadOnlyDatabase();
+      throw ZoneTreeSqlException.ReadOnlyDatabase();
   }
 
   /// <summary>Serializes DDL transactions.</summary>
@@ -94,7 +94,7 @@ public sealed class ZoneSqlDatabase : IDisposable
   /// <summary>DML commits hold it shared, DDL commit and publication exclusive.</summary>
   internal ReaderWriterLockSlim SchemaLock { get; } = new(LockRecursionPolicy.NoRecursion);
 
-  ZoneSqlDatabase(ZoneSqlOptions options)
+  ZoneTreeSqlDatabase(ZoneTreeSqlOptions options)
   {
     Options = options;
     IsReadOnly = options.ReadOnly;
@@ -118,23 +118,23 @@ public sealed class ZoneSqlDatabase : IDisposable
   }
 
   /// <summary>Opens or creates the database in a directory.</summary>
-  public static ZoneSqlDatabase Open(string directory) => Open(new ZoneSqlOptions { DataDirectory = directory });
+  public static ZoneTreeSqlDatabase Open(string directory) => Open(new ZoneTreeSqlOptions { DataDirectory = directory });
 
-  public static ZoneSqlDatabase Open(ZoneSqlOptions options)
+  public static ZoneTreeSqlDatabase Open(ZoneTreeSqlOptions options)
   {
     ArgumentNullException.ThrowIfNull(options);
     if (!options.InMemory && string.IsNullOrEmpty(options.DataDirectory))
       throw new ArgumentException("A data directory is required for a database that is not in memory.", nameof(options));
-    return new ZoneSqlDatabase(options);
+    return new ZoneTreeSqlDatabase(options);
   }
 
   /// <summary>Creates a database that lives in memory only.</summary>
-  public static ZoneSqlDatabase OpenInMemory() => Open(new ZoneSqlOptions { InMemory = true });
+  public static ZoneTreeSqlDatabase OpenInMemory() => Open(new ZoneTreeSqlOptions { InMemory = true });
 
-  public ZoneSqlSession OpenSession()
+  public ZoneTreeSqlSession OpenSession()
   {
     ObjectDisposedException.ThrowIf(disposed != 0, this);
-    return new ZoneSqlSession(this);
+    return new ZoneTreeSqlSession(this);
   }
 
   internal long NextExecutionId() => Interlocked.Increment(ref executionId);

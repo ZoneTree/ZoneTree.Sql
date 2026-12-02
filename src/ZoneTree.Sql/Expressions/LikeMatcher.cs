@@ -26,7 +26,7 @@ internal abstract class LikeMatcher
       case LikeKind.Regexp:
         return new RegexMatcher(pattern);
       default:
-        throw ZoneSqlException.Error("MATCH is not supported");
+        throw ZoneTreeSqlException.Error("MATCH is not supported");
     }
   }
 

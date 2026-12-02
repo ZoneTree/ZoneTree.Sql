@@ -62,13 +62,13 @@ public static class Analytics
 
   sealed class ZoneTreeSql : IEngine
   {
-    readonly ZoneSqlDatabase db;
+    readonly ZoneTreeSqlDatabase db;
 
-    readonly ZoneSqlSession session;
+    readonly ZoneTreeSqlSession session;
 
     public ZoneTreeSql(string directory)
     {
-      db = ZoneSqlDatabase.Open(Options(directory));
+      db = ZoneTreeSqlDatabase.Open(Options(directory));
       session = db.OpenSession();
     }
 
@@ -223,7 +223,7 @@ public static class Analytics
     public void Dispose() => raw.sqlite3_close_v2(db);
   }
 
-  static ZoneSqlOptions Options(string directory) => new()
+  static ZoneTreeSqlOptions Options(string directory) => new()
   {
     DataDirectory = directory,
     CompressDiskSegments = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0",
@@ -240,7 +240,7 @@ public static class Analytics
       e.Load(rows);
       e.Stabilize();
     }
-    using var db = ZoneSqlDatabase.Open(Options(dir));
+    using var db = ZoneTreeSqlDatabase.Open(Options(dir));
     using var session = db.OpenSession();
     var table = db.Catalog.Tables["facts"];
     var b = new Storage.KeyBuilder();

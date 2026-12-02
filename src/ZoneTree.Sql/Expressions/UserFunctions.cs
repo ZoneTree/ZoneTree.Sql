@@ -5,16 +5,16 @@ using ZoneTree.Sql.Types;
 namespace ZoneTree.Sql
 {
   /// <summary>A scalar function for SQL to call: the argument values in, the result out.</summary>
-  public delegate SqlValue ZoneSqlFunction(ReadOnlySpan<SqlValue> arguments);
+  public delegate SqlValue ZoneTreeSqlFunction(ReadOnlySpan<SqlValue> arguments);
 
   /// <summary>
   /// A collation's key for UTF-8 text: comparing keys byte by byte orders text as the
   /// collation does, and equal keys mean equal text.
   /// </summary>
-  public delegate byte[] ZoneSqlCollation(ReadOnlySpan<byte> utf8);
+  public delegate byte[] ZoneTreeSqlCollation(ReadOnlySpan<byte> utf8);
 
   /// <summary>Adds one row's argument values to an aggregate's state; returns the new state.</summary>
-  public delegate TState ZoneSqlAggregateStep<TState>(TState state, ReadOnlySpan<SqlValue> arguments);
+  public delegate TState ZoneTreeSqlAggregateStep<TState>(TState state, ReadOnlySpan<SqlValue> arguments);
 }
 
 namespace ZoneTree.Sql.Expressions
@@ -38,7 +38,7 @@ namespace ZoneTree.Sql.Expressions
 
     public bool IsEmpty => scalars.Count == 0 && aggregates.Count == 0;
 
-    public void AddScalar(string name, int arguments, SqlType returnType, ZoneSqlFunction function, bool deterministic)
+    public void AddScalar(string name, int arguments, SqlType returnType, ZoneTreeSqlFunction function, bool deterministic)
     {
       ArgumentNullException.ThrowIfNull(function);
       var scalar = new ScalarFunction
@@ -58,7 +58,7 @@ namespace ZoneTree.Sql.Expressions
       }
     }
 
-    public void AddAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+    public void AddAggregate<TState>(string name, int arguments, SqlType returnType, Func<TState> seed, ZoneTreeSqlAggregateStep<TState> step,
         Func<TState, SqlValue> result, Func<TState, TState, TState> merge)
     {
       ArgumentNullException.ThrowIfNull(seed);
@@ -85,7 +85,7 @@ namespace ZoneTree.Sql.Expressions
       if (!scalars.TryGetValue(name, out var entry))
         return null;
       if (entry.Arguments >= 0 && entry.Arguments != count)
-        throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+        throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
       return entry.Function;
     }
 
@@ -109,15 +109,15 @@ namespace ZoneTree.Sql.Expressions
       {
         return Conversions.ConvertImplicit(in value, type);
       }
-      catch (ZoneSqlException)
+      catch (ZoneTreeSqlException)
       {
-        throw ZoneSqlException.Error($"{name}() returned a {value.Type.DeclaredName()} value for its {type.DeclaredName()} result");
+        throw ZoneTreeSqlException.Error($"{name}() returned a {value.Type.DeclaredName()} value for its {type.DeclaredName()} result");
       }
     }
   }
 
   /// <summary>An application's aggregate: one state per group, folded by its step.</summary>
-  internal sealed class UserAggregateState<TState>(string name, SqlType type, Func<TState> seed, ZoneSqlAggregateStep<TState> step,
+  internal sealed class UserAggregateState<TState>(string name, SqlType type, Func<TState> seed, ZoneTreeSqlAggregateStep<TState> step,
       Func<TState, SqlValue> result, Func<TState, TState, TState> merge) : AggregateState
   {
     TState[] states = [];

@@ -10,7 +10,7 @@ internal static class DatabaseRegistry
 {
   sealed class Entry
   {
-    public ZoneSqlDatabase Database;
+    public ZoneTreeSqlDatabase Database;
     public int References;
     public bool Pooling;
   }
@@ -24,7 +24,7 @@ internal static class DatabaseRegistry
     AppDomain.CurrentDomain.ProcessExit += (_, _) => ClearAll(force: true);
   }
 
-  public static ZoneSqlDatabase Acquire(string key, Func<ZoneSqlDatabase> open, bool pooling)
+  public static ZoneTreeSqlDatabase Acquire(string key, Func<ZoneTreeSqlDatabase> open, bool pooling)
   {
     lock (gate)
     {
@@ -70,7 +70,7 @@ internal static class DatabaseRegistry
 /// <summary>
 /// An ADO.NET connection to a ZoneTree.Sql database.
 /// </summary>
-public sealed partial class ZoneSqlConnection : DbConnection
+public sealed partial class ZoneTreeSqlConnection : DbConnection
 {
   string connectionString = "";
 
@@ -78,17 +78,17 @@ public sealed partial class ZoneSqlConnection : DbConnection
 
   string registryKey;
 
-  ZoneSqlDatabase privateDatabase;
+  ZoneTreeSqlDatabase privateDatabase;
 
-  internal ZoneSqlSession Session { get; private set; }
+  internal ZoneTreeSqlSession Session { get; private set; }
 
-  internal ZoneSqlTransaction Transaction { get; set; }
+  internal ZoneTreeSqlTransaction Transaction { get; set; }
 
-  public ZoneSqlConnection()
+  public ZoneTreeSqlConnection()
   {
   }
 
-  public ZoneSqlConnection(string connectionString)
+  public ZoneTreeSqlConnection(string connectionString)
   {
     ConnectionString = connectionString;
   }
@@ -109,24 +109,24 @@ public sealed partial class ZoneSqlConnection : DbConnection
 
   public override string Database => "main";
 
-  public override string DataSource => new ZoneSqlConnectionStringBuilder(connectionString).DataSource;
+  public override string DataSource => new ZoneTreeSqlConnectionStringBuilder(connectionString).DataSource;
 
-  public override string ServerVersion => typeof(ZoneSqlConnection).Assembly.GetName().Version?.ToString() ?? "0";
+  public override string ServerVersion => typeof(ZoneTreeSqlConnection).Assembly.GetName().Version?.ToString() ?? "0";
 
   public override ConnectionState State => state;
 
   /// <summary>The session behind this connection, for the native API.</summary>
-  public ZoneSqlSession NativeSession => Session ?? throw new InvalidOperationException("The connection is not open.");
+  public ZoneTreeSqlSession NativeSession => Session ?? throw new InvalidOperationException("The connection is not open.");
 
   public override void Open()
   {
     if (state == ConnectionState.Open)
       return;
-    var builder = new ZoneSqlConnectionStringBuilder(connectionString);
+    var builder = new ZoneTreeSqlConnectionStringBuilder(connectionString);
     var source = builder.DataSource;
     if (string.IsNullOrEmpty(source))
       throw new InvalidOperationException("The connection string has no Data Source.");
-    var options = new ZoneSqlOptions
+    var options = new ZoneTreeSqlOptions
     {
       Synchronous = builder.Synchronous,
       WriteConcurrency = builder.WriteConcurrency,
@@ -135,33 +135,33 @@ public sealed partial class ZoneSqlConnection : DbConnection
     };
     // Connections to a path share one database, so read-only is the session's, as it is a
     // connection's in SQLite: a writing connection may share the database with it.
-    var readOnly = builder.Mode == ZoneSqlOpenMode.ReadOnly;
-    ZoneSqlDatabase database;
-    var memory = source == ":memory:" || builder.Mode == ZoneSqlOpenMode.Memory;
-    if (memory && (source == ":memory:" || builder.Cache == ZoneSqlCacheMode.Private))
+    var readOnly = builder.Mode == ZoneTreeSqlOpenMode.ReadOnly;
+    ZoneTreeSqlDatabase database;
+    var memory = source == ":memory:" || builder.Mode == ZoneTreeSqlOpenMode.Memory;
+    if (memory && (source == ":memory:" || builder.Cache == ZoneTreeSqlCacheMode.Private))
     {
       options.InMemory = true;
-      privateDatabase = ZoneSqlDatabase.Open(options);
+      privateDatabase = ZoneTreeSqlDatabase.Open(options);
       database = privateDatabase;
     }
     else if (memory)
     {
       options.InMemory = true;
       registryKey = "memory:" + source;
-      database = DatabaseRegistry.Acquire(registryKey, () => ZoneSqlDatabase.Open(options), pooling: false);
+      database = DatabaseRegistry.Acquire(registryKey, () => ZoneTreeSqlDatabase.Open(options), pooling: false);
     }
     else
     {
       var path = Path.GetFullPath(source);
       options.SingleFile = builder.SingleFile || File.Exists(path);
-      if (builder.Mode == ZoneSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database: {path}");
+      if (builder.Mode == ZoneTreeSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
       // Read-only creates nothing.
       if (readOnly && !Storage.Store.Exists(path))
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database: {path}");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
       options.DataDirectory = path;
       registryKey = "file:" + path;
-      database = DatabaseRegistry.Acquire(registryKey, () => ZoneSqlDatabase.Open(options), builder.Pooling);
+      database = DatabaseRegistry.Acquire(registryKey, () => ZoneTreeSqlDatabase.Open(options), builder.Pooling);
     }
     Session = database.OpenSession();
     Session.ReadOnly = readOnly;
@@ -199,9 +199,9 @@ public sealed partial class ZoneSqlConnection : DbConnection
 
   protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => BeginTransaction(isolationLevel);
 
-  public new ZoneSqlTransaction BeginTransaction() => BeginTransaction(IsolationLevel.Unspecified);
+  public new ZoneTreeSqlTransaction BeginTransaction() => BeginTransaction(IsolationLevel.Unspecified);
 
-  public new ZoneSqlTransaction BeginTransaction(IsolationLevel isolationLevel)
+  public new ZoneTreeSqlTransaction BeginTransaction(IsolationLevel isolationLevel)
   {
     if (state != ConnectionState.Open)
       throw new InvalidOperationException("The connection is not open.");
@@ -209,21 +209,21 @@ public sealed partial class ZoneSqlConnection : DbConnection
       throw new InvalidOperationException("The connection already has a transaction.");
     var snapshot = isolationLevel is IsolationLevel.Snapshot or IsolationLevel.RepeatableRead or IsolationLevel.ReadCommitted or IsolationLevel.ReadUncommitted;
     Session.Begin(new Parsing.BeginStatement { Snapshot = snapshot && isolationLevel == IsolationLevel.Snapshot });
-    Transaction = new ZoneSqlTransaction(this, isolationLevel == IsolationLevel.Unspecified ? IsolationLevel.Serializable : isolationLevel);
+    Transaction = new ZoneTreeSqlTransaction(this, isolationLevel == IsolationLevel.Unspecified ? IsolationLevel.Serializable : isolationLevel);
     return Transaction;
   }
 
-  public new ZoneSqlCommand CreateCommand() => new() { Connection = this, Transaction = Transaction };
+  public new ZoneTreeSqlCommand CreateCommand() => new() { Connection = this, Transaction = Transaction };
 
   protected override DbCommand CreateDbCommand() => CreateCommand();
 
-  protected override DbProviderFactory DbProviderFactory => ZoneSqlFactory.Instance;
+  protected override DbProviderFactory DbProviderFactory => ZoneTreeSqlFactory.Instance;
 
   public override bool CanCreateBatch => true;
 
-  protected override DbBatch CreateDbBatch() => new ZoneSqlBatch(this);
+  protected override DbBatch CreateDbBatch() => new ZoneTreeSqlBatch(this);
 
-  public new ZoneSqlBatch CreateBatch() => new(this);
+  public new ZoneTreeSqlBatch CreateBatch() => new(this);
 
   protected override void Dispose(bool disposing)
   {
@@ -233,13 +233,13 @@ public sealed partial class ZoneSqlConnection : DbConnection
   }
 }
 
-public sealed class ZoneSqlTransaction : DbTransaction
+public sealed class ZoneTreeSqlTransaction : DbTransaction
 {
-  ZoneSqlConnection connection;
+  ZoneTreeSqlConnection connection;
 
   readonly IsolationLevel isolationLevel;
 
-  internal ZoneSqlTransaction(ZoneSqlConnection connection, IsolationLevel isolationLevel)
+  internal ZoneTreeSqlTransaction(ZoneTreeSqlConnection connection, IsolationLevel isolationLevel)
   {
     this.connection = connection;
     this.isolationLevel = isolationLevel;
@@ -249,7 +249,7 @@ public sealed class ZoneSqlTransaction : DbTransaction
 
   protected override DbConnection DbConnection => connection;
 
-  public new ZoneSqlConnection Connection => connection;
+  public new ZoneTreeSqlConnection Connection => connection;
 
   public override void Commit()
   {
@@ -289,23 +289,23 @@ public sealed class ZoneSqlTransaction : DbTransaction
   }
 }
 
-public sealed class ZoneSqlFactory : DbProviderFactory
+public sealed class ZoneTreeSqlFactory : DbProviderFactory
 {
-  public static readonly ZoneSqlFactory Instance = new();
+  public static readonly ZoneTreeSqlFactory Instance = new();
 
-  public override DbCommand CreateCommand() => new ZoneSqlCommand();
+  public override DbCommand CreateCommand() => new ZoneTreeSqlCommand();
 
-  public override DbConnection CreateConnection() => new ZoneSqlConnection();
+  public override DbConnection CreateConnection() => new ZoneTreeSqlConnection();
 
-  public override DbConnectionStringBuilder CreateConnectionStringBuilder() => new ZoneSqlConnectionStringBuilder();
+  public override DbConnectionStringBuilder CreateConnectionStringBuilder() => new ZoneTreeSqlConnectionStringBuilder();
 
-  public override DbParameter CreateParameter() => new ZoneSqlParameter();
+  public override DbParameter CreateParameter() => new ZoneTreeSqlParameter();
 
   public override bool CanCreateBatch => true;
 
-  public override DbBatch CreateBatch() => new ZoneSqlBatch();
+  public override DbBatch CreateBatch() => new ZoneTreeSqlBatch();
 
-  public override DbBatchCommand CreateBatchCommand() => new ZoneSqlBatchCommand();
+  public override DbBatchCommand CreateBatchCommand() => new ZoneTreeSqlBatchCommand();
 
-  public override DbDataSource CreateDataSource(string connectionString) => new ZoneSqlDataSource(connectionString);
+  public override DbDataSource CreateDataSource(string connectionString) => new ZoneTreeSqlDataSource(connectionString);
 }

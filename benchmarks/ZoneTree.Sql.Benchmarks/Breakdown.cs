@@ -16,7 +16,7 @@ internal static class Breakdown
   public static void Run(string directory, int rows, int reps, int loopSeconds = 0)
   {
     var env = (string name, int fallback) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
-    var options = new ZoneSqlOptions
+    var options = new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       RowCacheSize = env("ZTSQL_ROWCACHE", 65_536),
@@ -36,7 +36,7 @@ internal static class Breakdown
       },
     };
     Console.WriteLine($"defaults: part max {new ZoneTree.Options.DiskSegmentOptions().MaximumRecordCount:N0} min {new ZoneTree.Options.DiskSegmentOptions().MinimumRecordCount:N0} hints {new ZoneTree.Options.DiskSegmentOptions().SearchHintPrefetchSize} materialized {new ZoneTree.Options.DiskSegmentOptions().MaterializedEntryCacheSize}");
-    using var db = ZoneSqlDatabase.Open(options);
+    using var db = ZoneTreeSqlDatabase.Open(options);
     using var session = db.OpenSession();
     session.Execute(Schema.Create);
     foreach (var index in Schema.Indexes)

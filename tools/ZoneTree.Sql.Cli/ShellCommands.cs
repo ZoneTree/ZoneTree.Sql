@@ -552,7 +552,7 @@ sealed partial class Shell
   void Import(string path, string table)
   {
     if (session.ReadOnly)
-      throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly database");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly database");
     var progress = new ImportProgress();
     var file = Path.GetFileName(path);
     var watch = Stopwatch.StartNew();

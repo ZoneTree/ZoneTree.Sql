@@ -63,7 +63,7 @@ internal sealed class Transaction : IDisposable
       bool recordUndo)
   {
     if (!readOnly && store.ReadOnly)
-      throw ZoneSqlException.ReadOnlyDatabase();
+      throw ZoneTreeSqlException.ReadOnlyDatabase();
     tree = store.Tree;
     cache = store.RowCache;
     canIngest = store.IngestLargeTransactions;
@@ -345,15 +345,15 @@ internal sealed class Transaction : IDisposable
   void FailWithConflict()
   {
     Failed = true;
-    throw ZoneSqlException.Conflict();
+    throw ZoneTreeSqlException.Conflict();
   }
 
   void EnsureWritable()
   {
     if (writer == null)
-      throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "Cannot write in a read-only transaction.");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "Cannot write in a read-only transaction.");
     if (Failed)
-      throw new ZoneSqlException(ZoneSqlErrorCode.Busy, "The transaction was aborted by a conflict. Roll it back.");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, "The transaction was aborted by a conflict. Roll it back.");
   }
 
   /// <summary>

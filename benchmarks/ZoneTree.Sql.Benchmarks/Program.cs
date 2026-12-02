@@ -99,15 +99,15 @@ foreach (var name in engines)
   {
     "zonetree-sql-native" => new ZoneTreeSqlEngine(Path.Combine(root, "zt")),
     "sqlite-raw" => new SqliteRawEngine(Path.Combine(root, "sqlite.db")),
-    "zonetree-sql-ado" => new ZoneSqlAdoEngine(Path.Combine(root, "zt")),
+    "zonetree-sql-ado" => new ZoneTreeSqlAdoEngine(Path.Combine(root, "zt")),
     "sqlite-ado" => new SqliteAdoEngine(Path.Combine(root, "sqlite.db")),
-    "zonetree-sql-dapper" => new ZoneSqlDapperEngine(Path.Combine(root, "zt")),
+    "zonetree-sql-dapper" => new ZoneTreeSqlDapperEngine(Path.Combine(root, "zt")),
     "sqlite-dapper" => new SqliteDapperEngine(Path.Combine(root, "sqlite.db")),
     _ => throw new ArgumentException(name),
   };
   using (engine)
     all[name] = OltpBenchmark.Run(engine, rows, ops);
-  ZoneTree.Sql.ZoneSqlConnection.ClearAllPools();
+  ZoneTree.Sql.ZoneTreeSqlConnection.ClearAllPools();
   Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
   GC.Collect();
 }

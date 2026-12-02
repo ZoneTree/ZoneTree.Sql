@@ -65,14 +65,14 @@ internal sealed class IndexKeyExpressions
     if (catalog == null)
       return bound;
     if (BoundExprs.Any(bound, x => x is BoundFunction { Function.Deterministic: false }))
-      throw ZoneSqlException.Error("non-deterministic functions prohibited in index expressions");
+      throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in index expressions");
     // The entries are computed where the application's functions are not known.
     if (BoundExprs.Any(bound, x => x is BoundFunction { Function.Registered: true }))
-      throw ZoneSqlException.Error("application-defined functions prohibited in index expressions");
+      throw ZoneTreeSqlException.Error("application-defined functions prohibited in index expressions");
     if (BoundExprs.Any(bound, x => x is BoundAggregate or BoundWindow))
-      throw ZoneSqlException.Error("misuse of aggregate function in index expression");
+      throw ZoneTreeSqlException.Error("misuse of aggregate function in index expression");
     if (bound.Type == SqlType.Null)
-      throw ZoneSqlException.Error("an index expression must have a type");
+      throw ZoneTreeSqlException.Error("an index expression must have a type");
     return bound;
   }
 
@@ -84,9 +84,9 @@ internal sealed class IndexKeyExpressions
       switch (e)
       {
         case ParameterExpr:
-          throw ZoneSqlException.Error("parameters prohibited in index expressions");
+          throw ZoneTreeSqlException.Error("parameters prohibited in index expressions");
         case SubqueryExpr or ExistsExpr or InExpr { Subquery: not null } or InExpr { Table: not null }:
-          throw ZoneSqlException.Error("subqueries prohibited in index expressions");
+          throw ZoneTreeSqlException.Error("subqueries prohibited in index expressions");
       }
     }
   }

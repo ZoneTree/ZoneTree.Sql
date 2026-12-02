@@ -2,14 +2,14 @@ using System.Diagnostics;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
 
-/// <summary>ZoneSqlSession.Interrupt stops a running statement from another thread.</summary>
+/// <summary>ZoneTreeSqlSession.Interrupt stops a running statement from another thread.</summary>
 public sealed class InterruptTests : SqlTestBase
 {
   /// <summary>
   /// Runs a statement on another thread and interrupts it until it ends. An interrupt that
   /// comes before the statement starts does not stop it, so one call alone could miss.
   /// </summary>
-  static ZoneSqlException RunInterrupted(ZoneSqlSession session, Action<ZoneSqlSession> body)
+  static ZoneTreeSqlException RunInterrupted(ZoneTreeSqlSession session, Action<ZoneTreeSqlSession> body)
   {
     var task = Task.Run(() => body(session));
     var watch = Stopwatch.StartNew();
@@ -19,9 +19,9 @@ public sealed class InterruptTests : SqlTestBase
       session.Interrupt();
       ((IAsyncResult)task).AsyncWaitHandle.WaitOne(20);
     }
-    var e = Assert.Throws<AggregateException>(task.Wait).InnerException as ZoneSqlException;
+    var e = Assert.Throws<AggregateException>(task.Wait).InnerException as ZoneTreeSqlException;
     Assert.That(e, Is.Not.Null);
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     Assert.That(e.Message, Is.EqualTo("interrupted"));
     return e;
   }
@@ -75,12 +75,12 @@ public sealed class InterruptTests : SqlTestBase
     Assert.That(s.Step(), Is.True);
     Session.Interrupt();
     var rows = 1;
-    var e = Assert.Throws<ZoneSqlException>(() =>
+    var e = Assert.Throws<ZoneTreeSqlException>(() =>
     {
       while (s.Step())
         ++rows;
     });
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     Assert.That(rows, Is.LessThanOrEqualTo(2048), "the next chunk stops");
   }
 

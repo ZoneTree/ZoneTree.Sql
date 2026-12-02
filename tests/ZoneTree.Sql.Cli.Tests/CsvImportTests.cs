@@ -73,7 +73,7 @@ public class CsvImportTests
     try
     {
       File.WriteAllText(path, "id,zip,score,born\n1,02134,1.5,2024-01-31\n2,,2,\n");
-      using var database = ZoneSqlDatabase.OpenInMemory();
+      using var database = ZoneTreeSqlDatabase.OpenInMemory();
       using var session = database.OpenSession();
       var schema = new SchemaCache(() => session);
       var result = CsvImport.Run(session, schema, path, "people", new ImportProgress());
@@ -101,7 +101,7 @@ public class CsvImportTests
     try
     {
       File.WriteAllText(path, "a,b\n1,2\n3\n");
-      using var database = ZoneSqlDatabase.OpenInMemory();
+      using var database = ZoneTreeSqlDatabase.OpenInMemory();
       using var session = database.OpenSession();
       var e = Assert.Throws<ShellException>(() => CsvImport.Run(session, new SchemaCache(() => session), path, "t", new ImportProgress()));
       Assert.That(e.Message, Does.Contain("line 3"));

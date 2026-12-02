@@ -3,7 +3,7 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// <summary>A partial unique index constrains only the rows its condition matches, as in SQLite.</summary>
 public sealed class PartialUniqueIndexTests
 {
-  static ZoneSqlSession Setup(ZoneSqlDatabase db)
+  static ZoneTreeSqlSession Setup(ZoneTreeSqlDatabase db)
   {
     var s = db.OpenSession();
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT, active INTEGER)");
@@ -16,10 +16,10 @@ public sealed class PartialUniqueIndexTests
   [Test]
   public void RowsOutsideTheConditionDoNotConflict()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = Setup(db);
     Assert.That(() => s.Execute("INSERT INTO t VALUES (4, 'a', 1)"),
-        Throws.InstanceOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: t.email"));
+        Throws.InstanceOf<ZoneTreeSqlException>().With.Message.EqualTo("UNIQUE constraint failed: t.email"));
     // REPLACE of a row outside the condition replaces nothing.
     s.Execute("INSERT OR REPLACE INTO t VALUES (5, 'a', 0)");
     s.Execute("UPDATE t SET email = 'b' WHERE id = 2");
@@ -29,11 +29,11 @@ public sealed class PartialUniqueIndexTests
   [Test]
   public void ARowThatEntersTheConditionIsChecked()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = Setup(db);
     // Only active changes, but the row enters the index.
     Assert.That(() => s.Execute("UPDATE t SET active = 1 WHERE id = 1"),
-        Throws.InstanceOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: t.email"));
+        Throws.InstanceOf<ZoneTreeSqlException>().With.Message.EqualTo("UNIQUE constraint failed: t.email"));
     // It may enter once the other row leaves.
     s.Execute("UPDATE t SET active = 0 WHERE id = 3");
     s.Execute("UPDATE t SET active = 1 WHERE id = 1");

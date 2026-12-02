@@ -42,14 +42,14 @@ internal static class Pragmas
     LiteralExpr { Kind: LiteralKind.False } => "0",
     ColumnExpr c => c.Column,
     UnaryExpr { Operator: UnaryOperator.Negate, Operand: LiteralExpr { Kind: LiteralKind.Integer } i } => (-i.Integer).ToString(System.Globalization.CultureInfo.InvariantCulture),
-    _ => throw ZoneSqlException.Error("unsupported PRAGMA argument"),
+    _ => throw ZoneTreeSqlException.Error("unsupported PRAGMA argument"),
   };
 
   static bool Flag(string value) => value.ToLowerInvariant() switch
   {
     "1" or "on" or "true" or "yes" => true,
     "0" or "off" or "false" or "no" => false,
-    _ => throw ZoneSqlException.Error($"invalid boolean: {value}"),
+    _ => throw ZoneTreeSqlException.Error($"invalid boolean: {value}"),
   };
 
   static string ActionName(ForeignKeyAction action) => action switch
@@ -68,12 +68,12 @@ internal static class Pragmas
   /// parent row; by table, rowid and key id as SQLite lists them. A WITHOUT ROWID table
   /// reports NULL rowids.
   /// </summary>
-  static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneSqlSession session, CatalogSnapshot catalog, string argument)
+  static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneTreeSqlSession session, CatalogSnapshot catalog, string argument)
   {
     var r = new Result(("table", SqlType.Text), ("rowid", SqlType.Integer), ("parent", SqlType.Text), ("fkid", SqlType.Integer));
     IEnumerable<TableDef> tables;
     if (argument != null)
-      tables = [catalog.FindTable(argument) ?? throw ZoneSqlException.Error($"no such table: {argument}")];
+      tables = [catalog.FindTable(argument) ?? throw ZoneTreeSqlException.Error($"no such table: {argument}")];
     else
       tables = catalog.Tables.Values.OrderBy(t => t.ObjectId);
     foreach (var table in tables)
@@ -98,7 +98,7 @@ internal static class Pragmas
         if (parent != null && parentColumns != null)
         {
           if (parentColumns.Length != children.Length)
-            throw ZoneSqlException.Error($"foreign key mismatch - \"{table.Name}\" referencing \"{fk.ParentTable}\"");
+            throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{table.Name}\" referencing \"{fk.ParentTable}\"");
           sql += $" AND NOT EXISTS (SELECT 1 FROM {Quote(parent.Name)} AS p WHERE " +
               string.Join(" AND ", parentColumns.Select((p, i) => $"p.{Quote(p)} = {children[i]}")) + ")";
         }
@@ -115,7 +115,7 @@ internal static class Pragmas
     return (r.Columns, r.Rows);
   }
 
-  public static (List<OutputColumn>, ColumnStore) Execute(ZoneSqlSession session, PragmaStatement pragma, string sql)
+  public static (List<OutputColumn>, ColumnStore) Execute(ZoneTreeSqlSession session, PragmaStatement pragma, string sql)
   {
     var name = pragma.Name.Name.ToLowerInvariant();
     var argument = Argument(pragma);
@@ -169,7 +169,7 @@ internal static class Pragmas
             {
               "optimistic" => WriteConcurrency.Optimistic,
               "serialized" => WriteConcurrency.Serialized,
-              _ => throw ZoneSqlException.Error($"invalid write_concurrency: {argument}"),
+              _ => throw ZoneTreeSqlException.Error($"invalid write_concurrency: {argument}"),
             };
             return ([], null);
           }
@@ -232,7 +232,7 @@ internal static class Pragmas
               "0" or "off" => SynchronousMode.Off,
               "1" or "normal" => SynchronousMode.Normal,
               "2" or "3" or "full" or "extra" => SynchronousMode.Full,
-              _ => throw ZoneSqlException.Error($"invalid synchronous mode: {argument}"),
+              _ => throw ZoneTreeSqlException.Error($"invalid synchronous mode: {argument}"),
             };
             return ([], null);
           }
@@ -301,11 +301,11 @@ internal static class Pragmas
         // Accepted for compatibility; ZoneTree manages its own caches and files.
         return ([], null);
       default:
-        throw ZoneSqlException.Error($"unknown pragma: {pragma.Name.Name}");
+        throw ZoneTreeSqlException.Error($"unknown pragma: {pragma.Name.Name}");
     }
   }
 
-  static (List<OutputColumn>, ColumnStore) Boolean(ZoneSqlSession session, string argument, Action<bool> set, Func<bool> get, string name)
+  static (List<OutputColumn>, ColumnStore) Boolean(ZoneTreeSqlSession session, string argument, Action<bool> set, Func<bool> get, string name)
   {
     if (argument != null)
     {

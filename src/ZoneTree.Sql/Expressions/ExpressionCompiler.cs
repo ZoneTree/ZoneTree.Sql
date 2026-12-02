@@ -122,7 +122,7 @@ internal sealed class ExpressionCompiler
         case SqlType.Decimal:
           return new VDecimalBinary(left, right, b.Op);
         default:
-          throw ZoneSqlException.Error($"cannot apply {b.Op.Symbol()} to {b.Type.DeclaredName()}");
+          throw ZoneTreeSqlException.Error($"cannot apply {b.Op.Symbol()} to {b.Type.DeclaredName()}");
       }
     }
     // Comparisons.

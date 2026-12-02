@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace ZoneTree.Sql;
 
-public enum ZoneSqlOpenMode
+public enum ZoneTreeSqlOpenMode
 {
   ReadWriteCreate,
   ReadWrite,
@@ -11,7 +11,7 @@ public enum ZoneSqlOpenMode
   Memory,
 }
 
-public enum ZoneSqlCacheMode
+public enum ZoneTreeSqlCacheMode
 {
   Private,
   Shared,
@@ -21,13 +21,13 @@ public enum ZoneSqlCacheMode
 /// Connection string keys: Data Source, Single File, Mode, Cache, Synchronous, Write Concurrency,
 /// Busy Timeout, Foreign Keys, Pooling.
 /// </summary>
-public sealed class ZoneSqlConnectionStringBuilder : DbConnectionStringBuilder
+public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuilder
 {
-  public ZoneSqlConnectionStringBuilder()
+  public ZoneTreeSqlConnectionStringBuilder()
   {
   }
 
-  public ZoneSqlConnectionStringBuilder(string connectionString)
+  public ZoneTreeSqlConnectionStringBuilder(string connectionString)
   {
     ConnectionString = connectionString;
   }
@@ -58,15 +58,15 @@ public sealed class ZoneSqlConnectionStringBuilder : DbConnectionStringBuilder
     set => this["Single File"] = value;
   }
 
-  public ZoneSqlOpenMode Mode
+  public ZoneTreeSqlOpenMode Mode
   {
-    get => Enum.TryParse<ZoneSqlOpenMode>(Get("Mode"), true, out var m) ? m : ZoneSqlOpenMode.ReadWriteCreate;
+    get => Enum.TryParse<ZoneTreeSqlOpenMode>(Get("Mode"), true, out var m) ? m : ZoneTreeSqlOpenMode.ReadWriteCreate;
     set => this["Mode"] = value.ToString();
   }
 
-  public ZoneSqlCacheMode Cache
+  public ZoneTreeSqlCacheMode Cache
   {
-    get => Enum.TryParse<ZoneSqlCacheMode>(Get("Cache"), true, out var m) ? m : ZoneSqlCacheMode.Private;
+    get => Enum.TryParse<ZoneTreeSqlCacheMode>(Get("Cache"), true, out var m) ? m : ZoneTreeSqlCacheMode.Private;
     set => this["Cache"] = value.ToString();
   }
 

@@ -109,7 +109,7 @@ internal sealed class DeletePlan : ExecutablePlan
 /// </summary>
 internal sealed partial class Planner
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
   readonly CatalogSnapshot catalog;
 
@@ -121,7 +121,7 @@ internal sealed partial class Planner
 
   readonly Dictionary<CteDefinition, (long Execution, ColumnStore Rows)> cteResults = [];
 
-  public Planner(ZoneSqlDatabase database, CatalogSnapshot catalog)
+  public Planner(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
   {
     this.database = database;
     this.catalog = catalog;
@@ -1653,7 +1653,7 @@ internal sealed partial class Planner
     if (IsLateral(join.Right))
     {
       if (kind is not (JoinKind.Inner or JoinKind.Left))
-        throw ZoneSqlException.Error("a table-valued function that reads earlier tables cannot be the right side of a RIGHT or FULL join");
+        throw ZoneTreeSqlException.Error("a table-valued function that reads earlier tables cannot be the right side of a RIGHT or FULL join");
       var applied = new ApplyOp(left, BuildSide(join.Right, rightOnly), kind,
           joinConjuncts.Count == 0 ? null : Compile(joinConjuncts.Aggregate(BoundExprs.And)));
       return above.Count == 0 ? applied : Filter(applied, above.Aggregate(BoundExprs.And));
@@ -1805,13 +1805,13 @@ internal sealed partial class Planner
         if (reads.Any(r => r < table.Columns.Length && table.Columns[r].Generated != null && !done.Contains(r) && r != c.Ordinal))
           continue;
         if (reads.Contains(c.Ordinal))
-          throw ZoneSqlException.Error($"generated column loop on \"{c.Name}\"");
+          throw ZoneTreeSqlException.Error($"generated column loop on \"{c.Name}\"");
         ordered.Add(c);
         done.Add(c.Ordinal);
         progress = true;
       }
       if (!progress)
-        throw ZoneSqlException.Error($"generated column loop on table {table.Name}");
+        throw ZoneTreeSqlException.Error($"generated column loop on table {table.Name}");
     }
     return ordered.Select(c =>
     {

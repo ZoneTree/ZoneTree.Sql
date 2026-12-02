@@ -9,7 +9,7 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class BottomSegmentTests
 {
-  static string Query(ZoneSqlSession s, string sql)
+  static string Query(ZoneTreeSqlSession s, string sql)
   {
     using var q = s.Prepare(sql);
     var rows = new List<string>();
@@ -24,14 +24,14 @@ public sealed class BottomSegmentTests
     var root = Path.Combine(Path.GetTempPath(), "ztsql-bottom-" + Guid.NewGuid().ToString("N"));
     try
     {
-      var options = new ZoneSqlOptions
+      var options = new ZoneTreeSqlOptions
       {
         DataDirectory = root,
         DiskSegmentMaxItemCount = 10_000,
         MutableSegmentMaxItemCount = 8_000,
         ParallelScanThreshold = 1_000,
       };
-      var db = ZoneSqlDatabase.Open(options);
+      var db = ZoneTreeSqlDatabase.Open(options);
       var s = db.OpenSession();
       s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER)");
       for (var batch = 0; batch < 12; ++batch)
@@ -72,7 +72,7 @@ public sealed class BottomSegmentTests
       // The merged layout survives reopening.
       s.Dispose();
       db.Dispose();
-      db = ZoneSqlDatabase.Open(options);
+      db = ZoneTreeSqlDatabase.Open(options);
       s = db.OpenSession();
       Assert.That(db.Store.Tree.Maintenance.ZoneTree.Maintenance.BottomSegments.Count, Is.LessThanOrEqualTo(1));
       Assert.That(Query(s, "SELECT count(*), sum(v) FROM t"), Is.EqualTo($"120000|{Enumerable.Range(1, 120_000).Sum(x => 2L * x)}"));

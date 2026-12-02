@@ -44,8 +44,8 @@ technical design that the phases implement.
 | Database shape | A directory, not a single file | This is what ZoneTree stores. `:memory:` databases use ZoneTree's in-memory file provider. |
 | Process model | One process opens a database | A lock file rejects a second process. Access from several processes is out of scope for 1.0. |
 
-**Naming:** the public types use the prefix `ZoneSql` (`ZoneSqlDatabase`, `ZoneSqlSession`,
-`ZoneSqlStatement`, `ZoneSqlConnection`, `ZoneSqlCommand`) in the namespace `ZoneTree.Sql`,
+**Naming:** the public types use the prefix `ZoneTreeSql` (`ZoneTreeSqlDatabase`, `ZoneTreeSqlSession`,
+`ZoneTreeSqlStatement`, `ZoneTreeSqlConnection`, `ZoneTreeSqlCommand`) in the namespace `ZoneTree.Sql`,
 following the product-prefix convention of Microsoft.Data.Sqlite, Npgsql and MySqlConnector.
 
 **Storage key:** a struct key with its first 15 bytes inline, not `byte[]`: the phase 0
@@ -352,7 +352,7 @@ targets.
      passes.
    - A fault-injecting `IFileStreamProvider` injects I/O errors, short writes and a full disk.
    - The in-memory provider gives fast cycles.
-7. **Fuzzing.** The parser and binder end only in a result or a `ZoneSqlException`: no other exception, no
+7. **Fuzzing.** The parser and binder end only in a result or a `ZoneTreeSqlException`: no other exception, no
    hang. The codecs decode random bytes through their Try paths without throwing.
 8. **Coverage.** At least 90% line coverage in the storage and transaction layers.
 

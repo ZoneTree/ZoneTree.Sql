@@ -62,11 +62,11 @@ public static class Schema
 
 public sealed class ZoneTreeSqlEngine : IOltpEngine
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
-  readonly ZoneSqlSession session;
+  readonly ZoneTreeSqlSession session;
 
-  readonly ZoneSqlStatement insert, byId, byEmail, query, update, delete;
+  readonly ZoneTreeSqlStatement insert, byId, byEmail, query, update, delete;
 
   readonly bool owner;
 
@@ -76,7 +76,7 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     var block = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_BLOCK"), out var b) ? b : 4 << 20;
     // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit, for reads over bottom segments.
     var diskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
-    database = ZoneSqlDatabase.Open(BenchStorage.Apply(new ZoneSqlOptions
+    database = ZoneTreeSqlDatabase.Open(BenchStorage.Apply(new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       CompressDiskSegments = compress,
@@ -96,7 +96,7 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     delete = session.Prepare(Schema.Delete);
   }
 
-  ZoneTreeSqlEngine(ZoneSqlDatabase database)
+  ZoneTreeSqlEngine(ZoneTreeSqlDatabase database)
   {
     this.database = database;
     session = database.OpenSession();

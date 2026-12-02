@@ -48,6 +48,6 @@ public sealed class ForeignKeyPragmaTests : SqlTestBase
     Exec("INSERT INTO p VALUES (3, 3, 3)");
     Exec("PRAGMA write_concurrency = optimistic");
     Assert.That(Query("SELECT count(*) FROM p"), Is.EqualTo("2"));
-    Assert.That(() => Exec("PRAGMA write_concurrency = fast"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Exec("PRAGMA write_concurrency = fast"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 }

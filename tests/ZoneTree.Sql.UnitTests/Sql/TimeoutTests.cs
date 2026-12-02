@@ -2,14 +2,14 @@ using System.Diagnostics;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
 
-/// <summary>ZoneSqlStatement.Timeout: each step of a statement's work has a time limit.</summary>
+/// <summary>ZoneTreeSqlStatement.Timeout: each step of a statement's work has a time limit.</summary>
 public sealed class TimeoutTests : SqlTestBase
 {
-  static ZoneSqlException TimesOut(ZoneSqlStatement statement)
+  static ZoneTreeSqlException TimesOut(ZoneTreeSqlStatement statement)
   {
     var watch = Stopwatch.StartNew();
-    var e = Assert.Throws<ZoneSqlException>(() => statement.Execute());
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.Interrupt));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => statement.Execute());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     Assert.That(e.Message, Does.StartWith("timed out"));
     Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
     return e;

@@ -5,7 +5,7 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// <summary>DELETE without a WHERE swaps the table's storage, as SQLite's truncate optimization.</summary>
 public sealed class TruncateTests
 {
-  static long Keys(ZoneSqlDatabase db, int storageId)
+  static long Keys(ZoneTreeSqlDatabase db, int storageId)
   {
     var b = new KeyBuilder();
     b.WriteInt64(storageId);
@@ -21,7 +21,7 @@ public sealed class TruncateTests
     return n;
   }
 
-  static void Fill(ZoneSqlSession s, int rows)
+  static void Fill(ZoneTreeSqlSession s, int rows)
   {
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL, w INTEGER)");
     s.Execute("CREATE INDEX t_v ON t (v)");
@@ -29,7 +29,7 @@ public sealed class TruncateTests
     s.Execute($"INSERT INTO t SELECT value, 'v' || value, value * 2 FROM generate_series(1, {rows})");
   }
 
-  static int[] Storage(ZoneSqlDatabase db, string table)
+  static int[] Storage(ZoneTreeSqlDatabase db, string table)
   {
     var t = db.Catalog.Tables[table];
     return [t.StorageId, .. t.Indexes.Select(i => i.StorageId)];
@@ -38,7 +38,7 @@ public sealed class TruncateTests
   [Test]
   public void SwapsTheStorageAndCountsTheRows()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     Fill(s, 5000);
     var old = Storage(db, "t");
@@ -58,14 +58,14 @@ public sealed class TruncateTests
     // Rowids start again at 1, as in SQLite, and the indexes work.
     s.Execute("INSERT INTO t (v, w) VALUES ('a', 1)");
     Assert.That(s.ExecuteScalar("SELECT id FROM t WHERE v = 'a'"), Is.EqualTo(1L));
-    Assert.That(() => s.Execute("INSERT INTO t (v, w) VALUES ('b', 1)"), Throws.InstanceOf<ZoneSqlException>());
+    Assert.That(() => s.Execute("INSERT INTO t (v, w) VALUES ('b', 1)"), Throws.InstanceOf<ZoneTreeSqlException>());
     Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
   }
 
   [Test]
   public void AutoincrementContinuesAfterTheLargestId()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)");
     s.Execute("INSERT INTO a (v) SELECT value FROM generate_series(1, 3000)");
@@ -82,20 +82,20 @@ public sealed class TruncateTests
     var root = Path.Combine(Path.GetTempPath(), "ztsql-truncate-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         s.Execute("CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)");
         s.Execute("INSERT INTO a (v) SELECT value FROM generate_series(1, 3000)");
       }
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         Assert.That(s.Execute("DELETE FROM a"), Is.EqualTo(3000));
         s.Execute("INSERT INTO a (v) VALUES (0)");
         Assert.That((long)s.ExecuteScalar("SELECT id FROM a"), Is.GreaterThan(3000L));
       }
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         Assert.That(s.ExecuteScalar("SELECT count(*) FROM a"), Is.EqualTo(1L));
@@ -113,7 +113,7 @@ public sealed class TruncateTests
   [Test]
   public void DeletesRowByRowWhenItCannotSwap()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     Fill(s, 3000);
     var old = Storage(db, "t");
@@ -136,15 +136,15 @@ public sealed class TruncateTests
       reader.Execute("COMMIT");
     }
     // Fewer rows than the threshold.
-    s.Execute($"INSERT INTO t SELECT value, 'v' || value, value * 2 FROM generate_series(1, {ZoneSqlSession.TruncateMinimumRows - 1})");
-    Assert.That(s.Execute("DELETE FROM t"), Is.EqualTo(ZoneSqlSession.TruncateMinimumRows - 1));
+    s.Execute($"INSERT INTO t SELECT value, 'v' || value, value * 2 FROM generate_series(1, {ZoneTreeSqlSession.TruncateMinimumRows - 1})");
+    Assert.That(s.Execute("DELETE FROM t"), Is.EqualTo(ZoneTreeSqlSession.TruncateMinimumRows - 1));
     Assert.That(Storage(db, "t"), Is.EqualTo(old));
   }
 
   [Test]
   public void ADeleteTriggerFiresForEveryRow()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     Fill(s, 2000);
     s.Execute("CREATE TABLE log (n INTEGER)");
@@ -159,14 +159,14 @@ public sealed class TruncateTests
   [Test]
   public void AReferencedParentKeepsItsKeysEnforced()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     s.Execute("PRAGMA foreign_keys = ON");
     Fill(s, 2000);
     s.Execute("CREATE TABLE c (id INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t (id))");
     s.Execute("INSERT INTO c VALUES (1, 5)");
     var old = Storage(db, "t");
-    Assert.That(() => s.Execute("DELETE FROM t"), Throws.InstanceOf<ZoneSqlException>());
+    Assert.That(() => s.Execute("DELETE FROM t"), Throws.InstanceOf<ZoneTreeSqlException>());
     Assert.That(Storage(db, "t"), Is.EqualTo(old));
     Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(2000L));
     // A child table swaps: deleting children never breaks a key.
@@ -179,7 +179,7 @@ public sealed class TruncateTests
   [Test]
   public void AWriterOfTheOldStorageFailsAndRunsAgain()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     using var writer = db.OpenSession();
     Fill(s, 5000);
@@ -214,7 +214,7 @@ public sealed class TruncateTests
     {
       for (var round = 0; round < 10; ++round)
       {
-        while ((long)s.ExecuteScalar("SELECT count(*) FROM t") < 2 * ZoneSqlSession.TruncateMinimumRows)
+        while ((long)s.ExecuteScalar("SELECT count(*) FROM t") < 2 * ZoneTreeSqlSession.TruncateMinimumRows)
           Thread.Sleep(1);
         var before = db.Catalog.Tables["t"].StorageId;
         removed += s.Execute("DELETE FROM t");

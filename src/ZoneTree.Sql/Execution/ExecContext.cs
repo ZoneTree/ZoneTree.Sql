@@ -13,9 +13,9 @@ internal sealed class ExecContext
 {
   readonly List<(DataChunk Chunk, int Row)> outerRows = [];
 
-  public ZoneSqlDatabase Database { get; init; }
+  public ZoneTreeSqlDatabase Database { get; init; }
 
-  public ZoneSqlSession Session { get; init; }
+  public ZoneTreeSqlSession Session { get; init; }
 
   public Transaction Transaction { get; set; }
 
@@ -81,9 +81,9 @@ internal readonly struct Interruption(CancellationToken token, StatementDeadline
   public void Check()
   {
     if (token.IsCancellationRequested)
-      throw ZoneSqlException.Interrupted();
+      throw ZoneTreeSqlException.Interrupted();
     if (deadline != null && deadline.Expired)
-      throw ZoneSqlException.TimedOut(deadline.Limit);
+      throw ZoneTreeSqlException.TimedOut(deadline.Limit);
   }
 }
 

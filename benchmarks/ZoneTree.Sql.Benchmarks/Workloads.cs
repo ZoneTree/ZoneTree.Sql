@@ -45,17 +45,17 @@ public interface IWDatabase : IDisposable
 
 sealed class ZtWDatabase : IWDatabase
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
-  readonly ZoneSqlSession session;
+  readonly ZoneTreeSqlSession session;
 
   readonly bool owner;
 
-  readonly List<ZoneSqlStatement> statements = [];
+  readonly List<ZoneTreeSqlStatement> statements = [];
 
   public ZtWDatabase(string directory, bool serialized)
   {
-    database = ZoneSqlDatabase.Open(BenchStorage.Apply(new ZoneSqlOptions
+    database = ZoneTreeSqlDatabase.Open(BenchStorage.Apply(new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       WriteConcurrency = serialized ? WriteConcurrency.Serialized : WriteConcurrency.Optimistic,
@@ -64,7 +64,7 @@ sealed class ZtWDatabase : IWDatabase
     session = database.OpenSession();
   }
 
-  ZtWDatabase(ZoneSqlDatabase database)
+  ZtWDatabase(ZoneTreeSqlDatabase database)
   {
     this.database = database;
     session = database.OpenSession();
@@ -115,7 +115,7 @@ sealed class ZtWDatabase : IWDatabase
       database.Dispose();
   }
 
-  sealed class Statement(ZoneSqlStatement s) : IWStatement
+  sealed class Statement(ZoneTreeSqlStatement s) : IWStatement
   {
     public void Bind(int index, long value) => s.Bind(index, value);
 
@@ -340,7 +340,7 @@ public static class Workloads
         IndexAndDrop(engine, Path.Combine(dir, "ddl"), rows);
       if (Directory.Exists(dir))
         Directory.Delete(dir, true);
-      ZoneSqlConnection.ClearAllPools();
+      ZoneTreeSqlConnection.ClearAllPools();
       GC.Collect();
     }
     Print(engines);
@@ -394,7 +394,7 @@ public static class Workloads
     };
   }
 
-  static bool IsBusy(Exception e) => e is SqliteBusyException || e is ZoneSqlException { Code: ZoneSqlErrorCode.Busy };
+  static bool IsBusy(Exception e) => e is SqliteBusyException || e is ZoneTreeSqlException { Code: ZoneTreeSqlErrorCode.Busy };
 
   /// <summary>Runs an autocommit statement, again after the engine gave up waiting. Returns the extra runs.</summary>
   static int Autocommit(IWStatement s)

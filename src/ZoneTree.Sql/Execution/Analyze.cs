@@ -25,7 +25,7 @@ internal static class Analyzer
     public long[] Nulls;
   }
 
-  public static void Analyze(ZoneSqlSession session, AnalyzeStatement statement, Interruption interruption = default)
+  public static void Analyze(ZoneTreeSqlSession session, AnalyzeStatement statement, Interruption interruption = default)
   {
     // The statistics are written: a read-only session measures nothing.
     session.EnsureWritable();
@@ -44,7 +44,7 @@ internal static class Analyzer
         if (name.Equals("main", StringComparison.OrdinalIgnoreCase))
           tables = [.. catalog.Tables.Values];
         else
-          throw ZoneSqlException.Error($"no such table: {name}");
+          throw ZoneTreeSqlException.Error($"no such table: {name}");
       }
       else
         tables = [table];
@@ -54,7 +54,7 @@ internal static class Analyzer
       database.SaveStatistics(table, Measure(database, transaction, table, interruption));
   }
 
-  static TableStatistics Measure(ZoneSqlDatabase database, Transaction transaction, TableDef table, Interruption interruption)
+  static TableStatistics Measure(ZoneTreeSqlDatabase database, Transaction transaction, TableDef table, Interruption interruption)
   {
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);

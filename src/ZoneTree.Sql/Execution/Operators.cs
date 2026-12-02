@@ -313,7 +313,7 @@ internal sealed class LimitOp : Operator
       return fallback;
     var v = e.Evaluate(Empty, context);
     if (v.IsNull(0))
-      throw ZoneSqlException.Error("datatype mismatch");
+      throw ZoneTreeSqlException.Error("datatype mismatch");
     return v.I64[0];
   }
 

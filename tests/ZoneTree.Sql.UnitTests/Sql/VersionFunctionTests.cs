@@ -9,10 +9,10 @@ public sealed class VersionFunctionTests
   [Test]
   public void SqliteVersionIsTheFeatureLevelAndZoneTreeSqlVersionIsTheEngine()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     Assert.That(s.ExecuteScalar("SELECT sqlite_version()"), Is.EqualTo("3.46.0"));
-    var engine = typeof(ZoneSqlDatabase).Assembly.GetName().Version?.ToString();
+    var engine = typeof(ZoneTreeSqlDatabase).Assembly.GetName().Version?.ToString();
     Assert.That(s.ExecuteScalar("SELECT zonetree_sql_version()"), Is.EqualTo(engine));
   }
 }

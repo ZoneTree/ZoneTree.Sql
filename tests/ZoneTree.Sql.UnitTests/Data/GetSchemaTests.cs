@@ -6,9 +6,9 @@ namespace ZoneTree.Sql.UnitTests.Data;
 /// <summary>ADO.NET schema collections from the connection's catalog.</summary>
 public sealed class GetSchemaTests
 {
-  static ZoneSqlConnection Open()
+  static ZoneTreeSqlConnection Open()
   {
-    var c = new ZoneSqlConnection("Data Source=:memory:");
+    var c = new ZoneTreeSqlConnection("Data Source=:memory:");
     c.Open();
     c.NativeSession.Execute("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE DEFAULT 'x')");
     c.NativeSession.Execute("CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE CASCADE)");

@@ -19,14 +19,14 @@ public sealed class SingleFileDatabaseTests
       Directory.Delete(root, true);
   }
 
-  static ZoneSqlDatabase Open(string path, Action<ZoneSqlOptions> configure = null)
+  static ZoneTreeSqlDatabase Open(string path, Action<ZoneTreeSqlOptions> configure = null)
   {
-    var options = new ZoneSqlOptions { DataDirectory = path, SingleFile = true };
+    var options = new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true };
     configure?.Invoke(options);
-    return ZoneSqlDatabase.Open(options);
+    return ZoneTreeSqlDatabase.Open(options);
   }
 
-  static object Scalar(ZoneSqlSession session, string sql) => session.ExecuteScalar(sql);
+  static object Scalar(ZoneTreeSqlSession session, string sql) => session.ExecuteScalar(sql);
 
   [Test]
   public void ADatabaseIsOneFileThatReopens()
@@ -45,7 +45,7 @@ public sealed class SingleFileDatabaseTests
     for (var round = 0; round < 2; ++round)
     {
       // An existing database file opens as one without the option.
-      using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path });
+      using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = path });
       using var s = db.OpenSession();
       Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(20000L));
       Assert.That(Scalar(s, "SELECT count(*) FROM t WHERE n = 7"), Is.EqualTo(200L));
@@ -85,11 +85,11 @@ public sealed class SingleFileDatabaseTests
   public void AConnectionStringOpensASingleFileDatabase()
   {
     var path = Path.Combine(root, "conn.ztdb");
-    using (var missing = new ZoneSqlConnection($"Data Source={path};Mode=ReadWrite"))
-      Assert.That(() => missing.Open(), Throws.TypeOf<ZoneSqlException>());
+    using (var missing = new ZoneTreeSqlConnection($"Data Source={path};Mode=ReadWrite"))
+      Assert.That(() => missing.Open(), Throws.TypeOf<ZoneTreeSqlException>());
     // Without pooling, the database closes when its last connection does.
-    using (var first = new ZoneSqlConnection($"Data Source={path};Single File=True;Pooling=False"))
-    using (var second = new ZoneSqlConnection($"Data Source={path};Single File=True;Pooling=False"))
+    using (var first = new ZoneTreeSqlConnection($"Data Source={path};Single File=True;Pooling=False"))
+    using (var second = new ZoneTreeSqlConnection($"Data Source={path};Single File=True;Pooling=False"))
     {
       first.Open();
       second.Open();
@@ -111,7 +111,7 @@ public sealed class SingleFileDatabaseTests
       }
     }
     Assert.That(File.Exists(path), Is.True);
-    using var reopened = new ZoneSqlConnection($"Data Source={path};Mode=ReadWrite;Pooling=False");
+    using var reopened = new ZoneTreeSqlConnection($"Data Source={path};Mode=ReadWrite;Pooling=False");
     reopened.Open();
     using var query = reopened.CreateCommand();
     query.CommandText = "SELECT group_concat(v) FROM t";
@@ -129,8 +129,8 @@ public sealed class SingleFileDatabaseTests
     {
       // The message reads the child's errors only when the assertion fails: it would wait for the child to exit.
       Assert.That(child.StandardOutput.ReadLine(), Is.EqualTo("ready"), () => child.StandardError.ReadToEnd());
-      var error = Assert.Throws<ZoneSqlException>(() => Open(path).Dispose());
-      Assert.That(error.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+      var error = Assert.Throws<ZoneTreeSqlException>(() => Open(path).Dispose());
+      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
       child.StandardInput.WriteLine("done");
       child.StandardInput.Flush();
       Assert.That(child.WaitForExit(60_000), Is.True);
@@ -178,7 +178,7 @@ public sealed class SingleFileDatabaseTests
     Assert.That(now.Written, Is.EqualTo(before.Written), path);
   }
 
-  static ZoneSqlDatabase OpenReadOnly(string path) => Open(path, options => options.ReadOnly = true);
+  static ZoneTreeSqlDatabase OpenReadOnly(string path) => Open(path, options => options.ReadOnly = true);
 
   [Test]
   public void AReadOnlyOpenRefusesEveryWriteAndChangesNothing()
@@ -196,13 +196,13 @@ public sealed class SingleFileDatabaseTests
     for (var round = 0; round < 2; ++round)
     {
       // An existing file opens as a single-file database without the option, read-only too.
-      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, ReadOnly = true }))
+      using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = path, ReadOnly = true }))
       using (var s = db.OpenSession())
       {
         Assert.That(db.IsReadOnly, Is.True);
         foreach (var sql in ReadOnlyTests.Writes)
           ReadOnlyTests.AssertReadOnly(s, sql);
-        Assert.That(Assert.Throws<ZoneSqlException>(db.Checkpoint).Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly));
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(db.Checkpoint).Code, Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly));
         Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(2000L));
         Assert.That(Scalar(s, "SELECT count(*) FROM odd"), Is.EqualTo(1000L));
         Assert.That(Scalar(s, "SELECT v FROM t WHERE v = 'v7'"), Is.EqualTo("v7"));
@@ -227,15 +227,15 @@ public sealed class SingleFileDatabaseTests
   public void AReadOnlyOpenOfAMissingFileCreatesNothing()
   {
     var path = Path.Combine(root, "missing", "none.ztdb");
-    var e = Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose());
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => OpenReadOnly(path).Dispose());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
     Assert.That(Directory.GetFileSystemEntries(root), Is.Empty);
     // A container that holds no database is not one either.
     path = Path.Combine(root, "empty.ztdb");
     ZoneTree.AbstractFileStream.SingleFile.SingleFileStreamProvider.Open(path).Dispose();
     var before = Snapshot(path);
-    e = Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose());
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    e = Assert.Throws<ZoneTreeSqlException>(() => OpenReadOnly(path).Dispose());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
     AssertUnchanged(path, before);
   }
 
@@ -262,10 +262,10 @@ public sealed class SingleFileDatabaseTests
       }
       else
       {
-        Assert.That(Assert.Throws<ZoneSqlException>(() => OpenReadOnly(path).Dispose()).Code,
-            Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(() => OpenReadOnly(path).Dispose()).Code,
+            Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
       }
-      Assert.That(Assert.Throws<ZoneSqlException>(() => Open(path).Dispose()).Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Open(path).Dispose()).Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
       child.StandardInput.WriteLine("done");
       child.StandardInput.Flush();
       Assert.That(child.WaitForExit(60_000), Is.True);
@@ -318,12 +318,12 @@ public sealed class SingleFileDatabaseTests
       s.Execute("INSERT INTO t SELECT value, 'v' || value FROM generate_series(1, 1000)");
       s.Execute("VACUUM INTO ?", Path.Combine(root, "copy.ztdb"));
       s.Execute("VACUUM INTO ?", "file:" + Path.Combine(root, "copydir") + "?single_file=0");
-      Assert.That(() => s.Execute("VACUUM INTO ?", "file:" + Path.Combine(root, "x") + "?bogus=1"), Throws.TypeOf<ZoneSqlException>());
+      Assert.That(() => s.Execute("VACUUM INTO ?", "file:" + Path.Combine(root, "x") + "?bogus=1"), Throws.TypeOf<ZoneTreeSqlException>());
     }
     Assert.That(File.Exists(Path.Combine(root, "copy.ztdb")), Is.True);
     Assert.That(Directory.Exists(Path.Combine(root, "copydir", "data")), Is.True);
     var directorySource = Path.Combine(root, "dirsource");
-    using (var db = ZoneSqlDatabase.Open(directorySource))
+    using (var db = ZoneTreeSqlDatabase.Open(directorySource))
     using (var s = db.OpenSession())
     {
       s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
@@ -333,7 +333,7 @@ public sealed class SingleFileDatabaseTests
     Assert.That(File.Exists(Path.Combine(root, "fromdir.ztdb")), Is.True);
     foreach (var copy in new[] { "copy.ztdb", "copydir", "fromdir.ztdb" })
     {
-      using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = Path.Combine(root, copy) });
+      using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = Path.Combine(root, copy) });
       using var s = db.OpenSession();
       Assert.That(Scalar(s, "SELECT count(*) FROM t"), Is.EqualTo(1000L), copy);
       Assert.That(Scalar(s, "PRAGMA integrity_check"), Is.EqualTo("ok"), copy);

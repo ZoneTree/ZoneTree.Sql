@@ -53,7 +53,7 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(Query("SELECT id FROM users WHERE email = 'c@x'"), Is.EqualTo("3"));
     Assert.That(Query("SELECT email FROM users WHERE country = 'tr' AND age > 35"), Is.EqualTo("c@x"));
     Assert.That(Query("SELECT email FROM users WHERE country = 'tr' ORDER BY age DESC"), Is.EqualTo("c@x\na@x"));
-    var e = Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO users (email, country, age) VALUES ('a@x', 'fr', 1)"));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO users (email, country, age) VALUES ('a@x', 'fr', 1)"));
     Assert.That(e.Message, Does.Contain("UNIQUE constraint failed: users.email"));
     Exec("UPDATE users SET country = 'fr' WHERE email = 'a@x'");
     Assert.That(Query("SELECT email FROM users WHERE country = 'fr'"), Is.EqualTo("a@x"));
@@ -68,7 +68,7 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(Query("SELECT a, b, v FROM kv"), Is.EqualTo("x|1|x1\nx|2|x2\ny|1|y1"));
     Assert.That(Query("SELECT v FROM kv WHERE a = 'x' AND b = 2"), Is.EqualTo("x2"));
     Assert.That(Query("SELECT v FROM kv WHERE a = 'x' ORDER BY b DESC"), Is.EqualTo("x2\nx1"));
-    Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO kv VALUES ('x', 1, 'dup')"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO kv VALUES ('x', 1, 'dup')"));
   }
 
   [Test]
@@ -128,7 +128,7 @@ public sealed class BasicSqlTests : SqlTestBase
     // A failing statement in a transaction undoes only itself.
     Exec("BEGIN");
     Exec("INSERT INTO t VALUES (4, 'd')");
-    Assert.Throws<ZoneSqlException>(() => Exec("INSERT INTO t VALUES (5, 'e'), (1, 'dup')"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES (5, 'e'), (1, 'dup')"));
     Exec("COMMIT");
     Assert.That(Query("SELECT id FROM t"), Is.EqualTo("1\n3\n4"));
   }
@@ -177,6 +177,6 @@ public sealed class BasicSqlTests : SqlTestBase
     Exec("ALTER TABLE t RENAME TO u");
     Assert.That(Query("SELECT count(*) FROM u"), Is.EqualTo("2"));
     Exec("DROP TABLE u");
-    Assert.Throws<ZoneSqlException>(() => Query("SELECT * FROM u"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT * FROM u"));
   }
 }

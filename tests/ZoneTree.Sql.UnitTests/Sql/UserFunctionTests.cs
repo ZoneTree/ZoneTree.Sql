@@ -21,12 +21,12 @@ public sealed class UserFunctionTests : SqlTestBase
         Is.EqualTo("1|6|a-3-Ab\n2|NULL|a-null-cd\n3|10|b-5-null\n4|14|b-7-xY"));
     Assert.That(Query("SELECT twice(21), join_all()"), Is.EqualTo("42|"));
     Assert.That(Query("SELECT id FROM t WHERE twice(x) > 8 ORDER BY id"), Is.EqualTo("3\n4"));
-    Assert.That(() => Query("SELECT twice(1, 2)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("wrong number of arguments"));
+    Assert.That(() => Query("SELECT twice(1, 2)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("wrong number of arguments"));
     // A result converts to the declared type, losslessly.
     Database.CreateFunction("half", 1, SqlType.Real, args => SqlValue.Integer(args[0].Int64 / 2));
     Assert.That(Query("SELECT typeof(half(9)), half(9)"), Is.EqualTo("real|4"));
     Database.CreateFunction("bad", 0, SqlType.Integer, _ => SqlValue.Text("x"));
-    Assert.That(() => Query("SELECT bad()"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT bad()"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [Test]
@@ -55,13 +55,13 @@ public sealed class UserFunctionTests : SqlTestBase
     Assert.That(Query("SELECT product(x) FILTER (WHERE id < 4) FROM t"), Is.EqualTo("15"));
     // As a window function.
     Assert.That(Query("SELECT id, product(x) OVER (ORDER BY id) FROM t ORDER BY id"), Is.EqualTo("1|3\n2|3\n3|15\n4|105"));
-    Assert.That(() => Query("SELECT product(x) FROM t WHERE product(x) > 1"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT product(x) FROM t WHERE product(x) > 1"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [Test]
   public void ParallelAggregatesMerge()
   {
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ParallelScanThreshold = 0 });
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, ParallelScanThreshold = 0 });
     using var s = db.OpenSession();
     db.CreateAggregate<long>("total2", 1, SqlType.Integer, () => 0, (t, args) => t + args[0].Int64, t => SqlValue.Integer(t), (a, b) => a + b);
     s.Execute("CREATE TABLE n (id INTEGER PRIMARY KEY, g INTEGER)");
@@ -78,8 +78,8 @@ public sealed class UserFunctionTests : SqlTestBase
   {
     Database.CreateFunction("twice", 1, SqlType.Integer, args => SqlValue.Integer(args[0].Int64 * 2));
     Assert.That(() => Exec("CREATE INDEX t_twice ON t (twice(x))"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("application-defined functions prohibited in index expressions"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("application-defined functions prohibited in index expressions"));
     Exec("CREATE TABLE c (v INTEGER CHECK (twice(v) < 10))");
-    Assert.That(() => Exec("INSERT INTO c VALUES (6)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("CHECK constraint failed"));
+    Assert.That(() => Exec("INSERT INTO c VALUES (6)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("CHECK constraint failed"));
   }
 }

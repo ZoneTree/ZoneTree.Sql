@@ -141,7 +141,7 @@ internal sealed class Binder
       InsertStatement i => BindInsert(i),
       UpdateStatement u => BindUpdate(u),
       DeleteStatement d => BindDelete(d),
-      _ => throw ZoneSqlException.Error($"cannot bind {statement.GetType().Name}"),
+      _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
     };
     result.ParameterTypes = parameterTypes[..parameterCount];
     result.Tables = [.. tables];
@@ -253,7 +253,7 @@ internal sealed class Binder
             found = c;
           continue;
         }
-        throw ZoneSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
+        throw ZoneTreeSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
       }
       found ??= c;
     }
@@ -322,7 +322,7 @@ internal sealed class Binder
       return BoundExprs.Constant(SqlValue.Boolean(true));
     if (c.Table == null && c.Column.Equals("false", StringComparison.OrdinalIgnoreCase))
       return BoundExprs.Constant(SqlValue.Boolean(false));
-    throw ZoneSqlException.Error($"no such column: {(c.Table == null ? c.Column : c.Table + "." + c.Column)}");
+    throw ZoneTreeSqlException.Error($"no such column: {(c.Table == null ? c.Column : c.Table + "." + c.Column)}");
   }
 
   // ───────────────────────────── Queries ─────────────────────────────
@@ -382,7 +382,7 @@ internal sealed class Binder
       scope[cte.Name] = definition;
       var recursive = BindBody(compoundBody.Right, outer);
       if (recursive.Columns.Count != definition.Columns.Count)
-        throw ZoneSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
+        throw ZoneTreeSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
       definition.Plan = recursive;
       if (cte.Query.OrderBy != null || cte.Query.Limit != null)
       {
@@ -401,7 +401,7 @@ internal sealed class Binder
   {
     var visible = columns.Where(c => !c.Hidden).ToList();
     if (names != null && names.Count != visible.Count)
-      throw ZoneSqlException.Error($"table {table} has {visible.Count} values for {names.Count} columns");
+      throw ZoneTreeSqlException.Error($"table {table} has {visible.Count} values for {names.Count} columns");
     return visible.Select((c, i) => c with { Name = names?[i] ?? c.Name, Table = table }).ToList();
   }
 
@@ -449,7 +449,7 @@ internal sealed class Binder
           var left = BindBody(compound.Left, outer);
           var right = BindBody(compound.Right, outer);
           if (left.Columns.Count != right.Columns.Count)
-            throw ZoneSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
+            throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           // Unify the column types.
           var columns = new List<OutputColumn>();
           var leftExprs = new List<BoundExpr>();
@@ -475,7 +475,7 @@ internal sealed class Binder
           return new LogicalSetOperation { Left = left, Right = right, Operator = compound.Operator, Columns = columns };
         }
       default:
-        throw ZoneSqlException.Error("unsupported query body");
+        throw ZoneTreeSqlException.Error("unsupported query body");
     }
   }
 
@@ -505,7 +505,7 @@ internal sealed class Binder
     foreach (var row in rows)
     {
       if (row.Count != width)
-        throw ZoneSqlException.Error("all VALUES must have the same number of terms");
+        throw ZoneTreeSqlException.Error("all VALUES must have the same number of terms");
       bound.Add(row.Select(e => BindExpr(e, scope, ExprMode.Plain)).ToList());
     }
     var columns = new List<OutputColumn>();
@@ -534,7 +534,7 @@ internal sealed class Binder
     {
       var index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
       if (index < 0)
-        throw ZoneSqlException.Error("ORDER BY term does not match any column in the result set");
+        throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
       var col = plan.Columns[index];
       BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = col.Collation };
       if (term.Expression is CollateExpr ce)
@@ -552,7 +552,7 @@ internal sealed class Binder
     {
       var k = (int)lit.Integer;
       if (k < 1 || k > columns.Count(x => !x.Hidden))
-        throw ZoneSqlException.Error($"ORDER BY term out of range - should be between 1 and {columns.Count(x => !x.Hidden)}");
+        throw ZoneTreeSqlException.Error($"ORDER BY term out of range - should be between 1 and {columns.Count(x => !x.Hidden)}");
       return k - 1;
     }
     if (expr is ColumnExpr col && col.Table == null)
@@ -652,9 +652,9 @@ internal sealed class Binder
         if (!any)
         {
           if (rc.StarTable != null)
-            throw ZoneSqlException.Error($"no such table: {rc.StarTable}");
+            throw ZoneTreeSqlException.Error($"no such table: {rc.StarTable}");
           if (core.From == null)
-            throw ZoneSqlException.Error("no tables specified");
+            throw ZoneTreeSqlException.Error("no tables specified");
         }
         continue;
       }
@@ -674,7 +674,7 @@ internal sealed class Binder
         {
           var k = (int)lit.Integer;
           if (k < 1 || k > items.Count)
-            throw ZoneSqlException.Error($"{OrdinalWord(orderItems.Count + 1)} ORDER BY term out of range - should be between 1 and {items.Count}");
+            throw ZoneTreeSqlException.Error($"{OrdinalWord(orderItems.Count + 1)} ORDER BY term out of range - should be between 1 and {items.Count}");
           orderItems.Add((k - 1, null, term));
           continue;
         }
@@ -720,9 +720,9 @@ internal sealed class Binder
           {
             var k = (int)lit.Integer;
             if (k < 1 || k > items.Count)
-              throw ZoneSqlException.Error($"{OrdinalWord(groupExprs.Count + 1)} GROUP BY term out of range - should be between 1 and {items.Count}");
+              throw ZoneTreeSqlException.Error($"{OrdinalWord(groupExprs.Count + 1)} GROUP BY term out of range - should be between 1 and {items.Count}");
             if (HasAggregate(items[k - 1].Expr))
-              throw ZoneSqlException.Error("aggregate functions are not allowed in the GROUP BY clause");
+              throw ZoneTreeSqlException.Error("aggregate functions are not allowed in the GROUP BY clause");
             groupExprs.Add(items[k - 1].Expr);
             continue;
           }
@@ -803,7 +803,7 @@ internal sealed class Binder
         if (index < 0)
         {
           if (core.Distinct)
-            throw ZoneSqlException.Error("ORDER BY term does not match any column in the result set");
+            throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
           index = projection.Expressions.Count;
           projection.Expressions.Add(expr);
           projection.Columns.Add(new OutputColumn("order" + index, expr.Type, Collation: expr.Collation) { Hidden = true });
@@ -1022,7 +1022,7 @@ internal sealed class Binder
       case TableFunctionReference f:
         return BindTableFunction(f, scope);
       default:
-        throw ZoneSqlException.Error("unsupported FROM item");
+        throw ZoneTreeSqlException.Error("unsupported FROM item");
     }
   }
 
@@ -1060,7 +1060,7 @@ internal sealed class Binder
     }
     var schema = t.Name.Schema;
     if (schema != null && !schema.Equals("main", StringComparison.OrdinalIgnoreCase) && !schema.Equals("temp", StringComparison.OrdinalIgnoreCase))
-      throw ZoneSqlException.Error($"unknown database {schema}");
+      throw ZoneTreeSqlException.Error($"unknown database {schema}");
     if (name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master")
       return AddDerived(SchemaTable(name.ToLowerInvariant().Contains("temp")), SchemaColumns(alias), alias, scope);
     var table = catalog.FindTable(name);
@@ -1097,7 +1097,7 @@ internal sealed class Binder
         cteScopes.AddRange(saved);
       }
     }
-    throw ZoneSqlException.Error($"no such table: {t.Name}");
+    throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
   }
 
   static List<OutputColumn> SchemaColumns(string alias) =>
@@ -1176,7 +1176,7 @@ internal sealed class Binder
     {
       var jsonArgs = BindTableFunctionArguments(f, scope, lateralSource, a => ToText(a), out var jsonLateral);
       if (jsonArgs.Count is < 1 or > 2)
-        throw ZoneSqlException.Error($"{name}() takes 1 or 2 arguments");
+        throw ZoneTreeSqlException.Error($"{name}() takes 1 or 2 arguments");
       var alias = f.Alias ?? name;
       var json = new LogicalJsonEach
       {
@@ -1198,10 +1198,10 @@ internal sealed class Binder
       return AddDerived(json, json.Columns, alias, scope);
     }
     if (name != "generate_series")
-      throw ZoneSqlException.Error($"no such table-valued function: {f.Name.Name}");
+      throw ZoneTreeSqlException.Error($"no such table-valued function: {f.Name.Name}");
     var args = BindTableFunctionArguments(f, scope, lateralSource, a => Coerce(a, SqlType.Integer), out var lateral);
     if (args.Count is < 1 or > 3)
-      throw ZoneSqlException.Error("generate_series() takes 1 to 3 arguments");
+      throw ZoneTreeSqlException.Error("generate_series() takes 1 to 3 arguments");
     var node = new LogicalGenerateSeries { Arguments = args, Lateral = lateral, Columns = [new OutputColumn("value", SqlType.Integer, f.Alias ?? "generate_series")] };
     return AddDerived(node, node.Columns, f.Alias ?? "generate_series", scope);
   }
@@ -1243,9 +1243,9 @@ internal sealed class Binder
       foreach (var name in usingColumns)
       {
         var l = scope.Columns.Take(leftCount).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-            ?? throw ZoneSqlException.Error($"cannot join using column {name} - column not present in both tables");
+            ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
         var r = scope.Columns.Skip(rightStart).FirstOrDefault(c => !c.Hidden && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-            ?? throw ZoneSqlException.Error($"cannot join using column {name} - column not present in both tables");
+            ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
         r.MergedAway = true;
         var eq = Compare(BinaryOp.Equal,
             new BoundColumn { Index = l.Index, Type = l.Type, Name = l.Name, Collation = l.Collation },
@@ -1334,7 +1334,7 @@ internal sealed class Binder
           var sub = BindSubqueryPlan(s.Query, scope, out var correlated);
           var visible = sub.Columns.Where(c => !c.Hidden).ToList();
           if (visible.Count != 1)
-            throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
+            throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
           return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = visible[0].Type, Collation = visible[0].Collation };
         }
       case RaiseExpr raise:
@@ -1359,9 +1359,9 @@ internal sealed class Binder
       case RowValueExpr r:
         if (r.Items.Count == 1)
           return BindExpr(r.Items[0], scope, mode);
-        throw ZoneSqlException.Error("row value misused");
+        throw ZoneTreeSqlException.Error("row value misused");
       default:
-        throw ZoneSqlException.Error($"unsupported expression: {expr.GetType().Name}");
+        throw ZoneTreeSqlException.Error($"unsupported expression: {expr.GetType().Name}");
     }
   }
 
@@ -1407,7 +1407,7 @@ internal sealed class Binder
       case LiteralKind.CurrentTimestamp:
         return new BoundFunction { Function = Functions.Resolve("datetime", []), Type = SqlType.Text };
       default:
-        throw ZoneSqlException.Error("unsupported literal");
+        throw ZoneTreeSqlException.Error("unsupported literal");
     }
   }
 
@@ -1415,7 +1415,7 @@ internal sealed class Binder
   {
     var index = p.Index - 1;
     if (index < 0)
-      throw ZoneSqlException.Error("invalid parameter index");
+      throw ZoneTreeSqlException.Error("invalid parameter index");
     if (index >= parameterTypes.Length)
       Array.Resize(ref parameterTypes, Math.Max(index + 1, parameterTypes.Length * 2));
     parameterCount = Math.Max(parameterCount, index + 1);
@@ -1458,7 +1458,7 @@ internal sealed class Binder
           if (operand.Type == SqlType.Null)
             return operand is BoundParameter ? new BoundUnary { Op = UnaryOp.Negate, Operand = Coerce(operand, SqlType.Integer), Type = SqlType.Integer } : operand;
           if (!operand.Type.IsNumeric())
-            throw ZoneSqlException.Error($"cannot negate a {operand.Type.DeclaredName()} value");
+            throw ZoneTreeSqlException.Error($"cannot negate a {operand.Type.DeclaredName()} value");
           var negated = Fold(new BoundUnary { Op = UnaryOp.Negate, Operand = operand, Type = operand.Type });
           // -1.5 stays an exact literal for DECIMAL.
           if (operand is BoundConstant { NumericText: { } digits } && negated is BoundConstant folded)
@@ -1470,7 +1470,7 @@ internal sealed class Binder
       case UnaryOperator.BitwiseNot:
         return Fold(new BoundUnary { Op = UnaryOp.BitwiseNot, Operand = Coerce(operand, SqlType.Integer), Type = SqlType.Integer });
       default:
-        throw ZoneSqlException.Error("unsupported unary operator");
+        throw ZoneTreeSqlException.Error("unsupported unary operator");
     }
   }
 
@@ -1527,7 +1527,7 @@ internal sealed class Binder
       case BinaryOperator.JsonExtractText:
         return JsonOperator("->>", left, right);
       default:
-        throw ZoneSqlException.Error("unsupported binary operator");
+        throw ZoneTreeSqlException.Error("unsupported binary operator");
     }
   }
 
@@ -1550,7 +1550,7 @@ internal sealed class Binder
     else
       type = Conversions.CommonNumericType(lt, rt);
     if (!type.IsNumeric())
-      throw ZoneSqlException.Error($"cannot apply {op.Symbol()} to {left.Type.DeclaredName()} and {right.Type.DeclaredName()}");
+      throw ZoneTreeSqlException.Error($"cannot apply {op.Symbol()} to {left.Type.DeclaredName()} and {right.Type.DeclaredName()}");
     return Fold(new BoundBinary { Op = op, Left = Coerce(left, type), Right = Coerce(right, type), Type = type });
   }
 
@@ -1564,7 +1564,7 @@ internal sealed class Binder
       if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
         return BoundExprs.Constant(SqlValue.Real(d));
       if (other.Type.IsNumeric())
-        throw ZoneSqlException.Error($"cannot convert '{c.Value.TextValue}' to a number");
+        throw ZoneTreeSqlException.Error($"cannot convert '{c.Value.TextValue}' to a number");
     }
     return e;
   }
@@ -1661,7 +1661,7 @@ internal sealed class Binder
       return lt == SqlType.Text ? rt : lt;
     if (lt is SqlType.Date or SqlType.Timestamp && rt is SqlType.Date or SqlType.Timestamp)
       return SqlType.Timestamp;
-    throw ZoneSqlException.Error($"cannot compare {lt.DeclaredName()} with {rt.DeclaredName()}; use CAST");
+    throw ZoneTreeSqlException.Error($"cannot compare {lt.DeclaredName()} with {rt.DeclaredName()}; use CAST");
   }
 
   static bool IsUntyped(BoundExpr e) => e is BoundConstant { IsLiteral: true } || e is BoundParameter;
@@ -1678,7 +1678,7 @@ internal sealed class Binder
       var sub = BindSubqueryPlan(query, scope, out var correlated);
       var visible = sub.Columns.Where(c => !c.Hidden).ToList();
       if (visible.Count != 1)
-        throw ZoneSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
+        throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
       if (Unmatchable(operand, new BoundColumn { Type = visible[0].Type }) != null)
       {
         // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.
@@ -1790,7 +1790,7 @@ internal sealed class Binder
     if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
     {
       if (mode != ExprMode.AllowAggregates)
-        throw ZoneSqlException.Error($"misuse of aggregate function {f.Name}()");
+        throw ZoneTreeSqlException.Error($"misuse of aggregate function {f.Name}()");
       // The arguments of an aggregate cannot contain other aggregates.
       var args = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.Plain))).ToList();
       if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
@@ -1828,10 +1828,10 @@ internal sealed class Binder
       };
     }
     if (f.Distinct)
-      throw ZoneSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
+      throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
     var arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, mode))).ToList();
     var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, arguments.Select(a => a.Type).ToArray())
-        ?? throw ZoneSqlException.Error($"no such function: {f.Name}");
+        ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
     for (var i = 0; i < arguments.Count; ++i)
     {
       var target = i < resolved.ArgumentTypes.Length ? resolved.ArgumentTypes[i] : SqlType.Null;
@@ -1872,7 +1872,7 @@ internal sealed class Binder
   BoundExpr JsonOperator(string name, BoundExpr left, BoundExpr right)
   {
     if (left.Type is not (SqlType.Text or SqlType.Null))
-      throw ZoneSqlException.Error($"the left operand of {name} must be JSON text");
+      throw ZoneTreeSqlException.Error($"the left operand of {name} must be JSON text");
     var function = Functions.Resolve(name, [left.Type, right.Type]);
     return Fold(new BoundFunction { Function = function, Arguments = [left, right], Type = function.ReturnType });
   }
@@ -1892,7 +1892,7 @@ internal sealed class Binder
     if (name != null)
     {
       if (namedWindows == null || !namedWindows.TryGetValue(name, out var named))
-        throw ZoneSqlException.Error($"no such window: {name}");
+        throw ZoneTreeSqlException.Error($"no such window: {name}");
       return ResolveWindow(named, null);
     }
     if (spec.BaseName == null)
@@ -1909,7 +1909,7 @@ internal sealed class Binder
   BoundExpr BindWindow(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (mode != ExprMode.AllowAggregates)
-      throw ZoneSqlException.Error($"misuse of window function {f.Name}()");
+      throw ZoneTreeSqlException.Error($"misuse of window function {f.Name}()");
     var spec = ResolveWindow(f.Over, f.OverName);
     var name = f.Name.ToLowerInvariant();
     var window = new BoundWindow { Name = name };
@@ -1968,7 +1968,7 @@ internal sealed class Binder
         case "lag":
         case "lead":
           if (window.Arguments.Count is < 1 or > 3)
-            throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+            throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
           if (window.Arguments.Count > 1)
             window.Arguments[1] = Coerce(window.Arguments[1], SqlType.Integer);
           window.Type = window.Arguments[0].Type;
@@ -1995,7 +1995,7 @@ internal sealed class Binder
       return window;
     }
     if (!IsAggregateCall(f.Name, f.Arguments.Count) && !f.Star)
-      throw ZoneSqlException.Error($"{f.Name}() may not be used as a window function");
+      throw ZoneTreeSqlException.Error($"{f.Name}() may not be used as a window function");
     var aggregate = (f.Star ? null : UserFunctions?.Aggregate(f.Name, window.Arguments.Count)) ?? Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray(), f.Star || (name == "count" && window.Arguments.Count == 0));
     for (var i = 0; i < window.Arguments.Count && i < aggregate.ArgumentTypes.Length; ++i)
     {
@@ -2012,7 +2012,7 @@ internal sealed class Binder
     void Expect(int n)
     {
       if (window.Arguments.Count != n)
-        throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+        throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
     }
   }
 
@@ -2097,7 +2097,7 @@ internal sealed class Binder
             return BoundExprs.Constant(SqlValue.Decimal(exact));
           if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
             return BoundExprs.Constant(converted);
-          throw new ZoneSqlException(ZoneSqlConstraint.DataType,
+          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
               $"cannot convert {c.Value.Type.DeclaredName()} value {(c.Value.Type == SqlType.Text ? "'" + c.Value.TextValue + "'" : c.Value.ToString())} to {target.DeclaredName()}");
         }
     }
@@ -2113,7 +2113,7 @@ internal sealed class Binder
         target == SqlType.Text;
     if (widening)
       return Fold(new BoundCast { Operand = e, Type = target, Implicit = true, Collation = e.Collation });
-    throw ZoneSqlException.Error($"type mismatch: {source.DeclaredName()} where {target.DeclaredName()} is expected; use CAST");
+    throw ZoneTreeSqlException.Error($"type mismatch: {source.DeclaredName()} where {target.DeclaredName()} is expected; use CAST");
   }
 
   /// <summary>Folds constant expressions: literals, parameters excluded.</summary>
@@ -2132,7 +2132,7 @@ internal sealed class Binder
         IsJson = e is BoundFunction { Function.ProducesJson: true },
       };
     }
-    catch (ZoneSqlException)
+    catch (ZoneTreeSqlException)
     {
       // Errors such as overflow surface when the statement runs, as SQLite reports them.
       return e;
@@ -2142,7 +2142,7 @@ internal sealed class Binder
   static Collation ParseCollation(string name)
   {
     if (!Collations.TryParse(name, out var c))
-      throw ZoneSqlException.Error($"no such collation sequence: {name}");
+      throw ZoneTreeSqlException.Error($"no such collation sequence: {name}");
     return c;
   }
 
@@ -2157,7 +2157,7 @@ internal sealed class Binder
       // Type names with extra words, as SQLite allows: VARCHAR2, INT UNSIGNED.
       var first = type.Name.Split(' ')[0];
       if (!SqlTypes.TryParse(first, out t))
-        throw ZoneSqlException.Error($"unknown datatype: {type.Name}");
+        throw ZoneTreeSqlException.Error($"unknown datatype: {type.Name}");
     }
     if (t == SqlType.Decimal && type.Arguments.Count > 0)
     {
@@ -2185,10 +2185,10 @@ internal sealed class Binder
         if (setColumns != null)
           triggers = triggers.Where(t => t.UpdateColumns == null || t.UpdateColumns.Any(c => setColumns.Contains(c, StringComparer.OrdinalIgnoreCase)));
         if (!triggers.Any())
-          throw ZoneSqlException.Error($"cannot modify {name.Name} because it is a view");
+          throw ZoneTreeSqlException.Error($"cannot modify {name.Name} because it is a view");
         return ViewTable(view);
       }
-      throw ZoneSqlException.Error($"no such table: {name}");
+      throw ZoneTreeSqlException.Error($"no such table: {name}");
     }
     tables.Add(table);
     if (OnTable != null && insideView == 0)
@@ -2251,7 +2251,7 @@ internal sealed class Binder
     }
     var table = WritableTable(s.Table, TriggerEvent.Insert);
     if (table.View != null && s.Upserts.Count > 0)
-      throw ZoneSqlException.Error("cannot UPSERT a view");
+      throw ZoneTreeSqlException.Error("cannot UPSERT a view");
     int[] targets;
     if (s.Columns != null)
     {
@@ -2266,11 +2266,11 @@ internal sealed class Binder
           continue;
         }
         if (column == null)
-          throw ZoneSqlException.Error($"table {table.Name} has no column named {name}");
+          throw ZoneTreeSqlException.Error($"table {table.Name} has no column named {name}");
         if (column.Generated != null)
-          throw ZoneSqlException.Error($"cannot INSERT into generated column \"{column.Name}\"");
+          throw ZoneTreeSqlException.Error($"cannot INSERT into generated column \"{column.Name}\"");
         if (Array.IndexOf(targets, column.Ordinal, 0, i) >= 0)
-          throw ZoneSqlException.Error($"column {column.Name} specified more than once");
+          throw ZoneTreeSqlException.Error($"column {column.Name} specified more than once");
         targets[i] = column.Ordinal;
       }
     }
@@ -2290,7 +2290,7 @@ internal sealed class Binder
       foreach (var row in s.Values)
       {
         if (row.Count != targets.Length)
-          throw ZoneSqlException.Error(s.Columns == null
+          throw ZoneTreeSqlException.Error(s.Columns == null
               ? $"table {table.Name} has {targets.Length} columns but {row.Count} values were supplied"
               : $"{row.Count} values for {targets.Length} columns");
       }
@@ -2301,7 +2301,7 @@ internal sealed class Binder
       var (plan, columns) = BindQuery(s.Select, rootScope);
       var visible = columns.Count(c => !c.Hidden);
       if (visible != targets.Length)
-        throw ZoneSqlException.Error(s.Columns == null
+        throw ZoneTreeSqlException.Error(s.Columns == null
             ? $"table {table.Name} has {targets.Length} columns but {visible} values were supplied"
             : $"{visible} values for {targets.Length} columns");
       var exprs = new List<BoundExpr>();
@@ -2353,8 +2353,8 @@ internal sealed class Binder
     if (clause.Target != null)
     {
       var ordinals = clause.Target.Select(t => t.Expression is ColumnExpr ce
-          ? table.FindColumn(ce.Column)?.Ordinal ?? throw ZoneSqlException.Error($"no such column: {ce.Column}")
-          : throw ZoneSqlException.Error("ON CONFLICT targets must be columns")).ToArray();
+          ? table.FindColumn(ce.Column)?.Ordinal ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}")
+          : throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns")).ToArray();
       var pk = table.Key.Select(k => k.Ordinal).ToArray();
       if (pk.Length == ordinals.Length && pk.OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
         upsert.TargetIsPrimaryKey = true;
@@ -2362,7 +2362,7 @@ internal sealed class Binder
       {
         upsert.TargetIndex = table.Indexes.FirstOrDefault(ix => ix.Unique && ix.Where == null && ix.Columns.Length == ordinals.Length &&
             ix.Columns.Select(c => c.Ordinal).OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
-            ?? throw ZoneSqlException.Error("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
+            ?? throw ZoneTreeSqlException.Error("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
       }
     }
     if (!clause.DoNothing)
@@ -2392,7 +2392,7 @@ internal sealed class Binder
             result.Add(BindSet(set.Columns[i], row.Items[i], table, scope));
           continue;
         }
-        throw ZoneSqlException.Error($"{set.Columns.Count} columns assigned {(set.Value is RowValueExpr r ? r.Items.Count : 1)} values");
+        throw ZoneTreeSqlException.Error($"{set.Columns.Count} columns assigned {(set.Value is RowValueExpr r ? r.Items.Count : 1)} values");
       }
       result.Add(BindSet(set.Columns[0], set.Value, table, scope));
     }
@@ -2412,12 +2412,12 @@ internal sealed class Binder
         type = SqlType.Integer;
       }
       else
-        throw ZoneSqlException.Error($"no such column: {name}");
+        throw ZoneTreeSqlException.Error($"no such column: {name}");
     }
     else
     {
       if (column.Generated != null)
-        throw ZoneSqlException.Error($"cannot UPDATE generated column \"{column.Name}\"");
+        throw ZoneTreeSqlException.Error($"cannot UPDATE generated column \"{column.Name}\"");
       ordinal = column.Ordinal;
       type = column.Type;
     }

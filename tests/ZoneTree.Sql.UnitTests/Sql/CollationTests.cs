@@ -11,9 +11,9 @@ public sealed class CollationTests : SqlTestBase
   [OneTimeSetUp]
   public void Register()
   {
-    ZoneSqlDatabase.RegisterCollation("de_ci", German, CompareOptions.IgnoreCase);
+    ZoneTreeSqlDatabase.RegisterCollation("de_ci", German, CompareOptions.IgnoreCase);
     // Orders by length, then bytes: a function of the application's own.
-    ZoneSqlDatabase.RegisterCollation("by_length", utf8 =>
+    ZoneTreeSqlDatabase.RegisterCollation("by_length", utf8 =>
     {
       var key = new byte[4 + utf8.Length];
       System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(key, utf8.Length);
@@ -33,7 +33,7 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM t WHERE s = 'ÄPFEL' COLLATE de_ci"), Is.EqualTo("2"));
     Assert.That(Query("SELECT count(DISTINCT s COLLATE de_ci) FROM t"), Is.EqualTo("4"));
     Assert.That(Query("SELECT s FROM t ORDER BY s COLLATE by_length, s LIMIT 2"), Is.EqualTo("Apfel\nBirne"));
-    Assert.That(() => Query("SELECT s FROM t ORDER BY s COLLATE nope"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("no such collation sequence"));
+    Assert.That(() => Query("SELECT s FROM t ORDER BY s COLLATE nope"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("no such collation sequence"));
   }
 
   [Test]
@@ -41,7 +41,7 @@ public sealed class CollationTests : SqlTestBase
   {
     Exec("CREATE TABLE p (name TEXT COLLATE de_ci PRIMARY KEY, n INTEGER)");
     Exec("INSERT INTO p VALUES ('Straße', 1), ('apfel', 2)");
-    Assert.That(() => Exec("INSERT INTO p VALUES ('APFEL', 3)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("UNIQUE"));
+    Assert.That(() => Exec("INSERT INTO p VALUES ('APFEL', 3)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("UNIQUE"));
     Assert.That(Query("SELECT n FROM p WHERE name = 'STRASSE'"), Is.EqualTo(German.Compare("Straße", "STRASSE", CompareOptions.IgnoreCase) == 0 ? "1" : ""));
     Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, pname TEXT)");
     Exec("CREATE INDEX c_name ON c (pname COLLATE de_ci)");
@@ -57,13 +57,13 @@ public sealed class CollationTests : SqlTestBase
     var root = Path.Combine(Path.GetTempPath(), "ztsql-collation-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         s.Execute("CREATE TABLE w (word TEXT COLLATE by_length PRIMARY KEY)");
         s.Execute("INSERT INTO w VALUES ('ccc'), ('a'), ('bb')");
       }
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         using var q = s.Prepare("SELECT word FROM w ORDER BY word");
@@ -86,10 +86,10 @@ public sealed class CollationTests : SqlTestBase
   [Test]
   public void ANameKeepsItsOrder()
   {
-    ZoneSqlCollation key = utf8 => utf8.ToArray();
-    ZoneSqlDatabase.RegisterCollation("same_twice", key);
-    ZoneSqlDatabase.RegisterCollation("same_twice", key);
-    Assert.That(() => ZoneSqlDatabase.RegisterCollation("same_twice", utf8 => Encoding.UTF8.GetBytes("x")), Throws.InvalidOperationException);
-    Assert.That(() => ZoneSqlDatabase.RegisterCollation("NOCASE", key), Throws.ArgumentException);
+    ZoneTreeSqlCollation key = utf8 => utf8.ToArray();
+    ZoneTreeSqlDatabase.RegisterCollation("same_twice", key);
+    ZoneTreeSqlDatabase.RegisterCollation("same_twice", key);
+    Assert.That(() => ZoneTreeSqlDatabase.RegisterCollation("same_twice", utf8 => Encoding.UTF8.GetBytes("x")), Throws.InvalidOperationException);
+    Assert.That(() => ZoneTreeSqlDatabase.RegisterCollation("NOCASE", key), Throws.ArgumentException);
   }
 }

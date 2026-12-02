@@ -11,20 +11,20 @@ namespace ZoneTree.Sql;
 /// Reads the results of a command's statements, one result set per statement that
 /// returns rows. Text getters can read UTF-8 in place through GetFieldValue&lt;ReadOnlyMemory&lt;byte&gt;&gt;.
 /// </summary>
-public sealed class ZoneSqlDataReader : DbDataReader
+public sealed class ZoneTreeSqlDataReader : DbDataReader
 {
-  readonly ZoneSqlCommand command;
+  readonly ZoneTreeSqlCommand command;
 
-  readonly List<ZoneSqlStatement> statements;
+  readonly List<ZoneTreeSqlStatement> statements;
 
   /// <summary>For a batch: the command whose parameters bind each statement.</summary>
-  readonly List<ZoneSqlCommand> owners;
+  readonly List<ZoneTreeSqlCommand> owners;
 
   readonly CommandBehavior behavior;
 
   int index = -1;
 
-  ZoneSqlStatement current;
+  ZoneTreeSqlStatement current;
 
   bool firstRowPending;
 
@@ -34,7 +34,7 @@ public sealed class ZoneSqlDataReader : DbDataReader
 
   int recordsAffected = -1;
 
-  internal ZoneSqlDataReader(ZoneSqlCommand command, List<ZoneSqlStatement> statements, CommandBehavior behavior, List<ZoneSqlCommand> owners = null)
+  internal ZoneTreeSqlDataReader(ZoneTreeSqlCommand command, List<ZoneTreeSqlStatement> statements, CommandBehavior behavior, List<ZoneTreeSqlCommand> owners = null)
   {
     this.command = command;
     this.statements = statements;
@@ -118,7 +118,7 @@ public sealed class ZoneSqlDataReader : DbDataReader
 
   public override object this[string name] => GetValue(GetOrdinal(name));
 
-  ZoneSqlStatement Current => current ?? throw new InvalidOperationException("No result set is open.");
+  ZoneTreeSqlStatement Current => current ?? throw new InvalidOperationException("No result set is open.");
 
   public override string GetName(int ordinal) => Current.GetName(ordinal);
 

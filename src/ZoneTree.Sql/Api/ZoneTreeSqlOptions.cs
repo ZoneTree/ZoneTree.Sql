@@ -29,7 +29,7 @@ public enum WriteConcurrency : byte
 /// <summary>
 /// The options of a database.
 /// </summary>
-public sealed class ZoneSqlOptions
+public sealed class ZoneTreeSqlOptions
 {
   /// <summary>
   /// Where the database lives: a directory, or with <see cref="SingleFile"/> one file. Ignored for an in-memory
@@ -52,10 +52,10 @@ public sealed class ZoneSqlOptions
 
   /// <summary>
   /// Opens an existing database without changing it: statements that write (DML, DDL,
-  /// TEMP tables included, ANALYZE, VACUUM) fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>,
+  /// TEMP tables included, ANALYZE, VACUUM) fail with <see cref="ZoneTreeSqlErrorCode.ReadOnly"/>,
   /// a missing database is not created, and dropped tables are not purged. Queries and
   /// VACUUM INTO run. For one read-only session of a writable database, see
-  /// <see cref="ZoneSqlSession.ReadOnly"/>.
+  /// <see cref="ZoneTreeSqlSession.ReadOnly"/>.
   /// </summary>
   public bool ReadOnly { get; set; }
 

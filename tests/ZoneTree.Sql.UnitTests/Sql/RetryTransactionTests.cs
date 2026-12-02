@@ -6,7 +6,7 @@ public sealed class RetryTransactionTests
   [Test]
   public void ConcurrentTransfersAllCommit()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using (var s = db.OpenSession())
     {
       s.Execute("CREATE TABLE account (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL)");
@@ -36,7 +36,7 @@ public sealed class RetryTransactionTests
   [Test]
   public void ReturnsAValueAndRollsBackOnOtherErrors()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
     Assert.That(s.Execute(tx => tx.Execute("INSERT INTO t VALUES (1), (2)")), Is.EqualTo(2L));
@@ -44,7 +44,7 @@ public sealed class RetryTransactionTests
     {
       tx.Execute("INSERT INTO t VALUES (3)");
       tx.Execute("INSERT INTO t VALUES (1)");
-    }), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("UNIQUE"));
+    }), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("UNIQUE"));
     Assert.That(s.InTransaction, Is.False);
     Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(2L));
     s.BeginTransaction();

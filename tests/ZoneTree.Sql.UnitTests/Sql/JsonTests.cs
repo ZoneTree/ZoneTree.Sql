@@ -20,7 +20,7 @@ public sealed class JsonTests : SqlTestBase
     Assert.That(Query("SELECT json(' { \"a\" : [1, 2.50, \"x\", true, null] } ')"), Is.EqualTo("{\"a\":[1,2.50,\"x\",true,null]}"));
     Assert.That(Query("SELECT json('\"\\u00e9<>&\"'), json_quote('é<>/'), json('1e2'), json('-0.0'), json(' 12 ')"),
         Is.EqualTo("\"é<>&\"|\"é<>/\"|1e2|-0.0|12"));
-    Assert.That(() => Query("SELECT json('{a:1}')"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT json('{a:1}')"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [Test]
@@ -46,7 +46,7 @@ public sealed class JsonTests : SqlTestBase
         "'{\"a\":null}' -> '$.a', '{\"a\":null}' ->> '$.a', '{\"a\":1}' -> '$.b'"),
         Is.EqualTo("\"x\"|x|\"x\"|2|3|null|NULL|NULL"));
     Assert.That(Query("SELECT json_extract('{\"a b\":1}','$.\"a b\"'), CAST('{\"n\":41}' ->> 'n' AS INTEGER) + 1"), Is.EqualTo("1|42"));
-    Assert.That(() => Query("SELECT json_extract('{}', 'a')"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT json_extract('{}', 'a')"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [Test]
@@ -54,7 +54,7 @@ public sealed class JsonTests : SqlTestBase
   {
     Assert.That(Query("SELECT json_array(1, 2.0, 'x', null, json('[1]'), '[1]'), json_object('a', 1, 'b', json_array(2)), json_quote('a\"b'), json_quote(3.0), json_quote(null)"),
         Is.EqualTo("[1,2.0,\"x\",null,[1],\"[1]\"]|{\"a\":1,\"b\":[2]}|\"a\\\"b\"|3.0|null"));
-    Assert.That(() => Query("SELECT json_object('a')"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT json_object('a')"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [Test]

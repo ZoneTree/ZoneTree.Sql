@@ -69,10 +69,10 @@ internal static class Functions
       return null;
     var (min, max) = Arity[name];
     if (argumentTypes.Length < min || argumentTypes.Length > max)
-      throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+      throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
     var function = resolver(argumentTypes);
     if (function == null)
-      throw ZoneSqlException.Error($"no such function: {name}({string.Join(", ", argumentTypes.Select(t => t.DeclaredName()))})");
+      throw ZoneTreeSqlException.Error($"no such function: {name}({string.Join(", ", argumentTypes.Select(t => t.DeclaredName()))})");
     return function;
   }
 
@@ -133,7 +133,7 @@ internal static class Functions
       {
         var v = a[0].Int64;
         if (v == long.MinValue)
-          throw new ZoneSqlException(ZoneSqlErrorCode.Range, "integer overflow");
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "integer overflow");
         return SqlValue.Integer(Math.Abs(v));
       }),
       SqlType.Real or SqlType.Null => Make("abs", SqlType.Real, [SqlType.Real], static (a, _) => SqlValue.Real(Math.Abs(a[0].Double))),

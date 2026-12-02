@@ -43,7 +43,7 @@ internal sealed class TableRuntime
     }
   }
 
-  public long Allocate(ZoneSqlDatabase database, TableDef table)
+  public long Allocate(ZoneTreeSqlDatabase database, TableDef table)
   {
     if (!initialized)
       Initialize(database, table);
@@ -54,7 +54,7 @@ internal sealed class TableRuntime
   }
 
   /// <summary>AUTOINCREMENT: persists a high-water mark ahead of the ids handed out.</summary>
-  void Reserve(ZoneSqlDatabase database, TableDef table, long id)
+  void Reserve(ZoneTreeSqlDatabase database, TableDef table, long id)
   {
     lock (gate)
     {
@@ -71,7 +71,7 @@ internal sealed class TableRuntime
   /// true when it did: then no row can have this rowid, and the insert needs no
   /// existence check. Another inserter of the same rowid sees false and checks.
   /// </summary>
-  public bool TryClaim(ZoneSqlDatabase database, TableDef table, long rowid)
+  public bool TryClaim(ZoneTreeSqlDatabase database, TableDef table, long rowid)
   {
     if (!initialized)
       Initialize(database, table);
@@ -91,7 +91,7 @@ internal sealed class TableRuntime
   }
 
   /// <summary>An explicit rowid moves the counter past it.</summary>
-  public void Observe(ZoneSqlDatabase database, TableDef table, long rowid)
+  public void Observe(ZoneTreeSqlDatabase database, TableDef table, long rowid)
   {
     if (!initialized)
       Initialize(database, table);
@@ -105,7 +105,7 @@ internal sealed class TableRuntime
     }
   }
 
-  void Initialize(ZoneSqlDatabase database, TableDef table)
+  void Initialize(ZoneTreeSqlDatabase database, TableDef table)
   {
     lock (gate)
     {
@@ -151,7 +151,7 @@ internal sealed class TableRuntime
 /// </summary>
 internal sealed class TableWriter
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
   public readonly TableDef Table;
 
@@ -168,7 +168,7 @@ internal sealed class TableWriter
   /// <summary>The DECIMAL(p, s) columns, whose values are rounded and checked on write.</summary>
   readonly ColumnDef[] scaledDecimals;
 
-  public TableWriter(ZoneSqlDatabase database, TableDef table)
+  public TableWriter(ZoneTreeSqlDatabase database, TableDef table)
   {
     this.database = database;
     Table = table;
@@ -190,14 +190,14 @@ internal sealed class TableWriter
   string ColumnList(IEnumerable<int> ordinals) =>
       string.Join(", ", ordinals.Select(o => Table.Name + "." + (o == Codec.RowidSlot ? "rowid" : Table.Columns[o].Name)));
 
-  ZoneSqlException PrimaryKeyViolation() =>
-      new(Table.IsRowidTable ? ZoneSqlConstraint.PrimaryKey : ZoneSqlConstraint.PrimaryKey,
+  ZoneTreeSqlException PrimaryKeyViolation() =>
+      new(Table.IsRowidTable ? ZoneTreeSqlConstraint.PrimaryKey : ZoneTreeSqlConstraint.PrimaryKey,
           Table.IsRowidTable && Table.RowidColumn < 0
               ? $"UNIQUE constraint failed: {Table.Name}.rowid"
               : $"UNIQUE constraint failed: {ColumnList(Table.Key.Select(k => k.Ordinal))}");
 
-  ZoneSqlException UniqueViolation(IndexDef index) =>
-      new(ZoneSqlConstraint.Unique, index.HasExpressions
+  ZoneTreeSqlException UniqueViolation(IndexDef index) =>
+      new(ZoneTreeSqlConstraint.Unique, index.HasExpressions
           ? $"UNIQUE constraint failed: index '{index.Name}'"
           : $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}");
 
@@ -218,7 +218,7 @@ internal sealed class TableWriter
         if (!row[c.Ordinal].IsNull)
           continue;
       }
-      throw new ZoneSqlException(ZoneSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}");
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}");
     }
     return true;
   }
@@ -401,11 +401,11 @@ internal sealed class TableWriter
       if (Table.RowidColumn >= 0)
       {
         if (newRow[Table.RowidColumn].IsNull)
-          throw new ZoneSqlException(ZoneSqlConstraint.DataType, "datatype mismatch");
+          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
         newRow[Codec.RowidSlot] = newRow[Table.RowidColumn];
       }
       else if (newRow[Codec.RowidSlot].IsNull)
-        throw new ZoneSqlException(ZoneSqlConstraint.DataType, "datatype mismatch");
+        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
         runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
     }

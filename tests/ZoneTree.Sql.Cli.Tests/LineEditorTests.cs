@@ -140,7 +140,7 @@ public class LineEditorTests
   [Test]
   public void CompleterKnowsTablesColumnsAndAliases()
   {
-    using var database = ZoneSqlDatabase.OpenInMemory();
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
     session.Execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, nickname TEXT); CREATE VIEW vips AS SELECT name FROM customers;");
     var completer = new Completer(new SchemaCache(() => session));

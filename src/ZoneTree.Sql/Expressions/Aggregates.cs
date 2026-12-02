@@ -113,7 +113,7 @@ internal static class Aggregates
           SqlType.Real => new AggregateFunction { Name = "sum", ReturnType = SqlType.Real, ArgumentTypes = [SqlType.Real], CreateState = _ => new SumRealState(false) },
           SqlType.Decimal => new AggregateFunction { Name = "sum", ReturnType = SqlType.Decimal, ArgumentTypes = [SqlType.Decimal], CreateState = _ => new SumDecimalState(false) },
           SqlType.Text => new AggregateFunction { Name = "sum", ReturnType = SqlType.Real, ArgumentTypes = [SqlType.Real], CreateState = _ => new SumRealState(false) },
-          _ => throw ZoneSqlException.Error($"sum() of {types[0].DeclaredName()} is not supported"),
+          _ => throw ZoneTreeSqlException.Error($"sum() of {types[0].DeclaredName()} is not supported"),
         };
       case "total":
         Expect(name, types, 1);
@@ -138,9 +138,9 @@ internal static class Aggregates
       case "group_concat":
       case "string_agg":
         if (types.Length is < 1 or > 2)
-          throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+          throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
         if (name.Equals("string_agg", StringComparison.OrdinalIgnoreCase) && types.Length != 2)
-          throw ZoneSqlException.Error("wrong number of arguments to function string_agg()");
+          throw ZoneTreeSqlException.Error("wrong number of arguments to function string_agg()");
         return new AggregateFunction { Name = "group_concat", ReturnType = SqlType.Text, ArgumentTypes = types.Length == 1 ? [SqlType.Text] : [SqlType.Text, SqlType.Text], CreateState = _ => new GroupConcatState() };
       case "json_group_array":
         Expect(name, types, 1);
@@ -166,13 +166,13 @@ internal static class Aggregates
         Expect(name, types, 1);
         return new AggregateFunction { Name = "any_value", ReturnType = types[0], ArgumentTypes = [types[0]], CreateState = _ => new AnyValueState(types[0]) };
     }
-    throw ZoneSqlException.Error($"no such function: {name}");
+    throw ZoneTreeSqlException.Error($"no such function: {name}");
   }
 
   static void Expect(string name, SqlType[] types, int count)
   {
     if (types.Length != count)
-      throw ZoneSqlException.Error($"wrong number of arguments to function {name}()");
+      throw ZoneTreeSqlException.Error($"wrong number of arguments to function {name}()");
   }
 }
 
@@ -259,7 +259,7 @@ sealed class SumIntegerState : AggregateState
     }
     catch (OverflowException)
     {
-      throw new ZoneSqlException(ZoneSqlErrorCode.Range, "integer overflow");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "integer overflow");
     }
   }
 
@@ -283,7 +283,7 @@ sealed class SumIntegerState : AggregateState
     }
     catch (OverflowException)
     {
-      throw new ZoneSqlException(ZoneSqlErrorCode.Range, "integer overflow");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "integer overflow");
     }
   }
 }

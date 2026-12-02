@@ -8,7 +8,7 @@ public class FormatTests
   [Test]
   public void LiteralsReadBackAsTheSameValues()
   {
-    using var database = ZoneSqlDatabase.OpenInMemory();
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
     session.Execute("CREATE TABLE t (i INTEGER, r REAL, b BOOLEAN, d DECIMAL(20,6), dt DATE, tm TIME, ts TIMESTAMP, u UUID, bl BLOB, tx TEXT)");
     session.Execute("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

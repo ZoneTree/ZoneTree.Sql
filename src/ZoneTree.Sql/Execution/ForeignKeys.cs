@@ -17,7 +17,7 @@ namespace ZoneTree.Sql.Execution;
 /// </remarks>
 internal sealed class ForeignKeyEnforcer
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
   readonly CatalogSnapshot catalog;
 
@@ -25,7 +25,7 @@ internal sealed class ForeignKeyEnforcer
 
   readonly DmlExecutor nested;
 
-  public ForeignKeyEnforcer(ZoneSqlDatabase database, CatalogSnapshot catalog)
+  public ForeignKeyEnforcer(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
   {
     this.database = database;
     this.catalog = catalog;
@@ -38,18 +38,18 @@ internal sealed class ForeignKeyEnforcer
   (TableDef Parent, int[] Columns) ParentKey(TableDef child, ForeignKeyDef fk)
   {
     var parent = catalog.FindTable(fk.ParentTable)
-        ?? throw ZoneSqlException.Error($"no such table: main.{fk.ParentTable}");
+        ?? throw ZoneTreeSqlException.Error($"no such table: main.{fk.ParentTable}");
     int[] columns;
     if (fk.ParentColumns == null)
     {
       if (parent.IsRowidTable && parent.RowidColumn < 0)
-        throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+        throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
       columns = parent.IsRowidTable ? [parent.RowidColumn] : parent.Key.Select(k => k.Ordinal).ToArray();
     }
     else
-      columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
+      columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
     if (columns.Length != fk.Columns.Length)
-      throw ZoneSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+      throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
     return (parent, columns);
   }
 
@@ -90,7 +90,7 @@ internal sealed class ForeignKeyEnforcer
         context.Session.DeferKey(child, fk, fk.Columns.Select(c => row[c]).ToArray());
         continue;
       }
-      throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
   }
 
@@ -235,7 +235,7 @@ internal sealed class ForeignKeyEnforcer
               context.Session.DeferKey(child, fk, oldKey);
               break;
             }
-            throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+            throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
           }
       }
     }

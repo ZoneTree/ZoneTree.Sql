@@ -55,9 +55,9 @@ public sealed class ExpressionIndexTests : SqlTestBase
   public void MaintainsEntries()
   {
     Assert.That(() => Exec("INSERT INTO t VALUES (5, 'x', 3, 0)"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
     Assert.That(() => Exec("UPDATE t SET b = 9 WHERE id = 1"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 't_sum'"));
     Assert.That(Query("SELECT id FROM t WHERE a + b = 3"), Is.EqualTo("1"));
     Assert.That(Query("SELECT id FROM t WHERE a + b = 10 ORDER BY id"), Is.EqualTo("3"));
     Exec("UPDATE t SET name = 'Gamma' WHERE id = 2");
@@ -76,15 +76,15 @@ public sealed class ExpressionIndexTests : SqlTestBase
   public void Catalog()
   {
     Assert.That(Query("PRAGMA index_info(t_lower)"), Is.EqualTo("0|-2|NULL"));
-    Assert.That(() => Exec("CREATE INDEX bad ON t (random())"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("non-deterministic functions prohibited in index expressions"));
-    Assert.That(() => Exec("CREATE INDEX bad ON t ((SELECT 1))"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("subqueries prohibited in index expressions"));
-    Assert.That(() => Exec("CREATE INDEX bad ON t (?)"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("parameters prohibited in index expressions"));
-    Assert.That(() => Exec("CREATE INDEX bad ON t (nope + 1)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("no such column"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (random())"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("non-deterministic functions prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t ((SELECT 1))"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("subqueries prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (?)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("parameters prohibited in index expressions"));
+    Assert.That(() => Exec("CREATE INDEX bad ON t (nope + 1)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("no such column"));
     Assert.That(() => Exec("ALTER TABLE t DROP COLUMN name"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in index t_lower after drop column: no such column: name"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("error in index t_lower after drop column: no such column: name"));
     Exec("DROP INDEX t_sum");
     Assert.That(() => Exec("ALTER TABLE t DROP COLUMN a"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in table t after drop column: no such column: a"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("error in table t after drop column: no such column: a"));
     // Dropping another column moves the ordinals the expressions read.
     Exec("CREATE TABLE u (x INTEGER CHECK (x > 0), name TEXT, y INTEGER)");
     Exec("CREATE INDEX u_key ON u (lower(name) || y)");
@@ -111,11 +111,11 @@ public sealed class ExpressionIndexTests : SqlTestBase
         "CREATE TABLE t (id INTEGER PRIMARY KEY, title TEXT, aa INTEGER, b INTEGER, CHECK (aa >= 0))\n" +
         "CREATE UNIQUE INDEX t_sum ON t (aa + b)"));
     Assert.That(() => Exec("INSERT INTO t VALUES (6, 'y', -1, 0)"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("CHECK constraint failed: aa >= 0"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("CHECK constraint failed: aa >= 0"));
     Exec("PRAGMA foreign_keys = ON");
     Exec("CREATE UNIQUE INDEX t_title ON t (title)");
     Exec("INSERT INTO c VALUES (1, 'beta')");
-    Assert.That(() => Exec("INSERT INTO c VALUES (2, 'nope')"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY"));
+    Assert.That(() => Exec("INSERT INTO c VALUES (2, 'nope')"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("FOREIGN KEY"));
   }
 
   [Test]
@@ -147,12 +147,12 @@ public sealed class ExpressionIndexTests : SqlTestBase
     Exec("CREATE VIEW v AS SELECT name FROM t");
     Exec("CREATE VIEW v2 AS SELECT name FROM v");
     Assert.That(() => Exec("ALTER TABLE t RENAME COLUMN name TO title"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in view v2 after rename: no such column: name"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("error in view v2 after rename: no such column: name"));
     Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name = 'v'"), Is.EqualTo("CREATE VIEW v AS SELECT name FROM t"));
     Exec("DROP VIEW v2");
     Exec("CREATE VIEW w AS SELECT n.name AS nn FROM (SELECT name FROM t) AS n");
     Assert.That(() => Exec("ALTER TABLE t RENAME COLUMN name TO title"),
-        Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("error in view w after rename: no such column: n.name"));
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("error in view w after rename: no such column: n.name"));
     Exec("DROP VIEW w");
     Exec("ALTER TABLE t RENAME COLUMN name TO title");
     Assert.That(Query("SELECT count(*) FROM v WHERE title IS NOT NULL"), Is.EqualTo("3"));
@@ -164,18 +164,18 @@ public sealed class ExpressionIndexTests : SqlTestBase
     var root = Path.Combine(Path.GetTempPath(), "ztsql-exprindex-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         s.Execute("CREATE TABLE p (id INTEGER PRIMARY KEY, email TEXT)");
         s.Execute("CREATE UNIQUE INDEX p_email ON p (lower(trim(email)))");
         s.Execute("INSERT INTO p VALUES (1, ' A@x.io')");
       }
-      using (var db = ZoneSqlDatabase.Open(root))
+      using (var db = ZoneTreeSqlDatabase.Open(root))
       using (var s = db.OpenSession())
       {
         Assert.That(() => s.Execute("INSERT INTO p VALUES (2, 'a@X.io ')"),
-            Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 'p_email'"));
+            Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("UNIQUE constraint failed: index 'p_email'"));
         using var q = s.Prepare("SELECT id FROM p WHERE lower(trim(email)) = 'a@x.io'");
         Assert.That(q.Step(), Is.True);
         Assert.That(q.GetValue(0).ToString(), Is.EqualTo("1"));

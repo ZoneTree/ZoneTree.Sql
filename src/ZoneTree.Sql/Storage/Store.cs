@@ -38,7 +38,7 @@ internal sealed class Store : IDisposable
 
   public bool InMemory { get; }
 
-  /// <summary>Opened with ZoneSqlOptions.ReadOnly: no transaction may write, and ZoneTree refuses writes too.</summary>
+  /// <summary>Opened with ZoneTreeSqlOptions.ReadOnly: no transaction may write, and ZoneTree refuses writes too.</summary>
   public bool ReadOnly { get; init; }
 
   /// <summary>Whether a path holds a database: a single-file container, or a directory with its data tree.</summary>
@@ -50,7 +50,7 @@ internal sealed class Store : IDisposable
   /// <summary>The row cache, or null when it is off.</summary>
   public RowCache RowCache { get; }
 
-  /// <summary>Large inserts ingest their writes into the disk segment (ZoneSqlOptions.IngestLargeTransactions).</summary>
+  /// <summary>Large inserts ingest their writes into the disk segment (ZoneTreeSqlOptions.IngestLargeTransactions).</summary>
   public bool IngestLargeTransactions { get; init; }
 
   /// <summary>The fewest keys a commit ingests; ZoneTree writes fewer through the WAL after all.</summary>
@@ -94,7 +94,7 @@ internal sealed class Store : IDisposable
     treeMaintainer.MergeAllBottomSegments();
   }
 
-  public static Store Open(ZoneSqlOptions options)
+  public static Store Open(ZoneTreeSqlOptions options)
   {
     var inMemory = options.InMemory;
     FileStream lockFile = null;
@@ -110,13 +110,13 @@ internal sealed class Store : IDisposable
     {
       var path = Path.GetFullPath(options.DataDirectory);
       if (Directory.Exists(path))
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"unable to open database file '{path}': it is a directory.");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database file '{path}': it is a directory.");
       // A read-only open creates nothing, and opens the container read-only: it writes nothing to it, not even
       // the recovery of a crashed session, and shares it with other read-only opens but not with a writer. The
       // trees open on a copy-on-write view of it, because loading a tree that a crash left behind writes (the
       // operation index, the logs): those writes stay in memory, as the directory layout's would reach its files.
       if (options.ReadOnly && !File.Exists(path))
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{path}' to open read-only.");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"There is no database at '{path}' to open read-only.");
       try
       {
         // The container's lock takes the place of the LOCK file.
@@ -126,7 +126,7 @@ internal sealed class Store : IDisposable
       }
       catch (IOException e)
       {
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen,
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen,
             $"unable to open database file '{path}', which may be open in another process: {e.Message}", e);
       }
       provider = options.ReadOnly ? new CopyOnWriteFileStreamProvider(container) : container;
@@ -138,7 +138,7 @@ internal sealed class Store : IDisposable
       root = Path.GetFullPath(options.DataDirectory);
       // A read-only open creates nothing: no directory, lock file or tree.
       if (options.ReadOnly && !Exists(root))
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{root}' to open read-only.");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"There is no database at '{root}' to open read-only.");
       Directory.CreateDirectory(root);
       try
       {
@@ -146,7 +146,7 @@ internal sealed class Store : IDisposable
       }
       catch (IOException e)
       {
-        throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"The database at '{root}' is open in another process.", e);
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The database at '{root}' is open in another process.", e);
       }
     }
     ITransactionalZoneTree<StoreKey, byte[]> tree = null;
@@ -218,7 +218,7 @@ internal sealed class Store : IDisposable
       tree?.Dispose();
       lockFile?.Dispose();
       container?.Dispose();
-      throw new ZoneSqlException(ZoneSqlErrorCode.CantOpen, $"There is no database at '{location}' to open read-only.", e);
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"There is no database at '{location}' to open read-only.", e);
     }
     catch
     {

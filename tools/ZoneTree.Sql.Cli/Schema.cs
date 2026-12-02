@@ -14,11 +14,11 @@ sealed record SchemaObject(string Name, string Type, string Sql, bool Temporary,
 /// </summary>
 sealed class SchemaCache
 {
-  readonly Func<ZoneSqlSession> session;
+  readonly Func<ZoneTreeSqlSession> session;
 
   List<SchemaObject> objects;
 
-  public SchemaCache(Func<ZoneSqlSession> session)
+  public SchemaCache(Func<ZoneTreeSqlSession> session)
   {
     this.session = session;
   }
@@ -44,14 +44,14 @@ sealed class SchemaCache
       foreach (var o in list)
         o.Columns.AddRange(ReadColumns(s, o));
     }
-    catch (Exception e) when (e is ZoneSqlException or Parsing.SqlSyntaxException or InvalidOperationException)
+    catch (Exception e) when (e is ZoneTreeSqlException or Parsing.SqlSyntaxException or InvalidOperationException)
     {
       // Completion and suggestions work with what could be read.
     }
     return list;
   }
 
-  static IEnumerable<SchemaColumn> ReadColumns(ZoneSqlSession session, SchemaObject o)
+  static IEnumerable<SchemaColumn> ReadColumns(ZoneTreeSqlSession session, SchemaObject o)
   {
     var quoted = SqlScanner.QuoteName(o.Name);
     if (!o.IsView)
@@ -67,14 +67,14 @@ sealed class SchemaCache
         columns.Add(new SchemaColumn(statement.GetName(c), statement.GetDeclaredType(c), false, null, 0));
       return columns;
     }
-    catch (ZoneSqlException)
+    catch (ZoneTreeSqlException)
     {
       return [];
     }
   }
 
   /// <summary>Runs a query and returns its rows as text, NULL as null.</summary>
-  public static List<string[]> Query(ZoneSqlSession session, string sql)
+  public static List<string[]> Query(ZoneTreeSqlSession session, string sql)
   {
     var rows = new List<string[]>();
     using var statement = session.Prepare(sql);

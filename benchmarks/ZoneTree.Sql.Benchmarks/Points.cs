@@ -20,14 +20,14 @@ internal static class Points
   public static void Run(string directory, int rows, int ops, int loopSeconds, string loop)
   {
     var env = (string name, int fallback) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
-    var options = new ZoneSqlOptions
+    var options = new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       RowCacheSize = env("ZTSQL_ROWCACHE", 0),
       SparseArrayStepSize = env("ZTSQL_SPARSE", 64),
       CompressDiskSegments = env("ZTSQL_COMPRESS", 1) != 0,
     };
-    using var db = ZoneSqlDatabase.Open(options);
+    using var db = ZoneTreeSqlDatabase.Open(options);
     using var session = db.OpenSession();
     session.Execute(Schema.Create);
     foreach (var index in Schema.Indexes)

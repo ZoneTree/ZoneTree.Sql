@@ -60,7 +60,7 @@ public sealed class SltRunner
     var disk = Environment.GetEnvironmentVariable("ZTSQL_SLT_DISK") == "1";
     var directory = disk ? Path.Combine(Path.GetTempPath(), "ztsql-slt-" + Guid.NewGuid().ToString("N")) : null;
     using var cleanup = new DirectoryCleanup(directory);
-    using var database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    using var database = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
     {
       InMemory = !disk,
       DataDirectory = directory,
@@ -137,7 +137,7 @@ public sealed class SltRunner
         {
           session.Execute(text);
         }
-        catch (Exception e) when (e is ZoneSqlException or Parsing.SqlSyntaxException)
+        catch (Exception e) when (e is ZoneTreeSqlException or Parsing.SqlSyntaxException)
         {
           error = e.Message;
         }
@@ -198,7 +198,7 @@ public sealed class SltRunner
   static string Describe(List<string> values) =>
       values.Count <= 12 ? "[" + string.Join(", ", values) + "]" : $"[{values.Count} values: {string.Join(", ", values.Take(12))}, ...]";
 
-  static List<string[]> Query(ZoneSqlSession session, string sql, string types)
+  static List<string[]> Query(ZoneTreeSqlSession session, string sql, string types)
   {
     var rows = new List<string[]>();
     foreach (var s in session.PrepareScript(sql))

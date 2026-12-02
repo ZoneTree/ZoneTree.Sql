@@ -81,9 +81,9 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   /// <summary>Status lines, footers and timings: on for a terminal unless --quiet.</summary>
   readonly bool decorate;
 
-  ZoneSqlDatabase database;
+  ZoneTreeSqlDatabase database;
 
-  ZoneSqlSession session;
+  ZoneTreeSqlSession session;
 
   /// <summary>The database directory, full path, or null in memory.</summary>
   string directory;
@@ -147,7 +147,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     session = database.OpenSession();
   }
 
-  internal ZoneSqlSession Session => session;
+  internal ZoneTreeSqlSession Session => session;
 
   static string ExpandHome(string path) =>
       path == "~" || path.StartsWith("~/", StringComparison.Ordinal)
@@ -158,13 +158,13 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   /// Opens or creates a database. A new or empty directory gets a new database; a directory
   /// that holds other files is refused, so a mistyped path cannot litter a folder.
   /// </summary>
-  static ZoneSqlDatabase OpenDatabase(string path, bool readOnly, SynchronousMode? synchronous, out bool created, out string fullPath)
+  static ZoneTreeSqlDatabase OpenDatabase(string path, bool readOnly, SynchronousMode? synchronous, out bool created, out string fullPath)
   {
     created = false;
     fullPath = null;
     var sync = synchronous ?? SynchronousMode.Normal;
     if (path == null)
-      return ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, Synchronous = sync });
+      return ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, Synchronous = sync });
     var full = Path.GetFullPath(ExpandHome(path));
     if (File.Exists(full))
       throw new ShellException($"{path} is a file; a ZoneTree.Sql database is a directory");
@@ -176,7 +176,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       throw new ShellException($"there is no database in {path} to open read-only");
     try
     {
-      var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = full, ReadOnly = readOnly, Synchronous = sync });
+      var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = full, ReadOnly = readOnly, Synchronous = sync });
       created = !isDatabase;
       fullPath = full;
       return db;
@@ -441,7 +441,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var watch = Stopwatch.StartNew();
     using var status = LiveStatus.Start(stdout, theme, glyphs, decorate && scriptStatus is not { IsRunning: true },
         elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"));
-    List<ZoneSqlStatement> prepared = null;
+    List<ZoneTreeSqlStatement> prepared = null;
     try
     {
       prepared = session.PrepareScript(sql);
@@ -484,13 +484,13 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   }
 
   static bool IsReportable(Exception e) =>
-      e is ZoneSqlException or SqlSyntaxException or ShellException or IOException or UnauthorizedAccessException or FormatException or
+      e is ZoneTreeSqlException or SqlSyntaxException or ShellException or IOException or UnauthorizedAccessException or FormatException or
           NotSupportedException or InvalidOperationException or ArgumentException or OverflowException;
 
   (TextWriter Writer, bool Terminal, Theme Theme) ResultTarget() =>
       outputFile != null ? (outputFile, false, Theme.Plain) : (stdout, console.OutIsTerminal, theme);
 
-  void PrintRows(ZoneSqlStatement statement, bool hasRow, string first, LiveStatus status, Stopwatch watch)
+  void PrintRows(ZoneTreeSqlStatement statement, bool hasRow, string first, LiveStatus status, Stopwatch watch)
   {
     var (target, toTerminal, targetTheme) = ResultTarget();
     var settings = print.With(targetTheme, toTerminal ? Terminal.Width : 0);
@@ -624,10 +624,10 @@ sealed partial class Shell : IDisposable, ILineEditorHost
             AppendCaret(sb, sql, syntax.Position, t);
           break;
         }
-      case ZoneSqlException { Code: ZoneSqlErrorCode.Interrupt }:
+      case ZoneTreeSqlException { Code: ZoneTreeSqlErrorCode.Interrupt }:
         sb.Append(cross).Append(t.Paint(t.Error, "Interrupted")).Append('\n');
         break;
-      case ZoneSqlException z:
+      case ZoneTreeSqlException z:
         {
           sb.Append(cross).Append(t.Paint(t.Error, z.Message)).Append('\n');
           var suggestion = Suggest(z.Message);
@@ -720,7 +720,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       if (After(message, "no such function: ") is { } function)
         return Closest(function, SqlScanner.Functions);
     }
-    catch (ZoneSqlException)
+    catch (ZoneTreeSqlException)
     {
     }
     return null;
@@ -767,7 +767,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   static string Version()
   {
-    var version = typeof(ZoneSqlDatabase).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+    var version = typeof(ZoneTreeSqlDatabase).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
     var plus = version.IndexOf('+');
     return plus >= 0 ? version[..plus] : version;
   }

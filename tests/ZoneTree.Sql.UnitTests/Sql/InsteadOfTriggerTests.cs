@@ -55,10 +55,10 @@ public sealed class InsteadOfTriggerTests : SqlTestBase
   [Test]
   public void Errors()
   {
-    Assert.That(() => Exec("UPDATE v SET ua = 'q'"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("cannot modify v because it is a view"));
-    Assert.That(() => Exec("INSERT INTO v VALUES (10, 'z', 2) ON CONFLICT DO NOTHING"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("cannot UPSERT a view"));
+    Assert.That(() => Exec("UPDATE v SET ua = 'q'"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("cannot modify v because it is a view"));
+    Assert.That(() => Exec("INSERT INTO v VALUES (10, 'z', 2) ON CONFLICT DO NOTHING"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("cannot UPSERT a view"));
     Exec("CREATE VIEW w AS SELECT * FROM t");
-    Assert.That(() => Exec("DELETE FROM w"), Throws.TypeOf<ZoneSqlException>().With.Message.EqualTo("cannot modify w because it is a view"));
+    Assert.That(() => Exec("DELETE FROM w"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("cannot modify w because it is a view"));
     // DROP VIEW drops its triggers.
     Exec("DROP VIEW v");
     Assert.That(Query("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'"), Is.EqualTo("0"));
@@ -68,7 +68,7 @@ public sealed class InsteadOfTriggerTests : SqlTestBase
   public void PreparedStatementSeesNewTriggers()
   {
     Exec("DROP TRIGGER vd");
-    Assert.That(() => Exec("DELETE FROM v"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Exec("DELETE FROM v"), Throws.TypeOf<ZoneTreeSqlException>());
     Exec("INSERT INTO v VALUES (1, 'X', 10)");
     Exec("CREATE TRIGGER vd INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE id = OLD.id; END");
     Exec("DELETE FROM v");

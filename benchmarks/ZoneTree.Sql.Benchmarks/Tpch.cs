@@ -429,7 +429,7 @@ public static class Tpch
 
   sealed class ZoneTreeSql(string directory) : IEngine
   {
-    readonly ZoneSqlDatabase db = ZoneSqlDatabase.Open(new ZoneSqlOptions
+    readonly ZoneTreeSqlDatabase db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DOP"), out var dop) ? dop : Math.Min(Environment.ProcessorCount, 16),
@@ -440,9 +440,9 @@ public static class Tpch
 
     static readonly int DiskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
 
-    ZoneSqlSession session;
+    ZoneTreeSqlSession session;
 
-    ZoneSqlSession Session => session ??= db.OpenSession();
+    ZoneTreeSqlSession Session => session ??= db.OpenSession();
 
     public void Exec(string sql) => Session.Execute(sql);
 

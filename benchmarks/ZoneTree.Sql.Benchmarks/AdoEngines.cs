@@ -163,26 +163,26 @@ public abstract class AdoEngine : IOltpEngine
   protected bool CreateSchema = true;
 }
 
-public sealed class ZoneSqlAdoEngine : AdoEngine
+public sealed class ZoneTreeSqlAdoEngine : AdoEngine
 {
   readonly string directory;
 
-  public ZoneSqlAdoEngine(string directory) : this(directory, true)
+  public ZoneTreeSqlAdoEngine(string directory) : this(directory, true)
   {
   }
 
-  ZoneSqlAdoEngine(string directory, bool create)
+  ZoneTreeSqlAdoEngine(string directory, bool create)
   {
     this.directory = directory;
     CreateSchema = create;
-    Initialize(new ZoneSqlConnection(BenchStorage.ConnectionString(directory)), null);
+    Initialize(new ZoneTreeSqlConnection(BenchStorage.ConnectionString(directory)), null);
   }
 
   public override string Name => "zonetree-sql-ado";
 
-  public override void Stabilize() => ((ZoneSqlConnection)Connection).NativeSession.Database.Checkpoint();
+  public override void Stabilize() => ((ZoneTreeSqlConnection)Connection).NativeSession.Database.Checkpoint();
 
-  public override IOltpEngine OpenWorker() => new ZoneSqlAdoEngine(directory, false);
+  public override IOltpEngine OpenWorker() => new ZoneTreeSqlAdoEngine(directory, false);
 }
 
 public sealed class SqliteAdoEngine : AdoEngine
@@ -286,26 +286,26 @@ public abstract class DapperEngine : IOltpEngine
   protected bool CreateSchema = true;
 }
 
-public sealed class ZoneSqlDapperEngine : DapperEngine
+public sealed class ZoneTreeSqlDapperEngine : DapperEngine
 {
   readonly string directory;
 
-  public ZoneSqlDapperEngine(string directory) : this(directory, true)
+  public ZoneTreeSqlDapperEngine(string directory) : this(directory, true)
   {
   }
 
-  ZoneSqlDapperEngine(string directory, bool create)
+  ZoneTreeSqlDapperEngine(string directory, bool create)
   {
     this.directory = directory;
     CreateSchema = create;
-    Initialize(new ZoneSqlConnection(BenchStorage.ConnectionString(directory)), null);
+    Initialize(new ZoneTreeSqlConnection(BenchStorage.ConnectionString(directory)), null);
   }
 
   public override string Name => "zonetree-sql-dapper";
 
-  public override void Stabilize() => ((ZoneSqlConnection)Connection).NativeSession.Database.Checkpoint();
+  public override void Stabilize() => ((ZoneTreeSqlConnection)Connection).NativeSession.Database.Checkpoint();
 
-  public override IOltpEngine OpenWorker() => new ZoneSqlDapperEngine(directory, false);
+  public override IOltpEngine OpenWorker() => new ZoneTreeSqlDapperEngine(directory, false);
 }
 
 public sealed class SqliteDapperEngine : DapperEngine

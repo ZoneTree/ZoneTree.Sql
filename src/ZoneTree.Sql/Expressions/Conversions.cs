@@ -244,7 +244,7 @@ internal static class Conversions
   {
     if (TryConvertImplicit(in value, target, out var result))
       return result;
-    throw new ZoneSqlException(ZoneSqlConstraint.DataType,
+    throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
         $"cannot convert {value.Type.DeclaredName()} value {Quote(value)} to {target.DeclaredName()}");
   }
 
@@ -324,7 +324,7 @@ internal static class Conversions
           return SqlValue.Timestamp(DateTime.UnixEpoch.AddSeconds(value.Int64));
         break;
     }
-    throw new ZoneSqlException(ZoneSqlErrorCode.Mismatch,
+    throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
         $"cannot cast {source.DeclaredName()} to {target.DeclaredName()}");
   }
 

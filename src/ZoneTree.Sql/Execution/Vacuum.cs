@@ -32,31 +32,31 @@ internal static class Vacuum
       var name = equals < 0 ? parameter : parameter[..equals];
       var value = equals < 0 ? "" : parameter[(equals + 1)..];
       if (!name.Equals("single_file", StringComparison.OrdinalIgnoreCase))
-        throw ZoneSqlException.Error($"unknown VACUUM INTO option: {name}");
+        throw ZoneTreeSqlException.Error($"unknown VACUUM INTO option: {name}");
       singleFile = value.ToLowerInvariant() switch
       {
         "1" or "true" or "yes" or "on" => true,
         "0" or "false" or "no" or "off" => false,
-        _ => throw ZoneSqlException.Error($"invalid single_file value: {value}"),
+        _ => throw ZoneTreeSqlException.Error($"invalid single_file value: {value}"),
       };
     }
     return (rest[..query], singleFile);
   }
 
-  public static void Into(ZoneSqlDatabase database, string target, Interruption interruption = default)
+  public static void Into(ZoneTreeSqlDatabase database, string target, Interruption interruption = default)
   {
     if (string.IsNullOrWhiteSpace(target))
-      throw ZoneSqlException.Error("VACUUM INTO needs a directory or a file name");
+      throw ZoneTreeSqlException.Error("VACUUM INTO needs a directory or a file name");
     var (name, explicitSingleFile) = ParseTarget(target);
     if (string.IsNullOrWhiteSpace(name))
-      throw ZoneSqlException.Error("VACUUM INTO needs a directory or a file name");
+      throw ZoneTreeSqlException.Error("VACUUM INTO needs a directory or a file name");
     var singleFile = explicitSingleFile ?? database.Store.SingleFile;
     var path = Path.GetFullPath(name);
     if (Directory.Exists(path) && (singleFile || Directory.EnumerateFileSystemEntries(path).Any()) || File.Exists(path))
-      throw ZoneSqlException.Error($"output file already exists: {name}");
+      throw ZoneTreeSqlException.Error($"output file already exists: {name}");
     if (database.Store.InMemory == false && string.Equals(path, Path.GetFullPath(database.Options.DataDirectory), StringComparison.Ordinal))
-      throw ZoneSqlException.Error("VACUUM INTO cannot write over its own database");
-    var options = new ZoneSqlOptions
+      throw ZoneTreeSqlException.Error("VACUUM INTO cannot write over its own database");
+    var options = new ZoneTreeSqlOptions
     {
       DataDirectory = path,
       SingleFile = singleFile,
@@ -68,7 +68,7 @@ internal static class Vacuum
     };
     // TEMP tables' rows are one session's: they are not copied.
     var b = new KeyBuilder();
-    b.WriteInt64(ZoneSqlDatabase.TemporaryIdStart);
+    b.WriteInt64(ZoneTreeSqlDatabase.TemporaryIdStart);
     var end = b.ToKey();
     using var source = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
     // Dropped tables' keys still waiting for the purger stay behind, with their records.
@@ -148,6 +148,6 @@ internal static class Vacuum
   static void Commit(Transaction tx)
   {
     if (!tx.TryCommit(durable: true))
-      throw ZoneSqlException.Conflict();
+      throw ZoneTreeSqlException.Conflict();
   }
 }

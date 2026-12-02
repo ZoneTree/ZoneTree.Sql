@@ -108,7 +108,7 @@ public sealed class RowCacheTests : SqlTestBase
             s.Execute("COMMIT");
             Interlocked.Increment(ref transfers);
           }
-          catch (ZoneSqlException)
+          catch (ZoneTreeSqlException)
           {
             if (s.InTransaction)
               s.Execute("ROLLBACK");
@@ -150,7 +150,7 @@ public sealed class RowCacheTests : SqlTestBase
     Assert.That(Query("SELECT sum(balance) FROM accounts"), Is.EqualTo((accounts * 1000).ToString()));
   }
 
-  static long Scalar(ZoneSqlSession session, string sql)
+  static long Scalar(ZoneTreeSqlSession session, string sql)
   {
     using var s = session.Prepare(sql);
     Assert.That(s.Step(), Is.True);
@@ -165,7 +165,7 @@ public sealed class ScanCacheBudgetTests
   [Test]
   public void ScansSwitchIteratorsPastTheBudget()
   {
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ScanCacheBudget = 300 });
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, ScanCacheBudget = 300 });
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
     s.Execute("BEGIN");
@@ -190,7 +190,7 @@ public sealed class ScanCacheBudgetTests
   [Test]
   public void ScansOfSeveralRangesSwitchIteratorsBetweenRanges([Values] bool descending)
   {
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ScanCacheBudget = 300 });
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, ScanCacheBudget = 300 });
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (a INTEGER, b INTEGER, v TEXT, PRIMARY KEY (a, b))");
     s.Execute("BEGIN");

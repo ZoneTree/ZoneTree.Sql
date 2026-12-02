@@ -9,7 +9,7 @@ namespace ZoneTree.Sql.Execution;
 
 /// <summary>RAISE() inside a trigger. IGNORE skips the row that fired the trigger.</summary>
 internal sealed class TriggerRaiseException(ConflictAction action, string message)
-    : ZoneSqlException(action == ConflictAction.Ignore ? ZoneSqlErrorCode.Error : ZoneSqlErrorCode.Constraint, message)
+    : ZoneTreeSqlException(action == ConflictAction.Ignore ? ZoneTreeSqlErrorCode.Error : ZoneTreeSqlErrorCode.Constraint, message)
 {
   public ConflictAction Action { get; } = action;
 }
@@ -29,7 +29,7 @@ internal sealed class DmlResult
 /// </summary>
 internal sealed class DmlExecutor
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
   TableWriter writer;
 
@@ -41,7 +41,7 @@ internal sealed class DmlExecutor
 
   static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
-  public DmlExecutor(ZoneSqlDatabase database)
+  public DmlExecutor(ZoneTreeSqlDatabase database)
   {
     this.database = database;
   }
@@ -263,7 +263,7 @@ internal sealed class DmlExecutor
       {
         // A CHECK fails only when false: NULL passes, as in SQL.
         if (!v.IsNull(r) && v.I64[v.IsConstant ? 0 : r] == 0)
-          throw new ZoneSqlException(ZoneSqlConstraint.Check, $"CHECK constraint failed: {names[i]}");
+          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Check, $"CHECK constraint failed: {names[i]}");
       }
     }
   }
@@ -517,7 +517,7 @@ internal sealed class DmlExecutor
       {
         CheckConstraints(plan.Checks, plan.CheckNames, table, context);
       }
-      catch (ZoneSqlException e) when (e.Constraint == ZoneSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
+      catch (ZoneTreeSqlException e) when (e.Constraint == ZoneTreeSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
       {
         return;
       }
@@ -750,7 +750,7 @@ internal sealed class DmlExecutor
       {
         CheckConstraints(plan.Checks, plan.CheckNames, table, context);
       }
-      catch (ZoneSqlException e) when (e.Constraint == ZoneSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
+      catch (ZoneTreeSqlException e) when (e.Constraint == ZoneTreeSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
       {
         return;
       }

@@ -11,7 +11,7 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal static class IntegrityCheck
 {
-  public static List<string> Run(ZoneSqlDatabase database, CatalogSnapshot catalog)
+  public static List<string> Run(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
   {
     var problems = new List<string>();
     using var tx = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);

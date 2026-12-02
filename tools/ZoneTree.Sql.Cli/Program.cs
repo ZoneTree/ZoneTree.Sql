@@ -19,7 +19,7 @@ try
   }
   if (action == Arguments.Action.Version)
   {
-    stdout.Write($"zsql {typeof(ZoneSqlDatabase).Assembly.GetName().Version?.ToString(3)}\n");
+    stdout.Write($"zsql {typeof(ZoneTreeSqlDatabase).Assembly.GetName().Version?.ToString(3)}\n");
     stdout.Flush();
     return 0;
   }
@@ -45,7 +45,7 @@ try
 {
   shell.Open();
 }
-catch (Exception e) when (e is ShellException or ZoneSqlException or IOException or UnauthorizedAccessException)
+catch (Exception e) when (e is ShellException or ZoneTreeSqlException or IOException or UnauthorizedAccessException)
 {
   var t = Terminal.WantsColors(Console.IsErrorRedirected) ? Theme.Colored : Theme.Plain;
   stderr.Write(t.Paint(t.Error, "zsql: " + e.Message) + "\n");

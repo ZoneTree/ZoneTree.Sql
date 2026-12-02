@@ -364,7 +364,7 @@ internal static class CatalogStore
       using var r = new BinaryReader(new MemoryStream(it.CurrentValue), Encoding.UTF8);
       var format = r.ReadByte();
       if (format != FormatVersion)
-        throw new ZoneSqlException(ZoneSqlErrorCode.Corrupt, $"unsupported catalog format {format}");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Corrupt, $"unsupported catalog format {format}");
       switch (r.ReadByte())
       {
         case TableKind:

@@ -15,7 +15,7 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal sealed class DdlExecutor
 {
-  readonly ZoneSqlDatabase database;
+  readonly ZoneTreeSqlDatabase database;
 
   readonly Transaction tx;
 
@@ -38,7 +38,7 @@ internal sealed class DdlExecutor
   /// <summary>The session's interrupt and the statement's timeout: CREATE INDEX and CREATE TABLE AS stop at them.</summary>
   public Interruption Interruption { get; init; }
 
-  public DdlExecutor(ZoneSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
+  public DdlExecutor(ZoneTreeSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
   {
     this.database = database;
     this.tx = tx;
@@ -132,7 +132,7 @@ internal sealed class DdlExecutor
         CreateTrigger(s);
         break;
       default:
-        throw ZoneSqlException.Error($"unsupported DDL statement {statement.GetType().Name}");
+        throw ZoneTreeSqlException.Error($"unsupported DDL statement {statement.GetType().Name}");
     }
     SaveRecord();
   }
@@ -146,10 +146,10 @@ internal sealed class DdlExecutor
     {
       if (s.IfNotExists && catalog.Tables.ContainsKey(name))
         return;
-      throw ZoneSqlException.Error(catalog.Tables.ContainsKey(name) ? $"table {name} already exists" : $"there is already another table or index with this name: {name}");
+      throw ZoneTreeSqlException.Error(catalog.Tables.ContainsKey(name) ? $"table {name} already exists" : $"there is already another table or index with this name: {name}");
     }
     if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
-      throw ZoneSqlException.Error($"object name reserved for internal use: {name}");
+      throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
     TableDef table;
     if (s.AsSelect != null)
       table = CreateTableAs(s);
@@ -188,7 +188,7 @@ internal sealed class DdlExecutor
     foreach (var cd in s.Columns)
     {
       if (columns.Any(c => string.Equals(c.Name, cd.Name, StringComparison.OrdinalIgnoreCase)))
-        throw ZoneSqlException.Error($"duplicate column name: {cd.Name}");
+        throw ZoneTreeSqlException.Error($"duplicate column name: {cd.Name}");
       var column = BuildColumn(cd, columns.Count, table.Name);
       columns.Add(column);
       foreach (var cc in cd.Constraints)
@@ -197,7 +197,7 @@ internal sealed class DdlExecutor
         {
           case ColumnConstraintKind.PrimaryKey:
             if (primaryDeclared)
-              throw ZoneSqlException.Error($"table \"{table.Name}\" has more than one primary key");
+              throw ZoneTreeSqlException.Error($"table \"{table.Name}\" has more than one primary key");
             primaryDeclared = true;
             primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.Collation));
             primaryAutoIncrement = cc.AutoIncrement;
@@ -232,7 +232,7 @@ internal sealed class DdlExecutor
       {
         case TableConstraintKind.PrimaryKey:
           if (primaryDeclared)
-            throw ZoneSqlException.Error($"table \"{table.Name}\" has more than one primary key");
+            throw ZoneTreeSqlException.Error($"table \"{table.Name}\" has more than one primary key");
           primaryDeclared = true;
           primaryKey = tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList();
           primaryAutoIncrement = tc.AutoIncrement;
@@ -252,7 +252,7 @@ internal sealed class DdlExecutor
           table.ForeignKeys.Add(new ForeignKeyDef
           {
             Name = tc.Name,
-            Columns = tc.ForeignKeyColumns.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"unknown column \"{c}\" in foreign key definition")).ToArray(),
+            Columns = tc.ForeignKeyColumns.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"unknown column \"{c}\" in foreign key definition")).ToArray(),
             ParentTable = tc.ForeignKey.Table,
             ParentColumns = tc.ForeignKey.Columns,
             OnDelete = tc.ForeignKey.OnDelete,
@@ -267,7 +267,7 @@ internal sealed class DdlExecutor
         string.Equals(primaryTypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) &&
         !primaryIsDescending;
     if (primaryAutoIncrement && !isRowidAlias)
-      throw ZoneSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+      throw ZoneTreeSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
     if (primaryKey.Count == 0 || isRowidAlias)
     {
       table.IsRowidTable = true;
@@ -292,7 +292,7 @@ internal sealed class DdlExecutor
       }
     }
     if (s.WithoutRowid && table.IsRowidTable && table.RowidColumn < 0)
-      throw ZoneSqlException.Error($"PRIMARY KEY missing on table {table.Name}");
+      throw ZoneTreeSqlException.Error($"PRIMARY KEY missing on table {table.Name}");
     var autoIndexNumber = 0;
     foreach (var (keyColumns, constraintName) in uniqueSets)
     {
@@ -317,18 +317,18 @@ internal sealed class DdlExecutor
   static KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
   {
     if (ic.Expression is not ColumnExpr ce)
-      throw ZoneSqlException.Error("expressions prohibited in PRIMARY KEY and UNIQUE constraints");
-    var column = table.FindColumn(ce.Column) ?? throw ZoneSqlException.Error($"no such column: {ce.Column}");
+      throw ZoneTreeSqlException.Error("expressions prohibited in PRIMARY KEY and UNIQUE constraints");
+    var column = table.FindColumn(ce.Column) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
     var collation = column.Collation;
     if (ic.Collation != null && !Collations.TryParse(ic.Collation, out collation))
-      throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+      throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
     return new KeyColumn(column.Ordinal, ic.Descending, collation);
   }
 
   ColumnDef BuildColumn(ColumnDefinition cd, int ordinal, string tableName)
   {
     if (cd.Type == null)
-      throw ZoneSqlException.Error($"missing datatype for {tableName}.{cd.Name}");
+      throw ZoneTreeSqlException.Error($"missing datatype for {tableName}.{cd.Name}");
     var type = Binder.ParseType(cd.Type, out var precision, out var scale);
     var column = new ColumnDef
     {
@@ -353,7 +353,7 @@ internal sealed class DdlExecutor
           break;
         case ColumnConstraintKind.Collate:
           if (!Collations.TryParse(cc.Collation, out var collation))
-            throw ZoneSqlException.Error($"no such collation sequence: {cc.Collation}");
+            throw ZoneTreeSqlException.Error($"no such collation sequence: {cc.Collation}");
           if (type != SqlType.Text)
             collation = Collation.Binary;
           column.Collation = collation;
@@ -440,10 +440,10 @@ internal sealed class DdlExecutor
     {
       if (s.IfNotExists && catalog.Indexes.ContainsKey(name))
         return;
-      throw ZoneSqlException.Error(catalog.Indexes.ContainsKey(name) ? $"index {name} already exists" : $"there is already a table named {name}");
+      throw ZoneTreeSqlException.Error(catalog.Indexes.ContainsKey(name) ? $"index {name} already exists" : $"there is already a table named {name}");
     }
     if (!catalog.Tables.TryGetValue(s.Table, out var original))
-      throw ZoneSqlException.Error($"no such table: main.{s.Table}");
+      throw ZoneTreeSqlException.Error($"no such table: main.{s.Table}");
     // Read-only transactions at this snapshot can scan the table only when this one wrote nothing yet.
     var ownWrites = tx.HasWrites;
     var table = Replace(original);
@@ -461,7 +461,7 @@ internal sealed class DdlExecutor
         if (ic.Collation != null)
         {
           if (!Collations.TryParse(ic.Collation, out keyCollation))
-            throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+            throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
           if (bound.Type != SqlType.Text)
             keyCollation = Collation.Binary;
         }
@@ -477,7 +477,7 @@ internal sealed class DdlExecutor
         if (table.IsRowidTable && ce.Column.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
           ordinal = table.Columns.Length;
         else
-          throw ZoneSqlException.Error($"no such column: {ce.Column}");
+          throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
       }
       else
       {
@@ -487,7 +487,7 @@ internal sealed class DdlExecutor
       if (ic.Collation != null)
       {
         if (!Collations.TryParse(ic.Collation, out collation))
-          throw ZoneSqlException.Error($"no such collation sequence: {ic.Collation}");
+          throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
         if (column != null && column.Type != SqlType.Text)
           collation = Collation.Binary;
       }
@@ -504,7 +504,7 @@ internal sealed class DdlExecutor
       Sql = Text(s),
       Where = s.Where,
       WhereSql = s.Where == null ? null : Text(s.Where),
-      Include = s.Include?.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneSqlException.Error($"no such column: {c}")).ToArray() ?? [],
+      Include = s.Include?.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"no such column: {c}")).ToArray() ?? [],
       Expressions = expressions,
     };
     if (s.Where != null)
@@ -591,7 +591,7 @@ internal sealed class DdlExecutor
       for (var i = 1; i < count; ++i)
       {
         if (StoreKey.Compare(in keys[order[i - 1]], in keys[order[i]]) == 0)
-          throw new ZoneSqlException(ZoneSqlConstraint.Unique, index.HasExpressions
+          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Unique, index.HasExpressions
               ? $"UNIQUE constraint failed: index '{index.Name}'"
               : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
       }
@@ -697,7 +697,7 @@ internal sealed class DdlExecutor
     {
       if (s.IfNotExists && catalog.Views.ContainsKey(name))
         return;
-      throw ZoneSqlException.Error($"view {name} already exists");
+      throw ZoneTreeSqlException.Error($"view {name} already exists");
     }
     // Bind once to validate the query.
     var binder = new Binder(visible ?? catalog.Build(), sql, null, false);
@@ -719,16 +719,16 @@ internal sealed class DdlExecutor
     {
       if (s.IfNotExists)
         return;
-      throw ZoneSqlException.Error($"trigger {name} already exists");
+      throw ZoneTreeSqlException.Error($"trigger {name} already exists");
     }
     var isTable = catalog.Tables.ContainsKey(s.Table) || visible != null && visible.Tables.ContainsKey(s.Table);
     var isView = catalog.Views.ContainsKey(s.Table) || visible != null && visible.Views.ContainsKey(s.Table);
     if (!isTable && !isView)
-      throw ZoneSqlException.Error($"no such table: main.{s.Table}");
+      throw ZoneTreeSqlException.Error($"no such table: main.{s.Table}");
     if (isView && s.Time != TriggerTime.InsteadOf)
-      throw ZoneSqlException.Error($"cannot create {(s.Time == TriggerTime.Before ? "BEFORE" : "AFTER")} trigger on view: main.{s.Table}");
+      throw ZoneTreeSqlException.Error($"cannot create {(s.Time == TriggerTime.Before ? "BEFORE" : "AFTER")} trigger on view: main.{s.Table}");
     if (isTable && s.Time == TriggerTime.InsteadOf)
-      throw ZoneSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
+      throw ZoneTreeSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
     var trigger = CatalogStore.TriggerFromSql(name, NextObjectId(), Text(s));
     catalog.Triggers[name] = trigger;
     WriteTrigger(trigger);
@@ -749,7 +749,7 @@ internal sealed class DdlExecutor
           {
             if (s.IfExists)
               return;
-            throw ZoneSqlException.Error($"no such table: {name}");
+            throw ZoneTreeSqlException.Error($"no such table: {name}");
           }
           catalog.Tables.Remove(name);
           foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
@@ -774,10 +774,10 @@ internal sealed class DdlExecutor
           {
             if (s.IfExists)
               return;
-            throw ZoneSqlException.Error($"no such index: {name}");
+            throw ZoneTreeSqlException.Error($"no such index: {name}");
           }
           if (index.IsAutoIndex)
-            throw ZoneSqlException.Error("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped");
+            throw ZoneTreeSqlException.Error("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped");
           var table = Replace(index.Table);
           table.Indexes.RemoveAll(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
           catalog.Indexes.Remove(name);
@@ -791,7 +791,7 @@ internal sealed class DdlExecutor
           {
             if (s.IfExists)
               return;
-            throw ZoneSqlException.Error($"no such view: {name}");
+            throw ZoneTreeSqlException.Error($"no such view: {name}");
           }
           catalog.Views.Remove(name);
           DeleteObject(view.ObjectId);
@@ -809,7 +809,7 @@ internal sealed class DdlExecutor
           {
             if (s.IfExists)
               return;
-            throw ZoneSqlException.Error($"no such trigger: {name}");
+            throw ZoneTreeSqlException.Error($"no such trigger: {name}");
           }
           catalog.Triggers.Remove(name);
           DeleteObject(trigger.ObjectId);
@@ -877,13 +877,13 @@ internal sealed class DdlExecutor
   void Alter(AlterTableStatement s)
   {
     if (!catalog.Tables.TryGetValue(s.Table.Name, out var original))
-      throw ZoneSqlException.Error($"no such table: {s.Table.Name}");
+      throw ZoneTreeSqlException.Error($"no such table: {s.Table.Name}");
     switch (s.Action)
     {
       case AlterTableAction.RenameTable:
         {
           if (NameTaken(s.NewName))
-            throw ZoneSqlException.Error($"there is already another table or index with this name: {s.NewName}");
+            throw ZoneTreeSqlException.Error($"there is already another table or index with this name: {s.NewName}");
           RenameTable(original, s.NewName);
           break;
         }
@@ -892,15 +892,15 @@ internal sealed class DdlExecutor
           var table = Replace(original);
           var cd = s.AddedColumn;
           if (table.FindColumn(cd.Name) != null)
-            throw ZoneSqlException.Error($"duplicate column name: {cd.Name}");
+            throw ZoneTreeSqlException.Error($"duplicate column name: {cd.Name}");
           if (cd.Constraints.Any(c => c.Kind is ColumnConstraintKind.PrimaryKey or ColumnConstraintKind.Unique))
-            throw ZoneSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
+            throw ZoneTreeSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
           var column = BuildColumn(cd, table.Columns.Length, table.Name);
           column.ColumnId = table.NextColumnId++;
           if (column.NotNull && column.Default == null)
-            throw ZoneSqlException.Error("Cannot add a NOT NULL column with default value NULL");
+            throw ZoneTreeSqlException.Error("Cannot add a NOT NULL column with default value NULL");
           if (column.Default != null && column.Default is not LiteralExpr && !(column.Default is UnaryExpr { Operand: LiteralExpr }))
-            throw ZoneSqlException.Error("Cannot add a column with non-constant default");
+            throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
           foreach (var cc in cd.Constraints)
           {
             if (cc.Kind == ColumnConstraintKind.Check)
@@ -919,18 +919,18 @@ internal sealed class DdlExecutor
       case AlterTableAction.DropColumn:
         {
           var table = Replace(original);
-          var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
+          var column = table.FindColumn(s.ColumnName) ?? throw ZoneTreeSqlException.Error($"no such column: \"{s.ColumnName}\"");
           if (column.IsPrimaryKey)
-            throw ZoneSqlException.Error($"cannot drop PRIMARY KEY column: \"{column.Name}\"");
+            throw ZoneTreeSqlException.Error($"cannot drop PRIMARY KEY column: \"{column.Name}\"");
           foreach (var i in table.Indexes)
           {
             if (i.IsAutoIndex && i.Columns.Any(c => c.Ordinal == column.Ordinal))
-              throw ZoneSqlException.Error($"cannot drop UNIQUE column: \"{column.Name}\"");
+              throw ZoneTreeSqlException.Error($"cannot drop UNIQUE column: \"{column.Name}\"");
             if (!i.IsAutoIndex && (i.Columns.Any(c => c.Ordinal == column.Ordinal) || i.Include.Contains(column.Ordinal) || Names(i, column.Name)))
-              throw ZoneSqlException.Error($"error in index {i.Name} after drop column: no such column: {column.Name}");
+              throw ZoneTreeSqlException.Error($"error in index {i.Name} after drop column: no such column: {column.Name}");
           }
           if (table.Columns.Length == 1)
-            throw ZoneSqlException.Error($"cannot drop column \"{column.Name}\": no other columns exist");
+            throw ZoneTreeSqlException.Error($"cannot drop column \"{column.Name}\": no other columns exist");
           // The column's own CHECK and REFERENCES constraints go with it; others that name it fail the drop.
           var (ownChecks, ownReferences) = ColumnRenamer.ColumnConstraints(table.Sql, column.Name);
           var checks = new List<CheckDef>();
@@ -939,17 +939,17 @@ internal sealed class DdlExecutor
             if (!Mentions(check.Expression, column.Name))
               checks.Add(check);
             else if (!ownChecks.Contains(check.Sql))
-              throw ZoneSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
+              throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
           }
           if (table.Columns.Any(c => c != column && c.Generated != null && Mentions(c.Generated, column.Name)))
-            throw ZoneSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
+            throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
           var foreignKeys = new List<ForeignKeyDef>();
           foreach (var fk in table.ForeignKeys)
           {
             if (!fk.Columns.Contains(column.Ordinal))
               foreignKeys.Add(fk);
             else if (fk.Columns.Length != 1 || !ownReferences.Contains(fk.ParentTable, StringComparer.OrdinalIgnoreCase))
-              throw ZoneSqlException.Error($"error in table {table.Name} after drop column: unknown column \"{column.Name}\" in foreign key definition");
+              throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: unknown column \"{column.Name}\" in foreign key definition");
           }
           table.Sql = ColumnRenamer.DropColumn(table.Sql, column.Name);
           var remaining = table.Columns.Where(c => c != column).ToArray();
@@ -986,9 +986,9 @@ internal sealed class DdlExecutor
       case AlterTableAction.RenameColumn:
         {
           var table = Replace(original);
-          var column = table.FindColumn(s.ColumnName) ?? throw ZoneSqlException.Error($"no such column: \"{s.ColumnName}\"");
+          var column = table.FindColumn(s.ColumnName) ?? throw ZoneTreeSqlException.Error($"no such column: \"{s.ColumnName}\"");
           if (table.FindColumn(s.NewName) != null)
-            throw ZoneSqlException.Error($"duplicate column name: {s.NewName}");
+            throw ZoneTreeSqlException.Error($"duplicate column name: {s.NewName}");
           RenameColumn(table, column, s.NewName);
           break;
         }
@@ -1061,15 +1061,15 @@ internal sealed class DdlExecutor
         {
           new Binder(after, current.Sql, null, false).Bind(new SelectStatement { Query = current.Query, Start = current.Query.Start, End = current.Query.End });
         }
-        catch (ZoneSqlException e)
+        catch (ZoneTreeSqlException e)
         {
-          throw ZoneSqlException.Error($"error in view {view} after rename: {e.Message}");
+          throw ZoneTreeSqlException.Error($"error in view {view} after rename: {e.Message}");
         }
       }
       foreach (var name in bound.Triggers)
       {
         if (!Binds(catalog.Triggers[name], after, null, out var message))
-          throw ZoneSqlException.Error($"error in trigger {name} after rename: {message}");
+          throw ZoneTreeSqlException.Error($"error in trigger {name} after rename: {message}");
       }
     }
     table.Sql = ColumnRenamer.Table(table.Sql, true, table.Name, old, newName);
@@ -1162,7 +1162,7 @@ internal sealed class DdlExecutor
         new Binder(snapshot, view.Sql, null, false) { OnTable = onTable, OnColumn = onColumn }
             .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
       }
-      catch (ZoneSqlException)
+      catch (ZoneTreeSqlException)
       {
         continue;
       }
@@ -1242,15 +1242,15 @@ internal sealed class DdlExecutor
       {
         new Binder(after, view.Sql, null, false).Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
       }
-      catch (ZoneSqlException e)
+      catch (ZoneTreeSqlException e)
       {
-        throw ZoneSqlException.Error($"error in view {name} after rename: {e.Message}");
+        throw ZoneTreeSqlException.Error($"error in view {name} after rename: {e.Message}");
       }
     }
     foreach (var name in boundTriggers)
     {
       if (!Binds(catalog.Triggers[name], after, null, out var message))
-        throw ZoneSqlException.Error($"error in trigger {name} after rename: {message}");
+        throw ZoneTreeSqlException.Error($"error in trigger {name} after rename: {message}");
     }
   }
 
@@ -1274,7 +1274,7 @@ internal sealed class DdlExecutor
       new Binder(snapshot, view.Sql, null, false) { OnColumn = Collector(column, old, found) }
           .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
     }
-    catch (ZoneSqlException)
+    catch (ZoneTreeSqlException)
     {
       return false;
     }
@@ -1309,7 +1309,7 @@ internal sealed class DdlExecutor
         NewBinder().Bind(step);
       return true;
     }
-    catch (ZoneSqlException e)
+    catch (ZoneTreeSqlException e)
     {
       message = e.Message;
       return false;

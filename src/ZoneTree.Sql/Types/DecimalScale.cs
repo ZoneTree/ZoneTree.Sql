@@ -53,7 +53,7 @@ internal static class DecimalScale
     var rounded = decimal.Round(value.DecimalValue, scale, MidpointRounding.AwayFromZero) + Zeros[scale];
     var integerDigits = Math.Max(column.DecimalPrecision - scale, 0);
     if (integerDigits < Powers.Length && Math.Abs(rounded) >= Powers[integerDigits])
-      throw new ZoneSqlException(ZoneSqlConstraint.DataType,
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
           $"numeric field overflow: {column.Name} is DECIMAL({column.DecimalPrecision}, {scale}), which holds an absolute value below 10^{integerDigits}");
     return SqlValue.Decimal(rounded);
   }

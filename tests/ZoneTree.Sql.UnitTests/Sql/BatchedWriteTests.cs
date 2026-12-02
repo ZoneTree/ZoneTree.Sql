@@ -19,12 +19,12 @@ public sealed class BatchedWriteTests
       Directory.Delete(root, true);
   }
 
-  ZoneSqlDatabase Open(SynchronousMode mode) =>
-      ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, Synchronous = mode });
+  ZoneTreeSqlDatabase Open(SynchronousMode mode) =>
+      ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, Synchronous = mode });
 
   const int Rows = 30_000;
 
-  static void Load(ZoneSqlSession s)
+  static void Load(ZoneTreeSqlSession s)
   {
     using var insert = s.Prepare("INSERT INTO p VALUES (?1, ?2, ?3, ?4)");
     for (var i = 1; i <= Rows; ++i)
@@ -56,7 +56,7 @@ public sealed class BatchedWriteTests
       s.Execute("COMMIT");
       // Built from more rows than a transaction writes directly, so through the workers.
       s.Execute("CREATE INDEX p_r ON p (r)");
-      Assert.Catch<ZoneSqlException>(() => s.Execute("CREATE UNIQUE INDEX p_c_unique ON p (c)"));
+      Assert.Catch<ZoneTreeSqlException>(() => s.Execute("CREATE UNIQUE INDEX p_c_unique ON p (c)"));
       Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
     }
     using (var db = Open(mode))
@@ -108,7 +108,7 @@ public sealed class BatchedWriteTests
   public void ALargeInsertIsIngestedIntoTheDiskSegment()
   {
     // A transaction ingests once it writes 16 mutable segments' worth of keys: 16,000 here.
-    ZoneSqlDatabase Open(SynchronousMode mode) => ZoneSqlDatabase.Open(new ZoneSqlOptions
+    ZoneTreeSqlDatabase Open(SynchronousMode mode) => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
     {
       DataDirectory = root,
       Synchronous = mode,
@@ -123,8 +123,8 @@ public sealed class BatchedWriteTests
       // A duplicate of an ingested row fails its statement, and the transaction goes on.
       s.Execute("BEGIN");
       Load(s);
-      Assert.Catch<ZoneSqlException>(() => s.Execute("INSERT INTO p VALUES (30001, 'u77@x', 1, 1)"));
-      Assert.Catch<ZoneSqlException>(() => s.Execute("INSERT INTO p VALUES (77, 'new@x', 1, 1)"));
+      Assert.Catch<ZoneTreeSqlException>(() => s.Execute("INSERT INTO p VALUES (30001, 'u77@x', 1, 1)"));
+      Assert.Catch<ZoneTreeSqlException>(() => s.Execute("INSERT INTO p VALUES (77, 'new@x', 1, 1)"));
       Assert.That(s.ExecuteScalar("SELECT count(*) FROM p"), Is.EqualTo((long)Rows));
       var bottomSegments = maintenance.BottomSegments.Count;
       s.Execute("COMMIT");

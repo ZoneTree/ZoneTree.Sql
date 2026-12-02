@@ -4,9 +4,9 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace ZoneTree.Sql;
 
-public sealed class ZoneSqlBatchCommand : DbBatchCommand
+public sealed class ZoneTreeSqlBatchCommand : DbBatchCommand
 {
-  readonly ZoneSqlParameterCollection parameters = new();
+  readonly ZoneTreeSqlParameterCollection parameters = new();
 
   [AllowNull]
   public override string CommandText { get; set; } = "";
@@ -25,28 +25,28 @@ public sealed class ZoneSqlBatchCommand : DbBatchCommand
 
   internal int recordsAffected;
 
-  public new ZoneSqlParameterCollection Parameters => parameters;
+  public new ZoneTreeSqlParameterCollection Parameters => parameters;
 
   protected override DbParameterCollection DbParameterCollection => parameters;
 
-  public override DbParameter CreateParameter() => new ZoneSqlParameter();
+  public override DbParameter CreateParameter() => new ZoneTreeSqlParameter();
 
   public override bool CanCreateParameter => true;
 }
 
-public sealed class ZoneSqlBatchCommandCollection : DbBatchCommandCollection
+public sealed class ZoneTreeSqlBatchCommandCollection : DbBatchCommandCollection
 {
-  readonly List<ZoneSqlBatchCommand> commands = [];
+  readonly List<ZoneTreeSqlBatchCommand> commands = [];
 
   public override int Count => commands.Count;
 
   public override bool IsReadOnly => false;
 
-  public override void Add(DbBatchCommand item) => commands.Add((ZoneSqlBatchCommand)item);
+  public override void Add(DbBatchCommand item) => commands.Add((ZoneTreeSqlBatchCommand)item);
 
   public override void Clear() => commands.Clear();
 
-  public override bool Contains(DbBatchCommand item) => commands.Contains((ZoneSqlBatchCommand)item);
+  public override bool Contains(DbBatchCommand item) => commands.Contains((ZoneTreeSqlBatchCommand)item);
 
   public override void CopyTo(DbBatchCommand[] array, int arrayIndex)
   {
@@ -56,41 +56,41 @@ public sealed class ZoneSqlBatchCommandCollection : DbBatchCommandCollection
 
   public override IEnumerator<DbBatchCommand> GetEnumerator() => commands.GetEnumerator();
 
-  public override int IndexOf(DbBatchCommand item) => commands.IndexOf((ZoneSqlBatchCommand)item);
+  public override int IndexOf(DbBatchCommand item) => commands.IndexOf((ZoneTreeSqlBatchCommand)item);
 
-  public override void Insert(int index, DbBatchCommand item) => commands.Insert(index, (ZoneSqlBatchCommand)item);
+  public override void Insert(int index, DbBatchCommand item) => commands.Insert(index, (ZoneTreeSqlBatchCommand)item);
 
-  public override bool Remove(DbBatchCommand item) => commands.Remove((ZoneSqlBatchCommand)item);
+  public override bool Remove(DbBatchCommand item) => commands.Remove((ZoneTreeSqlBatchCommand)item);
 
   public override void RemoveAt(int index) => commands.RemoveAt(index);
 
   protected override DbBatchCommand GetBatchCommand(int index) => commands[index];
 
-  protected override void SetBatchCommand(int index, DbBatchCommand batchCommand) => commands[index] = (ZoneSqlBatchCommand)batchCommand;
+  protected override void SetBatchCommand(int index, DbBatchCommand batchCommand) => commands[index] = (ZoneTreeSqlBatchCommand)batchCommand;
 
-  internal List<ZoneSqlBatchCommand> Items => commands;
+  internal List<ZoneTreeSqlBatchCommand> Items => commands;
 }
 
 /// <summary>
 /// Several commands executed in order on one connection, as one unit of work.
 /// </summary>
-public sealed class ZoneSqlBatch : DbBatch
+public sealed class ZoneTreeSqlBatch : DbBatch
 {
-  readonly ZoneSqlBatchCommandCollection commands = new();
+  readonly ZoneTreeSqlBatchCommandCollection commands = new();
 
-  public ZoneSqlBatch()
+  public ZoneTreeSqlBatch()
   {
   }
 
-  public ZoneSqlBatch(ZoneSqlConnection connection) => Connection = connection;
+  public ZoneTreeSqlBatch(ZoneTreeSqlConnection connection) => Connection = connection;
 
-  public new ZoneSqlBatchCommandCollection BatchCommands => commands;
+  public new ZoneTreeSqlBatchCommandCollection BatchCommands => commands;
 
   protected override DbBatchCommandCollection DbBatchCommands => commands;
 
   int timeout = 30;
 
-  /// <summary>Seconds each step of a statement's work may take, as ZoneSqlCommand.CommandTimeout; 0 sets no limit.</summary>
+  /// <summary>Seconds each step of a statement's work may take, as ZoneTreeSqlCommand.CommandTimeout; 0 sets no limit.</summary>
   public override int Timeout
   {
     get => timeout;
@@ -101,26 +101,26 @@ public sealed class ZoneSqlBatch : DbBatch
     }
   }
 
-  public new ZoneSqlConnection Connection { get; set; }
+  public new ZoneTreeSqlConnection Connection { get; set; }
 
   protected override DbConnection DbConnection
   {
     get => Connection;
-    set => Connection = (ZoneSqlConnection)value;
+    set => Connection = (ZoneTreeSqlConnection)value;
   }
 
-  public new ZoneSqlTransaction Transaction { get; set; }
+  public new ZoneTreeSqlTransaction Transaction { get; set; }
 
   protected override DbTransaction DbTransaction
   {
     get => Transaction;
-    set => Transaction = (ZoneSqlTransaction)value;
+    set => Transaction = (ZoneTreeSqlTransaction)value;
   }
 
-  ZoneSqlCommand Command(ZoneSqlBatchCommand batchCommand)
+  ZoneTreeSqlCommand Command(ZoneTreeSqlBatchCommand batchCommand)
   {
-    var command = new ZoneSqlCommand(batchCommand.CommandText, Connection) { Transaction = Transaction, CommandTimeout = Timeout };
-    foreach (ZoneSqlParameter p in batchCommand.Parameters)
+    var command = new ZoneTreeSqlCommand(batchCommand.CommandText, Connection) { Transaction = Transaction, CommandTimeout = Timeout };
+    foreach (ZoneTreeSqlParameter p in batchCommand.Parameters)
       command.Parameters.Add(p);
     return command;
   }
@@ -160,13 +160,13 @@ public sealed class ZoneSqlBatch : DbBatch
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
 
   /// <summary>One reader over every command's result sets, each bound by its own parameters.</summary>
-  public new ZoneSqlDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
+  public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
   {
     if (commands.Count == 0)
       throw new InvalidOperationException("The batch has no commands.");
-    var statements = new List<ZoneSqlStatement>();
-    var owners = new List<ZoneSqlCommand>();
-    ZoneSqlCommand first = null;
+    var statements = new List<ZoneTreeSqlStatement>();
+    var owners = new List<ZoneTreeSqlCommand>();
+    ZoneTreeSqlCommand first = null;
     foreach (var c in commands.Items)
     {
       var command = Command(c);
@@ -177,7 +177,7 @@ public sealed class ZoneSqlBatch : DbBatch
         owners.Add(command);
       }
     }
-    var reader = new ZoneSqlDataReader(first, statements, behavior, owners);
+    var reader = new ZoneTreeSqlDataReader(first, statements, behavior, owners);
     first.ActiveReader = reader;
     return reader;
   }
@@ -214,26 +214,26 @@ public sealed class ZoneSqlBatch : DbBatch
   /// <summary>Interrupts the statement running on the connection, from any thread.</summary>
   public override void Cancel() => Connection?.Session?.Interrupt();
 
-  protected override DbBatchCommand CreateDbBatchCommand() => new ZoneSqlBatchCommand();
+  protected override DbBatchCommand CreateDbBatchCommand() => new ZoneTreeSqlBatchCommand();
 }
 
 /// <summary>
 /// A data source: hands out connections to one database, for dependency injection.
 /// </summary>
-public sealed class ZoneSqlDataSource : DbDataSource
+public sealed class ZoneTreeSqlDataSource : DbDataSource
 {
   readonly string connectionString;
 
-  public ZoneSqlDataSource(string connectionString)
+  public ZoneTreeSqlDataSource(string connectionString)
   {
     this.connectionString = connectionString;
   }
 
   public override string ConnectionString => connectionString;
 
-  public new ZoneSqlConnection CreateConnection() => new(connectionString);
+  public new ZoneTreeSqlConnection CreateConnection() => new(connectionString);
 
-  public new ZoneSqlConnection OpenConnection()
+  public new ZoneTreeSqlConnection OpenConnection()
   {
     var c = CreateConnection();
     c.Open();

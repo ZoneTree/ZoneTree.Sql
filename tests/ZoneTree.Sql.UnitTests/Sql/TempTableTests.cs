@@ -11,7 +11,7 @@ public sealed class TempTableTests : SqlTestBase
   {
   }
 
-  static long Count(ZoneSqlSession s, string sql)
+  static long Count(ZoneTreeSqlSession s, string sql)
   {
     using var q = s.Prepare(sql);
     Assert.That(q.Step(), Is.True);
@@ -27,7 +27,7 @@ public sealed class TempTableTests : SqlTestBase
     Exec("INSERT INTO scratch (v) VALUES ('a'), ('b')");
     Assert.That(Query("SELECT count(*) FROM scratch"), Is.EqualTo("2"));
     using var other = Database.OpenSession();
-    Assert.That(() => Count(other, "SELECT count(*) FROM scratch"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Count(other, "SELECT count(*) FROM scratch"), Throws.TypeOf<ZoneTreeSqlException>());
     other.Execute("CREATE TEMP TABLE scratch (x INTEGER)");
     other.Execute("INSERT INTO scratch VALUES (7), (8), (9)");
     Assert.That(Count(other, "SELECT count(*) FROM scratch"), Is.EqualTo(3));
@@ -66,7 +66,7 @@ public sealed class TempTableTests : SqlTestBase
     Exec("CREATE TEMP TABLE gone (x INTEGER)");
     Exec("INSERT INTO t VALUES (10)");
     Exec("ROLLBACK");
-    Assert.That(() => Query("SELECT * FROM gone"), Throws.TypeOf<ZoneSqlException>());
+    Assert.That(() => Query("SELECT * FROM gone"), Throws.TypeOf<ZoneTreeSqlException>());
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
     Exec("BEGIN");
     Exec("CREATE TEMP TABLE kept (x INTEGER)");
@@ -81,7 +81,7 @@ public sealed class TempTableTests : SqlTestBase
     var directory = Path.Combine(Path.GetTempPath(), "ztsql-temp-" + Guid.NewGuid().ToString("N"));
     try
     {
-      using (var db = ZoneSqlDatabase.Open(directory))
+      using (var db = ZoneTreeSqlDatabase.Open(directory))
       {
         using (var s = db.OpenSession())
         {
@@ -91,21 +91,21 @@ public sealed class TempTableTests : SqlTestBase
           s.Execute("INSERT INTO scratch VALUES (1), (2)");
         }
         using var t = db.OpenSession();
-        Assert.That(() => Count(t, "SELECT count(*) FROM scratch"), Throws.TypeOf<ZoneSqlException>());
+        Assert.That(() => Count(t, "SELECT count(*) FROM scratch"), Throws.TypeOf<ZoneTreeSqlException>());
         // A session that never closes, as when the process dies: its rows stay stored.
         var abandoned = db.OpenSession();
         abandoned.Execute("CREATE TEMP TABLE lost (x INTEGER)");
         abandoned.Execute("INSERT INTO lost VALUES (1), (2), (3)");
         GC.KeepAlive(abandoned);
       }
-      using (var db = ZoneSqlDatabase.Open(directory))
+      using (var db = ZoneTreeSqlDatabase.Open(directory))
       using (var s = db.OpenSession())
       {
         Assert.That(Count(s, "SELECT count(*) FROM keep"), Is.EqualTo(1));
         // No rows of any TEMP table remain stored.
         using var tx = new Transactions.Transaction(db.Store, true, false, false);
         var b = new Storage.KeyBuilder();
-        b.WriteInt64(ZoneSqlDatabase.TemporaryIdStart);
+        b.WriteInt64(ZoneTreeSqlDatabase.TemporaryIdStart);
         var start = b.ToKey();
         using var it = tx.CreateIterator(false, 0, false);
         it.Seek(in start);

@@ -1,7 +1,7 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
-/// ZoneSqlOptions.ReadOnly and ZoneSqlSession.ReadOnly (PRAGMA query_only): writes fail with
+/// ZoneTreeSqlOptions.ReadOnly and ZoneTreeSqlSession.ReadOnly (PRAGMA query_only): writes fail with
 /// ReadOnly, reads and transactions run, and a read-only open changes no file.
 /// </summary>
 public sealed class ReadOnlyTests
@@ -25,10 +25,10 @@ public sealed class ReadOnlyTests
       Directory.GetFiles(root, "*", SearchOption.AllDirectories)
           .ToDictionary(path => path, path => (new FileInfo(path).Length, File.GetLastWriteTimeUtc(path)));
 
-  internal static void AssertReadOnly(ZoneSqlSession session, string sql)
+  internal static void AssertReadOnly(ZoneTreeSqlSession session, string sql)
   {
-    var e = Assert.Throws<ZoneSqlException>(() => session.Execute(sql), sql);
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly), sql);
+    var e = Assert.Throws<ZoneTreeSqlException>(() => session.Execute(sql), sql);
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly), sql);
     Assert.That(e.Message, Is.EqualTo("attempt to write a readonly database"), sql);
   }
 
@@ -56,7 +56,7 @@ public sealed class ReadOnlyTests
 
   void CreateDatabase()
   {
-    using var db = ZoneSqlDatabase.Open(root);
+    using var db = ZoneTreeSqlDatabase.Open(root);
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
     s.Execute("CREATE INDEX t_v ON t(v)");
@@ -69,7 +69,7 @@ public sealed class ReadOnlyTests
   {
     CreateDatabase();
     var before = Files(root);
-    using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, ReadOnly = true }))
+    using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, ReadOnly = true }))
     using (var s = db.OpenSession())
     {
       Assert.That(db.IsReadOnly, Is.True);
@@ -78,7 +78,7 @@ public sealed class ReadOnlyTests
       Assert.That(s.ReadOnly, Is.True, "a session of a read-only database stays read-only");
       foreach (var sql in Writes)
         AssertReadOnly(s, sql);
-      Assert.That(Assert.Throws<ZoneSqlException>(db.Checkpoint).Code, Is.EqualTo(ZoneSqlErrorCode.ReadOnly));
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(db.Checkpoint).Code, Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly));
 
       // Reads, transactions and savepoints run; a write in them fails and leaves them open.
       Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(2000L));
@@ -103,7 +103,7 @@ public sealed class ReadOnlyTests
       s.Execute("VACUUM INTO ?", root + "-copy");
     }
     Assert.That(Files(root), Is.EqualTo(before));
-    using (var copy = ZoneSqlDatabase.Open(root + "-copy"))
+    using (var copy = ZoneTreeSqlDatabase.Open(root + "-copy"))
     using (var s = copy.OpenSession())
       Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(2000L));
   }
@@ -111,20 +111,20 @@ public sealed class ReadOnlyTests
   [Test]
   public void ReadOnlyOpenCreatesNothing()
   {
-    var e = Assert.Throws<ZoneSqlException>(() => ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, ReadOnly = true }));
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, ReadOnly = true }));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
     Assert.That(Directory.Exists(root), Is.False);
 
     Directory.CreateDirectory(root);
-    e = Assert.Throws<ZoneSqlException>(() => ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, ReadOnly = true }));
-    Assert.That(e.Code, Is.EqualTo(ZoneSqlErrorCode.CantOpen));
+    e = Assert.Throws<ZoneTreeSqlException>(() => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, ReadOnly = true }));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
     Assert.That(Directory.GetFileSystemEntries(root), Is.Empty);
   }
 
   [Test]
   public void ReadOnlyDatabaseLeavesDroppedStorageForAWritableOpen()
   {
-    using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, PurgeDroppedStorage = false }))
+    using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, PurgeDroppedStorage = false }))
     using (var s = db.OpenSession())
     {
       s.Execute("CREATE TABLE gone (x INTEGER)");
@@ -133,7 +133,7 @@ public sealed class ReadOnlyTests
       s.Execute("CREATE TABLE kept (x INTEGER)");
     }
     var before = Files(root);
-    using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = root, ReadOnly = true }))
+    using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, ReadOnly = true }))
     using (var s = db.OpenSession())
       Assert.That(s.ExecuteScalar("SELECT count(*) FROM kept"), Is.EqualTo(0L));
     Assert.That(Files(root), Is.EqualTo(before));
@@ -142,7 +142,7 @@ public sealed class ReadOnlyTests
   [Test]
   public void InMemoryReadOnlyDatabaseIsEmpty()
   {
-    using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { InMemory = true, ReadOnly = true });
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, ReadOnly = true });
     using var s = db.OpenSession();
     Assert.That(s.ExecuteScalar("SELECT count(*) FROM sqlite_schema"), Is.EqualTo(0L));
     AssertReadOnly(s, "CREATE TABLE t (x INTEGER)");
@@ -151,7 +151,7 @@ public sealed class ReadOnlyTests
   [Test]
   public void ReadOnlySessionRefusesWritesWhileOthersWrite()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var reader = db.OpenSession();
     using var writer = db.OpenSession();
     writer.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
@@ -175,7 +175,7 @@ public sealed class ReadOnlyTests
   [Test]
   public void ReadOnlyLaterInATransactionRefusesItsNextWrites()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (x INTEGER)");
     s.Execute("BEGIN");

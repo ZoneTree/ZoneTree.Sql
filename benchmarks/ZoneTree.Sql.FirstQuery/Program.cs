@@ -8,7 +8,7 @@ var directory = args[1];
 const string Sql = "SELECT balance FROM accounts WHERE id = 1";
 if (engine == "zonetree-sql")
 {
-  using var db = ZoneSqlDatabase.Open(directory);
+  using var db = ZoneTreeSqlDatabase.Open(directory);
   using var session = db.OpenSession();
   Console.WriteLine(session.ExecuteScalar(Sql));
   return;

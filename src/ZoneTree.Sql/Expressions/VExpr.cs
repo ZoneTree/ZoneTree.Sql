@@ -145,7 +145,7 @@ internal struct AddInt64 : IInt64BinaryOp
     return true;
   }
 
-  internal static ZoneSqlException Overflow() => new(ZoneSqlErrorCode.Range, "integer overflow");
+  internal static ZoneTreeSqlException Overflow() => new(ZoneTreeSqlErrorCode.Range, "integer overflow");
 }
 
 internal struct SubtractInt64 : IInt64BinaryOp
@@ -485,7 +485,7 @@ internal sealed class VDecimalBinary : VExpr
       }
       catch (OverflowException)
       {
-        throw new ZoneSqlException(ZoneSqlErrorCode.Range, "decimal overflow");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "decimal overflow");
       }
     }
     return o;
@@ -1353,7 +1353,7 @@ internal sealed class VLike : VExpr
       {
         var es = e.Get(i).TextValue;
         if (es.Length != 1)
-          throw ZoneSqlException.Error("ESCAPE expression must be a single character");
+          throw ZoneTreeSqlException.Error("ESCAPE expression must be a single character");
         escapeChar = es[0];
       }
       if (matcher == null || cachedPattern != patternText || cachedEscape != escapeChar)

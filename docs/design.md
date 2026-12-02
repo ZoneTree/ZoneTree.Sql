@@ -140,7 +140,7 @@ interface is introduced when the second backend arrives.
 
 ### 2.7 Single-file databases
 
-`ZoneSqlOptions.SingleFile`, or `Single File=True` in the connection string
+`ZoneTreeSqlOptions.SingleFile`, or `Single File=True` in the connection string
 (`Data Source=app.ztdb;Single File=True`), keeps the whole database in one file: a ZoneTree single-file
 container (`SingleFileStreamProvider`). Both trees open on the container, with `data/` and `system/` as name
 prefixes inside it, so nothing else in the SQL layer changes. An existing database file opens as one without
@@ -181,7 +181,7 @@ on Windows), which takes the place of the `LOCK` file.
   relocation of live extents: `VACUUM INTO` a new file compacts.
 - **Recovery** replays the journal over the snapshot, verifies the claims, syncs once, and checkpoints. A
   clean close leaves nothing to recover, so the next open reads no file data and writes nothing.
-- **Read-only** (`ZoneSqlOptions.ReadOnly`, §5.9) opens the container read-only, with a shared lock instead
+- **Read-only** (`ZoneTreeSqlOptions.ReadOnly`, §5.9) opens the container read-only, with a shared lock instead
   of the exclusive one: read-only opens, from any number of processes, share the file, and a writer and they
   exclude each other. The container then writes nothing, not even recovery: after a crash it recovers the
   files in memory, as a writable open would, and leaves the durable recovery to the next writable open. The
@@ -306,7 +306,7 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 - **Detection:** ZoneTree reports a conflict when the commit fails, or earlier, on a write, through
   `HasConflict`. The SQL layer checks `HasConflict` after every DML statement, so a conflict fails the
   statement that caused it.
-- **Error:** `ZoneSqlException` with code `Busy` and extended code `BusySnapshot`, and
+- **Error:** `ZoneTreeSqlException` with code `Busy` and extended code `BusySnapshot`, and
   `DbException.IsTransient` set to true.
 - **Autocommit retry:** an autocommit statement retries with a new snapshot until `busy_timeout` passes
   (default 5 seconds), with jittered backoff from the third attempt. The retry is invisible: DML with
@@ -398,14 +398,14 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 
 ### 5.9 Read-only databases and sessions
 
-- **A read-only database** (`ZoneSqlOptions.ReadOnly`) opens an existing database and changes no file. A
+- **A read-only database** (`ZoneTreeSqlOptions.ReadOnly`) opens an existing database and changes no file. A
   missing directory, or one without a database, fails with `CantOpen` and is left as it was: no directory,
   lock file or tree is created. Both ZoneTree trees are set read-only, and the transaction wrapper refuses
   a writing transaction first, with SQLite's `attempt to write a readonly database` (`ReadOnly`). Dropped
   storage is not purged and TEMP rows a crash left are not deleted; a later writable open does both.
   `Checkpoint` and `VACUUM` fail; `VACUUM INTO` writes its copy. A single-file database opens its container
   read-only, which other read-only processes may share (§2.7); a directory's `LOCK` file is exclusive.
-- **A read-only session** (`ZoneSqlSession.ReadOnly`, `PRAGMA query_only`) is SQLite's per-connection
+- **A read-only session** (`ZoneTreeSqlSession.ReadOnly`, `PRAGMA query_only`) is SQLite's per-connection
   switch: DML, DDL (TEMP objects too, which are stored in the database's tree), `ANALYZE` and `VACUUM`
   fail with `ReadOnly`, while other sessions of the database write. Queries, `EXPLAIN`, pragmas that read,
   transactions and savepoints run: an explicit transaction of a read-only session reads, and `BEGIN
@@ -630,11 +630,11 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
 
 ### 9.7 Cancellation and timeouts
 
-`ZoneSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement
+`ZoneTreeSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement
 execution takes the session's cancellation token when it starts; an interrupt cancels it, and a statement
 that starts after an interrupt no statement took gets a new one, so an interrupt while idle stops nothing.
 
-`ZoneSqlStatement.Timeout` limits each step of a statement's work: its start, which runs DML and DDL and opens
+`ZoneTreeSqlStatement.Timeout` limits each step of a statement's work: its start, which runs DML and DDL and opens
 a query, and each fetch of a chunk of rows. The deadline restarts at each step, so time the caller spends
 between rows does not count, and a result read slowly is never cut off; it is checked at the same places as
 the interrupt, parallel workers sharing it. Work past it fails with `Interrupt` (`timed out: ...`). It costs a
@@ -647,7 +647,7 @@ clock read per step and per check, and nothing without a timeout, the native API
   same token.
 - **An interrupted statement** fails with `Interrupt` (`interrupted`) and is undone as any failed statement
   is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
-- **ADO.NET:** `ZoneSqlCommand.Cancel` and `ZoneSqlBatch.Cancel` interrupt the connection's session, and the
+- **ADO.NET:** `ZoneTreeSqlCommand.Cancel` and `ZoneTreeSqlBatch.Cancel` interrupt the connection's session, and the
   async methods' cancellation tokens call them while the command runs, as `DbCommand`'s do.
   `CommandTimeout` and `DbBatch.Timeout` set the statements' timeout: 30 seconds by default, as other
   providers, and 0 for none. A statement back in the session's cache drops it. (`Default Timeout` in the
@@ -660,7 +660,7 @@ clock read per step and per check, and nothing without a timeout, the native API
 ```csharp
 using ZoneTree.Sql;
 
-using var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = "data/app" });
+using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = "data/app" });
 using var session = db.OpenSession();
 
 session.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, score REAL)");
@@ -688,15 +688,15 @@ query.Reset();
 - **User code:** scalar and aggregate functions are registered on the database
   (`CreateFunction`, `CreateAggregate`); an aggregate also serves as a window function, and runs in
   parallel when it can merge states. Collations are registered for the process
-  (`ZoneSqlDatabase.RegisterCollation`, from a sort-key function or a `CompareInfo`): comparisons and
+  (`ZoneTreeSqlDatabase.RegisterCollation`, from a sort-key function or a `CompareInfo`): comparisons and
   index keys use them where no database is known. The catalog stores a registered collation by name, and a
   database that uses one needs it registered, with the same order, before its statements run.
 
 ### 10.2 ADO.NET provider
 
-**Types:** `ZoneSqlConnection`, `ZoneSqlCommand`, `ZoneSqlParameter`, `ZoneSqlDataReader`,
-`ZoneSqlTransaction`, `ZoneSqlFactory` (a `DbProviderFactory`), `ZoneSqlDataSource` (a `DbDataSource`) and
-`ZoneSqlBatch` (a `DbBatch`, tier 2), plus `GetSchema` collections (tier 2).
+**Types:** `ZoneTreeSqlConnection`, `ZoneTreeSqlCommand`, `ZoneTreeSqlParameter`, `ZoneTreeSqlDataReader`,
+`ZoneTreeSqlTransaction`, `ZoneTreeSqlFactory` (a `DbProviderFactory`), `ZoneTreeSqlDataSource` (a `DbDataSource`) and
+`ZoneTreeSqlBatch` (a `DbBatch`, tier 2), plus `GetSchema` collections (tier 2).
 
 **Connection string keys:**
 
@@ -739,7 +739,7 @@ query.Reset();
 
 ### 10.3 Errors
 
-`ZoneSqlException` derives from `DbException`. It carries an error code shaped like SQLite's, so error
+`ZoneTreeSqlException` derives from `DbException`. It carries an error code shaped like SQLite's, so error
 handling ports easily:
 
 - `Error`, `Internal`, `Misuse`, `Range`, `TooBig`, `Mismatch`;

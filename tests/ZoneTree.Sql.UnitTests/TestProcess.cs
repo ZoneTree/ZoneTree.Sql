@@ -22,7 +22,7 @@ public static class TestProcess
     switch (args[0])
     {
       case "hold":
-        using (var database = ZoneSqlDatabase.Open(new ZoneSqlOptions
+        using (var database = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
         {
           DataDirectory = path,
           SingleFile = true,
@@ -36,7 +36,7 @@ public static class TestProcess
       case "write":
         {
           var synchronous = Enum.Parse<SynchronousMode>(args[2]);
-          var database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, SingleFile = true });
+          var database = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true });
           var session = database.OpenSession();
           session.Synchronous = synchronous;
           session.Execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT)");

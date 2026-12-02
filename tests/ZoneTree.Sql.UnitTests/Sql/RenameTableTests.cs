@@ -31,7 +31,7 @@ public sealed class RenameTableTests : SqlTestBase
     // The rewritten schema works: triggers fire, the view reads, foreign keys check.
     Exec("INSERT INTO parent VALUES (101, 'a')");
     Assert.That(Query("SELECT name, id FROM v"), Is.EqualTo("A|1"));
-    Assert.That(() => Exec("INSERT INTO c VALUES (5, 999)"), Throws.TypeOf<ZoneSqlException>().With.Message.Contains("FOREIGN KEY"));
+    Assert.That(() => Exec("INSERT INTO c VALUES (5, 999)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("FOREIGN KEY"));
     Exec("DELETE FROM c");
     Assert.That(Query("SELECT count(*) FROM parent"), Is.EqualTo("0"));
   }

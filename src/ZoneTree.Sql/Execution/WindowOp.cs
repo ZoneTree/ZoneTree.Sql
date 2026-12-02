@@ -139,7 +139,7 @@ internal sealed class WindowOp : Operator
     var startOffset = spec.StartOffset == null ? 0 : LimitOp.Evaluate(spec.StartOffset, context, 0);
     var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
     if (startOffset < 0 || endOffset < 0)
-      throw ZoneSqlException.Error("frame starting offset must be a non-negative integer");
+      throw ZoneTreeSqlException.Error("frame starting offset must be a non-negative integer");
     var degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
     if (degree > 1 && (n >= ParallelRows || context.Database.Options.ForceParallelPartitions > 1))
       return EvaluateInParallel(spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
@@ -275,7 +275,7 @@ internal sealed class WindowOp : Operator
           {
             var buckets = args[0].Get(order[ps + i]);
             if (buckets.IsNull || buckets.Int64 <= 0)
-              throw ZoneSqlException.Error("argument of ntile must be a positive integer");
+              throw ZoneTreeSqlException.Error("argument of ntile must be a positive integer");
             var k = Math.Min(buckets.Int64, count);
             var size = count / k;
             var extra = count % k;
@@ -331,7 +331,7 @@ internal sealed class WindowOp : Operator
             {
               var nth = args[1].Get(row);
               if (nth.IsNull || nth.Int64 <= 0)
-                throw ZoneSqlException.Error("second argument to nth_value must be a positive integer");
+                throw ZoneTreeSqlException.Error("second argument to nth_value must be a positive integer");
               index = nth.Int64 <= members.Count ? members[(int)nth.Int64 - 1] : -1;
             }
             result[row] = index < 0 ? SqlValue.NullOf(spec.Type) : args[0].Get(order[ps + index]);
@@ -449,7 +449,7 @@ internal sealed class WindowOp : Operator
   static long RangeBound(WindowSpecPlan spec, int i, int count, Vector[] orderVectors, int[] order, int ps, long offset, bool preceding, bool isStart)
   {
     if (orderVectors.Length != 1)
-      throw ZoneSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
+      throw ZoneTreeSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
     var v = orderVectors[0];
     double Value(int k) => Comparison.ToDouble(v.Get(order[ps + k]));
     if (v.IsNull(order[ps + i]))

@@ -5,7 +5,7 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// <summary>DROP TABLE and DROP INDEX leave their keys to the background purger.</summary>
 public sealed class DropPurgeTests
 {
-  static long Keys(ZoneSqlDatabase db, int storageId)
+  static long Keys(ZoneTreeSqlDatabase db, int storageId)
   {
     var b = new KeyBuilder();
     b.WriteInt64(storageId);
@@ -24,7 +24,7 @@ public sealed class DropPurgeTests
   [Test]
   public void PurgesAfterTheDropCommits()
   {
-    using var db = ZoneSqlDatabase.OpenInMemory();
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
     using var s = db.OpenSession();
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
     s.Execute("CREATE INDEX t_v ON t (v)");
@@ -59,7 +59,7 @@ public sealed class DropPurgeTests
     try
     {
       int table;
-      using (var db = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = Path.Combine(root, "db"), PurgeDroppedStorage = false }))
+      using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = Path.Combine(root, "db"), PurgeDroppedStorage = false }))
       using (var s = db.OpenSession())
       {
         s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
@@ -71,13 +71,13 @@ public sealed class DropPurgeTests
         Assert.That(Keys(db, table), Is.EqualTo(30000), "not purged yet");
         s.Execute("VACUUM INTO ?", Path.Combine(root, "copy"));
       }
-      using (var copy = ZoneSqlDatabase.Open(Path.Combine(root, "copy")))
+      using (var copy = ZoneTreeSqlDatabase.Open(Path.Combine(root, "copy")))
       {
         Assert.That(Keys(copy, table), Is.EqualTo(0));
         using var s = copy.OpenSession();
         Assert.That(s.ExecuteScalar("SELECT count(*) FROM keep"), Is.EqualTo(1L));
       }
-      using (var db = ZoneSqlDatabase.Open(Path.Combine(root, "db")))
+      using (var db = ZoneTreeSqlDatabase.Open(Path.Combine(root, "db")))
       {
         db.Purger.Wait();
         Assert.That(Keys(db, table), Is.EqualTo(0));

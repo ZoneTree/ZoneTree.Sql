@@ -6,7 +6,7 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql;
 
-public sealed class ZoneSqlParameter : DbParameter
+public sealed class ZoneTreeSqlParameter : DbParameter
 {
   string parameterName = "";
 
@@ -14,11 +14,11 @@ public sealed class ZoneSqlParameter : DbParameter
 
   DbType? dbType;
 
-  public ZoneSqlParameter()
+  public ZoneTreeSqlParameter()
   {
   }
 
-  public ZoneSqlParameter(string name, object value)
+  public ZoneTreeSqlParameter(string name, object value)
   {
     ParameterName = name;
     Value = value;
@@ -106,21 +106,21 @@ public sealed class ZoneSqlParameter : DbParameter
   }
 }
 
-public sealed class ZoneSqlParameterCollection : DbParameterCollection
+public sealed class ZoneTreeSqlParameterCollection : DbParameterCollection
 {
-  readonly List<ZoneSqlParameter> parameters = [];
+  readonly List<ZoneTreeSqlParameter> parameters = [];
 
   public override int Count => parameters.Count;
 
   public override object SyncRoot => ((ICollection)parameters).SyncRoot;
 
-  public new ZoneSqlParameter this[int index]
+  public new ZoneTreeSqlParameter this[int index]
   {
     get => parameters[index];
     set => parameters[index] = value;
   }
 
-  public new ZoneSqlParameter this[string name]
+  public new ZoneTreeSqlParameter this[string name]
   {
     get => parameters[IndexOfChecked(name)];
     set => parameters[IndexOfChecked(name)] = value;
@@ -134,17 +134,17 @@ public sealed class ZoneSqlParameterCollection : DbParameterCollection
     return i;
   }
 
-  public ZoneSqlParameter Add(ZoneSqlParameter parameter)
+  public ZoneTreeSqlParameter Add(ZoneTreeSqlParameter parameter)
   {
     parameters.Add(parameter);
     return parameter;
   }
 
-  public ZoneSqlParameter AddWithValue(string name, object value) => Add(new ZoneSqlParameter(name, value));
+  public ZoneTreeSqlParameter AddWithValue(string name, object value) => Add(new ZoneTreeSqlParameter(name, value));
 
   public override int Add(object value)
   {
-    parameters.Add((ZoneSqlParameter)value);
+    parameters.Add((ZoneTreeSqlParameter)value);
     return parameters.Count - 1;
   }
 
@@ -156,7 +156,7 @@ public sealed class ZoneSqlParameterCollection : DbParameterCollection
 
   public override void Clear() => parameters.Clear();
 
-  public override bool Contains(object value) => parameters.Contains((ZoneSqlParameter)value);
+  public override bool Contains(object value) => parameters.Contains((ZoneTreeSqlParameter)value);
 
   public override bool Contains(string value) => IndexOf(value) >= 0;
 
@@ -164,7 +164,7 @@ public sealed class ZoneSqlParameterCollection : DbParameterCollection
 
   public override IEnumerator GetEnumerator() => parameters.GetEnumerator();
 
-  public override int IndexOf(object value) => parameters.IndexOf((ZoneSqlParameter)value);
+  public override int IndexOf(object value) => parameters.IndexOf((ZoneTreeSqlParameter)value);
 
   public override int IndexOf(string parameterName)
   {
@@ -186,9 +186,9 @@ public sealed class ZoneSqlParameterCollection : DbParameterCollection
   internal static string Strip(string name) =>
       name.Length > 0 && name[0] is '@' or ':' or '$' ? name[1..] : name;
 
-  public override void Insert(int index, object value) => parameters.Insert(index, (ZoneSqlParameter)value);
+  public override void Insert(int index, object value) => parameters.Insert(index, (ZoneTreeSqlParameter)value);
 
-  public override void Remove(object value) => parameters.Remove((ZoneSqlParameter)value);
+  public override void Remove(object value) => parameters.Remove((ZoneTreeSqlParameter)value);
 
   public override void RemoveAt(int index) => parameters.RemoveAt(index);
 
@@ -198,39 +198,39 @@ public sealed class ZoneSqlParameterCollection : DbParameterCollection
 
   protected override DbParameter GetParameter(string parameterName) => parameters[IndexOfChecked(parameterName)];
 
-  protected override void SetParameter(int index, DbParameter value) => parameters[index] = (ZoneSqlParameter)value;
+  protected override void SetParameter(int index, DbParameter value) => parameters[index] = (ZoneTreeSqlParameter)value;
 
   protected override void SetParameter(string parameterName, DbParameter value) =>
-      parameters[IndexOfChecked(parameterName)] = (ZoneSqlParameter)value;
+      parameters[IndexOfChecked(parameterName)] = (ZoneTreeSqlParameter)value;
 
-  internal List<ZoneSqlParameter> Items => parameters;
+  internal List<ZoneTreeSqlParameter> Items => parameters;
 }
 
 /// <summary>
 /// An ADO.NET command. Its statements come from the connection's statement cache, so
 /// a command created per call (as Dapper does) reuses the plans of earlier calls.
 /// </summary>
-public sealed class ZoneSqlCommand : DbCommand
+public sealed class ZoneTreeSqlCommand : DbCommand
 {
   string commandText = "";
 
-  ZoneSqlConnection connection;
+  ZoneTreeSqlConnection connection;
 
-  readonly ZoneSqlParameterCollection parameters = new();
+  readonly ZoneTreeSqlParameterCollection parameters = new();
 
-  List<ZoneSqlStatement> statements;
+  List<ZoneTreeSqlStatement> statements;
 
-  ZoneSqlSession statementsSession;
+  ZoneTreeSqlSession statementsSession;
 
   string statementsText;
 
-  internal ZoneSqlDataReader ActiveReader { get; set; }
+  internal ZoneTreeSqlDataReader ActiveReader { get; set; }
 
-  public ZoneSqlCommand()
+  public ZoneTreeSqlCommand()
   {
   }
 
-  public ZoneSqlCommand(string commandText, ZoneSqlConnection connection = null)
+  public ZoneTreeSqlCommand(string commandText, ZoneTreeSqlConnection connection = null)
   {
     CommandText = commandText;
     Connection = connection;
@@ -252,8 +252,8 @@ public sealed class ZoneSqlCommand : DbCommand
 
   /// <summary>
   /// Seconds each step of a statement's work may take, 30 by default; 0 sets no limit (see
-  /// <see cref="ZoneSqlStatement.Timeout"/>). Work that runs longer fails with
-  /// <see cref="ZoneSqlErrorCode.Interrupt"/>.
+  /// <see cref="ZoneTreeSqlStatement.Timeout"/>). Work that runs longer fails with
+  /// <see cref="ZoneTreeSqlErrorCode.Interrupt"/>.
   /// </summary>
   public override int CommandTimeout
   {
@@ -279,7 +279,7 @@ public sealed class ZoneSqlCommand : DbCommand
 
   public override UpdateRowSource UpdatedRowSource { get; set; }
 
-  public new ZoneSqlConnection Connection
+  public new ZoneTreeSqlConnection Connection
   {
     get => connection;
     set
@@ -293,35 +293,35 @@ public sealed class ZoneSqlCommand : DbCommand
   protected override DbConnection DbConnection
   {
     get => connection;
-    set => Connection = (ZoneSqlConnection)value;
+    set => Connection = (ZoneTreeSqlConnection)value;
   }
 
-  public new ZoneSqlParameterCollection Parameters => parameters;
+  public new ZoneTreeSqlParameterCollection Parameters => parameters;
 
   protected override DbParameterCollection DbParameterCollection => parameters;
 
-  public new ZoneSqlTransaction Transaction { get; set; }
+  public new ZoneTreeSqlTransaction Transaction { get; set; }
 
   protected override DbTransaction DbTransaction
   {
     get => Transaction;
-    set => Transaction = (ZoneSqlTransaction)value;
+    set => Transaction = (ZoneTreeSqlTransaction)value;
   }
 
-  public new ZoneSqlParameter CreateParameter() => new();
+  public new ZoneTreeSqlParameter CreateParameter() => new();
 
   protected override DbParameter CreateDbParameter() => CreateParameter();
 
   /// <summary>
   /// Interrupts the statement running on the connection, from any thread; it fails with
-  /// <see cref="ZoneSqlErrorCode.Interrupt"/>. The base class's async methods call it when
+  /// <see cref="ZoneTreeSqlErrorCode.Interrupt"/>. The base class's async methods call it when
   /// their cancellation token is cancelled.
   /// </summary>
   public override void Cancel() => connection?.Session?.Interrupt();
 
   public override void Prepare() => Statements();
 
-  ZoneSqlSession Session
+  ZoneTreeSqlSession Session
   {
     get
     {
@@ -331,14 +331,14 @@ public sealed class ZoneSqlCommand : DbCommand
     }
   }
 
-  internal List<ZoneSqlStatement> Statements()
+  internal List<ZoneTreeSqlStatement> Statements()
   {
     var session = Session;
     if (statements == null || !ReferenceEquals(statementsSession, session) || statementsText != commandText)
     {
       ReturnStatements();
       var parsed = session.Database.Parse(commandText);
-      statements = new List<ZoneSqlStatement>(parsed.Count);
+      statements = new List<ZoneTreeSqlStatement>(parsed.Count);
       foreach (var s in parsed)
         statements.Add(session.RentStatement(commandText, s));
       statementsSession = session;
@@ -373,7 +373,7 @@ public sealed class ZoneSqlCommand : DbCommand
   }
 
   /// <summary>Binds the command's parameters to a statement: by name, or by position.</summary>
-  internal void Bind(ZoneSqlStatement statement)
+  internal void Bind(ZoneTreeSqlStatement statement)
   {
     var items = parameters.Items;
     if (statement.ParameterCount == 0)
@@ -390,7 +390,7 @@ public sealed class ZoneSqlCommand : DbCommand
       {
         index = statement.ParameterIndex(name);
         if (index == 0)
-          index = statement.ParameterIndex(ZoneSqlParameterCollection.Strip(name));
+          index = statement.ParameterIndex(ZoneTreeSqlParameterCollection.Strip(name));
         if (index == 0)
           continue;
       }
@@ -442,13 +442,13 @@ public sealed class ZoneSqlCommand : DbCommand
     return result;
   }
 
-  public new ZoneSqlDataReader ExecuteReader() => ExecuteReader(CommandBehavior.Default);
+  public new ZoneTreeSqlDataReader ExecuteReader() => ExecuteReader(CommandBehavior.Default);
 
-  public new ZoneSqlDataReader ExecuteReader(CommandBehavior behavior)
+  public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior)
   {
     if (ActiveReader != null)
       ActiveReader.Close();
-    var reader = new ZoneSqlDataReader(this, Statements(), behavior);
+    var reader = new ZoneTreeSqlDataReader(this, Statements(), behavior);
     ActiveReader = reader;
     return reader;
   }

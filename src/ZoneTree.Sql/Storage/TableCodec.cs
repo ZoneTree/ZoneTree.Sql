@@ -212,7 +212,7 @@ internal sealed class TableCodec
     if (version == Table.Layout.Version)
       return Table.Layout;
     if (!Table.Layouts.TryGetValue(version, out var layout))
-      throw new ZoneSqlException(ZoneSqlErrorCode.Corrupt, $"row of table {Table.Name} has unknown layout version {version}");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Corrupt, $"row of table {Table.Name} has unknown layout version {version}");
     return layout;
   }
 

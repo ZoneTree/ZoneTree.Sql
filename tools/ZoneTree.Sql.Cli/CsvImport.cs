@@ -232,14 +232,14 @@ sealed class ImportResult
 /// </summary>
 static class CsvImport
 {
-  public static ImportResult Run(ZoneSqlSession session, SchemaCache schema, string path, string table, ImportProgress progress,
+  public static ImportResult Run(ZoneTreeSqlSession session, SchemaCache schema, string path, string table, ImportProgress progress,
       CancellationToken cancellation = default)
   {
     // Each row is its own short statement, which a session interrupt would miss: the import checks.
     void CheckCancellation(long records)
     {
       if ((records & 0x3FF) == 0 && cancellation.IsCancellationRequested)
-        throw new ZoneSqlException(ZoneSqlErrorCode.Interrupt, "interrupted");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Interrupt, "interrupted");
     }
     if (!File.Exists(path))
       throw new ShellException($"no such file: {path}");
@@ -330,7 +330,7 @@ static class CsvImport
         {
           insert.Execute();
         }
-        catch (ZoneSqlException e)
+        catch (ZoneTreeSqlException e)
         {
           throw new ShellException($"line {csv.RecordLine}: {e.Message}");
         }

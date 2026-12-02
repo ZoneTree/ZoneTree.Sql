@@ -10,7 +10,7 @@ static class BenchStorage
   public static readonly bool SingleFile = Environment.GetEnvironmentVariable("ZTSQL_SINGLE_FILE") == "1";
 
   /// <summary>Points the options at the single-file database in the directory, when the run uses one.</summary>
-  public static ZoneSqlOptions Apply(ZoneSqlOptions options)
+  public static ZoneTreeSqlOptions Apply(ZoneTreeSqlOptions options)
   {
     if (!SingleFile)
       return options;

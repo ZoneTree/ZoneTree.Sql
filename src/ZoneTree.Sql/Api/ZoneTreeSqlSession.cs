@@ -10,7 +10,7 @@ namespace ZoneTree.Sql;
 /// A connection to a database: its transaction state and settings. Not thread-safe:
 /// use one session per thread at a time.
 /// </summary>
-public sealed class ZoneSqlSession : IDisposable
+public sealed class ZoneTreeSqlSession : IDisposable
 {
   bool explicitActive;
 
@@ -32,13 +32,13 @@ public sealed class ZoneSqlSession : IDisposable
 
   readonly List<(string Name, int Mark, bool Started)> savepoints = [];
 
-  readonly Dictionary<string, Stack<ZoneSqlStatement>> statementCache = new(StringComparer.Ordinal);
+  readonly Dictionary<string, Stack<ZoneTreeSqlStatement>> statementCache = new(StringComparer.Ordinal);
 
   int cachedStatements;
 
   bool disposed;
 
-  internal ZoneSqlSession(ZoneSqlDatabase database)
+  internal ZoneTreeSqlSession(ZoneTreeSqlDatabase database)
   {
     Database = database;
     Synchronous = database.Options.Synchronous;
@@ -46,7 +46,7 @@ public sealed class ZoneSqlSession : IDisposable
     BusyTimeout = database.Options.BusyTimeout;
   }
 
-  public ZoneSqlDatabase Database { get; }
+  public ZoneTreeSqlDatabase Database { get; }
 
   /// <summary>NORMAL or FULL. OFF is chosen when the database opens.</summary>
   public SynchronousMode Synchronous { get; set; }
@@ -79,7 +79,7 @@ public sealed class ZoneSqlSession : IDisposable
     {
       var id = child.Name + "\0" + key.GetHashCode() + "\0" + string.Join("\0", values.Select(v => v.IsNull ? "\u0001" : v.ToString()));
       if (seen.Add(id) && enforcer.Violated(child, key, values, context))
-        throw new ZoneSqlException(ZoneSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
     deferredKeys = null;
   }
@@ -98,7 +98,7 @@ public sealed class ZoneSqlSession : IDisposable
 
   /// <summary>
   /// Refuses changes to the database, as SQLite's PRAGMA query_only: INSERT, UPDATE, DELETE,
-  /// DDL (TEMP objects too), ANALYZE and VACUUM fail with <see cref="ZoneSqlErrorCode.ReadOnly"/>,
+  /// DDL (TEMP objects too), ANALYZE and VACUUM fail with <see cref="ZoneTreeSqlErrorCode.ReadOnly"/>,
   /// while queries, transactions, savepoints and VACUUM INTO run. Always true on a database
   /// opened read-only.
   /// </summary>
@@ -111,7 +111,7 @@ public sealed class ZoneSqlSession : IDisposable
   internal void EnsureWritable()
   {
     if (ReadOnly)
-      throw ZoneSqlException.ReadOnlyDatabase();
+      throw ZoneTreeSqlException.ReadOnlyDatabase();
   }
 
   // ───────────────────────────── Interrupts ─────────────────────────────
@@ -120,7 +120,7 @@ public sealed class ZoneSqlSession : IDisposable
 
   /// <summary>
   /// Stops the statements running in this session; safe to call from any thread, such as a
-  /// Ctrl+C handler. Each fails with <see cref="ZoneSqlErrorCode.Interrupt"/> at its next check,
+  /// Ctrl+C handler. Each fails with <see cref="ZoneTreeSqlErrorCode.Interrupt"/> at its next check,
   /// which comes between chunks of rows. An interrupted statement fails as any other does: in
   /// an explicit transaction its own changes are undone and the transaction stays open. A
   /// statement that starts after the call runs as usual.
@@ -235,7 +235,7 @@ public sealed class ZoneSqlSession : IDisposable
     {
       new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption }.Execute(statement);
       if (autocommit && !tx.TryCommit(Durable))
-        throw ZoneSqlException.Conflict();
+        throw ZoneTreeSqlException.Conflict();
     }
     catch
     {
@@ -270,7 +270,7 @@ public sealed class ZoneSqlSession : IDisposable
       {
         ExecuteTemporaryDdl(new DropStatement { Kind = ObjectKind.Table, Name = new ObjectName { Name = name }, IfExists = true }, "");
       }
-      catch (ZoneSqlException)
+      catch (ZoneTreeSqlException)
       {
         // Rows left behind are dropped when the database next opens.
       }
@@ -325,20 +325,20 @@ public sealed class ZoneSqlSession : IDisposable
   }
 
   /// <summary>Prepares one statement.</summary>
-  public ZoneSqlStatement Prepare(string sql)
+  public ZoneTreeSqlStatement Prepare(string sql)
   {
     ObjectDisposedException.ThrowIf(disposed, this);
     var statements = Database.Parse(sql);
     if (statements.Count != 1)
-      throw ZoneSqlException.Error(statements.Count == 0 ? "no statement to prepare" : "Prepare takes one statement; use Execute for several");
-    return new ZoneSqlStatement(this, sql, statements[0]);
+      throw ZoneTreeSqlException.Error(statements.Count == 0 ? "no statement to prepare" : "Prepare takes one statement; use Execute for several");
+    return new ZoneTreeSqlStatement(this, sql, statements[0]);
   }
 
   /// <summary>Prepares every statement of a script, in order. The caller disposes them.</summary>
-  public List<ZoneSqlStatement> PrepareScript(string sql)
+  public List<ZoneTreeSqlStatement> PrepareScript(string sql)
   {
     ObjectDisposedException.ThrowIf(disposed, this);
-    return Database.Parse(sql).Select(s => new ZoneSqlStatement(this, sql, s)).ToList();
+    return Database.Parse(sql).Select(s => new ZoneTreeSqlStatement(this, sql, s)).ToList();
   }
 
   /// <summary>Runs every statement of the text; returns the rows the last DML statement changed.</summary>
@@ -391,7 +391,7 @@ public sealed class ZoneSqlSession : IDisposable
   }
 
   /// <summary>A prepared statement for this SQL from the session's cache, or a new one.</summary>
-  internal ZoneSqlStatement RentStatement(string sql, Statement statement)
+  internal ZoneTreeSqlStatement RentStatement(string sql, Statement statement)
   {
     if (statementCache.TryGetValue(sql, out var stack))
     {
@@ -404,26 +404,26 @@ public sealed class ZoneSqlSession : IDisposable
         cached.Dispose();
       }
     }
-    return new ZoneSqlStatement(this, sql, statement);
+    return new ZoneTreeSqlStatement(this, sql, statement);
   }
 
   /// <summary>Plans that disposed statements left, by SQL, for the next statements of the same SQL.</summary>
-  readonly Dictionary<string, Stack<ZoneSqlStatement.PlanState>> planCache = new(StringComparer.Ordinal);
+  readonly Dictionary<string, Stack<ZoneTreeSqlStatement.PlanState>> planCache = new(StringComparer.Ordinal);
 
   int cachedPlans;
 
-  internal void DonatePlan(string sql, ZoneSqlStatement.PlanState state)
+  internal void DonatePlan(string sql, ZoneTreeSqlStatement.PlanState state)
   {
     if (disposed || cachedPlans >= 64)
       return;
     if (!planCache.TryGetValue(sql, out var stack))
-      planCache[sql] = stack = new Stack<ZoneSqlStatement.PlanState>();
+      planCache[sql] = stack = new Stack<ZoneTreeSqlStatement.PlanState>();
     stack.Push(state);
     ++cachedPlans;
   }
 
   /// <summary>A plan a disposed statement of this SQL left, or null.</summary>
-  internal ZoneSqlStatement.PlanState TakePlan(string sql, Statement syntax)
+  internal ZoneTreeSqlStatement.PlanState TakePlan(string sql, Statement syntax)
   {
     if (cachedPlans == 0 || !planCache.TryGetValue(sql, out var stack))
       return null;
@@ -437,7 +437,7 @@ public sealed class ZoneSqlSession : IDisposable
     return null;
   }
 
-  internal void ReturnStatement(ZoneSqlStatement statement)
+  internal void ReturnStatement(ZoneTreeSqlStatement statement)
   {
     statement.Reset();
     statement.Timeout = TimeSpan.Zero;
@@ -447,7 +447,7 @@ public sealed class ZoneSqlSession : IDisposable
       return;
     }
     if (!statementCache.TryGetValue(statement.Sql, out var stack))
-      statementCache[statement.Sql] = stack = new Stack<ZoneSqlStatement>();
+      statementCache[statement.Sql] = stack = new Stack<ZoneTreeSqlStatement>();
     stack.Push(statement);
     ++cachedStatements;
   }
@@ -462,7 +462,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (explicitTx == null)
     {
       if (write && explicitReadOnly)
-        throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
       if (!explicitReadOnly && write && Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
         AcquireWriterGate();
       explicitTx = new Transaction(Database.Store, explicitReadOnly || ReadOnly, explicitSnapshot, recordUndo: true);
@@ -471,7 +471,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (write)
     {
       if (explicitTx.IsReadOnly)
-        throw new ZoneSqlException(ZoneSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
       if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized && !holdsWriterGate)
         AcquireWriterGate();
     }
@@ -483,7 +483,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (holdsWriterGate)
       return;
     if (!Database.WriterGate.Wait(BusyTimeout))
-      throw new ZoneSqlException(ZoneSqlErrorCode.Busy, "database is locked");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, "database is locked");
     holdsWriterGate = true;
   }
 
@@ -500,7 +500,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (holdsDdlGate)
       return;
     if (!Database.DdlGate.Wait(BusyTimeout))
-      throw new ZoneSqlException(ZoneSqlErrorCode.Locked, "database schema is locked");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Locked, "database schema is locked");
     holdsDdlGate = true;
   }
 
@@ -515,7 +515,7 @@ public sealed class ZoneSqlSession : IDisposable
   internal void Begin(BeginStatement statement)
   {
     if (explicitActive)
-      throw ZoneSqlException.Error("cannot start a transaction within a transaction");
+      throw ZoneTreeSqlException.Error("cannot start a transaction within a transaction");
     explicitActive = true;
     Interlocked.Increment(ref Database.OpenTransactions);
     temporaryAtBegin = temporary;
@@ -541,14 +541,14 @@ public sealed class ZoneSqlSession : IDisposable
   public void BeginTransaction() => Begin(new BeginStatement());
 
   /// <summary>
-  /// Runs a body in a transaction and commits it. On a conflict (<see cref="ZoneSqlErrorCode.Busy"/>,
+  /// Runs a body in a transaction and commits it. On a conflict (<see cref="ZoneTreeSqlErrorCode.Busy"/>,
   /// from a statement or from the commit) the transaction rolls back and the whole body runs
   /// again, up to <paramref name="maxAttempts"/> times, with a short jittered wait from the
   /// second retry. The body must be safe to run again: its database work rolls back with
   /// each failed attempt, but its other side effects do not. Any other error rolls back and
   /// propagates.
   /// </summary>
-  public T Execute<T>(Func<ZoneSqlSession, T> body, int maxAttempts = 10)
+  public T Execute<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
   {
     ArgumentNullException.ThrowIfNull(body);
     ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
@@ -564,7 +564,7 @@ public sealed class ZoneSqlSession : IDisposable
         Commit();
         return result;
       }
-      catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy && attempt < maxAttempts)
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy && attempt < maxAttempts)
       {
         if (InTransaction)
           Rollback();
@@ -581,7 +581,7 @@ public sealed class ZoneSqlSession : IDisposable
   }
 
   /// <summary>Runs a body in a transaction and commits it, retrying it on a conflict (see <see cref="Execute{T}"/>).</summary>
-  public void Execute(Action<ZoneSqlSession> body, int maxAttempts = 10)
+  public void Execute(Action<ZoneTreeSqlSession> body, int maxAttempts = 10)
   {
     ArgumentNullException.ThrowIfNull(body);
     Execute<object>(s =>
@@ -594,7 +594,7 @@ public sealed class ZoneSqlSession : IDisposable
   public void Commit()
   {
     if (!explicitActive)
-      throw ZoneSqlException.Error("cannot commit - no transaction is active");
+      throw ZoneTreeSqlException.Error("cannot commit - no transaction is active");
     // A violated deferred key fails the COMMIT and leaves the transaction open to fix it.
     if (explicitTx != null)
       CheckDeferredKeys(explicitTx);
@@ -621,7 +621,7 @@ public sealed class ZoneSqlSession : IDisposable
     if (tx.Failed)
     {
       tx.Rollback();
-      throw ZoneSqlException.Conflict();
+      throw ZoneTreeSqlException.Conflict();
     }
     bool committed;
     if (pendingCatalog != null)
@@ -641,7 +641,7 @@ public sealed class ZoneSqlSession : IDisposable
     else
       committed = CommitWrite(tx);
     if (!committed)
-      throw ZoneSqlException.Conflict();
+      throw ZoneTreeSqlException.Conflict();
   }
 
   /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
@@ -659,7 +659,7 @@ public sealed class ZoneSqlSession : IDisposable
           if (!t.IsCurrent)
           {
             tx.Rollback();
-            throw new ZoneSqlException(ZoneSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
+            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
           }
         }
       }
@@ -674,7 +674,7 @@ public sealed class ZoneSqlSession : IDisposable
   public void Rollback()
   {
     if (!explicitActive)
-      throw ZoneSqlException.Error("cannot rollback - no transaction is active");
+      throw ZoneTreeSqlException.Error("cannot rollback - no transaction is active");
     explicitTx?.Rollback();
     RestoreTemporary();
     EndExplicit();
@@ -728,7 +728,7 @@ public sealed class ZoneSqlSession : IDisposable
   {
     var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
     if (i < 0)
-      throw ZoneSqlException.Error($"no such savepoint: {name}");
+      throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
     var started = savepoints[i].Started;
     savepoints.RemoveRange(i, savepoints.Count - i);
     if (started)
@@ -739,7 +739,7 @@ public sealed class ZoneSqlSession : IDisposable
   {
     var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
     if (i < 0)
-      throw ZoneSqlException.Error($"no such savepoint: {name}");
+      throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
     var mark = savepoints[i].Mark;
     explicitTx?.UndoTo(mark);
     savepoints.RemoveRange(i + 1, savepoints.Count - i - 1);
@@ -790,7 +790,7 @@ public sealed class ZoneSqlSession : IDisposable
       while (true)
       {
         if (!ReferenceEquals(Database.Catalog.FindTable(table.Name), table))
-          throw new ZoneSqlException(ZoneSqlErrorCode.Schema, $"the schema of table {table.Name} changed");
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {table.Name} changed");
         var tx = new Transaction(Database.Store, false, false, recordUndo: false);
         Transaction rows = null;
         TableDef replaced = null;
@@ -822,7 +822,7 @@ public sealed class ZoneSqlSession : IDisposable
             Database.SchemaLock.ExitWriteLock();
           }
         }
-        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy)
         {
           tx.Rollback();
         }
@@ -840,7 +840,7 @@ public sealed class ZoneSqlSession : IDisposable
         }
         rows?.Dispose();
         if (DateTime.UtcNow > deadline)
-          throw ZoneSqlException.Conflict();
+          throw ZoneTreeSqlException.Conflict();
         Thread.Sleep(Random.Shared.Next(1, 5));
       }
     }
@@ -960,7 +960,7 @@ public sealed class ZoneSqlSession : IDisposable
             Database.SchemaLock.ExitWriteLock();
           }
         }
-        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy)
         {
           tx.Rollback();
         }
@@ -972,7 +972,7 @@ public sealed class ZoneSqlSession : IDisposable
         if (committed)
           return;
         if (DateTime.UtcNow > deadline)
-          throw ZoneSqlException.Conflict();
+          throw ZoneTreeSqlException.Conflict();
         Thread.Sleep(Random.Shared.Next(1, 5));
       }
     }
@@ -1009,7 +1009,7 @@ public sealed class ZoneSqlSession : IDisposable
           if (CommitWrite(tx))
             return result;
         }
-        catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Busy)
+        catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy)
         {
           tx.Rollback();
         }
@@ -1025,7 +1025,7 @@ public sealed class ZoneSqlSession : IDisposable
           ReleaseWriterGate();
       }
       if (DateTime.UtcNow > deadline)
-        throw ZoneSqlException.Conflict();
+        throw ZoneTreeSqlException.Conflict();
       if (++attempt >= 3)
         Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt, 10)));
     }

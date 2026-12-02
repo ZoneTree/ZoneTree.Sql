@@ -20,11 +20,11 @@ internal static class Collations
   /// <summary>The number of the first registered collation; stored ones are found by name.</summary>
   public const int FirstRegistered = 16;
 
-  sealed class Registered(string name, ZoneSqlCollation sortKey)
+  sealed class Registered(string name, ZoneTreeSqlCollation sortKey)
   {
     public readonly string Name = name;
 
-    public ZoneSqlCollation SortKey = sortKey;
+    public ZoneTreeSqlCollation SortKey = sortKey;
   }
 
   static readonly object gate = new();
@@ -67,7 +67,7 @@ internal static class Collations
   /// Registers a collation for the process. A name keeps its function: indexes store keys
   /// in its order, so registering a name again with another function is an error.
   /// </summary>
-  public static void Register(string name, ZoneSqlCollation sortKey)
+  public static void Register(string name, ZoneTreeSqlCollation sortKey)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(name);
     ArgumentNullException.ThrowIfNull(sortKey);
@@ -96,7 +96,7 @@ internal static class Collations
       if (byName.TryGetValue(name, out var found))
         return found;
       if (FirstRegistered + registered.Length > byte.MaxValue)
-        throw ZoneSqlException.Error("too many collations");
+        throw ZoneTreeSqlException.Error("too many collations");
       var collation = (Collation)(FirstRegistered + registered.Length);
       registered = [.. registered, new Registered(name, null)];
       byName = new(byName, StringComparer.OrdinalIgnoreCase) { [name] = collation };
@@ -110,7 +110,7 @@ internal static class Collations
   public static byte[] SortKey(Collation collation, ReadOnlySpan<byte> text)
   {
     var entry = registered[(int)collation - FirstRegistered];
-    var sortKey = entry.SortKey ?? throw ZoneSqlException.Error($"no such collation sequence: {entry.Name}");
+    var sortKey = entry.SortKey ?? throw ZoneTreeSqlException.Error($"no such collation sequence: {entry.Name}");
     return sortKey(text);
   }
 

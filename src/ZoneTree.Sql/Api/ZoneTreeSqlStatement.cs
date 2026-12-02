@@ -19,7 +19,7 @@ namespace ZoneTree.Sql;
 /// changes. Readers of text can take UTF-8 spans that point into stored rows, without
 /// creating strings.
 /// </remarks>
-public sealed class ZoneSqlStatement : IDisposable
+public sealed class ZoneTreeSqlStatement : IDisposable
 {
   enum Kind
   {
@@ -41,7 +41,7 @@ public sealed class ZoneSqlStatement : IDisposable
     Vacuum,
   }
 
-  readonly ZoneSqlSession session;
+  readonly ZoneTreeSqlSession session;
 
   readonly Kind kind;
 
@@ -87,7 +87,7 @@ public sealed class ZoneSqlStatement : IDisposable
   /// <summary>
   /// Limits each step of the statement's work: its start, which runs DML and DDL and opens a
   /// query, and each fetch of a chunk of rows. Work that runs longer fails with
-  /// <see cref="ZoneSqlErrorCode.Interrupt"/>; time the caller spends between rows does not
+  /// <see cref="ZoneTreeSqlErrorCode.Interrupt"/>; time the caller spends between rows does not
   /// count. <see cref="TimeSpan.Zero"/>, the default, sets no limit.
   /// </summary>
   public TimeSpan Timeout
@@ -100,7 +100,7 @@ public sealed class ZoneSqlStatement : IDisposable
     }
   }
 
-  internal ZoneSqlStatement(ZoneSqlSession session, string sql, Statement syntax)
+  internal ZoneTreeSqlStatement(ZoneTreeSqlSession session, string sql, Statement syntax)
   {
     this.session = session;
     Sql = sql;
@@ -122,7 +122,7 @@ public sealed class ZoneSqlStatement : IDisposable
       AnalyzeStatement => Kind.Analyze,
       VacuumStatement => Kind.Vacuum,
       ReindexStatement => Kind.Reindex,
-      _ => throw ZoneSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
+      _ => throw ZoneTreeSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
     var count = 0;
     foreach (var p in syntax.Parameters)
@@ -148,7 +148,7 @@ public sealed class ZoneSqlStatement : IDisposable
 
   internal bool IsBroken { get; private set; }
 
-  public ZoneSqlSession Session => session;
+  public ZoneTreeSqlSession Session => session;
 
   /// <summary>The largest parameter number.</summary>
   public int ParameterCount { get; }
@@ -164,7 +164,7 @@ public sealed class ZoneSqlStatement : IDisposable
   void CheckIndex(int index)
   {
     if (index < 1 || index > ParameterCount)
-      throw new ZoneSqlException(ZoneSqlErrorCode.Range, $"parameter index {index} out of range 1..{ParameterCount}");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"parameter index {index} out of range 1..{ParameterCount}");
     if (started)
       Reset();
   }
@@ -208,7 +208,7 @@ public sealed class ZoneSqlStatement : IDisposable
   {
     var index = ParameterIndex(name);
     if (index == 0)
-      throw new ZoneSqlException(ZoneSqlErrorCode.Range, $"no such parameter: {name}");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"no such parameter: {name}");
     Bind(index, value);
   }
 
@@ -287,7 +287,7 @@ public sealed class ZoneSqlStatement : IDisposable
   Vector Current(int column)
   {
     if (chunk == null || row < 0)
-      throw new ZoneSqlException(ZoneSqlErrorCode.Misuse, "no current row");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "no current row");
     return chunk.Columns[column];
   }
 
@@ -613,7 +613,7 @@ public sealed class ZoneSqlStatement : IDisposable
       case Kind.Vacuum:
         {
           if (session.InTransaction)
-            throw ZoneSqlException.Error("cannot VACUUM from within a transaction");
+            throw ZoneTreeSqlException.Error("cannot VACUUM from within a transaction");
           var into = ((VacuumStatement)Syntax).Into;
           if (into == null)
           {
@@ -628,7 +628,7 @@ public sealed class ZoneSqlStatement : IDisposable
           {
             LiteralExpr { Kind: LiteralKind.String } l => l.Text,
             ParameterExpr p => parameters[p.Index - 1].IsNull ? null : parameters[p.Index - 1].ToString(),
-            _ => throw ZoneSqlException.Error("VACUUM INTO takes a string or a parameter"),
+            _ => throw ZoneTreeSqlException.Error("VACUUM INTO takes a string or a parameter"),
           };
           Execution.Vacuum.Into(session.Database, target, interruption);
           Done();
@@ -640,7 +640,7 @@ public sealed class ZoneSqlStatement : IDisposable
           var name = ((ReindexStatement)Syntax).Name?.Name;
           var catalog = session.Catalog;
           if (name != null && catalog.FindTable(name) == null && catalog.FindIndex(name) == null && !Catalog.Collations.TryParse(name, out _))
-            throw ZoneSqlException.Error("unable to identify the object to be reindexed");
+            throw ZoneTreeSqlException.Error("unable to identify the object to be reindexed");
           Done();
           break;
         }
@@ -688,11 +688,11 @@ public sealed class ZoneSqlStatement : IDisposable
       {
         EndOwnTransaction();
         if (session.InTransaction)
-          throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed after the transaction began");
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed after the transaction began");
         plan = null;
         if (attempt < 10)
           continue;
-        throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema keeps changing");
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema keeps changing");
       }
       root = ((QueryPlan)plan).Root;
       root.Open(ctx);
@@ -727,7 +727,7 @@ public sealed class ZoneSqlStatement : IDisposable
         if (explicitTx != null)
         {
           if (!SchemaCurrent(explicitTx))
-            throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed after the transaction began");
+            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed after the transaction began");
           var mark = explicitTx.UndoMark;
           try
           {
@@ -750,7 +750,7 @@ public sealed class ZoneSqlStatement : IDisposable
         else
           result = session.RunAutocommit(tx => RunPlan(tx, ctx));
       }
-      catch (ZoneSqlException e) when (e.Code == ZoneSqlErrorCode.Schema && !session.InTransaction && attempt < 10)
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Schema && !session.InTransaction && attempt < 10)
       {
         plan = null;
         continue;
@@ -776,7 +776,7 @@ public sealed class ZoneSqlStatement : IDisposable
   {
     ctx.Transaction = tx;
     if (!SchemaCurrent(tx))
-      throw new ZoneSqlException(ZoneSqlErrorCode.Schema, "the schema changed");
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
     return plan switch
     {
       InsertPlan p => dml.Insert(p, ctx),

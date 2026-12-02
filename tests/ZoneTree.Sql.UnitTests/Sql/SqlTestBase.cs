@@ -13,9 +13,9 @@ public abstract class SqlTestBase
 
   string path;
 
-  protected ZoneSqlDatabase Database;
+  protected ZoneTreeSqlDatabase Database;
 
-  protected ZoneSqlSession Session;
+  protected ZoneTreeSqlSession Session;
 
   protected SqlTestBase()
       : this("memory")
@@ -33,11 +33,11 @@ public abstract class SqlTestBase
     if (storage == "single-file")
     {
       path = Path.Combine(Path.GetTempPath(), "ztsql-test-" + Guid.NewGuid().ToString("N") + ".ztdb");
-      Database = ZoneSqlDatabase.Open(new ZoneSqlOptions { DataDirectory = path, SingleFile = true });
+      Database = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true });
     }
     else
     {
-      Database = ZoneSqlDatabase.OpenInMemory();
+      Database = ZoneTreeSqlDatabase.OpenInMemory();
     }
     Session = Database.OpenSession();
   }
@@ -71,7 +71,7 @@ public abstract class SqlTestBase
     var statements = Session.Database.Parse(sql);
     foreach (var statement in statements)
     {
-      using var s = new ZoneSqlStatement(Session, sql, statement);
+      using var s = new ZoneTreeSqlStatement(Session, sql, statement);
       s.BindAll(args);
       while (s.Step())
       {
