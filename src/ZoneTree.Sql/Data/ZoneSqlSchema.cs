@@ -51,14 +51,14 @@ public sealed partial class ZoneSqlConnection
     {
       case "MetaDataCollections":
         {
-          var t = Table(entry.Name, ("CollectionName", typeof(string)), ("NumberOfRestrictions", typeof(int)), ("NumberOfIdentifierParts", typeof(int)));
+          var t = Table(entry.Name, Column("CollectionName", typeof(string)), Column("NumberOfRestrictions", typeof(int)), Column("NumberOfIdentifierParts", typeof(int)));
           foreach (var (name, restrictions) in Collections)
             t.Rows.Add(name, restrictions.Length, name is "Tables" or "Views" or "Indexes" or "Triggers" ? 1 : name is "Columns" or "IndexColumns" ? 2 : 0);
           return t;
         }
       case "Restrictions":
         {
-          var t = Table(entry.Name, ("CollectionName", typeof(string)), ("RestrictionName", typeof(string)), ("RestrictionDefault", typeof(string)), ("RestrictionNumber", typeof(int)));
+          var t = Table(entry.Name, Column("CollectionName", typeof(string)), Column("RestrictionName", typeof(string)), Column("RestrictionDefault", typeof(string)), Column("RestrictionNumber", typeof(int)));
           foreach (var (name, restrictions) in Collections)
           {
             for (var i = 0; i < restrictions.Length; ++i)
@@ -68,12 +68,12 @@ public sealed partial class ZoneSqlConnection
         }
       case "DataSourceInformation":
         {
-          var t = Table(entry.Name, (DbMetaDataColumnNames.DataSourceProductName, typeof(string)), (DbMetaDataColumnNames.DataSourceProductVersion, typeof(string)),
-              (DbMetaDataColumnNames.ParameterMarkerFormat, typeof(string)), (DbMetaDataColumnNames.ParameterMarkerPattern, typeof(string)),
-              (DbMetaDataColumnNames.ParameterNameMaxLength, typeof(int)), (DbMetaDataColumnNames.QuotedIdentifierPattern, typeof(string)),
-              (DbMetaDataColumnNames.IdentifierCase, typeof(IdentifierCase)), (DbMetaDataColumnNames.QuotedIdentifierCase, typeof(IdentifierCase)),
-              (DbMetaDataColumnNames.StatementSeparatorPattern, typeof(string)), (DbMetaDataColumnNames.StringLiteralPattern, typeof(string)),
-              (DbMetaDataColumnNames.SupportedJoinOperators, typeof(SupportedJoinOperators)));
+          var t = Table(entry.Name, Column(DbMetaDataColumnNames.DataSourceProductName, typeof(string)), Column(DbMetaDataColumnNames.DataSourceProductVersion, typeof(string)),
+              Column(DbMetaDataColumnNames.ParameterMarkerFormat, typeof(string)), Column(DbMetaDataColumnNames.ParameterMarkerPattern, typeof(string)),
+              Column(DbMetaDataColumnNames.ParameterNameMaxLength, typeof(int)), Column(DbMetaDataColumnNames.QuotedIdentifierPattern, typeof(string)),
+              Column(DbMetaDataColumnNames.IdentifierCase, typeof(IdentifierCase)), Column(DbMetaDataColumnNames.QuotedIdentifierCase, typeof(IdentifierCase)),
+              Column(DbMetaDataColumnNames.StatementSeparatorPattern, typeof(string)), Column(DbMetaDataColumnNames.StringLiteralPattern, typeof(string)),
+              Column(DbMetaDataColumnNames.SupportedJoinOperators, typeof(SupportedJoinOperators)));
           t.Rows.Add("ZoneTree.Sql", ServerVersion, "{0}", @"[:@$][\p{Lo}\p{Lu}\p{Ll}\p{Lm}_][\p{Lo}\p{Lu}\p{Ll}\p{Lm}\p{Nd}_]*", 255,
               "\"(([^\"]|\"\")*)\"", IdentifierCase.Insensitive, IdentifierCase.Insensitive, ";", "'(([^']|'')*)'",
               SupportedJoinOperators.Inner | SupportedJoinOperators.LeftOuter | SupportedJoinOperators.RightOuter | SupportedJoinOperators.FullOuter);
@@ -81,8 +81,8 @@ public sealed partial class ZoneSqlConnection
         }
       case "DataTypes":
         {
-          var t = Table(entry.Name, (DbMetaDataColumnNames.TypeName, typeof(string)), (DbMetaDataColumnNames.ProviderDbType, typeof(int)),
-              (DbMetaDataColumnNames.DataType, typeof(string)), (DbMetaDataColumnNames.IsNullable, typeof(bool)));
+          var t = Table(entry.Name, Column(DbMetaDataColumnNames.TypeName, typeof(string)), Column(DbMetaDataColumnNames.ProviderDbType, typeof(int)),
+              Column(DbMetaDataColumnNames.DataType, typeof(string)), Column(DbMetaDataColumnNames.IsNullable, typeof(bool)));
           foreach (var (type, clr, db) in new (SqlType, Type, DbType)[]
           {
             (SqlType.Integer, typeof(long), DbType.Int64), (SqlType.Real, typeof(double), DbType.Double), (SqlType.Text, typeof(string), DbType.String),
@@ -95,7 +95,7 @@ public sealed partial class ZoneSqlConnection
         }
       case "ReservedWords":
         {
-          var t = Table(entry.Name, (DbMetaDataColumnNames.ReservedWord, typeof(string)));
+          var t = Table(entry.Name, Column(DbMetaDataColumnNames.ReservedWord, typeof(string)));
           foreach (var keyword in Enum.GetValues<Keyword>())
           {
             if (keyword != Keyword.None && KeywordTable.IsReserved(keyword))
@@ -109,8 +109,8 @@ public sealed partial class ZoneSqlConnection
     {
       case "Tables":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("TABLE_TYPE", typeof(string)),
-              ("TEMPORARY", typeof(bool)), ("WITHOUT_ROWID", typeof(bool)), ("SQL", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("TABLE_TYPE", typeof(string)),
+              Column("TEMPORARY", typeof(bool)), Column("WITHOUT_ROWID", typeof(bool)), Column("SQL", typeof(string)));
           if (Scope())
           {
             foreach (var table in catalog.Tables.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -128,9 +128,9 @@ public sealed partial class ZoneSqlConnection
         }
       case "Columns":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("COLUMN_NAME", typeof(string)),
-              ("ORDINAL_POSITION", typeof(int)), ("COLUMN_DEFAULT", typeof(string)), ("IS_NULLABLE", typeof(string)), ("DATA_TYPE", typeof(string)),
-              ("PRIMARY_KEY", typeof(bool)), ("COLLATION_NAME", typeof(string)), ("GENERATED", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("COLUMN_NAME", typeof(string)),
+              Column("ORDINAL_POSITION", typeof(int)), Column("COLUMN_DEFAULT", typeof(string)), Column("IS_NULLABLE", typeof(string)), Column("DATA_TYPE", typeof(string)),
+              Column("PRIMARY_KEY", typeof(bool)), Column("COLLATION_NAME", typeof(string)), Column("GENERATED", typeof(string)));
           if (Scope())
           {
             foreach (var table in catalog.Tables.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -151,7 +151,7 @@ public sealed partial class ZoneSqlConnection
         }
       case "Views":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("VIEW_DEFINITION", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("VIEW_DEFINITION", typeof(string)));
           if (Scope())
           {
             foreach (var view in catalog.Views.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -164,8 +164,8 @@ public sealed partial class ZoneSqlConnection
         }
       case "Indexes":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("INDEX_NAME", typeof(string)),
-              ("UNIQUE", typeof(bool)), ("ORIGIN", typeof(string)), ("PARTIAL", typeof(bool)), ("SQL", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("INDEX_NAME", typeof(string)),
+              Column("UNIQUE", typeof(bool)), Column("ORIGIN", typeof(string)), Column("PARTIAL", typeof(bool)), Column("SQL", typeof(string)));
           if (Scope())
           {
             foreach (var (table, index) in Indexes(catalog))
@@ -178,8 +178,8 @@ public sealed partial class ZoneSqlConnection
         }
       case "IndexColumns":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("INDEX_NAME", typeof(string)),
-              ("COLUMN_NAME", typeof(string)), ("ORDINAL_POSITION", typeof(int)), ("SORT_ORDER", typeof(string)), ("COLLATION_NAME", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("INDEX_NAME", typeof(string)),
+              Column("COLUMN_NAME", typeof(string)), Column("ORDINAL_POSITION", typeof(int)), Column("SORT_ORDER", typeof(string)), Column("COLLATION_NAME", typeof(string)));
           if (Scope())
           {
             foreach (var (table, index) in Indexes(catalog))
@@ -200,9 +200,9 @@ public sealed partial class ZoneSqlConnection
         }
       case "ForeignKeys":
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("CONSTRAINT_NAME", typeof(string)),
-              ("COLUMN_NAME", typeof(string)), ("ORDINAL_POSITION", typeof(int)), ("REFERENCED_TABLE_NAME", typeof(string)), ("REFERENCED_COLUMN_NAME", typeof(string)),
-              ("UPDATE_RULE", typeof(string)), ("DELETE_RULE", typeof(string)), ("DEFERRED", typeof(bool)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("CONSTRAINT_NAME", typeof(string)),
+              Column("COLUMN_NAME", typeof(string)), Column("ORDINAL_POSITION", typeof(int)), Column("REFERENCED_TABLE_NAME", typeof(string)), Column("REFERENCED_COLUMN_NAME", typeof(string)),
+              Column("UPDATE_RULE", typeof(string)), Column("DELETE_RULE", typeof(string)), Column("DEFERRED", typeof(bool)));
           if (Scope())
           {
             foreach (var table in catalog.Tables.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -223,8 +223,8 @@ public sealed partial class ZoneSqlConnection
         }
       default:
         {
-          var t = Table(entry.Name, ("TABLE_CATALOG", typeof(string)), ("TABLE_SCHEMA", typeof(string)), ("TABLE_NAME", typeof(string)), ("TRIGGER_NAME", typeof(string)),
-              ("TIMING", typeof(string)), ("EVENT", typeof(string)), ("SQL", typeof(string)));
+          var t = Table(entry.Name, Column("TABLE_CATALOG", typeof(string)), Column("TABLE_SCHEMA", typeof(string)), Column("TABLE_NAME", typeof(string)), Column("TRIGGER_NAME", typeof(string)),
+              Column("TIMING", typeof(string)), Column("EVENT", typeof(string)), Column("SQL", typeof(string)));
           if (Scope())
           {
             foreach (var trigger in catalog.Triggers.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -255,11 +255,16 @@ public sealed partial class ZoneSqlConnection
     _ => "NO ACTION",
   };
 
-  static DataTable Table(string name, params (string Name, Type Type)[] columns)
+  static DataTable Table(string name, params DataColumn[] columns)
   {
     var t = new DataTable(name) { Locale = System.Globalization.CultureInfo.InvariantCulture };
-    foreach (var (column, type) in columns)
-      t.Columns.Add(column, type);
+    t.Columns.AddRange(columns);
     return t;
   }
+
+  /// <summary>A column of a schema table. Callers name the type with typeof, which the trimmer keeps.</summary>
+  static DataColumn Column(string name,
+      [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+          System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicFields |
+          System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties)] Type type) => new(name, type);
 }
