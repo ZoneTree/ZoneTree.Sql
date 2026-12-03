@@ -598,9 +598,54 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   `IBinaryOperator<TLeft, TRight, TResult>`. The JIT and NativeAOT specialize them for each value type, and
   every closed type is known at compile time, so AOT needs no runtime code generation.
 - **Variants:** for constant operands, inputs without NULLs, and inputs with a selection vector.
-- **SIMD** through `Vector128`, `Vector256` and `Vector512` from the base library. System.Numerics.Tensors is
-  a separate package and is not used.
 - **Scalar mode:** the direct paths run the same kernels over one row.
+
+### 9.3.1 SIMD kernels
+
+`Expressions/Kernels.cs` holds the SIMD kernels. They are written over `System.Numerics.Vector<T>`, which the
+JIT and NativeAOT compile to the widest vectors the hardware runs well: 256 bits with AVX2, 128 with SSE or
+AdvSimd. One body serves every machine and nothing is generated at run time; `Vector128` and `Vector256`
+appear only where a kernel needs bit masks or a fixed lane count. System.Numerics.Tensors is a separate
+package and is not used.
+
+- **The scalar loop is the reference.** Every kernel has one: tails shorter than a vector take it, and so
+  does hardware without SIMD. `Kernels.ForceScalar` makes every kernel take it, so tests compare the two
+  paths on the same machine, and the sqllogictest runner sets it for `ZTSQL_SIMD=0`.
+- **Results are the scalar loop's.** Integers are bit for bit the same, overflow errors included; double
+  comparisons and arithmetic are the same IEEE operations; double sums are the one exception, below.
+- **NULLs stay out of the kernels.** Kernels compute every row, NULL or not, and the expression sets the
+  NULLs apart: a row-wise operator's NULLs are the OR of its inputs' NULL bytes. Values under a NULL are
+  stale, so a kernel never raises an error from them; it hands the chunk to the row-by-row loop instead.
+  Only the NULL bytes of a vector with `HasNulls` set are read: a vector without NULLs may hold stale bytes
+  past rows it once had.
+- **Constants** are a kernel operand kind (`ConstantOperand`, broadcast once), so a column against a
+  constant, in either order, needs no flattened copy.
+
+| Kernel | Used by | How results stay the scalar loop's |
+| --- | --- | --- |
+| Comparisons | `VInt64Compare` (integers, booleans, dates, times, timestamps); `VGenericCompare` for reals, and for integers under `IS` | A NaN sends the rows to the scalar loop: `double.CompareTo` orders it below every number, IEEE compares do not. `-0.0` and `0.0` are equal in both. |
+| Ranges | `VRange`: the compiler's form of `x BETWEEN a AND b`, and of the range written out (either bound strict, the terms in either order), over one column of integers, dates, times, timestamps or reals with constant bounds of its type | One pass instead of two comparisons and an `AND`. A NULL bound evaluates the `AND` it replaces, whose three-valued logic then matters. |
+| Logic | `VAnd`, `VOr`, `VNot`, `VIsNull`, `VTruth` | Three-valued over NULL bytes, a vector of bytes (32 rows with AVX2) at a time: the Int64 truth values are compared and narrowed to bytes, and the results widened back. |
+| Selections | `FilterOp` | Eight rows to a bit mask, then two four-row stores of indexes from a 16-entry table of patterns. The scalar loop is branch-free: every row writes its index, and only selected rows advance the count. |
+| Integer arithmetic | `VInt64Binary`: `+`, `-`, `*` (operands within 32 bits, where a product cannot overflow), `&`, `|` | A lane that overflows, or a wider product operand, sends the chunk to the row-by-row loop, which raises the overflow error for rows that are not NULL. Division, modulo and shifts stay scalar. |
+| Real arithmetic | `VDoubleBinary`: `+`, `-`, `*`, `/` | A NaN result or a zero divisor, which make NULLs, sends the chunk to the row-by-row loop. |
+| `IN` lists | `VInList` over a constant list of integers | The list is built once per execution, not once per chunk. Up to 16 values, a SIMD compare per value; longer lists, a hash set. |
+| Aggregates without `GROUP BY` | `AggregateState.UpdateUngrouped`: `count`, `sum`, `total`, `avg`, `min`, `max` over integers and reals, serial or per parallel partition | Integer sums use wrapping lanes only when no prefix of the chunk can overflow (at most 2^14 rows, values within 2^48, the sum within 2^62), so the result is the checked sum's; otherwise row by row. A real `min` or `max` of zero, or a NaN, goes row by row: the scalar loop keeps the first of `+0.0` and `-0.0`. |
+| `LIKE` | `LikeMatcher`'s simple patterns, case-insensitive | Case-sensitive patterns, and literals without ASCII letters (which fold to themselves), use the base library's vectorized span searches. Otherwise vectors of text are folded; `%infix%` tests a vector of start positions by the infix's first and last bytes and compares the whole infix only where both match. |
+
+**Double sums** (`sum`, `total`, `avg` of reals) run four Kahan-Babuska-Neumaier lanes: row *i* of a chunk
+adds to lane *i* mod 4, and the lanes then merge into the running sum in lane order, as parallel partials
+merge. The lanes are four on every machine, scalar or not (one `Vector256`, two `Vector128`s, or four
+doubles), with the same IEEE operations in the same order, so a result depends on the data and its chunks
+only, never on hardware or thread scheduling, and its error is the compensated sum's. It may differ from a
+row-by-row sum in the last bits, as a parallel sum does. NULL rows add `+0.0`, which leaves a finite lane
+unchanged. Chunks under 16 rows sum row by row, and so does a chunk whose values could overflow a sum
+(`|sum| + rows × max |x|` at least 10^300), so a sum that overflows does so as it always did.
+
+**Not SIMD.** Grouped aggregate updates scatter to a group per row: AVX2 has no scatter, rows of one group
+conflict within a vector, and per-group masking pays only for a handful of groups, where assigning the
+groups costs more than updating them. Hashing an integer key is a multiply per key; the hash tables'
+probes, not the hash, decide the cost of grouping and joining, so the hash stays scalar.
 
 ### 9.4 Operators
 
