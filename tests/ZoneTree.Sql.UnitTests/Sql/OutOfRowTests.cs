@@ -558,4 +558,41 @@ public sealed class OutOfRowTests : SqlTestBase
     Assert.That(() => insert.Execute(), Throws.InstanceOf<ZoneTreeSqlException>().With.Property("Code").EqualTo(ZoneTreeSqlErrorCode.TooBig).And.Message.EqualTo("string or blob too big"));
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
   }
+
+  [Test]
+  public void LargeTransactionsTempTablesAndParallelScans()
+  {
+    // Every non-empty value out of row: many chunk writes, which a large transaction hands to
+    // background workers or ingests into the disk segment.
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, OutOfRowThreshold = 0, MaxDegreeOfParallelism = 4, ForceParallelPartitions = 5 });
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)");
+    s.Execute("BEGIN");
+    for (var i = 0; i < 6000; ++i)
+      s.Execute("INSERT INTO t VALUES (?, ?)", i, "value " + i);
+    // Its own writes, some still with the workers, read back inside the transaction.
+    Assert.That(s.ExecuteScalar("SELECT s FROM t WHERE id = 5999"), Is.EqualTo("value 5999"));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t WHERE s LIKE 'value 1%'"), Is.EqualTo(1111L));
+    s.Execute("COMMIT");
+    s.Execute("INSERT INTO t SELECT value, 'bulk ' || value FROM generate_series(10000, 59999)");
+    Assert.That(KeysOf(db, db.Catalog.Tables["t"].OverflowStorageId), Has.Count.EqualTo(56000));
+    // Parallel workers read the chunks at the statement's snapshot.
+    Assert.That(s.ExecuteScalar("SELECT sum(length(s)) FROM t"), Is.EqualTo(Enumerable.Range(0, 6000).Sum(i => ("value " + i).Length) + Enumerable.Range(10000, 50000).Sum(i => ("bulk " + i).Length)));
+    Assert.That(s.ExecuteScalar("SELECT max(s) FROM t"), Is.EqualTo("value 999"));
+    // A TEMP table's chunks live under a TEMP storage id and go with it.
+    s.Execute("CREATE TEMP TABLE tt (id INTEGER PRIMARY KEY, b BLOB)");
+    s.Execute("INSERT INTO tt VALUES (1, zeroblob(70000)), (2, X'0102')");
+    var temp = s.Catalog.Tables["tt"].OverflowStorageId;
+    Assert.That(temp, Is.GreaterThanOrEqualTo(ZoneTreeSqlDatabase.TemporaryIdStart));
+    Assert.That(KeysOf(db, temp), Has.Count.EqualTo(3));
+    // Shrinks to one chunk: with threshold 0 even one byte is out of row.
+    s.Execute("UPDATE tt SET b = X'03' WHERE id = 1");
+    Assert.That(KeysOf(db, temp), Has.Count.EqualTo(2));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    s.Execute("DROP TABLE tt");
+    Assert.That(KeysOf(db, temp), Is.Empty);
+    s.Execute("DELETE FROM t WHERE id % 2 = 0");
+    Assert.That(KeysOf(db, db.Catalog.Tables["t"].OverflowStorageId), Has.Count.EqualTo(28000));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
 }
