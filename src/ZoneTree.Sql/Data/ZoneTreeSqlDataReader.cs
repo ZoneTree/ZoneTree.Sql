@@ -228,10 +228,13 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// <summary>The streams handed out for the current row, which read the rest of their values when it moves on.</summary>
   List<OutOfRowStream> streams;
 
+  /// <summary>The out-of-row values of the current row's columns, so sequential part reads read each chunk once.</summary>
+  Dictionary<int, Storage.OutOfRowValue> parts;
+
   /// <summary>The text cursors of the current row's columns, so sequential GetChars calls decode once.</summary>
   Dictionary<int, OutOfRowText> texts;
 
-  long textsRow = -1;
+  long partsRow = -1;
 
   void LeaveRow()
   {
@@ -244,16 +247,31 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       }
       streams = null;
     }
+    parts = null;
     texts = null;
+  }
+
+  /// <summary>The current row's value at a column when it is out of row and unread, for part reads; else null.</summary>
+  Storage.OutOfRowValue Part(int ordinal)
+  {
+    var s = Current;
+    if (parts == null || partsRow != s.RowNumber)
+    {
+      parts = [];
+      texts = null;
+      partsRow = s.RowNumber;
+    }
+    if (parts.TryGetValue(ordinal, out var value))
+      return value;
+    if (!s.TryGetOutOfRow(ordinal, out value))
+      return null;
+    parts[ordinal] = value;
+    return value;
   }
 
   OutOfRowText Text(int ordinal, Storage.OutOfRowValue value)
   {
-    if (texts == null || textsRow != Current.RowNumber)
-    {
-      texts = [];
-      textsRow = Current.RowNumber;
-    }
+    texts ??= [];
     if (!texts.TryGetValue(ordinal, out var text))
       texts[ordinal] = text = new OutOfRowText(value);
     return text;
@@ -261,7 +279,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   public override long GetBytes(int ordinal, long dataOffset, byte[] buffer, int bufferOffset, int length)
   {
-    if (Current.TryGetOutOfRow(ordinal, out var value))
+    if (Part(ordinal) is { } value)
     {
       if (buffer == null)
         return value.Length;
@@ -279,7 +297,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
   {
-    if (Current.GetColumnType(ordinal) == SqlType.Text && Current.TryGetOutOfRow(ordinal, out var value))
+    if (Current.GetColumnType(ordinal) == SqlType.Text && Part(ordinal) is { } value)
     {
       var text = Text(ordinal, value);
       if (buffer == null)
@@ -298,6 +316,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   {
     if (Current.TryGetOutOfRow(ordinal, out var value))
     {
+      // Its own value: a stream reads apart from GetBytes and from other streams.
       var stream = new OutOfRowStream(value);
       (streams ??= []).Add(stream);
       return stream;

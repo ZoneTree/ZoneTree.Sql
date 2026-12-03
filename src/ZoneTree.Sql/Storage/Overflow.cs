@@ -95,25 +95,8 @@ internal static class Overflow
   public static BytesRef Read(Transaction tx, KeyBuilder b, in BytesRef reference) =>
       new(Read(tx, b, BeginPrefix(b, in reference), reference.Length));
 
-  /// <summary>
-  /// Reads bytes [offset, offset + destination.Length) of a value of the given length, from the
-  /// chunks that hold them only. The range must lie within the value.
-  /// </summary>
-  public static void ReadRange(Transaction tx, KeyBuilder b, int prefixLength, int length, long offset, Span<byte> destination)
-  {
-    while (destination.Length > 0)
-    {
-      var chunk = (int)(offset / ChunkSize);
-      var within = (int)(offset - (long)chunk * ChunkSize);
-      var data = ReadChunk(tx, b, prefixLength, chunk, length);
-      var n = Math.Min(destination.Length, data.Length - within);
-      data.AsSpan(within, n).CopyTo(destination);
-      destination = destination[n..];
-      offset += n;
-    }
-  }
-
-  static byte[] ReadChunk(Transaction tx, KeyBuilder b, int prefixLength, int chunk, int length)
+  /// <summary>Reads one chunk of a value of the given length; a missing or misfit chunk is corruption.</summary>
+  public static byte[] ReadChunk(Transaction tx, KeyBuilder b, int prefixLength, int chunk, int length)
   {
     var key = ChunkKey(b, prefixLength, chunk);
     if (!tx.TryGetUncached(in key, out var value) || value.Length != ChunkLength(length, chunk))
@@ -184,15 +167,30 @@ internal sealed class OutOfRowValue(Transaction tx, BytesRef reference)
 {
   readonly KeyBuilder keys = new();
 
+  /// <summary>The chunk read last, so small sequential reads read each chunk once.</summary>
+  int lastChunk = -1;
+
+  byte[] lastData;
+
   public int Length => reference.Length;
 
   /// <summary>Reads bytes [offset, offset + destination.Length), which lie within the value, from the chunks that hold them.</summary>
   public void Read(long offset, Span<byte> destination)
   {
-    if (destination.Length == 0)
-      return;
-    var prefix = Overflow.BeginPrefix(keys, in reference);
-    Overflow.ReadRange(tx, keys, prefix, reference.Length, offset, destination);
+    while (destination.Length > 0)
+    {
+      var chunk = (int)(offset / Overflow.ChunkSize);
+      if (chunk != lastChunk)
+      {
+        lastData = Overflow.ReadChunk(tx, keys, Overflow.BeginPrefix(keys, in reference), chunk, reference.Length);
+        lastChunk = chunk;
+      }
+      var within = (int)(offset - (long)chunk * Overflow.ChunkSize);
+      var n = Math.Min(destination.Length, lastData.Length - within);
+      lastData.AsSpan(within, n).CopyTo(destination);
+      destination = destination[n..];
+      offset += n;
+    }
   }
 
   /// <summary>Reads the whole value.</summary>
