@@ -208,7 +208,7 @@ internal sealed class IndexJoinOp : Operator
 
   void Add(DataChunk chunk, int outerRow, in StoreKey rowKey, byte[] row, ref int m, ExecContext context)
   {
-    codec.DecodeInto(in rowKey, row, inner, m, needed, true);
+    codec.DecodeInto(in rowKey, row, inner, m, needed, true, context.Transaction);
     outerRowOf[m] = outerRow;
     if (++m == DataChunk.DefaultCapacity)
     {

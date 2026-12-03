@@ -158,6 +158,7 @@ internal static class CatalogStore
       w.Write(table.Name);
       w.Write(table.ObjectId);
       w.Write(table.StorageId);
+      w.Write(table.OverflowStorageId);
       w.Write(table.Sql ?? "");
       w.Write(table.IsRowidTable);
       w.Write(table.RowidColumn);
@@ -445,6 +446,7 @@ internal static class CatalogStore
       Name = r.ReadString(),
       ObjectId = r.ReadInt32(),
       StorageId = r.ReadInt32(),
+      OverflowStorageId = r.ReadInt32(),
     };
     t.Sql = NullIfEmpty(r.ReadString());
     t.IsRowidTable = r.ReadBoolean();

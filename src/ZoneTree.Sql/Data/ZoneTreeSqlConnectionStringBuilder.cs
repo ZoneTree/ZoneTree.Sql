@@ -19,7 +19,7 @@ public enum ZoneTreeSqlCacheMode
 
 /// <summary>
 /// Connection string keys: Data Source, Single File, Mode, Cache, Synchronous, Write Concurrency,
-/// Busy Timeout, Foreign Keys, Pooling.
+/// Busy Timeout, Foreign Keys, Out Of Row Threshold, Pooling.
 /// </summary>
 public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuilder
 {
@@ -93,6 +93,16 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
   {
     get => !bool.TryParse(Get("Foreign Keys", "ForeignKeys"), out var b) || b;
     set => this["Foreign Keys"] = value;
+  }
+
+  /// <summary>
+  /// The longest TEXT or BLOB value, in bytes, a row holds inline; longer ones are stored out of
+  /// row (<see cref="ZoneTreeSqlOptions.OutOfRowThreshold"/>). Default 4096.
+  /// </summary>
+  public int OutOfRowThreshold
+  {
+    get => int.TryParse(Get("Out Of Row Threshold", "OutOfRowThreshold"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var t) ? t : 4096;
+    set => this["Out Of Row Threshold"] = value.ToString(CultureInfo.InvariantCulture);
   }
 
   /// <summary>Keeps a file database open after its last connection closes, so the next open is free.</summary>

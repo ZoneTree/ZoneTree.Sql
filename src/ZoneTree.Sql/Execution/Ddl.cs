@@ -157,6 +157,7 @@ internal sealed class DdlExecutor
       table = BuildTable(s);
     table.ObjectId = NextObjectId();
     table.StorageId = NextStorageId();
+    table.OverflowStorageId = NextStorageId();
     table.Sql = Text(s);
     foreach (var index in table.Indexes)
     {
@@ -565,7 +566,7 @@ internal sealed class DdlExecutor
     {
       var entries = new IndexEntries(table);
       using (var it = tx.CreateIterator(false, 64, false))
-        Gather(it, index, lower, upper, prefixLength, entries);
+        Gather(it, tx, index, lower, upper, prefixLength, entries);
       parts = [entries];
     }
     var count = 0;
@@ -615,7 +616,7 @@ internal sealed class DdlExecutor
   }
 
   /// <summary>Adds the entries of the rows from the iterator's position up to the upper key.</summary>
-  void Gather(ZoneTree.Transactional.ITransactionIterator<StoreKey, byte[]> it, IndexDef index, StoreKey from, StoreKey upper, int prefixLength, IndexEntries entries)
+  void Gather(ZoneTree.Transactional.ITransactionIterator<StoreKey, byte[]> it, Transaction reader, IndexDef index, StoreKey from, StoreKey upper, int prefixLength, IndexEntries entries)
   {
     var codec = entries.Codec;
     var row = entries.Row;
@@ -630,7 +631,8 @@ internal sealed class DdlExecutor
         Interruption.Check();
       var value = it.CurrentValue;
       Array.Clear(row);
-      codec.DecodeRow(in key, value, row);
+      // Out-of-row values of the columns the new index reads are read; the others stay references.
+      codec.DecodeRow(in key, value, row, reader, referenceUnindexed: true);
       if (index.Where != null && !database.PartialIndexMatches(index, row))
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
@@ -670,7 +672,7 @@ internal sealed class DdlExecutor
     ParallelScan.Run(context, transactions, splits.Count + 1, (w, p, worker) =>
     {
       using var it = worker.Transaction.CreateIterator(false, 64, false);
-      Gather(it, index, bounds[p], bounds[p + 1], prefixLength, parts[w]);
+      Gather(it, worker.Transaction, index, bounds[p], bounds[p + 1], prefixLength, parts[w]);
     });
     return parts;
   }
@@ -765,6 +767,7 @@ internal sealed class DdlExecutor
           }
           DeleteObject(table.ObjectId);
           DeleteStorage(table.StorageId);
+          DeleteStorage(table.OverflowStorageId);
           Changed.Add(table);
           break;
         }
@@ -830,6 +833,9 @@ internal sealed class DdlExecutor
     var copy = Replace(table);
     DeleteStorage(copy.StorageId);
     copy.StorageId = NextStorageId();
+    // The out-of-row chunks go with the rows.
+    DeleteStorage(copy.OverflowStorageId);
+    copy.OverflowStorageId = NextStorageId();
     WriteTable(copy);
     foreach (var index in copy.Indexes)
     {

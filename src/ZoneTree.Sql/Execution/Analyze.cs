@@ -121,7 +121,7 @@ internal static class Analyzer
       if (StoreKey.Compare(in key, in upper) >= 0)
         break;
       Array.Clear(row);
-      codec.DecodeRow(in key, it.CurrentValue, row);
+      codec.DecodeRow(in key, it.CurrentValue, row, transaction);
       if ((++part.Rows & 0xFFF) == 0)
         interruption.Check();
       for (var c = 0; c < width; ++c)

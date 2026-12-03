@@ -132,6 +132,7 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
       WriteConcurrency = builder.WriteConcurrency,
       BusyTimeout = TimeSpan.FromSeconds(builder.BusyTimeout),
       ForeignKeys = builder.ForeignKeys,
+      OutOfRowThreshold = builder.OutOfRowThreshold,
     };
     // Connections to a path share one database, so read-only is the session's, as it is a
     // connection's in SQLite: a writing connection may share the database with it.

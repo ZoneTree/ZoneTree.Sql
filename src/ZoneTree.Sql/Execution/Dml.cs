@@ -604,7 +604,7 @@ internal sealed class DmlExecutor
     if (upsert.DoNothing)
       return true;
     Array.Clear(oldRow);
-    codec.DecodeRow(in existingKey, existingValue, oldRow);
+    codec.DecodeRow(in existingKey, existingValue, oldRow, tx);
     // The SET scope: the existing row, then excluded.*: the row that was to be inserted.
     var width = codec.RowWidth;
     var types = new SqlType[(table.Columns.Length + 1) * 2];
@@ -839,7 +839,7 @@ internal sealed class DmlExecutor
           continue;
         if (!ReferenceEquals(current, value))
         {
-          w.Codec.DecodeRow(in key, current, old);
+          w.Codec.DecodeRow(in key, current, old, tx);
           w.Delete(tx, in key, current, old);
           ++result.Changes;
           if (after.Length > 0)

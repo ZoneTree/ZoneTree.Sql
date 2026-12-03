@@ -286,6 +286,24 @@ internal sealed class SeekSpec
 }
 
 /// <summary>
+/// The columns whose out-of-row values a scan leaves as references to their chunks instead of
+/// reading them (Storage/Overflow.cs): the planner chooses the columns no operator reads.
+/// </summary>
+/// <remarks>
+/// An UPDATE keeps an unchanged reference's chunks, and a DELETE deletes them by the stored row:
+/// neither reads them. A query's results resolve a reference when the API reads the value, in
+/// the statement's transaction, which must not write meanwhile: such references apply in a
+/// read-only transaction only, and a read-write one reads every value in the scan.
+/// </remarks>
+internal sealed class OutOfRowReferences(bool[] columns, bool readOnlyOnly)
+{
+  public readonly bool[] Columns = columns;
+
+  /// <summary>The columns for a run in a transaction, or null when the scan reads every value.</summary>
+  public bool[] For(Transactions.Transaction tx) => readOnlyOnly && !tx.IsReadOnly ? null : Columns;
+}
+
+/// <summary>
 /// Scans a table's rows in key order over seek ranges, decoding the needed columns.
 /// </summary>
 internal sealed class TableScanOp : Operator
@@ -303,6 +321,15 @@ internal sealed class TableScanOp : Operator
   readonly bool emitRowRefs;
 
   readonly bool expectLarge;
+
+  /// <summary>
+  /// Columns whose out-of-row values the scan may leave as references (Storage/Overflow.cs),
+  /// or null; <see cref="OutOfRowReferences"/> says when.
+  /// </summary>
+  readonly OutOfRowReferences references;
+
+  /// <summary>The references for this run: null when the scan reads every out-of-row value.</summary>
+  bool[] activeReferences;
 
   TableCodec codec;
 
@@ -329,7 +356,7 @@ internal sealed class TableScanOp : Operator
 
   public override void SetLimitHint(long rows) => limitHint = rows;
 
-  public TableScanOp(TableDef table, SeekSpec seek, bool reverse, bool[] needed, bool emitRowRefs, bool expectLarge)
+  public TableScanOp(TableDef table, SeekSpec seek, bool reverse, bool[] needed, bool emitRowRefs, bool expectLarge, OutOfRowReferences references = null)
   {
     this.table = table;
     this.seek = seek;
@@ -337,6 +364,7 @@ internal sealed class TableScanOp : Operator
     this.needed = needed;
     this.emitRowRefs = emitRowRefs;
     this.expectLarge = expectLarge;
+    this.references = references;
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
@@ -371,6 +399,7 @@ internal sealed class TableScanOp : Operator
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
+    activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     if (hasRestrictLower || hasRestrictUpper)
     {
@@ -481,11 +510,12 @@ internal sealed class TableScanOp : Operator
         if (StoreKey.Compare(in keys[0], in upper) >= 0)
           first = 1;
       }
+      var tx = context.Transaction;
       for (var i = first; i < read; ++i)
       {
         ref readonly var key = ref keys[i];
         var value = values[i];
-        codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded);
+        codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded, tx, activeReferences);
         if (emitRowRefs)
         {
           output.RowKeys[n] = key;
@@ -592,14 +622,19 @@ internal sealed class IndexScanOp : Operator
 
   readonly bool anyStoredNeeded;
 
+  readonly OutOfRowReferences references;
+
+  bool[] activeReferences;
+
   long limitHint = 64;
 
   int batch;
 
   public override void SetLimitHint(long rows) => limitHint = rows;
 
-  public IndexScanOp(TableDef table, IndexDef index, SeekSpec seek, bool reverse, bool[] needed, bool covering, bool emitRowRefs)
+  public IndexScanOp(TableDef table, IndexDef index, SeekSpec seek, bool reverse, bool[] needed, bool covering, bool emitRowRefs, OutOfRowReferences references = null)
   {
+    this.references = references;
     this.table = table;
     this.index = index;
     this.seek = seek;
@@ -619,6 +654,7 @@ internal sealed class IndexScanOp : Operator
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
+    activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
     if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction))
@@ -685,7 +721,7 @@ internal sealed class IndexScanOp : Operator
         var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
         if (!tx.TryGet(in rowKey, out var rowValue))
           continue;
-        codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded);
+        codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded, tx, activeReferences);
         if (emitRowRefs)
         {
           output.RowKeys[n] = rowKey;
@@ -805,6 +841,10 @@ internal sealed class PointGetOp : Operator
 
   readonly bool emitRowRefs;
 
+  readonly OutOfRowReferences references;
+
+  bool[] activeReferences;
+
   TableCodec codec;
 
   List<(StoreKey Lower, StoreKey Upper)> keys;
@@ -817,8 +857,9 @@ internal sealed class PointGetOp : Operator
 
   readonly KeyBuilder builder = new();
 
-  public PointGetOp(TableDef table, IndexDef index, SeekSpec seek, bool[] needed, bool emitRowRefs)
+  public PointGetOp(TableDef table, IndexDef index, SeekSpec seek, bool[] needed, bool emitRowRefs, OutOfRowReferences references = null)
   {
+    this.references = references;
     this.table = table;
     this.index = index;
     this.seek = seek;
@@ -840,6 +881,7 @@ internal sealed class PointGetOp : Operator
   public override void Open(ExecContext context)
   {
     codec ??= new TableCodec(table);
+    activeReferences = references?.For(context.Transaction);
     if (singleKey)
     {
       hasSingle = seek.TryBuildKey(context, codec, builder, out single);
@@ -861,7 +903,7 @@ internal sealed class PointGetOp : Operator
     }
     if (!tx.TryGet(in rowKey, out var value))
       return false;
-    codec.DecodeInto(in rowKey, value, output, n, needed, true);
+    codec.DecodeInto(in rowKey, value, output, n, needed, true, tx, activeReferences);
     if (emitRowRefs)
     {
       output.RowKeys[n] = rowKey;

@@ -10,14 +10,19 @@ namespace ZoneTree.Sql.Storage;
 /// <remarks>
 /// A row is:
 /// <code>
-/// byte    header: bits 0-3 format version (1); bits 4-5 offset width code (1, 2 or 4 bytes)
+/// byte    header: bits 0-3 format version (1); bits 4-5 offset width code (1, 2 or 4 bytes);
+///         bit 6 set when some value is out of row; bit 7 reserved
 /// varint  schema version
 /// bytes   null bitmap, one bit per stored column
+/// bytes   out-of-row bitmap, one bit per stored column: only when bit 6 is set
 /// bytes   fixed section: each fixed-width column at an offset known from the layout
 /// bytes   end offsets of the variable-width columns, in the offset width
-/// bytes   variable-width data
+/// bytes   variable-width data: each inline value, or an out-of-row value's descriptor
 /// </code>
-/// A fixed slot exists even for a NULL, so reading a fixed column is one offset.
+/// A fixed slot exists even for a NULL, so reading a fixed column is one offset. A TEXT or BLOB
+/// value longer than the threshold is stored out of row (<see cref="Overflow"/>): its slot holds
+/// a descriptor, the value's length as a 4-byte little-endian integer. A row without one has bit 6
+/// clear and no out-of-row bitmap, so it costs nothing extra to write or read.
 /// </remarks>
 internal sealed class RowLayout
 {
@@ -103,16 +108,29 @@ internal sealed class RowLayout
   }
 
   /// <summary>
-  /// Encodes a row. The values are in layout order and already have the layout's types.
+  /// Encodes a row. The values are in layout order and already have the layout's types. A TEXT or
+  /// BLOB value longer than threshold, or a reference to an out-of-row value, gets a descriptor in
+  /// its slot, and outOfRow is set: the caller writes the chunks of the values that need them.
   /// </summary>
-  public byte[] Encode(ReadOnlySpan<SqlValue> values)
+  public byte[] Encode(ReadOnlySpan<SqlValue> values, int threshold, out bool outOfRow)
   {
+    // A value over the maximum length takes the out-of-row path too, which refuses it.
+    var limit = threshold < Overflow.MaxLength ? threshold : Overflow.MaxLength;
     var variableLength = 0;
     for (var i = 0; i < values.Length; ++i)
     {
       if (IsVariable[i] && !values[i].IsNull)
-        variableLength += values[i].Span.Length;
+      {
+        var bytes = values[i].Bytes;
+        if (bytes.Length > limit || bytes.Offset < 0)
+        {
+          outOfRow = true;
+          return EncodeOutOfRow(values, threshold);
+        }
+        variableLength += bytes.Length;
+      }
     }
+    outOfRow = false;
     var widthCode = variableLength <= byte.MaxValue ? 0 : variableLength <= ushort.MaxValue ? 1 : 2;
     var width = 1 << widthCode;
     var versionLength = VarIntLength((uint)Version);
@@ -151,6 +169,74 @@ internal sealed class RowLayout
       }
       var at = row.AsSpan(fixedStart + Slots[i]);
       WriteFixed(at, Types[i], in value);
+    }
+    return row;
+  }
+
+  /// <summary>True when a stored value of this length, or a reference, goes out of row.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static bool IsOutOfRow(in BytesRef bytes, int threshold) => bytes.Length > threshold || bytes.Offset < 0;
+
+  /// <summary>Encodes a row with out-of-row values: the header flag, the bitmap and the descriptors.</summary>
+  byte[] EncodeOutOfRow(ReadOnlySpan<SqlValue> values, int threshold)
+  {
+    var variableLength = 0;
+    for (var i = 0; i < values.Length; ++i)
+    {
+      if (!IsVariable[i] || values[i].IsNull)
+        continue;
+      var bytes = values[i].Bytes;
+      if (bytes.Length > Overflow.MaxLength)
+        throw Overflow.TooBig();
+      variableLength += IsOutOfRow(in bytes, threshold) ? Overflow.DescriptorLength : bytes.Length;
+    }
+    var widthCode = variableLength <= byte.MaxValue ? 0 : variableLength <= ushort.MaxValue ? 1 : 2;
+    var width = 1 << widthCode;
+    var versionLength = VarIntLength((uint)Version);
+    var header = 1 + versionLength;
+    var bitmapStart = header + NullBytes;
+    var fixedStart = bitmapStart + NullBytes;
+    var endsStart = fixedStart + FixedSize;
+    var dataStart = endsStart + VariableCount * width;
+    var row = new byte[dataStart + variableLength];
+    row[0] = (byte)(FormatVersion | (widthCode << 4) | Overflow.RowFlag);
+    var v = (uint)Version;
+    var p = 1;
+    while (v >= 0x80)
+    {
+      row[p++] = (byte)(v | 0x80);
+      v >>= 7;
+    }
+    row[p] = (byte)v;
+    var data = 0;
+    for (var i = 0; i < values.Length; ++i)
+    {
+      ref readonly var value = ref values[i];
+      if (value.IsNull)
+      {
+        row[header + (i >> 3)] |= (byte)(1 << (i & 7));
+        if (IsVariable[i])
+          WriteEnd(row, endsStart, Slots[i], width, data);
+        continue;
+      }
+      if (IsVariable[i])
+      {
+        var bytes = value.Bytes;
+        if (IsOutOfRow(in bytes, threshold))
+        {
+          row[bitmapStart + (i >> 3)] |= (byte)(1 << (i & 7));
+          BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(dataStart + data), bytes.Length);
+          data += Overflow.DescriptorLength;
+        }
+        else
+        {
+          bytes.Span.CopyTo(row.AsSpan(dataStart + data));
+          data += bytes.Length;
+        }
+        WriteEnd(row, endsStart, Slots[i], width, data);
+        continue;
+      }
+      WriteFixed(row.AsSpan(fixedStart + Slots[i]), Types[i], in value);
     }
     return row;
   }
@@ -234,7 +320,8 @@ internal readonly ref struct RowReader
     this.row = row;
     this.layout = layout;
     header = headerLength;
-    fixedStart = headerLength + layout.NullBytes;
+    // A row with out-of-row values has their bitmap after the null bitmap.
+    fixedStart = headerLength + layout.NullBytes * (1 + ((row[0] >> 6) & 1));
     endsStart = fixedStart + layout.FixedSize;
     width = 1 << ((row[0] >> 4) & 3);
     dataStart = endsStart + layout.VariableCount * width;
@@ -244,6 +331,20 @@ internal readonly ref struct RowReader
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool IsNull(int position) => (row[header + (position >> 3)] & (1 << (position & 7))) != 0;
+
+  /// <summary>True when some value of the row is out of row.</summary>
+  public bool HasOutOfRow
+  {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    get => (row[0] & Overflow.RowFlag) != 0;
+  }
+
+  /// <summary>True when the value at a position is out of row; only for a row with <see cref="HasOutOfRow"/>.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool IsOutOfRow(int position) => (row[header + layout.NullBytes + (position >> 3)] & (1 << (position & 7))) != 0;
+
+  /// <summary>The length of the out-of-row value at a position, from its descriptor.</summary>
+  public int OutOfRowLength(int position) => BinaryPrimitives.ReadInt32LittleEndian(GetBytes(position).Span);
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public long GetInt64(int position)

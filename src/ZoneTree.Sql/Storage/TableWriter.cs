@@ -161,7 +161,13 @@ internal sealed class TableWriter
 
   readonly KeyBuilder keys2 = new();
 
+  /// <summary>The keys of out-of-row chunks.</summary>
+  readonly KeyBuilder chunkKeys = new();
+
   readonly SqlValue[] existing;
+
+  /// <summary>The longest TEXT or BLOB value a row holds inline (docs/design.md §3.1).</summary>
+  readonly int threshold;
 
   readonly TableRuntime runtime;
 
@@ -176,6 +182,7 @@ internal sealed class TableWriter
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
     scaledDecimals = table.Columns.Where(c => DecimalScale.Of(c) >= 0).ToArray();
+    threshold = database.Options.OutOfRowThreshold;
   }
 
   /// <summary>Rounds the values of DECIMAL(p, s) columns to their scale and checks their precision.</summary>
@@ -265,6 +272,7 @@ internal sealed class TableWriter
     // skip or fail the row. The checks before it leave an absent key to the writes below.
     var lastCheck = LastUniqueCheck(row);
     byte[] encoded = null;
+    var outOfRow = false;
     var rowAdded = false;
     if (!fresh)
     {
@@ -272,7 +280,7 @@ internal sealed class TableWriter
       byte[] current;
       if (lastCheck < 0)
       {
-        encoded = Codec.EncodeRow(row);
+        encoded = Codec.EncodeRow(row, threshold, out outOfRow);
         present = !tx.TryAdd(in rowKey, encoded, out current);
         rowAdded = !present;
       }
@@ -332,7 +340,13 @@ internal sealed class TableWriter
       }
     }
     if (!rowAdded)
-      tx.Put(in rowKey, encoded ?? Codec.EncodeRow(row), null);
+    {
+      encoded ??= Codec.EncodeRow(row, threshold, out outOfRow);
+      tx.Put(in rowKey, encoded, null);
+    }
+    // The row is written, and nothing below skips it: its out-of-row values' chunks follow.
+    if (outOfRow)
+      WriteOutOfRow(tx, in rowKey, row);
     for (var i = 0; i < Table.Indexes.Count; ++i)
     {
       if (i == entryAdded)
@@ -369,8 +383,152 @@ internal sealed class TableWriter
   void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
   {
     Array.Clear(existing);
-    Codec.DecodeRow(in key, value, existing);
+    // Only index maintenance reads the values: the others' chunks need not be read.
+    Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: true);
     Delete(tx, in key, value, existing);
+  }
+
+  /// <summary>
+  /// Writes the chunks of a new row's out-of-row values, under its key. Their keys are absent,
+  /// as the row's was.
+  /// </summary>
+  void WriteOutOfRow(Transaction tx, in StoreKey rowKey, SqlValue[] row)
+  {
+    var layout = Table.Layout;
+    var ordinals = Table.StoredOrdinals;
+    for (var p = 0; p < ordinals.Length; ++p)
+    {
+      if (!layout.IsVariable[p])
+        continue;
+      ref readonly var v = ref row[ordinals[p]];
+      if (v.IsNull)
+        continue;
+      var bytes = v.Bytes;
+      if (!RowLayout.IsOutOfRow(in bytes, threshold))
+        continue;
+      // A reference names another row's chunks: its value is read and written here.
+      if (Overflow.IsReference(in bytes))
+        bytes = Codec.Resolve(tx, in bytes);
+      var prefix = Codec.BeginOverflowPrefix(chunkKeys, in rowKey, layout.ColumnIds[p]);
+      Overflow.Write(tx, chunkKeys, prefix, bytes.Span, -1);
+    }
+  }
+
+  /// <summary>Deletes every chunk of a stored row's out-of-row values, a dropped column's too.</summary>
+  void DeleteOutOfRow(Transaction tx, in StoreKey rowKey, byte[] value)
+  {
+    var values = Codec.OutOfRowOf(value);
+    if (values == null)
+      return;
+    foreach (var (columnId, length) in values)
+    {
+      var prefix = Codec.BeginOverflowPrefix(chunkKeys, in rowKey, columnId);
+      Overflow.Delete(tx, chunkKeys, prefix, 0, Overflow.ChunkCount(length));
+    }
+  }
+
+  /// <summary>
+  /// Updates the chunks of a row's out-of-row values to those of the new row; returns true when
+  /// it wrote or deleted any.
+  /// </summary>
+  /// <remarks>
+  /// An out-of-row value the update leaves as it was keeps its chunks, and its descriptor, which
+  /// is only its length: a reference the scan left unread, or a value read and equal to the old
+  /// one. A changed value is written over the old chunks, and the chunks past its end are
+  /// deleted; a value that moves inline, turns NULL or leaves the layout loses them all. A new key
+  /// moves every value.
+  /// <para>
+  /// The old row is read again first: a trigger, a cascade or a REPLACE of this statement may have
+  /// changed or deleted it since the scan, and the chunks to keep or replace are the stored row's.
+  /// </para>
+  /// </remarks>
+  bool UpdateOutOfRow(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, in StoreKey newKey, bool keyChanged, SqlValue[] newRow)
+  {
+    List<(int ColumnId, int Length)> old = null;
+    var sameRow = true;
+    if (TableCodec.HasOutOfRow(oldValue))
+    {
+      if (!tx.TryGet(in oldKey, out var current))
+      {
+        sameRow = false;
+        current = null;
+      }
+      else if (!current.AsSpan().SequenceEqual(oldValue))
+        sameRow = false;
+      if (current != null)
+        old = Codec.OutOfRowOf(current);
+    }
+    var layout = Table.Layout;
+    var ordinals = Table.StoredOrdinals;
+    var changed = false;
+    var handled = old == null ? null : new bool[old.Count];
+    for (var p = 0; p < ordinals.Length; ++p)
+    {
+      if (!layout.IsVariable[p])
+        continue;
+      ref readonly var v = ref newRow[ordinals[p]];
+      var columnId = layout.ColumnIds[p];
+      var previous = -1;
+      if (old != null)
+      {
+        for (var i = 0; i < old.Count; ++i)
+        {
+          if (old[i].ColumnId == columnId)
+          {
+            previous = i;
+            break;
+          }
+        }
+      }
+      if (v.IsNull)
+        continue;
+      var bytes = v.Bytes;
+      if (!RowLayout.IsOutOfRow(in bytes, threshold))
+        continue;
+      if (previous >= 0 && !keyChanged && sameRow
+          && (Overflow.IsReference(in bytes) || SameValue(in oldRow[ordinals[p]], in bytes)))
+      {
+        // Unchanged: the chunks stay, and so does the descriptor.
+        handled[previous] = true;
+        continue;
+      }
+      if (Overflow.IsReference(in bytes))
+        bytes = Codec.Resolve(tx, in bytes);
+      var prefix = Codec.BeginOverflowPrefix(chunkKeys, in newKey, columnId);
+      var replaced = previous >= 0 && !keyChanged ? old[previous].Length : -1;
+      Overflow.Write(tx, chunkKeys, prefix, bytes.Span, replaced);
+      if (replaced >= 0)
+        handled[previous] = true;
+      changed = true;
+    }
+    if (old != null)
+    {
+      for (var i = 0; i < old.Count; ++i)
+      {
+        if (handled[i])
+          continue;
+        var prefix = Codec.BeginOverflowPrefix(chunkKeys, in oldKey, old[i].ColumnId);
+        Overflow.Delete(tx, chunkKeys, prefix, 0, Overflow.ChunkCount(old[i].Length));
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /// <summary>True when a new value is the old one: the same bytes in the same array, or equal bytes.</summary>
+  static bool SameValue(in SqlValue old, in BytesRef value)
+  {
+    if (old.IsNull)
+      return false;
+    var x = old.Bytes;
+    if (x.Length != value.Length)
+      return false;
+    if (ReferenceEquals(x.Array, value.Array) && x.Offset == value.Offset)
+      return true;
+    // A reference read nowhere equals no value read since.
+    if (Overflow.IsReference(in x))
+      return false;
+    return x.Span.SequenceEqual(value.Span);
   }
 
   /// <summary>Deletes a row and its index entries. row holds its values by ordinal.</summary>
@@ -389,6 +547,8 @@ internal sealed class TableWriter
       }
     }
     tx.Delete(in key, value);
+    if (TableCodec.HasOutOfRow(value))
+      DeleteOutOfRow(tx, in key, value);
   }
 
   /// <summary>
@@ -463,13 +623,16 @@ internal sealed class TableWriter
         }
       }
     }
-    var newValue = Codec.EncodeRow(newRow);
+    var newValue = Codec.EncodeRow(newRow, threshold, out var outOfRow);
+    var chunksChanged = (outOfRow || TableCodec.HasOutOfRow(oldValue)) && UpdateOutOfRow(tx, in oldKey, oldValue, oldRow, in newKey, keyChanged, newRow);
     if (keyChanged)
     {
       tx.Delete(in oldKey, oldValue);
       tx.Put(in newKey, newValue, null);
     }
-    else if (!newValue.AsSpan().SequenceEqual(oldValue))
+    // Changed chunks always write the row, whose bytes may not change with them: readers and
+    // conflict checks then see the row change too.
+    else if (chunksChanged || !newValue.AsSpan().SequenceEqual(oldValue))
       tx.Put(in oldKey, newValue, oldValue);
     foreach (var index in Table.Indexes)
     {
