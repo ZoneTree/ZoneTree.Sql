@@ -235,14 +235,15 @@ would hold it, and every update of the row would write it again. A value longer 
 - **Threshold:** 4096 bytes by default (connection-string key `Out Of Row Threshold`), about where SQLite
   moves a value to overflow pages with its default 4 KB page. `int.MaxValue` keeps every value inline. Each
   stored value records where it is, so the threshold can change between opens with no migration: it applies
-  to the values written from then on, and a value written again follows it.
+  to the values written from then on, while a value an `UPDATE` leaves unchanged stays where it is.
 - **Chunks** are keys of the same transactional tree: `(overflowStorageId, rowKey, columnId, chunk)`, where
   `rowKey` is the row key after the table's storage id (the rowid, or the primary key of a `WITHOUT ROWID`
   table), the column id is the stable one (§3), and chunks count from 0. Every chunk but a value's last holds
   64 KiB, below the 85,000 bytes from which .NET puts an array on the large-object heap. MVCC, transactions,
   undo (§5.2), snapshot reads and crash recovery cover the chunks as they cover rows, and a row's chunks sort
   together, in the row's order. The overflow storage id is the table's own, kept in its catalog record next to
-  the table's and its indexes' ids; every table has one, so a column added later needs no storage DDL.
+  the table's and its indexes' ids (catalog record format 2); every table has one, so a column added later
+  needs no storage DDL.
 - **Row format:** a row without an out-of-row value keeps exactly the bytes it had before out-of-row storage
   existed, and costs nothing more to write or read: the encoder compares each variable-width length with the
   threshold, and the decoder tests bit 6 once per row. A row with one sets bit 6, adds the out-of-row bitmap,
