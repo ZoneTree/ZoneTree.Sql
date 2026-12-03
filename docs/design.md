@@ -636,11 +636,13 @@ applications that must bound a statement's memory.
   - Sorts, hash aggregates, hash joins, DISTINCT and set operations try to reserve as they grow, and spill
     to disk when the budget refuses.
   - Everything else that holds rows reserves outright, and past the limit fails the statement with `NoMem`
-    (7, SQLite's `SQLITE_NOMEM`): `query memory limit exceeded: 268435456 bytes`. These are window
-    functions' input, materialized CTEs and recursive working tables, IN-subquery sets, DISTINCT aggregate
-    sets, group_concat and the JSON aggregates, nested-loop joins' right side, the rows of
-    `INSERT ... SELECT`, and `RETURNING` rows. A top-N sort (`LIMIT` up to 100,000 rows) keeps its heap in
-    memory and reserves it the same way.
+    (7, SQLite's `SQLITE_NOMEM`): `query memory limit exceeded: 268435456 bytes`. These are the input of
+    several window functions over one query, and a single window function's partition, materialized CTEs
+    and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows of
+    `INSERT ... SELECT`, and `RETURNING` rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
+    grow inside groups that stay in memory: their growth counts against the budget, and when it does not
+    fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
+    (`LIMIT` up to 100,000 rows) keeps its heap in memory and reserves it.
   - A statement that fails this way fails as any failed statement does (§5.2).
   - The statement's own execution takes the limit. Queries the engine runs for itself (foreign-key
     checks, `CREATE TABLE ... AS SELECT`, `ANALYZE`) run without it.
@@ -662,6 +664,9 @@ applications that must bound a statement's memory.
   partitions: a bucket first puts every group the partials hold in its table, then combines each scan
   partition's states and spilled rows in scan order, so a group's states and spilled rows meet, in the
   order of the scan, and keep the key it was first seen with. Groups a full bucket cannot hold spill again.
+- **Window function:** a query with one window function sorts its input as a sort does, in runs on disk
+  past the budget, by partition keys, order keys and input position. The merged rows come off a
+  partition at a time, each computed in memory, so the output is the in-memory window's, in its order.
 - **INTERSECT and EXCEPT:** the right side is read into a set. When it does not fit, it goes to partitions,
   the left rows follow with their sequence numbers, and each partition reads its right rows into a set and
   keeps its distinct left rows that pass; they merge back in first-seen order.

@@ -205,12 +205,28 @@ public sealed class SpillTests
   [
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v) FROM t",
     "SELECT id, sum(v) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT id, rank() OVER (PARTITION BY s COLLATE NOCASE ORDER BY g DESC NULLS LAST) FROM t",
+    "SELECT id, dense_rank() OVER (PARTITION BY b, v % 3 ORDER BY r) FROM t",
+    "SELECT id, lag(v) OVER (PARTITION BY g ORDER BY r), id FROM t",
+    "SELECT id, lead(s, 2, 'none') OVER (PARTITION BY v % 17 ORDER BY id DESC) FROM t",
+    "SELECT id, ntile(3) OVER (PARTITION BY g ORDER BY big) FROM t",
+    "SELECT id, first_value(big) OVER (PARTITION BY g ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t",
+    "SELECT id, sum(r) OVER (PARTITION BY g ORDER BY v RANGE BETWEEN 50 PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT id, count(*) FILTER (WHERE v > 0) OVER (PARTITION BY g) FROM t",
+    "SELECT id, group_concat(s) OVER (PARTITION BY g ORDER BY id) FROM t",
     "SELECT g, count(*), rank() OVER (ORDER BY count(*) DESC) FROM t GROUP BY g",
     "SELECT DISTINCT g, max(v) OVER (PARTITION BY g) FROM t",
   ];
 
   [Test]
-  public void WindowsOverSpilledInputsMatchInMemory() => Compare(WindowQueries, sort: false, expectSpill: false);
+  public void WindowsSpillAndMatchInMemory() => Compare(WindowQueries, sort: false);
+
+  [Test]
+  public void SeveralWindowsOverSpilledInputsMatchInMemory() => Compare(
+  [
+    "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v), sum(v) OVER (ORDER BY id) FROM t",
+    "SELECT g, count(*), rank() OVER (ORDER BY count(*) DESC), sum(count(*)) OVER (PARTITION BY g % 5) FROM t GROUP BY g",
+  ], sort: false, expectSpill: false);
 
   [Test]
   public void ParallelSortsMatchSerial() => Compare(SortQueries, sort: false, parallel: true);
@@ -232,12 +248,14 @@ public sealed class SpillTests
     Fill(s);
     var expected = Rows(s, "SELECT id, big FROM t ORDER BY big", sort: false);
     var groups = Rows(s, "SELECT g, count(*), sum(v) FROM t GROUP BY g", sort: false);
+    var windows = Rows(s, "SELECT id, big, row_number() OVER (PARTITION BY id % 500 ORDER BY big) FROM t", sort: false);
     s.QueryMemoryLimit = 64 * 1024;
     var before = db.SpillFiles;
     Assert.That(Rows(s, "SELECT id, big FROM t ORDER BY big", sort: false), Is.EqualTo(expected));
     Assert.That(Rows(s, "SELECT g, count(*), sum(v) FROM t GROUP BY g", sort: false), Is.EqualTo(groups));
+    Assert.That(Rows(s, "SELECT id, big, row_number() OVER (PARTITION BY id % 500 ORDER BY big) FROM t", sort: false), Is.EqualTo(windows));
     Assert.That(db.SpillFiles, Is.GreaterThan(before));
-    // A window holds its whole input, and cannot spill.
+    // A window's partition stays in memory whole: one partition of every row does not fit.
     var e = Assert.Throws<ZoneTreeSqlException>(() => Rows(s, "SELECT id, row_number() OVER (ORDER BY big) FROM t", sort: false));
     Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
     Assert.That((int)e.Code, Is.EqualTo(7));

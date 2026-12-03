@@ -32,7 +32,7 @@ internal sealed class WindowSpecPlan
 /// Evaluates window functions: materializes its input, sorts it by each window's
 /// partition and order keys, and appends one column per window function.
 /// </summary>
-internal sealed class WindowOp : Operator
+internal sealed partial class WindowOp : Operator
 {
   readonly Operator input;
 
@@ -83,8 +83,11 @@ internal sealed class WindowOp : Operator
     }
     store = new ColumnStore([.. types]);
     held.Release();
+    ResetSpill();
     var memory = context.Memory;
-    var rowBytes = MemoryEstimate.RowBytes(store.Types);
+    // A single window's input can spill; its result and sort order come with each row.
+    var spillable = memory != null && windows.Length == 1;
+    var rowBytes = MemoryEstimate.RowBytes(store.Types) + (spillable ? 40 : 0);
     var hasBytes = MemoryEstimate.HasBytes(store.Types);
     var all = new Vector[types.Count];
     DataChunk chunk;
@@ -107,16 +110,25 @@ internal sealed class WindowOp : Operator
       }
       if (memory != null)
       {
-        // The window holds its whole input: past the limit the statement fails cleanly.
         Array.Copy(chunk.Columns, all, width);
         Array.Copy(extra, 0, all, width, extra.Length);
-        held.Add(memory, MemoryEstimate.Rows(all, 0, chunk.Count, rowBytes, hasBytes));
+        var bytes = MemoryEstimate.Rows(all, 0, chunk.Count, rowBytes, hasBytes);
+        // Several windows hold their whole input: past the limit the statement fails cleanly.
+        if (spillable)
+          ReserveOrSpill(context, memory, bytes);
+        else
+          held.Add(memory, bytes);
       }
       store.Append(chunk, extra);
     }
     input.Close();
+    if (spill != null)
+    {
+      MergeRuns(context, memory);
+      return;
+    }
     // Per row: each window's result and sort order.
-    if (memory != null)
+    if (memory != null && !spillable)
       held.Add(memory, store.Count * (32L * windows.Length + 8));
     results = new SqlValue[windows.Length][];
     for (var w = 0; w < windows.Length; ++w)
@@ -528,6 +540,8 @@ internal sealed class WindowOp : Operator
 
   public override DataChunk Next(ExecContext context)
   {
+    if (spill != null)
+      return NextSpilled(context);
     if (position >= outputOrder.Length)
       return null;
     var n = Math.Min(DataChunk.DefaultCapacity, outputOrder.Length - position);
