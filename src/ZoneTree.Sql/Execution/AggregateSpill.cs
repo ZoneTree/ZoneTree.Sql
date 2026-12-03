@@ -91,6 +91,9 @@ internal sealed class SpillingAggregator
 
   readonly bool canSpill;
 
+  /// <summary>Rows added at a time while the table grows: under a small budget, few, so the table stops near its limit.</summary>
+  readonly int sliceRows;
+
   readonly List<long> firstSequence;
 
   public GroupTable Table;
@@ -117,11 +120,33 @@ internal sealed class SpillingAggregator
 
   readonly Vector[][] filtered;
 
-  readonly Vector[] blockKeys;
+  readonly Vector[] scratchKeys;
 
-  readonly Vector[][] blockArguments;
+  readonly Vector[][] scratchArguments;
 
-  readonly Vector[] blockMasks;
+  readonly Vector[] scratchMasks;
+
+  int[] chunkIds = new int[DataChunk.DefaultCapacity];
+
+  int[] range = [];
+
+  Vector[] sliceKeys;
+
+  Vector[][] sliceArguments;
+
+  Vector[] sliceMasks;
+
+  Vector sliceSequence;
+
+  /// <summary>
+  /// In a parallel merge: the partition each group's key came from. A group's key is the
+  /// value it was first seen with, which may differ from others of the group (by case under
+  /// NOCASE, or 1.0 against 1.00): an earlier partition's row replaces it.
+  /// </summary>
+  List<int> keyOrigins;
+
+  /// <summary>The partition the rows being added come from, for keyOrigins.</summary>
+  public int Origin;
 
   public SpillingAggregator(SqlType[] keyTypes, Collation[] collations, HashAggregateOp.AggregateSpec[] specs, QueryMemory memory, int level,
       bool trackSequence, GroupTable table, AggregateState[] states)
@@ -154,12 +179,13 @@ internal sealed class SpillingAggregator
     // A group's key, its hash table entry and id, and its aggregate states.
     groupBytes = MemoryEstimate.RowBytes(keyTypes) + 56 + 24L * specs.Length;
     canSpill = keyCount > 0 && level <= SpillHash.MaxLevel;
+    sliceRows = (int)Math.Clamp(memory.SpillLimit / (8 * groupBytes), 16, DataChunk.DefaultCapacity);
     firstSequence = trackSequence ? [] : null;
     expanded = new Vector[specs.Length][];
     filtered = new Vector[specs.Length][];
-    blockKeys = new Vector[keyCount];
-    blockArguments = specs.Select(s => new Vector[s.Arguments.Length]).ToArray();
-    blockMasks = new Vector[specs.Length];
+    scratchKeys = new Vector[keyCount];
+    scratchArguments = specs.Select(s => new Vector[s.Arguments.Length]).ToArray();
+    scratchMasks = new Vector[specs.Length];
   }
 
   /// <summary>The bytes the table holds, reserved from the budget.</summary>
@@ -174,20 +200,94 @@ internal sealed class SpillingAggregator
 
   /// <summary>
   /// Adds rows [0, n): their keys, each aggregate's arguments and filter (null when it has
-  /// none), and their sequence numbers, which are needed while spilling or tracking.
+  /// none), and their sequence numbers, which a spill writes. Ids then holds each row's
+  /// group, or -1 for a spilled row.
   /// </summary>
   public void Add(Vector[] keys, Vector[][] arguments, Vector[] masks, Vector sequence, int n)
   {
     if (Ids.Length < n)
     {
       Ids = new int[n];
+      chunkIds = new int[n];
       selected = new int[n];
       selectedGroups = new int[n];
     }
+    if (Spilling || !canSpill || n <= sliceRows)
+    {
+      AddRows(keys, arguments, masks, sequence, n);
+      return;
+    }
+    // The table grows a slice at a time, so a small budget stops it near its limit.
+    if (range.Length < n)
+    {
+      range = new int[n];
+      for (var i = 0; i < n; ++i)
+        range[i] = i;
+    }
+    sliceKeys ??= new Vector[keyCount];
+    sliceArguments ??= specs.Select(s => new Vector[s.Arguments.Length]).ToArray();
+    sliceMasks ??= new Vector[specs.Length];
+    for (var start = 0; start < n; start += sliceRows)
+    {
+      var count = Math.Min(sliceRows, n - start);
+      var rows = range.AsSpan(start, count);
+      for (var k = 0; k < keyCount; ++k)
+        sliceKeys[k] = Slice(ref scratchKeys[k], keys[k], rows);
+      for (var a = 0; a < specs.Length; ++a)
+      {
+        var args = arguments[a];
+        for (var i = 0; i < args.Length; ++i)
+          sliceArguments[a][i] = Slice(ref scratchArguments[a][i], args[i], rows);
+        sliceMasks[a] = masks?[a] == null ? null : Slice(ref scratchMasks[a], masks[a], rows);
+      }
+      var slicedSequence = sequence == null ? null : Slice(ref sliceSequence, sequence, rows);
+      AddRows(sliceKeys, sliceArguments, sliceMasks, slicedSequence, count);
+      Array.Copy(Ids, 0, chunkIds, start, count);
+    }
+    (Ids, chunkIds) = (chunkIds, Ids);
+  }
+
+  /// <summary>Copies the rows of a vector into a scratch vector of its type.</summary>
+  static Vector Slice(ref Vector scratch, Vector source, ReadOnlySpan<int> rows)
+  {
+    if (scratch == null || scratch.Type != source.Type)
+      scratch = new Vector(source.Type, DataChunk.DefaultCapacity);
+    scratch.Gather(source, rows);
+    return scratch;
+  }
+
+  /// <summary>Tracks the partition each group's key came from (see keyOrigins).</summary>
+  public void TrackKeyOrigins() => keyOrigins = [];
+
+  void FixKeyOrigins(Vector[] keys, int n)
+  {
+    DataChunk view = null;
+    for (var i = 0; i < n; ++i)
+    {
+      var g = Ids[i];
+      if (g < 0)
+        continue;
+      if (g == keyOrigins.Count)
+      {
+        keyOrigins.Add(Origin);
+        continue;
+      }
+      if (keyOrigins[g] <= Origin)
+        continue;
+      view ??= new DataChunk(keys, n);
+      Table.Keys.SetRow(g, view, i);
+      keyOrigins[g] = Origin;
+    }
+  }
+
+  void AddRows(Vector[] keys, Vector[][] arguments, Vector[] masks, Vector sequence, int n)
+  {
     if (!Spilling)
     {
       var before = Table.Count;
       Table.Assign(keys, n, Ids);
+      if (keyOrigins != null)
+        FixKeyOrigins(keys, n);
       if (firstSequence != null)
       {
         for (var i = 0; i < n; ++i)
@@ -204,6 +304,8 @@ internal sealed class SpillingAggregator
     else
     {
       Table.Find(keys, n, Ids);
+      if (keyOrigins != null)
+        FixKeyOrigins(keys, n);
       Update(arguments, masks, n, false);
       SpillRows(keys, arguments, masks, sequence, n);
     }
@@ -213,16 +315,19 @@ internal sealed class SpillingAggregator
   /// <summary>Adds the rows of a block read from a spill of this aggregator's layout.</summary>
   public void AddBlock(DataChunk block)
   {
+    var keys = new Vector[keyCount];
     for (var k = 0; k < keyCount; ++k)
-      blockKeys[k] = block.Columns[k];
+      keys[k] = block.Columns[k];
+    var arguments = new Vector[specs.Length][];
+    var masks = new Vector[specs.Length];
     for (var a = 0; a < specs.Length; ++a)
     {
-      var args = blockArguments[a];
+      var args = arguments[a] = new Vector[specs[a].Arguments.Length];
       for (var i = 0; i < args.Length; ++i)
         args[i] = block.Columns[argumentOffsets[a] + i];
-      blockMasks[a] = maskColumns[a] < 0 ? null : block.Columns[maskColumns[a]];
+      masks[a] = maskColumns[a] < 0 ? null : block.Columns[maskColumns[a]];
     }
-    Add(blockKeys, blockArguments, blockMasks, block.Columns[sequenceColumn], block.Count);
+    Add(keys, arguments, masks, block.Columns[sequenceColumn], block.Count);
   }
 
   /// <summary>As HashAggregateOp's consume: rows with a group id, and that pass their aggregate's filter, update the states.</summary>
@@ -324,31 +429,54 @@ internal sealed class SpillingAggregator
   }
 
   /// <summary>
-  /// Merges groups of another table and its states, partials over disjoint input, into this
-  /// table. They stay in memory: states do not spill.
+  /// Puts the keys of groups rows of another table into this table, and gives each one's
+  /// group here. They stay in memory: the partial states merged into them do not spill.
   /// </summary>
-  public void MergeGroups(GroupTable source, AggregateState[] sourceStates, List<int> rows)
+  public int[] AddKeys(GroupTable source, List<int> rows, int origin)
   {
+    var targets = new int[rows.Count];
     if (rows.Count == 0)
-      return;
+      return targets;
     var keys = new DataChunk(keyTypes, DataChunk.DefaultCapacity);
-    var targets = new int[DataChunk.DefaultCapacity];
+    var ids = new int[DataChunk.DefaultCapacity];
     for (var start = 0; start < rows.Count; start += DataChunk.DefaultCapacity)
     {
       var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - start);
       var sources = rows.GetRange(start, n).ToArray();
       source.Keys.Gather(sources, keys, keyCount);
       var before = Table.Count;
-      Table.Assign(keys.Columns, n, targets);
-      for (var a = 0; a < States.Length; ++a)
+      Table.Assign(keys.Columns, n, ids);
+      Array.Copy(ids, 0, targets, start, n);
+      if (keyOrigins != null)
       {
-        States[a].EnsureGroups(Table.Count);
-        States[a].Merge(sourceStates[a], sources, targets, n);
+        for (var i = 0; i < n; ++i)
+        {
+          if (ids[i] == keyOrigins.Count)
+            keyOrigins.Add(origin);
+        }
       }
       var added = Table.Count - before;
       var bytes = added * groupBytes + (keysHaveBytes ? 2 * MemoryEstimate.VariableBytes(Table.Keys.Columns, before, added) : 0);
       reserved += bytes;
       memory.ForceReserve(bytes);
+    }
+    foreach (var s in States)
+      s.EnsureGroups(Table.Count);
+    return targets;
+  }
+
+  /// <summary>Merges the states of groups rows of a partial, over disjoint input, into their groups here, as AddKeys gave them.</summary>
+  public void MergeStates(AggregateState[] sourceStates, List<int> rows, int[] targets)
+  {
+    var sources = new int[DataChunk.DefaultCapacity];
+    var into = new int[DataChunk.DefaultCapacity];
+    for (var start = 0; start < rows.Count; start += DataChunk.DefaultCapacity)
+    {
+      var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - start);
+      rows.CopyTo(start, sources, 0, n);
+      Array.Copy(targets, start, into, 0, n);
+      for (var a = 0; a < States.Length; ++a)
+        States[a].Merge(sourceStates[a], sources, into, n);
     }
   }
 
@@ -549,8 +677,7 @@ internal sealed partial class HashAggregateOp
           args[i] = spec.Arguments[i].Evaluate(chunk, context);
         masks[a] = spec.Filter?.Evaluate(chunk, context);
       }
-      var sequence = aggregator.Spilling ? SpillingAggregator.Sequence(ref sequenceVector, rows, n) : null;
-      aggregator.Add(keyVectors, argumentVectors, masks, sequence, n);
+      aggregator.Add(keyVectors, argumentVectors, masks, SpillingAggregator.Sequence(ref sequenceVector, rows, n), n);
       rows += n;
     }
     aggregator.Spill?.Finish();
@@ -592,10 +719,11 @@ internal sealed partial class ParallelAggregateOp
 
   /// <summary>
   /// Merges partials of which some spilled rows to disk. The spills' partitions are the
-  /// merge's buckets: each bucket merges the partials' groups that hash to it, in partition
-  /// order, then aggregates the spilled rows of its partition from every partial, so a
-  /// group's in-memory states and spilled rows meet. Groups a bucket has no room for spill
-  /// again and come out after the buckets' tables.
+  /// merge's buckets. A bucket first puts every group the partials hold in its table, so a
+  /// group's in-memory states and spilled rows meet there; then it takes each partition's
+  /// part in partition order, its states, then its spilled rows, so each group combines its
+  /// input in the order of the scan. Groups only spilled rows hold may spill again when the
+  /// bucket has no room, and come out after the buckets' tables.
   /// </summary>
   List<(GroupTable, AggregateState[])> MergeSpilled(ExecContext context, HashAggregateOp.Partial[] partials, int workers)
   {
@@ -623,13 +751,17 @@ internal sealed partial class ParallelAggregateOp
       ParallelScan.ForEach(workers, buckets, b =>
       {
         var aggregator = aggregators[b];
+        aggregator.TrackKeyOrigins();
+        var targets = new int[partials.Length][];
         for (var p = 0; p < partials.Length; ++p)
-          aggregator.MergeGroups(partials[p].Groups, partials[p].States, members[p][b]);
-        foreach (var partial in partials)
+          targets[p] = aggregator.AddKeys(partials[p].Groups, members[p][b], p);
+        for (var p = 0; p < partials.Length; ++p)
         {
-          if (partial.Spill == null)
+          aggregator.MergeStates(partials[p].States, members[p][b], targets[p]);
+          if (partials[p].Spill == null)
             continue;
-          foreach (var block in partial.Spill.Read(b))
+          aggregator.Origin = p;
+          foreach (var block in partials[p].Spill.Read(b))
             aggregator.AddBlock(block);
         }
         if (aggregator.Spill == null)
@@ -720,7 +852,7 @@ internal sealed partial class DistinctOp
         continue;
       }
       var before = seen.Count;
-      distinct.Add(chunk.Columns, [], null, null, n);
+      distinct.Add(chunk.Columns, [], null, SpillingAggregator.Sequence(ref sequenceVector, sequence, n), n);
       sequence += n;
       if (seen.Count == before)
         continue;
@@ -940,7 +1072,7 @@ internal sealed partial class SetOperationOp
         continue;
       }
       var before = seen.Count;
-      distinct.Add(chunk.Columns, [], null, null, n);
+      distinct.Add(chunk.Columns, [], null, SpillingAggregator.Sequence(ref sequenceVector, sequence, n), n);
       sequence += n;
       if (seen.Count == before)
         continue;
@@ -1060,8 +1192,9 @@ internal sealed partial class SetOperationOp
         }
         foreach (var block in lefts.Read(lp))
         {
+          var keys = block.Columns[..Types.Length];
           for (var i = 0; i < block.Count; ++i)
-            subLefts.Add(SpillHash.Partition(hasher.Hash(block.Columns, i), level), block.Columns, i);
+            subLefts.Add(SpillHash.Partition(hasher.Hash(keys, i), level), block.Columns, i);
         }
         subRights.Finish();
         subLefts.Finish();
