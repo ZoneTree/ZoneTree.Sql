@@ -394,7 +394,11 @@ internal sealed class SpillingAggregator
     Spilling = true;
   }
 
-  /// <summary>DISTINCT sets and concatenated text grow inside existing groups and cannot spill: past the limit the statement fails.</summary>
+  /// <summary>
+  /// DISTINCT sets and concatenated values grow inside the groups the table holds, which
+  /// cannot spill. Their growth counts against the budget, and when it does not fit, new
+  /// groups spill; when these states alone pass the limit, the statement fails cleanly.
+  /// </summary>
   void ChargeStates()
   {
     if (States.Length == 0)
@@ -404,8 +408,15 @@ internal sealed class SpillingAggregator
       held += s.HeldBytes;
     if (held <= stateBytes)
       return;
-    memory.Reserve(held - stateBytes);
+    var growth = held - stateBytes;
     stateBytes = held;
+    if (memory.TryReserve(growth))
+      return;
+    memory.ForceReserve(growth);
+    if (canSpill)
+      Spilling = true;
+    if (memory.Limit > 0 && stateBytes > memory.Limit)
+      throw memory.Exceeded();
   }
 
   void SpillRows(Vector[] keys, Vector[][] arguments, Vector[] masks, Vector sequence, int n)

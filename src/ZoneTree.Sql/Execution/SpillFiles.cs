@@ -337,7 +337,7 @@ internal sealed class SpillPartitions : IDisposable
 
   readonly QueryMemory memory;
 
-  readonly long buffered;
+  long buffered;
 
   public SpillPartitions(QueryMemory memory, SqlType[] types, int partitions)
   {
@@ -382,7 +382,7 @@ internal sealed class SpillPartitions : IDisposable
     }
   }
 
-  /// <summary>Writes every partition's buffered rows; the buffers are freed.</summary>
+  /// <summary>Writes every partition's buffered rows; the buffers and their reservation are freed.</summary>
   public void Finish()
   {
     for (var p = 0; p < buffers.Length; ++p)
@@ -390,6 +390,8 @@ internal sealed class SpillPartitions : IDisposable
       Flush(p);
       buffers[p] = null;
     }
+    memory.Release(buffered);
+    buffered = 0;
   }
 
   public IEnumerable<DataChunk> Read(int partition)
@@ -403,6 +405,7 @@ internal sealed class SpillPartitions : IDisposable
   {
     Writer.Dispose();
     memory.Release(buffered);
+    buffered = 0;
     Array.Clear(buffers);
   }
 }

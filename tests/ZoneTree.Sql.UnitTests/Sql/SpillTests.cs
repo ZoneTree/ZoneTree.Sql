@@ -260,6 +260,39 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void LargerInputsUnderARealLimit()
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE big (id INTEGER PRIMARY KEY, g INTEGER, s TEXT, r REAL)");
+    s.Execute("INSERT INTO big SELECT value, value % 7919, 'key-' || ((value * 7919) % 45000), (value % 1000) / 7.0 FROM generate_series(1, 60000)");
+    string[] queries =
+    [
+      "SELECT id, s FROM big ORDER BY s, id DESC",
+      "SELECT id, g FROM big ORDER BY g DESC LIMIT 120000 OFFSET 100",
+      "SELECT s, count(*), sum(id), group_concat(id) FROM big GROUP BY s",
+      "SELECT g, s, count(*) FROM big GROUP BY g, s",
+      "SELECT DISTINCT g % 3000, s FROM big",
+      "SELECT count(*), sum(a.id), sum(b.r) FROM big a JOIN big b ON a.s = b.s",
+      "SELECT count(*), sum(a.id) FROM big a LEFT JOIN big b ON a.g = b.id + 3",
+      "SELECT s FROM big EXCEPT SELECT s FROM big WHERE id % 3 = 0",
+      "SELECT s FROM big INTERSECT SELECT s FROM big WHERE id % 5 = 0",
+      "SELECT s, g FROM big UNION SELECT s, g + 1 FROM big",
+    ];
+    // Parallel aggregates come out in no particular order, and a join that spills runs serially, summing in another order.
+    static bool Ordered(string sql) => sql.Contains("ORDER BY", StringComparison.Ordinal);
+    var expected = queries.Select(q => Rows(s, q, sort: !Ordered(q), roundReals: true)).ToList();
+    s.QueryMemoryLimit = 512 * 1024;
+    for (var i = 0; i < queries.Length; ++i)
+    {
+      var before = db.SpillFiles;
+      Assert.That(Rows(s, queries[i], sort: !Ordered(queries[i]), roundReals: true), Is.EqualTo(expected[i]), queries[i]);
+      Assert.That(db.SpillFiles, Is.GreaterThan(before), "no spill: " + queries[i]);
+    }
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
   public void ReturningRowsAreReserved()
   {
     using var db = Open(0);
