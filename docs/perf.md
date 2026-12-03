@@ -5,16 +5,17 @@ so it can be rerun.
 
 ## Machine
 
-Intel Core Ultra 7 265KF (20 cores), 62 GB RAM, NVMe SSD, Linux, .NET 10, server GC,
-`DOTNET_TieredCompilation=0`. The numbers below were measured on .NET 10; the benchmark
-projects now target .NET 11, so later runs use it.
+Intel Core Ultra 7 265KF (20 cores), 62 GB RAM, NVMe SSD, Linux, .NET 11, server GC,
+`DOTNET_TieredCompilation=0`.
 
 The OLTP, workload, analytics and TPC-H scale factor 1 tables below come from one pass on an
-idle machine on 2026-11-30, against ZoneTree's perf-backlog branch (e722215) and
-ZoneTree.Sql 069d135, with benchmark data on the NVMe disk. The CPU boosts and throttles
-(intel_pstate, performance governor, turbo on; P-cores up to 5.4 GHz, E-cores up to 4.6 GHz),
-so a query that takes tens of milliseconds can swing with the clocks of the cores it lands
-on; tables report the best of several runs.
+idle machine on 2026-12-03, against ZoneTree's perf-backlog branch (dea6b9a) and
+ZoneTree.Sql aa64b28, on .NET 11, with benchmark data on the NVMe disk; the previous pass
+(2026-11-30, ZoneTree e722215, ZoneTree.Sql 069d135, .NET 10) is quoted where they differ.
+Earlier sections (floor, breakdown) keep the numbers they were measured with. The CPU
+boosts and throttles (intel_pstate, performance governor, turbo on; P-cores up to 5.4 GHz,
+E-cores up to 4.6 GHz), so a query that takes tens of milliseconds can swing with the clocks
+of the cores it lands on; tables report the best of several runs.
 
 ## Engine floor (phase 0)
 
@@ -117,18 +118,21 @@ engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
 
 | Workload | Native vs raw SQLite | ADO.NET vs Microsoft.Data.Sqlite | Dapper vs Dapper |
 | --- | ---: | ---: | ---: |
-| O7 bulk insert, one transaction | 0.98x | 1.27x | 2.21x |
-| O1 point select by primary key | 1.43x | 1.86x | 2.78x |
-| O2 point select by unique index | 1.13x | 1.32x | 1.56x |
-| O3 index range, `LIMIT 50` | 2.24x | 3.26x | 3.18x |
-| O1, 16 threads | 4.94x | 4.75x | 3.23x |
-| O3, 16 threads | 8.32x | 5.97x | 2.56x |
-| O4 autocommit insert, 3 indexes | 21.38x | 22.37x | 19.72x |
-| O5 autocommit update of an indexed column | 12.99x | 13.32x | 12.33x |
-| O6 autocommit delete by primary key | 20.24x | 18.65x | 19.02x |
+| O7 bulk insert, one transaction | 1.03x | 1.23x | 2.09x |
+| O1 point select by primary key | 1.49x | 1.51x | 2.73x |
+| O2 point select by unique index | 1.16x | 1.24x | 1.55x |
+| O3 index range, `LIMIT 50` | 2.51x | 3.66x | 3.38x |
+| O1, 16 threads | 4.70x | 4.79x | 2.89x |
+| O3, 16 threads | 9.01x | 9.47x | 2.41x |
+| O4 autocommit insert, 3 indexes | 21.37x | 18.98x | 16.83x |
+| O5 autocommit update of an indexed column | 17.89x | 16.45x | 15.28x |
+| O6 autocommit delete by primary key | 33.86x | 32.05x | 30.66x |
 
-On the final build (ingest in place, which a 1M-row load does not reach), O7 natively
-measured 0.94x (400K against 427K rows/s) and the checkpoint after it 2.36 s.
+O7 natively loads 444K rows/s against SQLite's 431K; the settling after it (memory segments
+merged to disk) takes 2.6 s against SQLite's 10 ms, which O7 reports apart. Against the
+2026-11-30 pass, autocommit updates and deletes gained most (O5 13x to 18x, O6 20x to 34x
+natively). Through ADO.NET, O1 fell from 1.86x to 1.51x, and O4 through ADO.NET and Dapper
+by about 15% while it held natively; that is under investigation.
 
 Rerun, one pair of engines per process:
 
@@ -198,40 +202,45 @@ O3, `SELECT id, name, reputation ... WHERE country = ? AND status = ? ORDER BY i
 SQLite runs in WAL mode with `synchronous=NORMAL` and writers take `BEGIN IMMEDIATE`.
 Every write workload checks itself after it runs: transfers conserve money, TPC-C's
 consistency conditions hold, counters count every increment, and a killed load recovers
-every row. All checks passed. The table is from the first idle pass; the L1 row after a kill
-and the L4 rows are from later runs on the code with bottom-up recovery and ingest, the
-DELETE row from a run on the parallel count.
+every row. All checks passed. The table is from the 2026-12-03 pass, except the NativeAOT
+row, which that pass did not run (2026-11-30).
 
 | Workload | ZoneTree.Sql | SQLite | ZoneTree.Sql better by |
 | --- | ---: | ---: | ---: |
-| O8 bank transfer (read 2, update 2), 1 thread | 113,968 ops/s | 19,935 ops/s | 5.72x |
-| O8 bank transfer (read 2, update 2), 16 threads | 211,982 ops/s | 44,651 ops/s | 4.75x |
-| O10 mixed 95/5 reads/writes, 16 threads | 2,869,004 ops/s | 341,260 ops/s | 8.41x |
-| O10 mixed 50/50 reads/writes, 16 threads | 494,815 ops/s | 157,869 ops/s | 3.13x |
-| L1 open and first point query, empty | 0.7 ms | 0.1 ms | 0.08x |
-| L1 open and first point query, 1,000,000 rows | 27.2 ms | 0.1 ms | 0.00x |
-| L2 new process: open, one point query, exit (JIT) | 280.9 ms | 29.0 ms | 0.10x |
-| L2 new process: open, one point query, exit (NativeAOT) | 33.0 ms | 4.0 ms | 0.12x |
-| O8 TPC-C-like new-order/payment, 1 thread | 19,988 ops/s | 3,678 ops/s | 5.43x |
-| O8 TPC-C-like new-order/payment, 16 threads | 57,522 ops/s | 9,924 ops/s | 5.80x |
-| O9 durable autocommit insert (synchronous=FULL), 1 thread | 282 ops/s | 272 ops/s | 1.04x |
-| O9 durable autocommit insert (synchronous=FULL), 16 threads | 2,304 ops/s | 269 ops/s | 8.58x |
-| O11 hot-row counters (10 rows), 1 thread | 485,296 ops/s | 50,863 ops/s | 9.54x |
-| O11 hot-row counters (10 rows), 16 threads | 302,424 ops/s | 97,238 ops/s | 3.11x |
-| O11 hot-row counters (10 rows), 1 thread, optimistic | 429,285 ops/s | 50,863 ops/s | 8.44x |
-| O11 hot-row counters (10 rows), 16 threads, optimistic | 317,364 ops/s | 97,238 ops/s | 3.26x |
-| L1 open and first point query after a kill, 1,000,000 rows | 409.7 ms | 0.5 ms | 0.00x |
-| L3 peak memory, load of 1,000,000 profiles | 909.2 MB | 266.5 MB | 0.29x |
-| L3 disk after load of 1,000,000 profiles | 283.4 MB | 194.2 MB | 0.69x |
+| O8 bank transfer (read 2, update 2), 1 thread | 117,698 ops/s | 23,995 ops/s | 4.91x |
+| O8 bank transfer (read 2, update 2), 16 threads | 177,601 ops/s | 61,875 ops/s | 2.87x |
+| O10 mixed 95/5 reads/writes, 16 threads | 2,143,591 ops/s | 326,584 ops/s | 6.56x |
+| O10 mixed 50/50 reads/writes, 16 threads | 467,624 ops/s | 176,635 ops/s | 2.65x |
+| L1 open and first point query, empty | 0.8 ms | 0.1 ms | 0.07x |
+| L1 open and first point query, 1,000,000 rows | 17.4 ms | 0.0 ms | 0.00x |
+| L2 new process: open, one point query, exit (JIT) | 252.6 ms | 22.9 ms | 0.09x |
+| L2 new process: open, one point query, exit (NativeAOT, 2026-11-30) | 33.0 ms | 4.0 ms | 0.12x |
+| O8 TPC-C-like new-order/payment, 1 thread | 20,091 ops/s | 2,463 ops/s | 8.16x |
+| O8 TPC-C-like new-order/payment, 16 threads | 41,419 ops/s | 11,444 ops/s | 3.62x |
+| O9 durable autocommit insert (synchronous=FULL), 1 thread | 293 ops/s | 126 ops/s | 2.32x |
+| O9 durable autocommit insert (synchronous=FULL), 16 threads | 2,145 ops/s | 123 ops/s | 17.39x |
+| O11 hot-row counters (10 rows), 1 thread | 455,088 ops/s | 30,278 ops/s | 15.03x |
+| O11 hot-row counters (10 rows), 16 threads | 284,490 ops/s | 82,915 ops/s | 3.43x |
+| O11 hot-row counters (10 rows), 1 thread, optimistic | 412,396 ops/s | 30,278 ops/s | 13.62x |
+| O11 hot-row counters (10 rows), 16 threads, optimistic | 306,077 ops/s | 82,915 ops/s | 3.69x |
+| L1 open and first point query after a kill, 1,000,000 rows | 250.0 ms | 0.4 ms | 0.00x |
+| L3 peak memory, load of 1,000,000 profiles | 810.1 MB | 268.9 MB | 0.33x |
+| L3 disk after load of 1,000,000 profiles | 305.6 MB | 194.2 MB | 0.64x |
 | L3 disk after settling | 101.8 MB | 177.9 MB | 1.75x |
-| L3 peak memory, load of 1,000,000 profiles, workstation GC | 851.5 MB | - |  |
-| L4 CREATE INDEX on 1,000,000 rows | 400.5 ms | 511.2 ms | 1.28x |
-| L4 DELETE of all 1,000,000 rows, 3 indexes | 53.5 ms | 34.1 ms | 0.64x |
-| L4 DROP TABLE of 1,000,000 rows, 4 indexes | 2.9 ms | 32.6 ms | 11.25x |
+| L3 peak memory, load of 1,000,000 profiles, workstation GC | 848.4 MB | - |  |
+| L4 CREATE INDEX on 1,000,000 rows | 337.0 ms | 508.5 ms | 1.51x |
+| L4 DELETE of all 1,000,000 rows, 3 indexes | 49.5 ms | 35.1 ms | 0.71x |
+| L4 DROP TABLE of 1,000,000 rows, 4 indexes | 3.0 ms | 28.6 ms | 9.46x |
 
-- **Every throughput target of the plan is met**: O8 ≥ 3x at 16 threads and ≥ 1.2x at 1,
-  O9 ≥ 1x at 1 thread (it waits for one sync, as SQLite does) and ≥ 3x at 16 (concurrent
-  commits share syncs), O10 ≥ 3x, O11 ≥ 1x.
+- **Two throughput targets fall short in this pass**: O8's bank transfer at 16 threads
+  (2.87x, target 3x) and O10's 50/50 mix (2.65x, target 3x). The other targets hold: O8
+  TPC-C-like at 16 threads, O8 at 1 thread, O9 at 1 thread (it waits for one sync, as SQLite
+  does) and at 16 (concurrent commits share syncs), O10's 95/5 mix, O11.
+- **The 16-thread transaction workloads fell** against the 2026-11-30 pass, by ZoneTree.Sql's
+  own throughput: the bank transfer 212K to 178K ops/s, O10's 95/5 mix 2.87M to 2.14M, and
+  TPC-C-like 57.5K to 41.4K, while their 1-thread runs held or gained. It is under
+  investigation. Opening a loaded database (27 to 17 ms), recovery after a kill (410 to
+  250 ms), peak memory (909 to 810 MB) and CREATE INDEX (1.28x to 1.51x) improved.
 - **L4:** CREATE INDEX scans in parallel, sorts the entries and writes them in ordered batches.
   DELETE without a WHERE swaps the table's storage, as SQLite's truncate optimization
   does, and counts the deleted rows for `changes()` from the narrowest complete index, in
@@ -255,16 +264,20 @@ checksums equal across engines. 2M fact rows:
 
 | Workload | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| A1 `count`, `sum`, `avg`, `min`, `max` | 9.7 ms | 104.6 ms | 10.8x |
-| A2 `GROUP BY`, 10 groups | 10.1 ms | 684.8 ms | 68.1x |
-| A2 `GROUP BY`, 200K groups | 47.9 ms | 953.0 ms | 19.9x |
-| A3 top 100 by a column | 11.4 ms | 51.2 ms | 4.5x |
-| A3 full sort of 1M rows | 142.1 ms | 542.7 ms | 3.8x |
-| A4 fact ⋈ dimension, filter, `GROUP BY` | 26.6 ms | 576.9 ms | 21.7x |
-| A6 `count(DISTINCT)` | 22.1 ms | 384.9 ms | 17.4x |
-| A6 `row_number() OVER (PARTITION BY ... ORDER BY ...)` | 402.9 ms | 1,538.5 ms | 3.8x |
-| A7 `LIKE 'prefix%'` | 15.4 ms | 57.9 ms | 3.8x |
-| A7 `LIKE '%infix%'` | 16.9 ms | 73.2 ms | 4.3x |
+| A1 `count`, `sum`, `avg`, `min`, `max` | 9.0 ms | 103.6 ms | 11.6x |
+| A2 `GROUP BY`, 10 groups | 9.6 ms | 666.3 ms | 69.4x |
+| A2 `GROUP BY`, 200K groups | 42.9 ms | 950.1 ms | 22.2x |
+| A3 top 100 by a column | 10.1 ms | 51.2 ms | 5.1x |
+| A3 full sort of 1M rows | 141.8 ms | 533.1 ms | 3.8x |
+| A4 fact ⋈ dimension, filter, `GROUP BY` | 25.2 ms | 558.3 ms | 22.2x |
+| A6 `count(DISTINCT)` | 19.3 ms | 382.8 ms | 19.8x |
+| A6 `row_number() OVER (PARTITION BY ... ORDER BY ...)` | 399.6 ms | 1,514.2 ms | 3.8x |
+| A7 `LIKE 'prefix%'` | 13.4 ms | 57.1 ms | 4.3x |
+| A7 `LIKE '%infix%'` | 15.9 ms | 72.8 ms | 4.6x |
+
+The aggregates, top-N, DISTINCT and LIKE gained 5% to 15% on the 2026-11-30 pass, with the
+SIMD kernels (docs/design.md §9.3.1); the full sort and the window function held. Loading the
+2M rows takes 3.6 s against SQLite's 1.1 s.
 
 What got there, each step measured on the same data:
 
@@ -320,29 +333,32 @@ Scale factor 1 (6M `lineitem` rows):
 
 | Query | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| Q1 | 76.1 ms | 2,922.4 ms | 38.4x |
-| Q2 | 4.6 ms | 10.1 ms | 2.20x |
-| Q3 | 65.4 ms | 394.7 ms | 6.04x |
-| Q4 | 22.4 ms | 108.9 ms | 4.86x |
-| Q5 | 103.2 ms | 425.8 ms | 4.13x |
-| Q6 | 45.5 ms | 268.2 ms | 5.89x |
-| Q7 | 68.9 ms | 71,117.6 ms | 1,032x |
-| Q8 | 16.1 ms | 131.1 ms | 8.14x |
-| Q9 | 175.8 ms | 1,246.3 ms | 7.09x |
-| Q10 | 31.9 ms | 952.3 ms | 29.9x |
-| Q11 | 23.8 ms | 105.4 ms | 4.43x |
-| Q12 | 54.4 ms | 679.6 ms | 12.5x |
-| Q13 | 383.8 ms | 1,026.2 ms | 2.67x |
-| Q14 | 64.8 ms | 3,714.0 ms | 57.3x |
-| Q15 | 44.6 ms | 303.5 ms | 6.80x |
-| Q16 | 66.5 ms | 83.1 ms | 1.25x |
-| Q17 | 7.3 ms | 41.7 ms | 5.71x |
-| Q18 | 84.3 ms | 374.7 ms | 4.44x |
-| Q19 | 6.2 ms | 22.6 ms | 3.65x |
-| Q20 | 19.1 ms | 55.9 ms | 2.93x |
-| Q21 | 132.9 ms | 1,127.0 ms | 8.48x |
-| Q22 | 9.8 ms | 32.1 ms | 3.28x |
-| Total | 1,507.4 ms | 85,143.2 ms | 56x; 9.8x without Q7 |
+| Q1 | 72.8 ms | 2,717.5 ms | 37.3x |
+| Q2 | 3.9 ms | 10.4 ms | 2.64x |
+| Q3 | 63.4 ms | 380.3 ms | 6.00x |
+| Q4 | 23.1 ms | 107.1 ms | 4.64x |
+| Q5 | 60.3 ms | 400.1 ms | 6.63x |
+| Q6 | 36.3 ms | 258.4 ms | 7.12x |
+| Q7 | 69.6 ms | 67,471.8 ms | 970x |
+| Q8 | 15.9 ms | 125.6 ms | 7.90x |
+| Q9 | 153.5 ms | 1,200.8 ms | 7.82x |
+| Q10 | 32.7 ms | 914.0 ms | 28.0x |
+| Q11 | 25.0 ms | 101.2 ms | 4.05x |
+| Q12 | 55.8 ms | 663.0 ms | 11.9x |
+| Q13 | 378.8 ms | 973.3 ms | 2.57x |
+| Q14 | 61.9 ms | 3,541.5 ms | 57.3x |
+| Q15 | 39.7 ms | 291.4 ms | 7.34x |
+| Q16 | 47.7 ms | 79.0 ms | 1.66x |
+| Q17 | 7.1 ms | 40.5 ms | 5.71x |
+| Q18 | 76.1 ms | 369.1 ms | 4.85x |
+| Q19 | 5.1 ms | 20.6 ms | 4.06x |
+| Q20 | 20.0 ms | 54.0 ms | 2.70x |
+| Q21 | 138.9 ms | 1,097.8 ms | 7.91x |
+| Q22 | 10.0 ms | 30.8 ms | 3.07x |
+| Total | 1,397.4 ms | 80,848.2 ms | 58x; 10.1x without Q7 |
+
+Against the 2026-11-30 pass the total fell 7% (1,507 to 1,397 ms), led by Q5 (103 to 60 ms),
+Q16 (67 to 48 ms), Q6, Q9 and Q18.
 
 Scale factor 10 (60M `lineitem` rows). ZoneTree.Sql's times are the best of 3 runs on the
 idle machine. SQLite's come from an earlier run of the same benchmark (its side did not change,
@@ -376,7 +392,7 @@ milliseconds swings with the cores' clocks: Q2 measured 26 to 34 ms in four runs
 | Q22 | 57.6 ms | 343.5 ms | 6.0x |
 | Total without Q7 | 15,519.8 ms | 1,307,269.9 ms | 84x; 19x without Q8 too |
 
-Loading takes 217.0 s against SQLite's 270.0 s, and 32.7 s against 21.6 s at SF 1 (it was
+Loading takes 217.0 s against SQLite's 270.0 s, and 30.2 s against 20.1 s at SF 1 (it was
 420.9 s and 43.7 s before batched transaction writes, and 275.0 s at SF 10 before tables
 this large ingested into the disk segment). SQLite's Q7 joins `nation` twice under an
 `OR` and runs as nested loops over `lineitem`.
