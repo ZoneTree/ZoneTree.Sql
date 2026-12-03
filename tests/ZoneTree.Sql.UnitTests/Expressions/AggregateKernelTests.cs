@@ -39,13 +39,15 @@ public sealed class AggregateKernelTests
     var vectorized = 0;
     foreach (var n in Lengths())
     {
-      foreach (var kind in new[] { "small", "edges", "near bound" })
+      foreach (var kind in new[] { "small", "edges", "near bound", "large" })
       {
         var values = kind switch
         {
           "small" => Enumerable.Range(0, n).Select(_ => random.NextInt64(-1_000_000_000, 1_000_000_000)).ToArray(),
           "edges" => Longs(random, n),
-          _ => Enumerable.Range(0, n).Select(_ => random.Next(2) == 0 ? (1L << 48) - 1 : -(1L << 48)).ToArray(),
+          "near bound" => Enumerable.Range(0, n).Select(_ => random.Next(2) == 0 ? (1L << 48) - 1 : -(1L << 48)).ToArray(),
+          // Past the bound but far from overflow alone: a few rows of them overflow together.
+          _ => Enumerable.Range(0, n).Select(_ => random.NextInt64(1L << 56, 1L << 61)).ToArray(),
         };
         foreach (var nulls in new[] { null, Nulls(random, n, 3), Enumerable.Repeat((byte)1, n).ToArray() })
         {
@@ -60,6 +62,8 @@ public sealed class AggregateKernelTests
               return (done, sum, any);
             });
             Assert.That(scalar.done, Is.False, "the scalar path is the checked row-by-row loop");
+            if (kind == "small" && start == 0)
+              Assert.That(vector.done, Is.True, $"small values stay in vectors, n={n}");
             if (!vector.done)
             {
               Assert.That(vector.sum, Is.EqualTo(start), "a refused sum changes nothing");
@@ -70,8 +74,6 @@ public sealed class AggregateKernelTests
             Assert.That(vector.sum, Is.EqualTo(expected.Value), $"{kind} n={n} start={start}");
             var anyRow = Enumerable.Range(0, n).Any(i => nulls == null || nulls[i] == 0);
             Assert.That(vector.any, Is.EqualTo(anyRow));
-            if (kind == "small" && start == 0)
-              Assert.That(vector.done, Is.True);
           }
         }
       }

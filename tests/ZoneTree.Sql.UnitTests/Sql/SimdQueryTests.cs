@@ -224,6 +224,8 @@ public sealed class SimdQueryTests
     ("i NOT BETWEEN -3 AND 4", "(i + 0) NOT BETWEEN -3 AND 4"),
     ("i > -3 AND i < 4", "(i + 0) > -3 AND (i + 0) < 4"),
     ("4 > i AND -3 <= i", "(i + 0) < 4 AND (i + 0) >= -3"),
+    ("i > -3 AND i <= 4", "(i + 0) > -3 AND (i + 0) <= 4"),
+    ("-3 < i AND 4 >= i", "(i + 0) > -3 AND (i + 0) <= 4"),
     ("i >= 4 AND i <= -3", "(i + 0) >= 4 AND (i + 0) <= -3"),
     ("i BETWEEN NULL AND 4", "(i + 0) BETWEEN NULL AND 4"),
     ("i BETWEEN -3 AND NULL", "(i + 0) BETWEEN -3 AND NULL"),
