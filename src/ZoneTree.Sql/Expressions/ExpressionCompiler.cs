@@ -241,6 +241,9 @@ internal sealed class VSubquery : VExpr
 
   List<SqlValue> cachedValues;
 
+  /// <summary>What the IN set reserved from a memory limit; a correlated run gives it back first.</summary>
+  MemoryHold held;
+
   readonly Storage.KeyBuilder builder = new();
 
   public VSubquery(BoundSubquery subquery, Planner planner, VExpr operand)
@@ -450,10 +453,14 @@ internal sealed class VSubquery : VExpr
             cachedValues ??= [];
             cachedValues.Clear();
             cachedSetHasNull = false;
+            held.Release();
             DataChunk chunk;
             while ((chunk = op.Next(context)) != null)
             {
               var v = chunk.Columns[0];
+              // A set entry and its encoded key; past a memory limit the statement fails cleanly.
+              if (context.Memory is { } memory)
+                held.Add(memory, chunk.Count * (subquery.Collation != Collation.Binary ? 96L : 64L) + MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
               for (var r = 0; r < chunk.Count; ++r)
               {
                 if (v.IsNull(r))

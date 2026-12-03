@@ -32,7 +32,7 @@ internal sealed class WindowSpecPlan
 /// Evaluates window functions: materializes its input, sorts it by each window's
 /// partition and order keys, and appends one column per window function.
 /// </summary>
-internal sealed class WindowOp : Operator
+internal sealed partial class WindowOp : Operator
 {
   readonly Operator input;
 
@@ -49,6 +49,9 @@ internal sealed class WindowOp : Operator
   int position;
 
   DataChunk output;
+
+  /// <summary>What the materialized input and the results reserved from a memory limit.</summary>
+  MemoryHold held;
 
   static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
@@ -79,6 +82,14 @@ internal sealed class WindowOp : Operator
         types.Add(SqlType.Boolean);
     }
     store = new ColumnStore([.. types]);
+    held.Release();
+    ResetSpill();
+    var memory = context.Memory;
+    // A single window's input can spill; its result and sort order come with each row.
+    var spillable = memory != null && windows.Length == 1;
+    var rowBytes = memory == null ? 0 : MemoryEstimate.RowBytes(store.Types) + (spillable ? 40 : 0);
+    var hasBytes = memory != null && MemoryEstimate.HasBytes(store.Types);
+    var all = memory == null ? null : new Vector[types.Count];
     DataChunk chunk;
     var extra = new Vector[types.Count - width];
     while ((chunk = input.Next(context)) != null)
@@ -97,9 +108,28 @@ internal sealed class WindowOp : Operator
         if (spec.Filter != null)
           extra[e++] = Full(spec.Filter.Evaluate(chunk, context), chunk.Count);
       }
+      if (memory != null)
+      {
+        Array.Copy(chunk.Columns, all, width);
+        Array.Copy(extra, 0, all, width, extra.Length);
+        var bytes = MemoryEstimate.Rows(all, 0, chunk.Count, rowBytes, hasBytes);
+        // Several windows hold their whole input: past the limit the statement fails cleanly.
+        if (spillable)
+          ReserveOrSpill(context, memory, bytes);
+        else
+          held.Add(memory, bytes);
+      }
       store.Append(chunk, extra);
     }
     input.Close();
+    if (spill != null)
+    {
+      MergeRuns(context, memory);
+      return;
+    }
+    // Per row: each window's result and sort order.
+    if (memory != null && !spillable)
+      held.Add(memory, store.Count * (32L * windows.Length + 8));
     results = new SqlValue[windows.Length][];
     for (var w = 0; w < windows.Length; ++w)
     {
@@ -510,6 +540,8 @@ internal sealed class WindowOp : Operator
 
   public override DataChunk Next(ExecContext context)
   {
+    if (spill != null)
+      return NextSpilled(context);
     if (position >= outputOrder.Length)
       return null;
     var n = Math.Min(DataChunk.DefaultCapacity, outputOrder.Length - position);

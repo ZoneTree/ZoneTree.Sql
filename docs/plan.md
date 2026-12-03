@@ -283,7 +283,7 @@ Tier 1 is built in phases 2–5, tier 2 in phase 6, and tier 3 after 1.0.
 | Functions | SQLite core scalar, math and date/time functions; `count`, `sum`, `total`, `avg`, `min`, `max`, `group_concat`, `string_agg` | JSON functions; user-defined scalar, aggregate and window functions; collation registration | Statistical aggregates |
 | Views and triggers | | `CREATE VIEW`, `CREATE TRIGGER` (`BEFORE`/`AFTER`/`INSTEAD OF`, `FOR EACH ROW`, `WHEN`) | Recursive triggers |
 | Transactions | `BEGIN [DEFERRED/IMMEDIATE/EXCLUSIVE]`, `COMMIT`, `END`, `ROLLBACK` | `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`, `BEGIN ... READ ONLY` and snapshot isolation (extensions), `SELECT ... FOR UPDATE` in snapshot isolation | |
-| Administration | `EXPLAIN`, `EXPLAIN QUERY PLAN`, `PRAGMA table_info/index_list/index_info/integrity_check/synchronous/user_version` | `ANALYZE`, `VACUUM`, `VACUUM INTO`, `PRAGMA foreign_keys/foreign_key_list/busy_timeout/case_sensitive_like/optimize/write_concurrency`, `sqlite_schema` view, `EXPLAIN ANALYZE` | `ATTACH`, FTS |
+| Administration | `EXPLAIN`, `EXPLAIN QUERY PLAN`, `PRAGMA table_info/index_list/index_info/integrity_check/synchronous/user_version` | `ANALYZE`, `VACUUM`, `VACUUM INTO`, `PRAGMA foreign_keys/foreign_key_list/busy_timeout/case_sensitive_like/optimize/write_concurrency/query_memory_limit`, `sqlite_schema` view, `EXPLAIN ANALYZE` | `ATTACH`, FTS |
 
 ## Benchmark suite
 

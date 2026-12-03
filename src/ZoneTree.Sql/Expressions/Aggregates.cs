@@ -58,6 +58,12 @@ internal abstract class AggregateState
   public abstract SqlValue Result(int group);
 
   /// <summary>
+  /// About the bytes the state holds beyond a fixed size per group: DISTINCT sets and
+  /// concatenated values, which a query's memory budget reserves (docs/design.md §9.5).
+  /// </summary>
+  public virtual long HeldBytes => 0;
+
+  /// <summary>
   /// Merges group sources[i] of other, a state of the same aggregate over disjoint
   /// input, into group targets[i] of this state. The target groups exist.
   /// </summary>
@@ -698,6 +704,10 @@ sealed class GroupConcatState : AggregateState
 {
   List<byte>[] values = [];
 
+  long held;
+
+  public override long HeldBytes => held;
+
   protected override void Grow(int capacity)
   {
     Array.Resize(ref values, capacity);
@@ -723,7 +733,9 @@ sealed class GroupConcatState : AggregateState
         else if (!separator.IsNull(i))
           list.AddRange(separator.Bytes[separator.IsConstant ? 0 : i].Span);
       }
-      list.AddRange(v.Bytes[v.IsConstant ? 0 : i].Span);
+      var value = v.Bytes[v.IsConstant ? 0 : i];
+      list.AddRange(value.Span);
+      held += value.Length + 1;
     }
   }
 
@@ -801,6 +813,10 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
 
   Vector[] single;
 
+  long held;
+
+  public override long HeldBytes => held + inner.HeldBytes;
+
   protected override void Grow(int capacity)
   {
     inner.EnsureGroups(capacity);
@@ -832,7 +848,10 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
       var group = groups[i];
       if (seen.ContainsKey((group, key)))
         continue;
-      seen.Add((group, key), collated ? Encode(arguments, i, false) : key);
+      var original = collated ? Encode(arguments, i, false) : key;
+      seen.Add((group, key), original);
+      // The entry, its key and the original value.
+      held += 64 + key.Bytes.Length + (collated ? original.Bytes.Length : 0);
       for (var a = 0; a < arguments.Length; ++a)
         single[a].Set(0, arguments[a].Get(i));
       one[0] = group;
@@ -854,6 +873,7 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
     {
       if (!map.TryGetValue(group, out var t) || !seen.TryAdd((t, key), original))
         continue;
+      held += 64 + key.Bytes.Length;
       var reader = new KeyReader(original.Bytes);
       for (var a = 0; a < types.Length; ++a)
         single[a].Set(0, reader.Read(types[a]));
@@ -868,6 +888,10 @@ sealed class JsonGroupState(bool isObject, bool[] json) : AggregateState
 {
   System.Text.Json.Nodes.JsonNode[] values = [];
 
+  long held;
+
+  public override long HeldBytes => held;
+
   protected override void Grow(int capacity)
   {
     Array.Resize(ref values, capacity);
@@ -876,6 +900,8 @@ sealed class JsonGroupState(bool isObject, bool[] json) : AggregateState
 
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
+    // A JSON node per value, about.
+    held += 96L * count;
     for (var i = 0; i < count; ++i)
     {
       var g = groups[i];

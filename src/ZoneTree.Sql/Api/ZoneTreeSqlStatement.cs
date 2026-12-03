@@ -525,7 +525,28 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = converted ?? [];
     context.Interruption = interruption;
+    // A budget per execution, only under a limit: without one nothing is counted.
+    EndMemory();
+    var limit = session.QueryMemoryLimit;
+    var forced = session.Database.Options.ForceQueryMemoryLimit;
+    if (limit > 0 || forced > 0)
+      memory = new QueryMemory(limit, forced, session.Database.TempDirectory, session.Database);
+    context.Memory = memory;
     return context;
+  }
+
+  /// <summary>The current execution's memory budget and spill files, or null.</summary>
+  QueryMemory memory;
+
+  /// <summary>Ends the execution's budget: its spill files are deleted.</summary>
+  void EndMemory()
+  {
+    if (memory == null)
+      return;
+    memory.Dispose();
+    memory = null;
+    if (context != null)
+      context.Memory = null;
   }
 
   /// <summary>Advances to the next row. Returns false when there are no more rows.</summary>
@@ -696,6 +717,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     root = null;
     chunk = null;
     done = true;
+    EndMemory();
   }
 
   void SetBuffered((List<OutputColumn> Columns, ColumnStore Rows) result)
@@ -895,6 +917,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       }
     }
     EndOwnTransaction();
+    EndMemory();
     done = true;
     chunk = null;
     if (failed)
@@ -907,6 +930,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     ++RowNumber;
     if (started && !done)
       Finish(failed: false);
+    EndMemory();
     started = false;
     done = false;
     chunk = null;

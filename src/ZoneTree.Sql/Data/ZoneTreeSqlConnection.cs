@@ -133,6 +133,8 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
       BusyTimeout = TimeSpan.FromSeconds(builder.BusyTimeout),
       ForeignKeys = builder.ForeignKeys,
       OutOfRowThreshold = builder.OutOfRowThreshold,
+      QueryMemoryLimit = Math.Max(0, builder.QueryMemoryLimit),
+      TempDirectory = builder.TempDirectory,
     };
     // Connections to a path share one database, so read-only is the session's, as it is a
     // connection's in SQLite: a writing connection may share the database with it.
@@ -169,6 +171,8 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     Session.Synchronous = builder.Synchronous;
     Session.BusyTimeout = options.BusyTimeout;
     Session.ForeignKeys = options.ForeignKeys;
+    if (builder.ContainsKey("Query Memory Limit") || builder.ContainsKey("QueryMemoryLimit"))
+      Session.QueryMemoryLimit = options.QueryMemoryLimit;
     state = ConnectionState.Open;
     OnStateChange(new StateChangeEventArgs(ConnectionState.Closed, ConnectionState.Open));
   }

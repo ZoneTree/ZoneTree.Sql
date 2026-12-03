@@ -1769,8 +1769,11 @@ internal sealed partial class Planner
       DataChunk chunk;
       while ((chunk = op.Next(context)) != null)
       {
-        if (chunk.Count > 0)
-          rows.Append(chunk);
+        if (chunk.Count == 0)
+          continue;
+        // A materialized CTE lives for the execution: past a memory limit the statement fails cleanly.
+        context.Memory?.Reserve(MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), MemoryEstimate.HasBytes(rows.Types)));
+        rows.Append(chunk);
       }
     }
     finally

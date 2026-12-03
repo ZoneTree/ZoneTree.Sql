@@ -738,10 +738,76 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 
 ### 9.5 Memory and spilling
 
-- **Budget:** each query has a memory budget, counted by its hash tables, sorts and spools. Until phase 7, a
-  query over its budget fails cleanly.
-- **Spilling (phase 7):** external merge sort, and partitioned hash join and hash aggregate, to temporary
-  files under the database directory.
+Memory is not a limit by default: a statement holds what its rows need. A limit is an option, for
+applications that must bound a statement's memory.
+
+- **The limit:** `ZoneTreeSqlOptions.QueryMemoryLimit` (bytes; default 0, no limit), the connection string
+  key `Query Memory Limit`, `ZoneTreeSqlSession.QueryMemoryLimit`, and `PRAGMA query_memory_limit` (an
+  extension, per session; reading it returns the current value). Without a limit nothing is counted: a
+  statement runs as it did before accounting existed, at the cost of a null check per chunk.
+- **The budget:** under a limit, each execution of a statement gets one budget, shared by all its operators
+  and parallel workers, with thread-safe reservations. Operators charge it per chunk or per growth step,
+  never per row, by estimates: fixed widths, the bytes of text and blobs, and a share of the hash table
+  around them.
+  - Sorts, hash aggregates, hash joins, DISTINCT and set operations try to reserve as they grow, and spill
+    to disk when the budget refuses.
+  - Everything else that holds rows reserves outright, and past the limit fails the statement with `NoMem`
+    (7, SQLite's `SQLITE_NOMEM`): `query memory limit exceeded: 268435456 bytes`. These are the input of
+    several window functions over one query, and a single window function's partition, materialized CTEs
+    and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows that
+    `INSERT ... SELECT`, `DELETE` and a spooling `UPDATE` (§8.5) read before they write, and `RETURNING`
+    rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
+    grow inside groups that stay in memory: their growth counts against the budget, and when it does not
+    fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
+    (`LIMIT` up to 100,000 rows) keeps its heap in memory and reserves it.
+  - A statement that fails this way fails as any failed statement does (§5.2).
+  - The statement's own execution takes the limit. Queries the engine runs for itself (foreign-key
+    checks, `CREATE TABLE ... AS SELECT`, `ANALYZE`) run without it.
+- **Sort:** rows go into the sort buffer while the budget allows. Past it, the buffer is sorted stably (ties
+  by input position) and written as a run, and filling goes on. The runs, the last one still in memory,
+  merge k ways through a heap whose ties go to the earlier run, so the output is the in-memory sort's, ties
+  included. With more runs than one merge reads at once (a block buffer each, within a quarter of the
+  budget), consecutive runs merge into longer ones first. A parallel sort merges every partition's runs the
+  same way, partitions in key order. `OFFSET` and `LIMIT` apply to the merged rows.
+- **Hash aggregate, DISTINCT and UNION:** the groups that fit stay in the table and keep taking their rows.
+  The rows of any other group go to 16 partitions by a 64-bit hash of the key, with their aggregate
+  arguments and filters evaluated and their sequence number in the input. After the input, the table's
+  groups come out, then each partition is aggregated on its own; a partition still too large splits by the
+  next 4 bits of the hash, up to 15 levels, past which it is aggregated as it is. All of a group's rows are
+  aggregated in one place and in input order, so group_concat sees them as in memory, and each spilled
+  group carries the sequence number of its first row: merged by it, the groups come out in the in-memory
+  order. Under a small budget the table grows a slice of rows at a time, so it stops near the limit.
+- **Parallel aggregate:** each scan partition's aggregate spills as above. The merge's buckets are the spill
+  partitions: a bucket first puts every group the partials hold in its table, then combines each scan
+  partition's states and spilled rows in scan order, so a group's states and spilled rows meet, in the
+  order of the scan, and keep the key it was first seen with. Groups a full bucket cannot hold spill again.
+- **Window function:** a query with one window function sorts its input as a sort does, in runs on disk
+  past the budget, by partition keys, order keys and input position. The merged rows come off a
+  partition at a time, each computed in memory, so the output is the in-memory window's, in its order.
+- **INTERSECT and EXCEPT:** the right side is read into a set. When it does not fit, it goes to partitions,
+  the left rows follow with their sequence numbers, and each partition reads its right rows into a set and
+  keeps its distinct left rows that pass; they merge back in first-seen order.
+- **Hash join:** the build side is read while it fits. Past the budget, it and then the probe side go to
+  partitions, a grace hash join: each partition joins on its own, and one still too large splits by the
+  next bits of the hash. A partition that cannot split, a key whose rows exceed the budget, joins block by
+  block: as many build rows as fit, each block against all the partition's probe rows, whose matches a
+  bitmap keeps for outer joins. Probing makes a chunk of pairs at a time, so a key with millions of matches
+  streams. Every join kind, NULL keys (which match nothing, and come out unmatched for outer joins) and
+  residual conditions behave as in memory. While the build side fits, the output order is the in-memory
+  one; after a spill it follows the partitions. Parallel probes share one table; when the budget has no
+  room for it, the query runs serially and its join spills.
+- **Spill files:** a compact binary block format, column by column: null flags, then fixed-width values, or
+  lengths and bytes; no compression. A block read back decodes into a new chunk whose text and blobs point
+  into a new array, so they stay valid however long an operator keeps them. Files go to
+  `ZoneTreeSqlOptions.TempDirectory` (key `Temp Directory`): by default a directory database's `temp`
+  directory, on the same disk, created on the first spill and emptied of leftover `*.spill` files when the
+  database opens; the system's temporary directory for single-file, in-memory and read-only databases.
+  They are created with `FileOptions.DeleteOnClose` and deleted when their statement ends, is reset or
+  disposed, fails, or is interrupted. A full disk fails the statement with `Full`, other I/O errors with
+  `IoErr`.
+- **Tests:** the internal option `ForceQueryMemoryLimit` gives spilling operators a tiny limit while
+  holders that cannot spill keep the real one; the sqllogictest runner sets it from
+  `ZTSQL_QUERY_MEMORY_LIMIT=<bytes>`, so the corpus checks spilled plans against the same expected results.
 
 ### 9.6 Parallel query (phase 7)
 
@@ -831,6 +897,8 @@ query.Reset();
 | `Foreign Keys` | Default `true` |
 | `Auto Sync Interval` | Milliseconds; default 0 (off) |
 | `Out Of Row Threshold` | Bytes; default 4096 (§3.1) |
+| `Query Memory Limit` | Bytes per statement execution, past which statements spill (§9.5); default 0 (none) |
+| `Temp Directory` | Where statements spill to disk (§9.5) |
 
 **Behavior:**
 
@@ -865,7 +933,8 @@ handling ports easily:
 
 - `Error`, `Internal`, `Misuse`, `Range`, `TooBig`, `Mismatch`;
 - `Busy` (`BusySnapshot`, `BusyTimeout`), `Locked`, `Schema` (`SchemaChanged`);
-- `ReadOnly`, `Interrupt`, `IoErr`, `Corrupt`, `Full`, `CantOpen`;
+- `ReadOnly`, `Interrupt`, `IoErr`, `Corrupt`, `Full`, `CantOpen`, `NoMem` (a statement over its memory
+  limit, §9.5);
 - `Constraint`, with `PrimaryKey`, `Unique`, `NotNull`, `Check`, `ForeignKey` and `DataType`.
 
 `IsTransient` is true for `Busy` and `Schema`. Messages name the object and the constraint, for example

@@ -136,8 +136,34 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   public int OutOfRowThreshold { get; set; } = 4096;
 
+  /// <summary>
+  /// The memory one statement execution may use for the rows it holds, in bytes, shared by its
+  /// operators and parallel workers; each session starts with it (<see cref="ZoneTreeSqlSession.QueryMemoryLimit"/>,
+  /// PRAGMA query_memory_limit). Past it, sorts, hash aggregates, hash joins, DISTINCT and set
+  /// operations spill to files in <see cref="TempDirectory"/>, with the same results, and
+  /// anything else that holds rows fails the statement with <see cref="ZoneTreeSqlErrorCode.NoMem"/>.
+  /// 0, the default, sets no limit: nothing is counted, and memory is not a limit to plan for.
+  /// </summary>
+  public long QueryMemoryLimit { get; set; }
+
+  /// <summary>
+  /// Where statements spill to disk under <see cref="QueryMemoryLimit"/>. By default, the
+  /// <c>temp</c> directory inside a directory database, on the same disk, created on the first
+  /// spill and emptied when the database opens; for a single-file, in-memory or read-only
+  /// database, the system's temporary directory. Spill files are deleted when their
+  /// statement ends.
+  /// </summary>
+  public string TempDirectory { get; set; }
+
   /// <summary>For tests: splits every eligible scan into this many partitions by sampling its keys.</summary>
   internal int ForceParallelPartitions { get; set; }
+
+  /// <summary>
+  /// For tests: the memory limit, in bytes, that operators able to spill see in every statement,
+  /// so even tiny inputs spill to disk; operators that cannot spill are held to
+  /// <see cref="QueryMemoryLimit"/> alone. 0 turns it off.
+  /// </summary>
+  internal long ForceQueryMemoryLimit { get; set; }
 
   /// <summary>For measurements: adjusts the data tree's disk segment options last.</summary>
   internal Action<ZoneTree.Options.DiskSegmentOptions> TuneDiskSegments { get; set; }
