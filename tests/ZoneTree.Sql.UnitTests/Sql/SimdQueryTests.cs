@@ -93,6 +93,17 @@ public sealed class SimdQueryTests
     "SELECT count(*), sum(v) FROM small WHERE v > 1",
     "SELECT sum(v), avg(w), min(w), max(v), total(w) FROM small",
     "SELECT v + 1, w * 2, v < 3, w IS NULL FROM small ORDER BY v",
+    // LIKE: case-insensitive by default, with and without ASCII letters in the literal.
+    "SELECT count(*) FROM t WHERE name LIKE '%ab%'",
+    "SELECT count(*) FROM t WHERE name LIKE '%AB%'",
+    "SELECT count(*) FROM t WHERE name LIKE 'ab%'",
+    "SELECT count(*) FROM t WHERE name LIKE '%cd'",
+    "SELECT count(*) FROM t WHERE name LIKE 'abcd'",
+    "SELECT count(*) FROM t WHERE name LIKE '%-1%'",
+    "SELECT count(*) FROM t WHERE name LIKE '%é%'",
+    "SELECT count(*) FROM t WHERE name LIKE '%@%'",
+    "SELECT count(*) FROM t WHERE name NOT LIKE '%b-%'",
+    "SELECT count(*) FROM t WHERE name GLOB '*ab*'",
   ];
 
   static ZoneTreeSqlDatabase Open(bool parallel) => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
@@ -104,7 +115,7 @@ public sealed class SimdQueryTests
 
   static void Fill(ZoneTreeSqlSession s)
   {
-    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, i INTEGER, j INTEGER, k INTEGER, r REAL, s REAL, b BOOLEAN, d DATE, ts TIMESTAMP)");
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, i INTEGER, j INTEGER, k INTEGER, r REAL, s REAL, b BOOLEAN, d DATE, ts TIMESTAMP, name TEXT)");
     s.Execute("CREATE TABLE small (v INTEGER, w REAL)");
     var random = new Random(31);
     long[] edges = [long.MinValue, long.MaxValue, long.MinValue + 1, long.MaxValue - 1, 0, 1, -1, int.MaxValue, int.MinValue, 1L << 48, -(1L << 48), 1L << 62];
@@ -121,10 +132,20 @@ public sealed class SimdQueryTests
       object b = random.Next(8) == 0 ? null : random.Next(2) == 0;
       object d = random.Next(11) == 0 ? null : new DateOnly(2020, 1, 1).AddDays(random.Next(120));
       object ts = random.Next(11) == 0 ? null : new DateTime(2020, 1, 1).AddMinutes(random.Next(60 * 24 * 60));
-      s.Execute("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, g, i, j, k, r, sv, b, d, ts);
+      object name = random.Next(13) == 0 ? null : Name(random);
+      s.Execute("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, g, i, j, k, r, sv, b, d, ts, name);
     }
     s.Execute("INSERT INTO small VALUES (1, 0.5), (2, -0.0), (NULL, 2.5), (3, NULL), (5, 0.0)");
     s.Execute("COMMIT");
+  }
+
+  static string Name(Random random)
+  {
+    string[] parts = ["ab", "AB", "aB", "cd", "CD", "-1", "-", "é", "É", "@", "[", "`", "{", "x", "Long text that spans a vector "];
+    var sb = new StringBuilder();
+    for (var p = random.Next(6); p >= 0; --p)
+      sb.Append(parts[random.Next(parts.Length)]);
+    return sb.ToString();
   }
 
   static string Run(ZoneTreeSqlSession s, string sql)
@@ -192,6 +213,13 @@ public sealed class SimdQueryTests
   /// </summary>
   static readonly (string Fused, string Expanded)[] Equivalences =
   [
+    ("name LIKE '%ab%'", "instr(lower(name), 'ab') > 0"),
+    ("name LIKE '%aBc%'", "instr(lower(name), 'abc') > 0"),
+    ("name LIKE 'ab%'", "substr(lower(name), 1, 2) = 'ab'"),
+    ("name LIKE '%cd'", "substr(lower(name), -2) = 'cd'"),
+    ("name LIKE 'abcd'", "lower(name) = 'abcd'"),
+    ("name LIKE '%-1%'", "instr(name, '-1') > 0"),
+    ("name LIKE '%a long text that spans a vector x%'", "instr(lower(name), 'a long text that spans a vector x') > 0"),
     ("i BETWEEN -3 AND 4", "(i + 0) BETWEEN -3 AND 4"),
     ("i NOT BETWEEN -3 AND 4", "(i + 0) NOT BETWEEN -3 AND 4"),
     ("i > -3 AND i < 4", "(i + 0) > -3 AND (i + 0) < 4"),

@@ -9,7 +9,9 @@ namespace ZoneTree.Sql.Expressions;
 /// </summary>
 /// <remarks>
 /// LIKE is case-insensitive for ASCII letters by default, as in SQLite. Simple patterns
-/// (a prefix, a suffix, a substring, an exact match) compile to span operations.
+/// (a prefix, a suffix, a substring, an exact match) compile to span operations: the base
+/// library's vectorized searches when case matters or the literal has no ASCII letter, and
+/// the kernels' folded compare and search otherwise.
 /// </remarks>
 internal abstract class LikeMatcher
 {
@@ -71,6 +73,10 @@ internal abstract class LikeMatcher
 
     public SimpleLike(byte[] literal, Mode mode, bool caseSensitive)
     {
+      // A literal without ASCII letters folds to itself, and folding a byte of text makes
+      // it equal to such a literal byte only if it was already: case does not matter.
+      if (!caseSensitive && !literal.Any(b => b is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z'))
+        caseSensitive = true;
       this.caseSensitive = caseSensitive;
       this.mode = mode;
       this.literal = caseSensitive ? literal : literal.Select(Fold).ToArray();
@@ -88,32 +94,13 @@ internal abstract class LikeMatcher
           _ => text.IndexOf(literal) >= 0,
         };
       }
-      switch (mode)
+      return mode switch
       {
-        case Mode.Exact:
-          return text.Length == literal.Length && EqualsFolded(text, literal);
-        case Mode.Prefix:
-          return text.Length >= literal.Length && EqualsFolded(text[..literal.Length], literal);
-        case Mode.Suffix:
-          return text.Length >= literal.Length && EqualsFolded(text[^literal.Length..], literal);
-        default:
-          for (var i = 0; i + literal.Length <= text.Length; ++i)
-          {
-            if (EqualsFolded(text.Slice(i, literal.Length), literal))
-              return true;
-          }
-          return literal.Length == 0;
-      }
-    }
-
-    static bool EqualsFolded(ReadOnlySpan<byte> text, ReadOnlySpan<byte> folded)
-    {
-      for (var i = 0; i < folded.Length; ++i)
-      {
-        if (Fold(text[i]) != folded[i])
-          return false;
-      }
-      return true;
+        Mode.Exact => Kernels.EqualsFolded(text, literal),
+        Mode.Prefix => text.Length >= literal.Length && Kernels.EqualsFolded(text[..literal.Length], literal),
+        Mode.Suffix => text.Length >= literal.Length && Kernels.EqualsFolded(text[^literal.Length..], literal),
+        _ => Kernels.ContainsFolded(text, literal),
+      };
     }
   }
 

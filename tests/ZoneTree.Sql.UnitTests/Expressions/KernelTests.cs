@@ -350,6 +350,42 @@ public sealed class KernelTests
     }
   }
 
+  static byte Fold(byte b) => b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
+
+  [Test]
+  public void FoldedTextSearch()
+  {
+    // Letters of both cases, the bytes just outside the letter ranges, and UTF-8 for é and É,
+    // which ASCII folding leaves apart.
+    byte[] alphabet = [(byte)'a', (byte)'B', (byte)'c', (byte)'A', (byte)'b', (byte)'C', (byte)'@', (byte)'[', (byte)'`', (byte)'{', (byte)'z', (byte)'Z', (byte)'0', 0xC3, 0xA9, 0x89];
+    var random = new Random(14);
+    for (var n = 0; n <= 3 * System.Numerics.Vector<byte>.Count + 5; ++n)
+    {
+      for (var round = 0; round < 12; ++round)
+      {
+        var text = Enumerable.Range(0, n).Select(_ => alphabet[random.Next(alphabet.Length)]).ToArray();
+        var m = random.Next(0, Math.Min(n, 9) + 2);
+        var literal = Enumerable.Range(0, m).Select(_ => alphabet[random.Next(alphabet.Length)]).ToArray();
+        // Often plant the literal, in any case, at a random position, the end included.
+        if (m <= n && random.Next(2) == 0)
+        {
+          var at = random.Next(2) == 0 ? n - m : random.Next(n - m + 1);
+          for (var k = 0; k < m; ++k)
+            text[at + k] = random.Next(2) == 0 ? literal[k] : (byte)(literal[k] is >= (byte)'a' and <= (byte)'z' ? literal[k] & ~0x20 : literal[k]);
+        }
+        var folded = literal.Select(Fold).ToArray();
+        var foldedText = text.Select(Fold).ToArray();
+        var contains = foldedText.AsSpan().IndexOf(folded) >= 0 || m == 0;
+        var equals = foldedText.AsSpan().SequenceEqual(folded);
+        var (scalar, vector) = Both(() => (Kernels.ContainsFolded(text, folded), Kernels.EqualsFolded(text, folded)));
+        Assert.That(scalar, Is.EqualTo((contains, equals)), $"scalar n={n} m={m}");
+        Assert.That(vector, Is.EqualTo((contains, equals)), $"vector n={n} m={m}");
+        var (scalarSelf, vectorSelf) = Both(() => Kernels.EqualsFolded(text, foldedText));
+        Assert.That(scalarSelf && vectorSelf, Is.True);
+      }
+    }
+  }
+
   static void CheckInt64Binary<TOp>(Func<long, long, long?> reference) where TOp : struct, IInt64BinaryOp
   {
     var random = new Random(typeof(TOp).Name.Length * 7);

@@ -819,6 +819,87 @@ internal static class Kernels
     return bad == Vector<long>.Zero;
   }
 
+  // ───────────────────────────── Text ─────────────────────────────
+
+  /// <summary>ASCII upper-case letters to lower case, every other byte unchanged: LIKE's folding.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  static Vector<byte> FoldAscii(Vector<byte> v) =>
+      v | (Vector.LessThan(v - new Vector<byte>((byte)'A'), new Vector<byte>(26)) & new Vector<byte>(0x20));
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  static byte FoldAscii(byte b) => b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
+
+  /// <summary>
+  /// Whether text, with its ASCII letters folded to lower case, equals folded, which is
+  /// folded already: LIKE without wildcards, case-insensitive. Other bytes, UTF-8 sequences
+  /// included, compare as they are.
+  /// </summary>
+  public static bool EqualsFolded(ReadOnlySpan<byte> text, ReadOnlySpan<byte> folded)
+  {
+    var n = folded.Length;
+    if (text.Length != n)
+      return false;
+    var i = 0;
+    if (UseVectors)
+    {
+      ref var t = ref MemoryMarshal.GetReference(text);
+      ref var f = ref MemoryMarshal.GetReference(folded);
+      for (; i <= n - Vector<byte>.Count; i += Vector<byte>.Count)
+      {
+        if (FoldAscii(Vector.LoadUnsafe(ref t, (nuint)i)) != Vector.LoadUnsafe(ref f, (nuint)i))
+          return false;
+      }
+    }
+    for (; i < n; ++i)
+    {
+      if (FoldAscii(text[i]) != folded[i])
+        return false;
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// Whether text, folded as EqualsFolded folds it, contains folded: LIKE '%infix%',
+  /// case-insensitive. The vector path tests a vector of start positions at once by the
+  /// folded first and last bytes of the infix, and compares the whole infix only where both
+  /// match; the scalar loop compares at each position in turn.
+  /// </summary>
+  public static bool ContainsFolded(ReadOnlySpan<byte> text, ReadOnlySpan<byte> folded)
+  {
+    var m = folded.Length;
+    if (m == 0)
+      return true;
+    // The last position the infix can start at.
+    var last = text.Length - m;
+    var i = 0;
+    if (UseVectors && last + 1 >= Vector<byte>.Count)
+    {
+      ref var t = ref MemoryMarshal.GetReference(text);
+      var first = new Vector<byte>(folded[0]);
+      var end = new Vector<byte>(folded[m - 1]);
+      for (; i <= last + 1 - Vector<byte>.Count; i += Vector<byte>.Count)
+      {
+        var match = Vector.Equals(FoldAscii(Vector.LoadUnsafe(ref t, (nuint)i)), first) &
+            Vector.Equals(FoldAscii(Vector.LoadUnsafe(ref t, (nuint)(i + m - 1))), end);
+        if (match == Vector<byte>.Zero)
+          continue;
+        var bits = MostSignificantBits(match);
+        while (bits != 0)
+        {
+          if (EqualsFolded(text.Slice(i + BitOperations.TrailingZeroCount(bits), m), folded))
+            return true;
+          bits &= bits - 1;
+        }
+      }
+    }
+    for (; i <= last; ++i)
+    {
+      if (EqualsFolded(text.Slice(i, m), folded))
+        return true;
+    }
+    return false;
+  }
+
   // ───────────────────────────── Aggregates ─────────────────────────────
 
   /// <summary>The number of zero bytes: rows that are not NULL.</summary>
