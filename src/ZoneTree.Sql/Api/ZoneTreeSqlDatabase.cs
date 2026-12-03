@@ -125,6 +125,8 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     ArgumentNullException.ThrowIfNull(options);
     if (!options.InMemory && string.IsNullOrEmpty(options.DataDirectory))
       throw new ArgumentException("A data directory is required for a database that is not in memory.", nameof(options));
+    if (options.OutOfRowThreshold < 0)
+      throw new ArgumentOutOfRangeException(nameof(options), options.OutOfRowThreshold, "OutOfRowThreshold cannot be negative.");
     return new ZoneTreeSqlDatabase(options);
   }
 

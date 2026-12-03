@@ -57,6 +57,9 @@ public sealed class SltRunner
     // ZTSQL_SLT_DISK=1 runs on a database in a temporary directory, checkpointed before
     // the first query after statements: tables then have stored-record estimates, which
     // the planner uses to choose hash-join sides.
+    // ZTSQL_OUT_OF_ROW_THRESHOLD=n stores TEXT and BLOB values longer than n bytes out of row,
+    // so a small n runs the corpus over out-of-row values.
+    var threshold = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_OUT_OF_ROW_THRESHOLD"), out var t) ? t : 4096;
     var disk = Environment.GetEnvironmentVariable("ZTSQL_SLT_DISK") == "1";
     var directory = disk ? Path.Combine(Path.GetTempPath(), "ztsql-slt-" + Guid.NewGuid().ToString("N")) : null;
     using var cleanup = new DirectoryCleanup(directory);
@@ -66,6 +69,7 @@ public sealed class SltRunner
       DataDirectory = directory,
       ForceParallelPartitions = forced,
       MaxDegreeOfParallelism = forced > 1 ? 4 : 1,
+      OutOfRowThreshold = threshold,
     });
     using var session = database.OpenSession();
     var dirty = false;

@@ -181,6 +181,15 @@ internal sealed class ForeignKeyEnforcer
     return result;
   }
 
+  /// <summary>The parent's columns that other tables' foreign keys reference: <see cref="ParentChanged"/> reads them.</summary>
+  public HashSet<int> ReferencedColumns(TableDef parent)
+  {
+    var result = new HashSet<int>();
+    foreach (var (child, fk) in Referencing(parent))
+      result.UnionWith(ParentKey(child, fk).Columns);
+    return result;
+  }
+
   /// <summary>
   /// Applies the actions of the foreign keys that reference a parent row that was deleted
   /// (newRow null) or whose key changed.

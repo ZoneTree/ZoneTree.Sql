@@ -131,6 +131,17 @@ internal sealed class Transaction : IDisposable
     return reader.TryGet(in key, out value);
   }
 
+  /// <summary>
+  /// Reads a key past the row cache: out-of-row chunks, which would push hot rows out of it and
+  /// are read once per value.
+  /// </summary>
+  public bool TryGetUncached(in StoreKey key, out byte[] value)
+  {
+    if (behind != null && behind.TryGetPending(in key, out value, out var found))
+      return found;
+    return reader.TryGet(in key, out value);
+  }
+
   bool TryGetCached(in StoreKey key, out byte[] value)
   {
     if (!cache.ShouldUse(out var sample))
@@ -259,15 +270,19 @@ internal sealed class Transaction : IDisposable
       FailWithConflict();
   }
 
-  /// <summary>Writes a key. before is the value this write replaces, or null if the key was absent.</summary>
-  public void Put(in StoreKey key, byte[] value, byte[] before)
+  /// <summary>
+  /// Writes a key. before is the value this write replaces, or null if the key was absent.
+  /// trackCache false leaves the row cache alone: for out-of-row chunks, which it never holds.
+  /// </summary>
+  public void Put(in StoreKey key, byte[] value, byte[] before, bool trackCache = true)
   {
     EnsureWritable();
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
     ++WriteVersion;
-    Track(in key);
+    if (trackCache)
+      Track(in key);
     if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
       behind.Put(in key, value);
     else
@@ -325,15 +340,16 @@ internal sealed class Transaction : IDisposable
     }
   }
 
-  /// <summary>Deletes a key. before is its current value.</summary>
-  public void Delete(in StoreKey key, byte[] before)
+  /// <summary>Deletes a key. before is its current value; trackCache as for <see cref="Put"/>.</summary>
+  public void Delete(in StoreKey key, byte[] before, bool trackCache = true)
   {
     EnsureWritable();
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
     ++WriteVersion;
-    Track(in key);
+    if (trackCache)
+      Track(in key);
     if (behind != null)
       behind.Put(in key, WriteBehind.Tombstone);
     else

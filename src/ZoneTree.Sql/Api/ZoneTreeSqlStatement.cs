@@ -291,9 +291,51 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     return chunk.Columns[column];
   }
 
+  /// <summary>The keys of out-of-row chunks this statement reads.</summary>
+  Storage.KeyBuilder chunkKeys;
+
+  /// <summary>
+  /// The current row's column with its value read: a query's scan may leave a large value out of
+  /// row as a reference to its chunks (docs/design.md §3.1), read here, in the statement's
+  /// transaction, when the application first asks for it. The vector keeps the value for later reads.
+  /// </summary>
+  Vector Value(int column)
+  {
+    var v = Current(column);
+    if (v.Type.Physical() != PhysicalType.Bytes)
+      return v;
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return v;
+    ref var bytes = ref v.Bytes[r];
+    if (Storage.Overflow.IsReference(in bytes))
+      bytes = Storage.Overflow.Read(context.Transaction, chunkKeys ??= new(), in bytes);
+    return v;
+  }
+
+  /// <summary>
+  /// The current row's value at a column when it is still a reference to an out-of-row value,
+  /// for reads of a part of it: ADO.NET's GetBytes, GetChars and GetStream.
+  /// </summary>
+  internal bool TryGetOutOfRow(int column, out Storage.OutOfRowValue value)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.Type.Physical() != PhysicalType.Bytes || v.HasNulls && v.Nulls[r] != 0 || !Storage.Overflow.IsReference(in v.Bytes[r]))
+    {
+      value = null;
+      return false;
+    }
+    value = new Storage.OutOfRowValue(context.Transaction, v.Bytes[r]);
+    return true;
+  }
+
+  /// <summary>Counts the rows stepped to, so a part read of a value can tell that the row moved on.</summary>
+  internal long RowNumber { get; private set; }
+
   public bool IsNull(int column) => Current(column).IsNull(row);
 
-  public SqlValue GetValue(int column) => Current(column).Get(row);
+  public SqlValue GetValue(int column) => Value(column).Get(row);
 
   public long GetInt64(int column)
   {
@@ -310,7 +352,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       case PhysicalType.Decimal:
         return (long)v.Dec[r];
       default:
-        return Conversions.TextToInteger(v.Get(row).ToString());
+        return Conversions.TextToInteger(Value(column).Get(row).ToString());
     }
   }
 
@@ -327,7 +369,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       PhysicalType.Double => v.F64[r],
       PhysicalType.Int64 => v.I64[r],
       PhysicalType.Decimal => (double)v.Dec[r],
-      _ => Conversions.TextToReal(v.Get(row).ToString()),
+      _ => Conversions.TextToReal(Value(column).Get(row).ToString()),
     };
   }
 
@@ -342,7 +384,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>The text of a column as UTF-8, pointing into the stored row: no copy.</summary>
   public ReadOnlySpan<byte> GetUtf8(int column)
   {
-    var v = Current(column);
+    var v = Value(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return default;
@@ -353,7 +395,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   public string GetString(int column)
   {
-    var v = Current(column);
+    var v = Value(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return null;
@@ -367,7 +409,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   public byte[] GetBlob(int column)
   {
-    var v = Current(column);
+    var v = Value(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return null;
@@ -436,7 +478,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     boundHints = hints;
     hinted = binder.HintedParameters;
-    var planner = new Planner(session.Database, catalog);
+    // A query's rows go to the API, which reads an out-of-row value only when asked for it.
+    var planner = new Planner(session.Database, catalog) { ResultReferences = kind == Kind.Query };
     plan = planner.Build(bound);
     dml ??= new DmlExecutor(session.Database);
     boundCatalog = catalog;
@@ -516,6 +559,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     {
       while (true)
       {
+        ++RowNumber;
         if (chunk != null && ++row < chunk.Count)
           return true;
         if (root == null)
@@ -838,6 +882,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void Finish(bool failed)
   {
+    ++RowNumber;
     if (root != null)
     {
       try
@@ -859,6 +904,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>Ends the current execution so the statement can run again; bindings stay.</summary>
   public void Reset()
   {
+    ++RowNumber;
     if (started && !done)
       Finish(failed: false);
     started = false;

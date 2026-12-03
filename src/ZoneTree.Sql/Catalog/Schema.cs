@@ -284,6 +284,13 @@ internal sealed class TableDef
 
   public int StorageId { get; set; }
 
+  /// <summary>
+  /// The storage id of the table's out-of-row values: chunks keyed by (this id, row key, column id,
+  /// chunk number) (docs/design.md §3.1). Every table has one, so a column added later needs no DDL
+  /// on storage, and an empty one costs nothing. A truncate gives it a new id with the table's.
+  /// </summary>
+  public int OverflowStorageId { get; set; }
+
   public ColumnDef[] Columns { get; set; }
 
   /// <summary>

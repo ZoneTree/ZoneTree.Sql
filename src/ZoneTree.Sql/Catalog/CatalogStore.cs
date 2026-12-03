@@ -16,7 +16,12 @@ namespace ZoneTree.Sql.Catalog;
 /// </remarks>
 internal static class CatalogStore
 {
-  const byte FormatVersion = 1;
+  /// <summary>
+  /// The format of a descriptor. 2: a table's record holds its overflow storage id (docs/design.md
+  /// §3.1). The format is unreleased and changes in place: a database of an older format fails to
+  /// open, with this number in the message, rather than misreading its records.
+  /// </summary>
+  const byte FormatVersion = 2;
 
   const byte TableKind = 1;
 
@@ -158,6 +163,7 @@ internal static class CatalogStore
       w.Write(table.Name);
       w.Write(table.ObjectId);
       w.Write(table.StorageId);
+      w.Write(table.OverflowStorageId);
       w.Write(table.Sql ?? "");
       w.Write(table.IsRowidTable);
       w.Write(table.RowidColumn);
@@ -445,6 +451,7 @@ internal static class CatalogStore
       Name = r.ReadString(),
       ObjectId = r.ReadInt32(),
       StorageId = r.ReadInt32(),
+      OverflowStorageId = r.ReadInt32(),
     };
     t.Sql = NullIfEmpty(r.ReadString());
     t.IsRowidTable = r.ReadBoolean();

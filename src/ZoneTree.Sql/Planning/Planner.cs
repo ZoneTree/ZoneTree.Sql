@@ -119,6 +119,16 @@ internal sealed partial class Planner
 
   readonly HashSet<LogicalScan> rowRefScans = [];
 
+  /// <summary>Scans that may leave out-of-row values as references, by the columns they may (docs/design.md §3.1).</summary>
+  readonly Dictionary<LogicalScan, OutOfRowReferences> referenceScans = [];
+
+  /// <summary>
+  /// Set by a statement that hands a query's rows to the API: columns that reach the results
+  /// untouched may carry references to out-of-row values, which the API reads when asked, in
+  /// part for ADO.NET's streaming reads.
+  /// </summary>
+  public bool ResultReferences { get; init; }
+
   readonly Dictionary<CteDefinition, (long Execution, ColumnStore Rows)> cteResults = [];
 
   public Planner(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
@@ -137,6 +147,8 @@ internal sealed partial class Planner
       case BoundQuery q:
         {
           Require(q.Plan, AllColumns(q.Plan));
+          if (ResultReferences)
+            LeaveResultValues(q.Plan);
           return new QueryPlan { Bound = q, Root = BuildOperator(q.Plan), Columns = q.Columns };
         }
       case BoundInsert i:
@@ -1196,6 +1208,7 @@ internal sealed partial class Planner
     var table = scan.Table;
     var flags = NeededOf(scan);
     var emitRowRefs = rowRefScans.Contains(scan);
+    var references = referenceScans.GetValueOrDefault(scan);
     var conjuncts = new List<BoundExpr>();
     BoundExprs.Conjuncts(predicate, conjuncts);
     var expressionKeys = ExpressionKeys.Of(table);
@@ -1225,16 +1238,16 @@ internal sealed partial class Planner
     if (best.Index == null)
     {
       if (best.IsPoint)
-        op = new PointGetOp(table, null, seek, flags, emitRowRefs);
+        op = new PointGetOp(table, null, seek, flags, emitRowRefs, references);
       else
-        op = new TableScanOp(table, seek, best.ProvidesOrder && best.Reverse, flags, emitRowRefs, best.Seek.Count == 0);
+        op = new TableScanOp(table, seek, best.ProvidesOrder && best.Reverse, flags, emitRowRefs, best.Seek.Count == 0, references);
     }
     else if (best.IsPoint && best.Index.Unique)
-      op = new PointGetOp(table, best.Index, seek, flags, emitRowRefs);
+      op = new PointGetOp(table, best.Index, seek, flags, emitRowRefs, references);
     else
     {
       var covering = Covers(table, best.Index, flags);
-      op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, flags, covering, emitRowRefs);
+      op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, flags, covering, emitRowRefs, references);
     }
     if (best.ProvidesOrder || (order != null && order.Count == 0))
       return new OrderedAccess(op);
@@ -1884,6 +1897,198 @@ internal sealed partial class Planner
     _ => null,
   };
 
+  /// <summary>
+  /// Lets the scan of an UPDATE or DELETE leave the out-of-row values of the columns nothing in
+  /// the statement reads as references, so it does not read their chunks: an UPDATE keeps an
+  /// unchanged value's chunks, and a DELETE deletes them by the stored row.
+  /// </summary>
+  /// <remarks>
+  /// A column is read by the source's filters and limits, by SET expressions, RETURNING,
+  /// CHECK constraints, generated columns, indexes (key, INCLUDE, expression and partial-index
+  /// columns), this table's foreign keys, and other tables' foreign keys that reference it. A
+  /// trigger on the statement's event may read any column through OLD and NEW: then none stays
+  /// a reference; so with a sort (DELETE ... ORDER BY ... LIMIT), which holds its rows. The
+  /// executor reads references itself before triggers and foreign-key actions it meets at run
+  /// time, should the schema have changed after planning.
+  /// </remarks>
+  void LeaveUnreadValues(LogicalScan scan, TableDef table, LogicalNode source, IEnumerable<BoundExpr> setValues, BoundReturning returning, TriggerEvent ev)
+  {
+    if (catalog.TriggersOf(table.Name).Any(t => t.Event == ev))
+      return;
+    // A sort holds its rows, and may hold them outside memory: it gets values, not references.
+    if (HasSort(source))
+      return;
+    var read = new HashSet<int>();
+    ChainColumns(source, read);
+    foreach (var e in setValues)
+      ColumnsWithOuter(e, read);
+    if (returning != null)
+    {
+      foreach (var e in returning.Expressions)
+        ColumnsWithOuter(e, read);
+    }
+    foreach (var fk in table.ForeignKeys)
+      read.UnionWith(fk.Columns);
+    // CHECK and generated expressions, and other tables' references, by the names they use.
+    var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    void Names(Parsing.Expr e)
+    {
+      foreach (var node in Parsing.SqlNodes.Descendants(e))
+      {
+        if (node is Parsing.ColumnExpr ce)
+          named.Add(ce.Column);
+      }
+    }
+    foreach (var check in table.Checks)
+      Names(check.Expression);
+    foreach (var c in table.Columns)
+    {
+      // A generated column is computed again on every write: its old value is read to compare,
+      // which keeps its chunks when it comes out the same.
+      if (c.Generated != null)
+      {
+        Names(c.Generated);
+        named.Add(c.Name);
+      }
+    }
+    foreach (var other in catalog.Tables.Values)
+    {
+      foreach (var fk in other.ForeignKeys)
+      {
+        if (string.Equals(fk.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase) && fk.ParentColumns != null)
+          named.UnionWith(fk.ParentColumns);
+      }
+    }
+    var indexed = Storage.TableCodec.IndexedOrdinalsOf(table);
+    var columns = new bool[table.Columns.Length + 1];
+    var any = false;
+    foreach (var c in table.Columns)
+    {
+      if (c.Type is not (SqlType.Text or SqlType.Blob) || table.LayoutPositionOfOrdinal[c.Ordinal] < 0
+          || read.Contains(c.Ordinal) || indexed[c.Ordinal] || named.Contains(c.Name))
+        continue;
+      columns[c.Ordinal] = true;
+      any = true;
+    }
+    if (any)
+      referenceScans[scan] = new OutOfRowReferences(columns, readOnlyOnly: false);
+  }
+
+  static bool HasSort(LogicalNode node) => node switch
+  {
+    LogicalSort => true,
+    LogicalFilter f => HasSort(f.Input),
+    LogicalLimit l => HasSort(l.Input),
+    _ => false,
+  };
+
+  /// <summary>The columns the filters, sorts and limits between a DML statement's source and its scan read.</summary>
+  static void ChainColumns(LogicalNode node, HashSet<int> result)
+  {
+    switch (node)
+    {
+      case LogicalFilter f:
+        ColumnsWithOuter(f.Predicate, result);
+        ChainColumns(f.Input, result);
+        break;
+      case LogicalSort sort:
+        foreach (var k in sort.Keys)
+          ColumnsWithOuter(k.Expression, result);
+        ChainColumns(sort.Input, result);
+        break;
+      case LogicalLimit l:
+        if (l.Limit != null)
+          ColumnsWithOuter(l.Limit, result);
+        if (l.Offset != null)
+          ColumnsWithOuter(l.Offset, result);
+        ChainColumns(l.Input, result);
+        break;
+    }
+  }
+
+  /// <summary>
+  /// Lets a query's scan leave the out-of-row values of the columns that reach its results
+  /// untouched as references, which the API reads when the application asks for the value, or
+  /// streams in part (<see cref="ResultReferences"/>).
+  /// </summary>
+  /// <remarks>
+  /// Only a plain pipeline qualifies: projections, filters, limits and the trim of hidden
+  /// columns over one table scan. These move a value's reference without reading it; anything
+  /// else (sorts, joins, aggregates, DISTINCT, set operations, windows) reads every value. A
+  /// column a filter, or a projection other than the bare column, reads is read in the scan.
+  /// </remarks>
+  void LeaveResultValues(LogicalNode root)
+  {
+    var passing = new HashSet<int>(Enumerable.Range(0, root.Columns.Count));
+    var read = new HashSet<int>();
+    var node = root;
+    while (true)
+    {
+      switch (node)
+      {
+        case LogicalTrim t:
+          node = t.Input;
+          continue;
+        case LogicalLimit l:
+          if (l.Limit != null)
+            ColumnsWithOuter(l.Limit, read);
+          if (l.Offset != null)
+            ColumnsWithOuter(l.Offset, read);
+          node = l.Input;
+          continue;
+        case LogicalFilter f:
+          ColumnsWithOuter(f.Predicate, read);
+          node = f.Input;
+          continue;
+        case LogicalProject p:
+          {
+            var nextPassing = new HashSet<int>();
+            var nextRead = new HashSet<int>();
+            for (var i = 0; i < p.Expressions.Count; ++i)
+            {
+              var e = p.Expressions[i];
+              if (e is BoundColumn column)
+              {
+                if (read.Contains(i))
+                  nextRead.Add(column.Index);
+                else if (passing.Contains(i))
+                  nextPassing.Add(column.Index);
+                continue;
+              }
+              // The projection evaluates every expression, read or not.
+              ColumnsWithOuter(e, nextRead);
+            }
+            passing = nextPassing;
+            read = nextRead;
+            node = p.Input;
+            continue;
+          }
+        case LogicalScan scan:
+          {
+            var table = scan.Table;
+            if (table.View != null)
+              return;
+            var columns = new bool[table.Columns.Length + 1];
+            var any = false;
+            foreach (var c in table.Columns)
+            {
+              if (c.Type is not (SqlType.Text or SqlType.Blob) || table.LayoutPositionOfOrdinal[c.Ordinal] < 0
+                  || !passing.Contains(c.Ordinal) || read.Contains(c.Ordinal))
+                continue;
+              columns[c.Ordinal] = true;
+              any = true;
+            }
+            // A scan the query reads more than once, through a subquery, keeps its first choice.
+            if (any && !referenceScans.ContainsKey(scan))
+              referenceScans[scan] = new OutOfRowReferences(columns, readOnlyOnly: true);
+            return;
+          }
+        default:
+          return;
+      }
+    }
+  }
+
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
     Require(u.Source, AllColumns(u.Source));
@@ -1891,8 +2096,6 @@ internal sealed partial class Planner
     var scan = u.Table.View == null ? FindScan(u.Source) : null;
     if (scan != null)
       rowRefScans.Add(scan);
-    var source = BuildOperator(u.Source);
-    var (checks, names) = CompileChecks(u.Table);
     // Halloween protection: when the scan's key columns change, collect the rows first.
     var updated = u.Sets.Select(s => s.Ordinal).ToHashSet();
     var table = u.Table;
@@ -1913,6 +2116,14 @@ internal sealed partial class Planner
         }
       }
     }
+    // A subquery may read the table being updated: every row reads it as the statement
+    // found it, so the new rows are all computed before the first is written.
+    var materialize = updated.Overlaps(keyOrdinals) || u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value)) || HasSubquery(u.Source);
+    // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
+    if (scan != null && !materialize)
+      LeaveUnreadValues(scan, table, u.Source, u.Sets.Select(s => s.Value), u.Returning, TriggerEvent.Update);
+    var source = BuildOperator(u.Source);
+    var (checks, names) = CompileChecks(u.Table);
     return new UpdatePlan
     {
       Bound = u,
@@ -1920,9 +2131,7 @@ internal sealed partial class Planner
       Source = source,
       Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
       Action = u.Action,
-      // A subquery may read the table being updated: every row reads it as the statement
-      // found it, so the new rows are all computed before the first is written.
-      Materialize = updated.Overlaps(keyOrdinals) || u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value)) || HasSubquery(u.Source),
+      Materialize = materialize,
       UpdateOnce = u.HasFrom,
       Checks = checks,
       CheckNames = names,
@@ -1936,7 +2145,10 @@ internal sealed partial class Planner
     Require(d.Source, AllColumns(d.Source));
     var scan = d.Table.View == null ? FindScan(d.Source) : null;
     if (scan != null)
+    {
       rowRefScans.Add(scan);
+      LeaveUnreadValues(scan, d.Table, d.Source, [], d.Returning, TriggerEvent.Delete);
+    }
     return new DeletePlan
     {
       Bound = d,

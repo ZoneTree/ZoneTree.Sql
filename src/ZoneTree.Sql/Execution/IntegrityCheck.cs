@@ -7,7 +7,8 @@ namespace ZoneTree.Sql.Execution;
 
 /// <summary>
 /// PRAGMA integrity_check: every row decodes, every index entry matches its row and
-/// every row has its index entries, read in one consistent snapshot.
+/// every row has its index entries, every out-of-row value has its chunks with the sizes
+/// its length implies and no chunk belongs to no value, read in one consistent snapshot.
 /// </summary>
 internal static class IntegrityCheck
 {
@@ -20,6 +21,8 @@ internal static class IntegrityCheck
       var codec = new TableCodec(table);
       var row = new SqlValue[codec.RowWidth];
       var expected = table.Indexes.ToDictionary(i => i, _ => 0L);
+      var chunkKeys = new KeyBuilder();
+      long chunks = 0;
       var builder = new KeyBuilder();
       builder.WriteInt64(table.StorageId);
       var prefixLength = builder.Length;
@@ -36,15 +39,27 @@ internal static class IntegrityCheck
           if (StoreKey.Compare(in key, in upper) >= 0)
             break;
           ++rows;
+          var value = it.CurrentValue;
           try
           {
             Array.Clear(row);
-            codec.DecodeRow(in key, it.CurrentValue, row);
+            // The index checks read the indexed values; the chunks of every value are checked below.
+            codec.DecodeRow(in key, value, row, tx, referenceUnindexed: true);
           }
           catch (Exception e)
           {
             problems.Add($"row {key} of {table.Name} does not decode: {e.Message}");
             continue;
+          }
+          if (codec.OutOfRowOf(value) is { } outOfRow)
+          {
+            foreach (var (columnId, length) in outOfRow)
+            {
+              var prefix = codec.BeginOverflowPrefix(chunkKeys, in key, columnId);
+              if (Overflow.Check(tx, chunkKeys, prefix, length) is { } problem)
+                problems.Add($"out-of-row value of column {ColumnName(table, columnId)} in row {key} of {table.Name}: {problem}");
+              chunks += Overflow.ChunkCount(length);
+            }
           }
           foreach (var c in table.Columns)
           {
@@ -71,10 +86,18 @@ internal static class IntegrityCheck
         if (count != expected[index])
           problems.Add($"index {index.Name} has {count} entries for {expected[index]} rows");
       }
+      // Every chunk belongs to a value: more chunks than the values' lengths need are orphans.
+      var stored = CountKeys(tx, table.OverflowStorageId);
+      if (stored > chunks)
+        problems.Add($"{stored - chunks} out-of-row chunks of {table.Name} belong to no value");
       _ = rows;
     }
     return problems;
   }
+
+  /// <summary>A column's name by its id, or the id of a dropped column, which old rows may still hold.</summary>
+  static string ColumnName(TableDef table, int columnId) =>
+      table.Columns.FirstOrDefault(c => c.ColumnId == columnId)?.Name ?? $"#{columnId}";
 
   static long CountKeys(Transaction tx, int storageId)
   {

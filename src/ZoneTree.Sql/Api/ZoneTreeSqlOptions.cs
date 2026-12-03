@@ -126,6 +126,16 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Stored records a scan must span before it runs in parallel.</summary>
   public long ParallelScanThreshold { get; set; } = 100_000;
 
+  /// <summary>
+  /// The longest TEXT or BLOB value, in bytes, that a row holds inline. A longer value is stored
+  /// out of row, in 64 KiB chunks next to the table, so scans and point reads of other columns,
+  /// the row cache and updates of other columns do not carry it (docs/design.md §3.1). The default,
+  /// 4096, is about where SQLite moves a value to overflow pages with its default 4 KB page.
+  /// <see cref="int.MaxValue"/> keeps every value in its row. Each stored value records where it
+  /// is, so a database opens with any threshold: it applies to the values written from then on.
+  /// </summary>
+  public int OutOfRowThreshold { get; set; } = 4096;
+
   /// <summary>For tests: splits every eligible scan into this many partitions by sampling its keys.</summary>
   internal int ForceParallelPartitions { get; set; }
 

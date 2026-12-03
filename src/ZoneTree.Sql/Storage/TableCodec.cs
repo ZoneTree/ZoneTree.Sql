@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Transactions;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Storage;
@@ -21,6 +22,11 @@ internal sealed class TableCodec
 
   /// <summary>Index entry keys have their own builder, so a row key's bytes stay valid while entries are built.</summary>
   readonly KeyBuilder entryKeys = new();
+
+  /// <summary>The keys of out-of-row chunks read while decoding.</summary>
+  readonly KeyBuilder overflowKeys = new();
+
+  bool[] indexed;
 
   readonly SqlValue[] layoutValues;
 
@@ -187,12 +193,139 @@ internal sealed class TableCodec
 
   // ───────────────────────────── Rows ─────────────────────────────
 
-  public byte[] EncodeRow(ReadOnlySpan<SqlValue> row)
+  /// <summary>
+  /// Encodes a row in the current layout. TEXT and BLOB values longer than threshold, and
+  /// references to out-of-row values, get descriptors and set outOfRow: the caller writes the
+  /// chunks of the values that need them.
+  /// </summary>
+  public byte[] EncodeRow(ReadOnlySpan<SqlValue> row, int threshold, out bool outOfRow)
+  {
+    StageRow(row);
+    return Table.Layout.Encode(layoutValues, threshold, out outOfRow);
+  }
+
+  /// <summary>
+  /// Copies a row's stored values into layout order for <see cref="EncodeStaged"/>; a caller may
+  /// replace some first, as an update replaces an unchanged out-of-row value by a reference that keeps it.
+  /// </summary>
+  public Span<SqlValue> StageRow(ReadOnlySpan<SqlValue> row)
   {
     var ordinals = Table.StoredOrdinals;
     for (var p = 0; p < ordinals.Length; ++p)
       layoutValues[p] = row[ordinals[p]];
-    return Table.Layout.Encode(layoutValues);
+    return layoutValues;
+  }
+
+  /// <summary>Encodes the values <see cref="StageRow"/> staged.</summary>
+  public byte[] EncodeStaged(int threshold, out bool outOfRow) => Table.Layout.Encode(layoutValues, threshold, out outOfRow);
+
+  /// <summary>
+  /// For each ordinal (and the rowid's slot), true when the row's key or an index reads the
+  /// column: a primary-key column (a collated one keeps its value in the row too), or an index's
+  /// key or INCLUDE column, a column in a key expression or in a partial index's condition. Key and
+  /// index maintenance needs these values; others may stay out-of-row references.
+  /// </summary>
+  public bool[] IndexedOrdinals => indexed ??= IndexedOrdinalsOf(Table);
+
+  public static bool[] IndexedOrdinalsOf(TableDef table)
+  {
+    var result = new bool[table.Columns.Length + 1];
+    foreach (var k in table.Key)
+    {
+      if (k.Ordinal >= 0)
+        result[k.Ordinal] = true;
+    }
+    foreach (var index in table.Indexes)
+    {
+      foreach (var c in index.Columns)
+      {
+        if (!c.IsExpression)
+          result[c.Ordinal] = true;
+      }
+      foreach (var o in index.Include)
+        result[o] = true;
+      if (index.HasExpressions)
+      {
+        var columns = new HashSet<int>();
+        foreach (var e in index.KeyExpressions.Bound)
+        {
+          if (e != null)
+            Binding.BoundExprs.Columns(e, columns);
+        }
+        foreach (var o in columns)
+        {
+          if (o >= 0 && o < result.Length)
+            result[o] = true;
+        }
+      }
+      if (index.Where != null)
+      {
+        // Unbound: every column the condition names, which covers the ones it reads.
+        foreach (var node in Parsing.SqlNodes.Descendants(index.Where))
+        {
+          if (node is Parsing.ColumnExpr ce && table.FindColumn(ce.Column) is { } column)
+            result[column.Ordinal] = true;
+        }
+      }
+    }
+    return result;
+  }
+
+  /// <summary>Writes the key prefix of the chunks of a row's value in a column into the builder; returns its length.</summary>
+  public int BeginOverflowPrefix(KeyBuilder b, in StoreKey rowKey, int columnId)
+  {
+    var bytes = KeyBytes(in rowKey, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    return Overflow.BeginPrefix(b, Table.OverflowStorageId, bytes.AsSpan(reader.Position, length - reader.Position), columnId);
+  }
+
+  /// <summary>True when a stored row has out-of-row values.</summary>
+  public static bool HasOutOfRow(byte[] value) => (value[0] & Overflow.RowFlag) != 0;
+
+  /// <summary>
+  /// The out-of-row values of a stored row, read in its own layout, so a dropped column's count
+  /// too: (column id, length) pairs. Null when the row has none.
+  /// </summary>
+  public List<(int ColumnId, int Length)> OutOfRowOf(byte[] value)
+  {
+    if (!HasOutOfRow(value))
+      return null;
+    var layout = LayoutOf(value, out var header);
+    var reader = new RowReader(value, layout, header);
+    var result = new List<(int ColumnId, int Length)>();
+    for (var p = 0; p < layout.Count; ++p)
+    {
+      if (layout.IsVariable[p] && !reader.IsNull(p) && reader.IsOutOfRow(p))
+        result.Add((layout.ColumnIds[p], reader.OutOfRowLength(p)));
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// An out-of-row value of the row whose key bytes start at the row key: read into one array,
+  /// or, when reference is set, a reference that reads it later.
+  /// </summary>
+  BytesRef OutOfRow(Transaction tx, byte[] keyBytes, int suffixStart, int keyLength, int columnId, int length, bool reference)
+  {
+    var b = overflowKeys;
+    var prefix = Overflow.BeginPrefix(b, Table.OverflowStorageId, keyBytes.AsSpan(suffixStart, keyLength - suffixStart), columnId);
+    return reference ? Overflow.Reference(b, prefix, length) : new BytesRef(Overflow.Read(tx, b, prefix, length));
+  }
+
+  /// <summary>Reads the value a reference stands for, in the given transaction.</summary>
+  public BytesRef Resolve(Transaction tx, in BytesRef reference) => Overflow.Read(tx, overflowKeys, in reference);
+
+  /// <summary>The value at a position of a row, its out-of-row value read or referenced.</summary>
+  SqlValue Get(in RowReader reader, int position, Transaction tx, in StoreKey key, bool reference)
+  {
+    if (!reader.HasOutOfRow || !reader.Layout.IsVariable[position] || reader.IsNull(position) || !reader.IsOutOfRow(position))
+      return reader.Get(position);
+    var bytes = KeyBytes(in key, out var length);
+    var keyReader = new KeyReader(bytes, 0, length);
+    keyReader.Skip();
+    var value = OutOfRow(tx, bytes, keyReader.Position, length, reader.Layout.ColumnIds[position], reader.OutOfRowLength(position), reference);
+    return reader.Layout.Types[position] == SqlType.Text ? SqlValue.Text(in value) : SqlValue.Blob(in value);
   }
 
   int[] LayoutMap(RowLayout layout)
@@ -216,17 +349,23 @@ internal sealed class TableCodec
     return layout;
   }
 
-  /// <summary>Decodes a whole row into values by ordinal (and the rowid).</summary>
-  public void DecodeRow(in StoreKey key, byte[] value, Span<SqlValue> row)
+  /// <summary>
+  /// Decodes a whole row into values by ordinal (and the rowid). Out-of-row values are read in
+  /// tx; with referenceUnindexed, those of columns no index reads stay references instead
+  /// (<see cref="IndexedOrdinals"/>), for callers that only maintain indexes.
+  /// </summary>
+  public void DecodeRow(in StoreKey key, byte[] value, Span<SqlValue> row, Transaction tx, bool referenceUnindexed = false)
   {
     DecodeKey(in key, row, null);
     var layout = LayoutOf(value, out var header);
     var reader = new RowReader(value, layout, header);
+    var outOfRow = reader.HasOutOfRow;
+    var indexedOrdinals = outOfRow && referenceUnindexed ? IndexedOrdinals : null;
     if (layout == Table.Layout)
     {
       var ordinals = Table.StoredOrdinals;
       for (var p = 0; p < ordinals.Length; ++p)
-        row[ordinals[p]] = reader.Get(p);
+        row[ordinals[p]] = outOfRow ? Get(in reader, p, tx, in key, indexedOrdinals != null && !indexedOrdinals[ordinals[p]]) : reader.Get(p);
       return;
     }
     var map = LayoutMap(layout);
@@ -235,7 +374,7 @@ internal sealed class TableCodec
       if (Table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && Table.LayoutPositionOfOrdinal[c.Ordinal] < 0)
         continue;
       var p = map[c.Ordinal];
-      row[c.Ordinal] = p >= 0 ? reader.Get(p) : MissingValue(c);
+      row[c.Ordinal] = p >= 0 ? Get(in reader, p, tx, in key, indexedOrdinals != null && !indexedOrdinals[c.Ordinal]) : MissingValue(c);
     }
   }
 
@@ -294,14 +433,16 @@ internal sealed class TableCodec
 
   /// <summary>
   /// Decodes the needed output columns of a stored row into row `row` of the chunk:
-  /// the table's columns by ordinal, then the rowid.
+  /// the table's columns by ordinal, then the rowid. An out-of-row value is read in tx, or,
+  /// for a column that references marks, left as a reference to its chunks.
   /// </summary>
-  public void DecodeInto(in StoreKey key, byte[] value, DataChunk chunk, int row, bool[] needed, bool anyStoredNeeded)
+  public void DecodeInto(in StoreKey key, byte[] value, DataChunk chunk, int row, bool[] needed, bool anyStoredNeeded, Transaction tx, bool[] references = null)
   {
     var columns = chunk.Columns;
     var bytes = KeyBytes(in key, out var length);
     var reader = new KeyReader(bytes, 0, length);
     reader.Skip();
+    var suffixStart = reader.Position;
     if (Table.IsRowidTable)
     {
       var rowid = reader.ReadInt64();
@@ -335,6 +476,7 @@ internal sealed class TableCodec
       return;
     var layout = LayoutOf(value, out var header);
     var rr = new RowReader(value, layout, header);
+    var outOfRow = rr.HasOutOfRow;
     if (layout == Table.Layout)
     {
       var ordinals = Table.StoredOrdinals;
@@ -357,7 +499,9 @@ internal sealed class TableCodec
             break;
           case SqlType.Text:
           case SqlType.Blob:
-            vector.Bytes[row] = rr.GetBytes(p);
+            vector.Bytes[row] = outOfRow && rr.IsOutOfRow(p)
+                ? OutOfRow(tx, bytes, suffixStart, length, layout.ColumnIds[p], rr.OutOfRowLength(p), references != null && references[ordinal])
+                : rr.GetBytes(p);
             break;
           case SqlType.Decimal:
             vector.Dec[row] = rr.GetDecimal(p);
@@ -378,7 +522,7 @@ internal sealed class TableCodec
       if (!needed[c.Ordinal] || Table.LayoutPositionOfOrdinal[c.Ordinal] < 0 && Table.KeyPositionOfOrdinal[c.Ordinal] >= 0)
         continue;
       var p = map[c.Ordinal];
-      var v = p >= 0 ? rr.Get(p) : MissingValue(c);
+      var v = p >= 0 ? (outOfRow ? Get(in rr, p, tx, in key, references != null && references[c.Ordinal]) : rr.Get(p)) : MissingValue(c);
       columns[c.Ordinal].Set(row, in v);
     }
   }
