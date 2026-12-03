@@ -700,6 +700,9 @@ internal sealed class DmlExecutor
         var n = chunk.Count;
         if (n == 0)
           continue;
+        // Rows read before the first write are held: past a memory limit the statement fails cleanly.
+        if (plan.Materialize)
+          context.Memory?.Reserve(n * (64L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
         var sets = new Vector[plan.Sets.Length];
         for (var i = 0; i < sets.Length; ++i)
           sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
@@ -804,6 +807,8 @@ internal sealed class DmlExecutor
       DataChunk chunk;
       while ((chunk = plan.Source.Next(context)) != null)
       {
+        // The rows to delete are held until the scan ends: past a memory limit the statement fails cleanly.
+        context.Memory?.Reserve(chunk.Count * (32L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
         for (var r = 0; r < chunk.Count; ++r)
         {
           var old = new SqlValue[w.Codec.RowWidth];

@@ -638,8 +638,9 @@ applications that must bound a statement's memory.
   - Everything else that holds rows reserves outright, and past the limit fails the statement with `NoMem`
     (7, SQLite's `SQLITE_NOMEM`): `query memory limit exceeded: 268435456 bytes`. These are the input of
     several window functions over one query, and a single window function's partition, materialized CTEs
-    and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows of
-    `INSERT ... SELECT`, and `RETURNING` rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
+    and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows that
+    `INSERT ... SELECT`, `DELETE` and a spooling `UPDATE` (§8.5) read before they write, and `RETURNING`
+    rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
     grow inside groups that stay in memory: their growth counts against the budget, and when it does not
     fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
     (`LIMIT` up to 100,000 rows) keeps its heap in memory and reserves it.

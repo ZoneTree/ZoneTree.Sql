@@ -311,7 +311,7 @@ public sealed class SpillTests
   }
 
   [Test]
-  public void ReturningRowsAreReserved()
+  public void ReturningAndDeletedRowsAreReserved()
   {
     using var db = Open(0);
     using var s = db.OpenSession();
@@ -320,8 +320,12 @@ public sealed class SpillTests
     s.QueryMemoryLimit = 32 * 1024;
     var e = Assert.Throws<ZoneTreeSqlException>(() => Rows(s, "INSERT INTO copy SELECT id, big FROM t RETURNING big", sort: false));
     Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    // A DELETE holds the rows it deletes until its scan ends.
+    e = Assert.Throws<ZoneTreeSqlException>(() => s.Execute("DELETE FROM t WHERE id > 10"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
     s.QueryMemoryLimit = 0;
     Assert.That(Rows(s, "SELECT count(*) FROM copy", sort: false), Is.EqualTo(new[] { "0" }));
+    Assert.That(Rows(s, "SELECT count(*) FROM t", sort: false), Is.EqualTo(new[] { "3000" }));
   }
 
   [Test]
