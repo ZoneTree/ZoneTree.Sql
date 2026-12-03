@@ -819,6 +819,30 @@ internal static class Kernels
     return bad == Vector<long>.Zero;
   }
 
+  /// <summary>
+  /// result[i] = (double)values[i], rounded to nearest as the scalar conversion rounds: the
+  /// widening cast of integers to reals, which avg and total of integers make on every row.
+  /// </summary>
+  /// <remarks>
+  /// Without AVX-512, the JIT converts a vector by splitting each value into 32-bit halves,
+  /// each exact as a double, and adding them, which rounds once: the same result.
+  /// </remarks>
+  public static void ToDouble(ReadOnlySpan<long> values, Span<double> result)
+  {
+    var n = result.Length;
+    values = values[..n];
+    var i = 0;
+    if (UseVectors)
+    {
+      ref var s = ref MemoryMarshal.GetReference(values);
+      ref var o = ref MemoryMarshal.GetReference(result);
+      for (; i <= n - Vector<long>.Count; i += Vector<long>.Count)
+        Vector.ConvertToDouble(Vector.LoadUnsafe(ref s, (nuint)i)).StoreUnsafe(ref o, (nuint)i);
+    }
+    for (; i < n; ++i)
+      result[i] = values[i];
+  }
+
   // ───────────────────────────── Text ─────────────────────────────
 
   /// <summary>ASCII upper-case letters to lower case, every other byte unchanged: LIKE's folding.</summary>

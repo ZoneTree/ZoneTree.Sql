@@ -350,6 +350,28 @@ public sealed class KernelTests
     }
   }
 
+  [Test]
+  public void IntegersToReals()
+  {
+    var random = new Random(15);
+    foreach (var n in Lengths())
+    {
+      var x = Longs(random, n);
+      // Integers that round to a double: odd values past 2^53, halfway cases among them.
+      for (var i = 0; i < n; i += 3)
+        x[i] = ((1L << 53) + 1 + 2L * random.Next(1000)) * (random.Next(2) == 0 ? 1 : -1) << random.Next(9);
+      var (scalar, vector) = Both(() =>
+      {
+        var o = new double[n];
+        Kernels.ToDouble(x, o);
+        return o.Select(BitConverter.DoubleToInt64Bits).ToArray();
+      });
+      var reference = x.Select(v => BitConverter.DoubleToInt64Bits(v)).ToArray();
+      Assert.That(scalar, Is.EqualTo(reference), $"scalar n={n}");
+      Assert.That(vector, Is.EqualTo(reference), $"vector n={n}");
+    }
+  }
+
   static byte Fold(byte b) => b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
 
   [Test]

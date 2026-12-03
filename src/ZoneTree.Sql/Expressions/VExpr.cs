@@ -958,6 +958,12 @@ internal sealed class VCast : VExpr
     // Fast paths for the common widenings.
     if (source.Physical() == PhysicalType.Int64 && Type == SqlType.Real)
     {
+      if (!v.IsConstant)
+      {
+        Kernels.ToDouble(v.I64, o.F64.AsSpan(0, count));
+        VectorKernels.PropagateNulls(v, o, count);
+        return o;
+      }
       for (var i = 0; i < count; ++i)
       {
         if (v.IsNull(i))
