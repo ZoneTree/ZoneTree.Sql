@@ -1069,47 +1069,49 @@ internal sealed partial class SetOperationOp
         continue;
       if (op == Parsing.CompoundOperator.UnionAll)
         return chunk;
+      // INTERSECT and EXCEPT keep only the rows that pass, before deduplicating: whether a row
+      // passes depends on its value alone, so this keeps the first occurrence of each, and the
+      // rows that spill pass already.
+      var columns = chunk.Columns;
+      var count = n;
+      Vector sequences;
+      if (Membership)
+      {
+        count = Qualifying(rightRows, chunk.Columns, null, sequence, n);
+        sequence += n;
+        if (count == 0)
+          continue;
+        columns = filteredRows.Columns[..Types.Length];
+        sequences = filteredRows.Columns[Types.Length];
+      }
+      else
+      {
+        sequences = SpillingAggregator.Sequence(ref sequenceVector, sequence, n);
+        sequence += n;
+      }
       if (distinct.Spilling)
       {
-        if (Membership)
-        {
-          var count = Qualifying(rightRows, chunk.Columns, null, sequence, n);
-          if (count > 0)
-            distinct.Add(filteredRows.Columns[..Types.Length], [], null, filteredRows.Columns[Types.Length], count);
-        }
-        else
-          distinct.Add(chunk.Columns, [], null, SpillingAggregator.Sequence(ref sequenceVector, sequence, n), n);
-        sequence += n;
+        distinct.Add(columns, [], null, sequences, count);
         continue;
       }
       var before = seen.Count;
-      distinct.Add(chunk.Columns, [], null, SpillingAggregator.Sequence(ref sequenceVector, sequence, n), n);
-      sequence += n;
+      distinct.Add(columns, [], null, sequences, count);
       if (seen.Count == before)
         continue;
-      if (Membership)
-      {
-        if (membership.Length < n)
-          membership = new int[n];
-        rightRows.Find(chunk.Columns, n, membership);
-      }
       var ids = distinct.Ids;
       var selection = new List<int>();
       var nextNew = before;
-      for (var i = 0; i < n; ++i)
+      for (var i = 0; i < count; ++i)
       {
         if (ids[i] != nextNew)
           continue;
         ++nextNew;
-        if (!Membership || membership[i] >= 0 == (op == Parsing.CompoundOperator.Intersect))
-          selection.Add(i);
+        selection.Add(i);
       }
-      if (selection.Count == 0)
-        continue;
       output ??= NewChunk(Types);
       var sel = selection.ToArray();
       for (var c = 0; c < Types.Length; ++c)
-        output.Columns[c].Gather(chunk.Columns[c], sel);
+        output.Columns[c].Gather(columns[c], sel);
       output.Count = sel.Length;
       return output;
     }

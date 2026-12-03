@@ -201,6 +201,15 @@ public sealed class SpillTests
         "SELECT id % 1400 FROM t INTERSECT SELECT id FROM u"], sort: false);
   }
 
+  [Test]
+  public void SetOperationsWithASmallRightSideSpillTheirLeftRows()
+  {
+    // The right side fits; the left side's distinct rows do not, and only those that pass may spill.
+    Compare(["SELECT id % 1000, id % 7 FROM t EXCEPT SELECT k, x % 7 FROM u WHERE k < 40"], sort: false);
+    Compare(["SELECT id % 1000, id % 7 FROM t INTERSECT SELECT k, x % 7 FROM u WHERE k < 40",
+        "SELECT s, id % 900 FROM t INTERSECT SELECT w, k FROM u WHERE k < 30"], sort: false, expectSpill: false);
+  }
+
   static readonly string[] WindowQueries =
   [
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v) FROM t",
