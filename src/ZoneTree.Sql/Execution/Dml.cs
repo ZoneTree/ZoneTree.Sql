@@ -737,6 +737,49 @@ internal sealed class DmlExecutor
     return result;
   }
 
+  /// <summary>
+  /// Reads the out-of-row values the scan left as references (Storage/Overflow.cs) in the given
+  /// columns of a row, all when ordinals is null, and in the same columns of its new version,
+  /// which keeps a reference it did not change. Triggers and foreign-key actions read values the
+  /// plan did not know about, should the schema have changed after planning; they must run
+  /// before the write, which may replace or delete the chunks.
+  /// </summary>
+  void ResolveReferences(Transactions.Transaction tx, SqlValue[] row, SqlValue[] updated, HashSet<int> ordinals)
+  {
+    for (var o = 0; o < row.Length; ++o)
+    {
+      if (ordinals != null && !ordinals.Contains(o))
+        continue;
+      if (Overflow.IsReference(in row[o]))
+      {
+        var reference = row[o].Bytes;
+        var resolved = Resolve(tx, in row[o]);
+        if (updated != null && Overflow.IsReference(in updated[o]) && ReferenceEquals(updated[o].Bytes.Array, reference.Array))
+          updated[o] = resolved;
+        row[o] = resolved;
+      }
+      if (updated != null && Overflow.IsReference(in updated[o]))
+        updated[o] = Resolve(tx, in updated[o]);
+    }
+  }
+
+  SqlValue Resolve(Transactions.Transaction tx, in SqlValue value)
+  {
+    var bytes = writer.Codec.Resolve(tx, value.Bytes);
+    return value.Type == SqlType.Text ? SqlValue.Text(in bytes) : SqlValue.Blob(in bytes);
+  }
+
+  /// <summary>True when a row holds a reference to an out-of-row value.</summary>
+  static bool HasReferences(SqlValue[] row)
+  {
+    foreach (ref readonly var v in row.AsSpan())
+    {
+      if (Overflow.IsReference(in v))
+        return true;
+    }
+    return false;
+  }
+
   void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result)
   {
     var table = plan.Table;
@@ -759,13 +802,20 @@ internal sealed class DmlExecutor
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
     HashSet<int> setOrdinals = null;
+    var references = HasReferences(old) || HasReferences(updated);
     if (before.Length > 0 || after.Length > 0)
+    {
       setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
+      if (references)
+        ResolveReferences(context.Transaction, old, updated, null);
+    }
     if (before.Length > 0 && !Fire(context, table, before, old, updated, setOrdinals))
       return;
     var keys = Keys(context);
     if (keys != null && table.ForeignKeys.Count > 0)
       keys.CheckParents(table, updated, context, setOrdinals ?? plan.Sets.Select(x => x.Ordinal).ToHashSet());
+    if (references && keys != null && keys.Referencing(table).Count > 0)
+      ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
       return;
     ++result.Changes;
@@ -830,6 +880,11 @@ internal sealed class DmlExecutor
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     foreach (var (key, value, old) in targets)
     {
+      // The chunks go with the row: whatever reads a value the scan left unread reads it first.
+      if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
+        ResolveReferences(tx, old, null, null);
+      if (HasReferences(old) && Keys(context) is { } parentKeys && parentKeys.Referencing(table).Count > 0)
+        ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
       if (before.Length > 0)
       {
         if (!Fire(context, table, before, old, null, null))

@@ -87,6 +87,10 @@ internal static class Functions
         Deterministic = deterministic,
       };
 
+  /// <summary>The length of a blob a function makes: too big past SQLite's SQLITE_MAX_LENGTH.</summary>
+  static int BlobLength(long length) =>
+      length > Storage.Overflow.MaxLength ? throw Storage.Overflow.TooBig() : (int)Math.Max(length, 0);
+
   static SqlType[] Repeat(SqlType type, int n)
   {
     var a = new SqlType[n];
@@ -312,14 +316,15 @@ internal static class Functions
     }
 
     Register("random", 0, 0, t => Make("random", SqlType.Integer, [], static (_, _) => SqlValue.Integer(Random.Shared.NextInt64(long.MinValue, long.MaxValue)), deterministic: false));
+    // A blob longer than SQLite's SQLITE_MAX_LENGTH is too big, as in SQLite.
     Register("randomblob", 1, 1, t => Make("randomblob", SqlType.Blob, [SqlType.Integer], static (a, _) =>
     {
-      var b = new byte[Math.Max(1, (int)Math.Min(a[0].Int64, 1 << 30))];
+      var b = new byte[Math.Max(1, BlobLength(a[0].Int64))];
       Random.Shared.NextBytes(b);
       return SqlValue.Blob(b);
     }, deterministic: false));
     Register("zeroblob", 1, 1, t => Make("zeroblob", SqlType.Blob, [SqlType.Integer], static (a, _) =>
-        SqlValue.Blob(new byte[Math.Max(0, (int)Math.Min(a[0].Int64, 1 << 30))])));
+        SqlValue.Blob(new byte[Math.Max(0, BlobLength(a[0].Int64))])));
 
     Register("char", 0, int.MaxValue, t => Make("char", SqlType.Text, Repeat(SqlType.Integer, t.Length), static (a, _) =>
     {

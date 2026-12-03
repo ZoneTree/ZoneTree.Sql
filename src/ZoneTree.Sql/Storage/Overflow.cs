@@ -175,3 +175,26 @@ internal static class Overflow
     }
   }
 }
+
+/// <summary>
+/// An out-of-row value a query's scan left unread: reads parts of it, in the transaction that
+/// read its row, for ADO.NET's GetBytes, GetChars and GetStream.
+/// </summary>
+internal sealed class OutOfRowValue(Transaction tx, BytesRef reference)
+{
+  readonly KeyBuilder keys = new();
+
+  public int Length => reference.Length;
+
+  /// <summary>Reads bytes [offset, offset + destination.Length), which lie within the value, from the chunks that hold them.</summary>
+  public void Read(long offset, Span<byte> destination)
+  {
+    if (destination.Length == 0)
+      return;
+    var prefix = Overflow.BeginPrefix(keys, in reference);
+    Overflow.ReadRange(tx, keys, prefix, reference.Length, offset, destination);
+  }
+
+  /// <summary>Reads the whole value.</summary>
+  public byte[] ReadAll() => Overflow.Read(tx, keys, Overflow.BeginPrefix(keys, in reference), reference.Length);
+}

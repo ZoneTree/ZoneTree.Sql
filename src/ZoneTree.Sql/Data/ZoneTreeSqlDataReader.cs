@@ -86,6 +86,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   public override bool Read()
   {
+    LeaveRow();
     if (current == null)
       return false;
     if (firstRowPending)
@@ -98,6 +99,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   public override bool NextResult()
   {
+    LeaveRow();
     if (closed)
       return false;
     current?.Reset();
@@ -217,8 +219,56 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     };
   }
 
+  // ───────────────────────── Parts of out-of-row values ─────────────────────────
+  //
+  // A query's scan leaves a large value that goes to the results untouched out of row, as a
+  // reference to its chunks (docs/design.md §3.1). GetBytes, GetChars and GetStream then read
+  // only the chunks they need, in the transaction of the statement, while the reader is on the row.
+
+  /// <summary>The streams handed out for the current row, which read the rest of their values when it moves on.</summary>
+  List<OutOfRowStream> streams;
+
+  /// <summary>The text cursors of the current row's columns, so sequential GetChars calls decode once.</summary>
+  Dictionary<int, OutOfRowText> texts;
+
+  long textsRow = -1;
+
+  void LeaveRow()
+  {
+    if (streams != null)
+    {
+      foreach (var stream in streams)
+      {
+        if (!stream.IsDisposed)
+          stream.Detach();
+      }
+      streams = null;
+    }
+    texts = null;
+  }
+
+  OutOfRowText Text(int ordinal, Storage.OutOfRowValue value)
+  {
+    if (texts == null || textsRow != Current.RowNumber)
+    {
+      texts = [];
+      textsRow = Current.RowNumber;
+    }
+    if (!texts.TryGetValue(ordinal, out var text))
+      texts[ordinal] = text = new OutOfRowText(value);
+    return text;
+  }
+
   public override long GetBytes(int ordinal, long dataOffset, byte[] buffer, int bufferOffset, int length)
   {
+    if (Current.TryGetOutOfRow(ordinal, out var value))
+    {
+      if (buffer == null)
+        return value.Length;
+      var count = (int)Math.Max(0, Math.Min(length, value.Length - dataOffset));
+      value.Read(dataOffset, buffer.AsSpan(bufferOffset, count));
+      return count;
+    }
     var span = Current.GetUtf8(ordinal);
     if (buffer == null)
       return span.Length;
@@ -229,6 +279,13 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
   {
+    if (Current.GetColumnType(ordinal) == SqlType.Text && Current.TryGetOutOfRow(ordinal, out var value))
+    {
+      var text = Text(ordinal, value);
+      if (buffer == null)
+        return text.CharCount();
+      return text.Read(dataOffset, buffer.AsSpan(bufferOffset, length));
+    }
     var s = Current.GetString(ordinal) ?? "";
     if (buffer == null)
       return s.Length;
@@ -237,9 +294,28 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return n;
   }
 
-  public override Stream GetStream(int ordinal) => new MemoryStream(Current.GetBlob(ordinal) ?? [], writable: false);
+  public override Stream GetStream(int ordinal)
+  {
+    if (Current.TryGetOutOfRow(ordinal, out var value))
+    {
+      var stream = new OutOfRowStream(value);
+      (streams ??= []).Add(stream);
+      return stream;
+    }
+    var v = Current.GetValue(ordinal);
+    if (v.Type is SqlType.Text or SqlType.Blob && !v.IsNull)
+    {
+      // The bytes are immutable: the stream reads them in place.
+      var b = v.Bytes;
+      return new MemoryStream(b.Array, b.Offset, b.Length, writable: false);
+    }
+    return new MemoryStream(Current.GetBlob(ordinal) ?? [], writable: false);
+  }
 
-  public override TextReader GetTextReader(int ordinal) => new StringReader(Current.GetString(ordinal) ?? "");
+  public override TextReader GetTextReader(int ordinal) =>
+      Current.TryGetOutOfRow(ordinal, out _)
+          ? new StreamReader(GetStream(ordinal), Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
+          : new StringReader(Current.GetString(ordinal) ?? "");
 
   public override T GetFieldValue<T>(int ordinal)
   {
@@ -344,6 +420,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   {
     if (closed)
       return;
+    LeaveRow();
     closed = true;
     current?.Reset();
     // Statements after the current one still run, as ADO.NET providers run them on close.
