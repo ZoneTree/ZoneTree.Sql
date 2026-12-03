@@ -229,6 +229,61 @@ public sealed class SpillTests
   ], sort: false, expectSpill: false);
 
   [Test]
+  public void CorrelatedSubqueriesSpillOnEveryRun() => Compare(
+  [
+    "SELECT id, (SELECT count(*) FROM (SELECT DISTINCT t2.g, t2.s FROM t t2 WHERE t2.v > t.v)) FROM t WHERE id % 250 = 0",
+    "SELECT id, (SELECT group_concat(g) FROM (SELECT g FROM t t2 WHERE t2.v < t.v ORDER BY big LIMIT 150000)) FROM t WHERE id % 400 = 0",
+    "SELECT id FROM t WHERE v IN (SELECT u.x FROM u JOIN t t3 ON t3.g = u.k WHERE t3.id % 50 = t.id % 50) AND id % 100 = 0",
+  ], sort: false);
+
+  [Test]
+  public void StatementsThatWriteFromSpillingQueries()
+  {
+    using var referenceDb = Open(0);
+    using var spillDb = Open(Tiny);
+    using var reference = referenceDb.OpenSession();
+    using var spilled = spillDb.OpenSession();
+    foreach (var s in new[] { reference, spilled })
+    {
+      Fill(s);
+      s.Execute("CREATE TABLE copy (n INTEGER PRIMARY KEY, id INTEGER, big TEXT)");
+      s.Execute("CREATE TABLE totals (g INTEGER, c INTEGER, list TEXT)");
+      s.Execute("INSERT INTO copy SELECT row_number() OVER (ORDER BY big), id, big FROM t");
+      s.Execute("INSERT INTO totals SELECT g, count(*), group_concat(s) FROM t GROUP BY g");
+      s.Execute("UPDATE copy SET big = (SELECT max(t.s) FROM t WHERE t.g = copy.id % 400) WHERE n % 3 = 0");
+      s.Execute("DELETE FROM copy WHERE id IN (SELECT DISTINCT t.id FROM t JOIN u ON u.k = t.g WHERE u.x > 500)");
+    }
+    foreach (var sql in new[] { "SELECT * FROM copy ORDER BY n", "SELECT * FROM totals ORDER BY rowid" })
+      Assert.That(Rows(spilled, sql, sort: false), Is.EqualTo(Rows(reference, sql, sort: false)), sql);
+    Assert.That(spillDb.SpillFiles, Is.GreaterThan(0));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
+  public void APreparedStatementSpillsOnEveryExecution()
+  {
+    using var db = Open(Tiny);
+    using var s = db.OpenSession();
+    Fill(s);
+    using var q = s.Prepare("SELECT g, count(*), max(big) FROM t WHERE v > ?1 GROUP BY g ORDER BY 3 DESC, 1");
+    List<string> Run(int v)
+    {
+      q.Reset();
+      q.Bind(1, v);
+      var rows = new List<string>();
+      while (q.Step())
+        rows.Add(q.GetValue(0) + "|" + q.GetValue(1) + "|" + q.GetValue(2));
+      return rows;
+    }
+    var first = Run(100);
+    var before = db.SpillFiles;
+    Assert.That(Run(500), Has.Count.GreaterThan(0));
+    Assert.That(Run(100), Is.EqualTo(first));
+    Assert.That(db.SpillFiles, Is.GreaterThan(before));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
   public void ParallelSortsMatchSerial() => Compare(SortQueries, sort: false, parallel: true);
 
   [Test]
