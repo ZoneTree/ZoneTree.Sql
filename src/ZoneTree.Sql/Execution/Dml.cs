@@ -802,11 +802,10 @@ internal sealed class DmlExecutor
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
     HashSet<int> setOrdinals = null;
-    var references = HasReferences(old) || HasReferences(updated);
     if (before.Length > 0 || after.Length > 0)
     {
       setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
-      if (references)
+      if (HasReferences(old) || HasReferences(updated))
         ResolveReferences(context.Transaction, old, updated, null);
     }
     if (before.Length > 0 && !Fire(context, table, before, old, updated, setOrdinals))
@@ -814,7 +813,7 @@ internal sealed class DmlExecutor
     var keys = Keys(context);
     if (keys != null && table.ForeignKeys.Count > 0)
       keys.CheckParents(table, updated, context, setOrdinals ?? plan.Sets.Select(x => x.Ordinal).ToHashSet());
-    if (references && keys != null && keys.Referencing(table).Count > 0)
+    if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
       return;
@@ -883,7 +882,7 @@ internal sealed class DmlExecutor
       // The chunks go with the row: whatever reads a value the scan left unread reads it first.
       if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
         ResolveReferences(tx, old, null, null);
-      if (HasReferences(old) && Keys(context) is { } parentKeys && parentKeys.Referencing(table).Count > 0)
+      if (Keys(context) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
       if (before.Length > 0)
       {

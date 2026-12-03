@@ -436,13 +436,14 @@ internal sealed class TableWriter
   /// is only its length: a reference the scan left unread, or a value read and equal to the old
   /// one. A changed value is written over the old chunks, and the chunks past its end are
   /// deleted; a value that moves inline, turns NULL or leaves the layout loses them all. A new key
-  /// moves every value.
+  /// moves every value. A kept value that the threshold would now keep inline stays out of row:
+  /// its staged value becomes a reference, which encodes as its descriptor.
   /// <para>
   /// The old row is read again first: a trigger, a cascade or a REPLACE of this statement may have
   /// changed or deleted it since the scan, and the chunks to keep or replace are the stored row's.
   /// </para>
   /// </remarks>
-  bool UpdateOutOfRow(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, in StoreKey newKey, bool keyChanged, SqlValue[] newRow)
+  bool UpdateOutOfRow(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, in StoreKey newKey, bool keyChanged, SqlValue[] newRow, Span<SqlValue> staged)
   {
     List<(int ColumnId, int Length)> old = null;
     var sameRow = true;
@@ -483,15 +484,17 @@ internal sealed class TableWriter
       if (v.IsNull)
         continue;
       var bytes = v.Bytes;
-      if (!RowLayout.IsOutOfRow(in bytes, threshold))
-        continue;
       if (previous >= 0 && !keyChanged && sameRow
           && (Overflow.IsReference(in bytes) || SameValue(in oldRow[ordinals[p]], in bytes)))
       {
         // Unchanged: the chunks stay, and so does the descriptor.
         handled[previous] = true;
+        if (!Overflow.IsReference(in bytes) && !staged.IsEmpty)
+          staged[p] = Kept(v.Type, bytes.Length);
         continue;
       }
+      if (!RowLayout.IsOutOfRow(in bytes, threshold))
+        continue;
       if (Overflow.IsReference(in bytes))
         bytes = Codec.Resolve(tx, in bytes);
       var prefix = Codec.BeginOverflowPrefix(chunkKeys, in newKey, columnId);
@@ -513,6 +516,13 @@ internal sealed class TableWriter
       }
     }
     return changed;
+  }
+
+  /// <summary>A staged value that encodes as a kept out-of-row value's descriptor: a reference without a prefix.</summary>
+  static SqlValue Kept(SqlType type, int length)
+  {
+    var reference = new BytesRef([], -1, length);
+    return type == SqlType.Text ? SqlValue.Text(in reference) : SqlValue.Blob(in reference);
   }
 
   /// <summary>True when a new value is the old one: the same bytes in the same array, or equal bytes.</summary>
@@ -623,8 +633,20 @@ internal sealed class TableWriter
         }
       }
     }
-    var newValue = Codec.EncodeRow(newRow, threshold, out var outOfRow);
-    var chunksChanged = (outOfRow || TableCodec.HasOutOfRow(oldValue)) && UpdateOutOfRow(tx, in oldKey, oldValue, oldRow, in newKey, keyChanged, newRow);
+    byte[] newValue;
+    bool chunksChanged;
+    if (TableCodec.HasOutOfRow(oldValue))
+    {
+      // Decided first: an unchanged out-of-row value keeps its descriptor, whatever the threshold says now.
+      var staged = Codec.StageRow(newRow);
+      chunksChanged = UpdateOutOfRow(tx, in oldKey, oldValue, oldRow, in newKey, keyChanged, newRow, staged);
+      newValue = Codec.EncodeStaged(threshold, out _);
+    }
+    else
+    {
+      newValue = Codec.EncodeRow(newRow, threshold, out var outOfRow);
+      chunksChanged = outOfRow && UpdateOutOfRow(tx, in oldKey, oldValue, oldRow, in newKey, keyChanged, newRow, default);
+    }
     if (keyChanged)
     {
       tx.Delete(in oldKey, oldValue);

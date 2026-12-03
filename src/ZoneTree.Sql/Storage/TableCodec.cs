@@ -200,11 +200,24 @@ internal sealed class TableCodec
   /// </summary>
   public byte[] EncodeRow(ReadOnlySpan<SqlValue> row, int threshold, out bool outOfRow)
   {
+    StageRow(row);
+    return Table.Layout.Encode(layoutValues, threshold, out outOfRow);
+  }
+
+  /// <summary>
+  /// Copies a row's stored values into layout order for <see cref="EncodeStaged"/>; a caller may
+  /// replace some first, as an update replaces an unchanged out-of-row value by a reference that keeps it.
+  /// </summary>
+  public Span<SqlValue> StageRow(ReadOnlySpan<SqlValue> row)
+  {
     var ordinals = Table.StoredOrdinals;
     for (var p = 0; p < ordinals.Length; ++p)
       layoutValues[p] = row[ordinals[p]];
-    return Table.Layout.Encode(layoutValues, threshold, out outOfRow);
+    return layoutValues;
   }
+
+  /// <summary>Encodes the values <see cref="StageRow"/> staged.</summary>
+  public byte[] EncodeStaged(int threshold, out bool outOfRow) => Table.Layout.Encode(layoutValues, threshold, out outOfRow);
 
   /// <summary>
   /// For each ordinal (and the rowid's slot), true when an index reads the column: as a key or

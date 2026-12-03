@@ -339,7 +339,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   public long GetInt64(int column)
   {
-    var v = Value(column);
+    var v = Current(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return 0;
@@ -352,7 +352,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       case PhysicalType.Decimal:
         return (long)v.Dec[r];
       default:
-        return Conversions.TextToInteger(v.Get(row).ToString());
+        return Conversions.TextToInteger(Value(column).Get(row).ToString());
     }
   }
 
@@ -360,7 +360,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   public double GetDouble(int column)
   {
-    var v = Value(column);
+    var v = Current(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return 0;
@@ -369,7 +369,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       PhysicalType.Double => v.F64[r],
       PhysicalType.Int64 => v.I64[r],
       PhysicalType.Decimal => (double)v.Dec[r],
-      _ => Conversions.TextToReal(v.Get(row).ToString()),
+      _ => Conversions.TextToReal(Value(column).Get(row).ToString()),
     };
   }
 
