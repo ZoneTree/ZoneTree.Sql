@@ -82,6 +82,8 @@ internal sealed class ExpressionCompiler
 
   VExpr CompileBinary(BoundBinary b)
   {
+    if (b.Op == BinaryOp.And && CompileRange(b) is { } range)
+      return range;
     var left = Compile(b.Left);
     var right = Compile(b.Right);
     switch (b.Op)
@@ -150,6 +152,66 @@ internal sealed class ExpressionCompiler
       BinaryOp.Greater => new VGenericCompare<GreaterOp>(left, right, collation),
       _ => new VGenericCompare<GreaterOrEqualOp>(left, right, collation),
     };
+  }
+
+  /// <summary>
+  /// x &gt;= a AND x &lt;= b (BETWEEN, or written out, either bound strict, the terms in either
+  /// order) over one column of integers, dates, times, timestamps or reals and constant
+  /// bounds of its type: one range kernel. Null when the AND has another shape.
+  /// </summary>
+  VExpr CompileRange(BoundBinary and)
+  {
+    if (and.Left is not BoundBinary first || and.Right is not BoundBinary second ||
+        !RangeTerm(first, out var x, out var op1, out var k1) || !RangeTerm(second, out var y, out var op2, out var k2) ||
+        x.Index != y.Index || x.Type != y.Type || k1.Type != x.Type || k2.Type != x.Type ||
+        x.Type is not (SqlType.Integer or SqlType.Real or SqlType.Date or SqlType.Time or SqlType.Timestamp))
+      return null;
+    var firstIsLow = op1 is BinaryOp.Greater or BinaryOp.GreaterOrEqual;
+    var secondIsLow = op2 is BinaryOp.Greater or BinaryOp.GreaterOrEqual;
+    if (firstIsLow == secondIsLow)
+      return null;
+    var (lowOp, low, highOp, high) = firstIsLow ? (op1, k1, op2, k2) : (op2, k2, op1, k1);
+    var operand = Compile(x);
+    var lowExpr = Compile(low);
+    var highExpr = Compile(high);
+    var fallback = new VAnd(Compile(and.Left), Compile(and.Right)) { Type = SqlType.Boolean };
+    return (lowOp == BinaryOp.Greater, highOp == BinaryOp.Less) switch
+    {
+      (false, false) => new VRange<GreaterOrEqualOp, LessOrEqualOp>(operand, lowExpr, highExpr, fallback),
+      (true, false) => new VRange<GreaterOp, LessOrEqualOp>(operand, lowExpr, highExpr, fallback),
+      (false, true) => new VRange<GreaterOrEqualOp, LessOp>(operand, lowExpr, highExpr, fallback),
+      _ => new VRange<GreaterOp, LessOp>(operand, lowExpr, highExpr, fallback),
+    };
+  }
+
+  /// <summary>A comparison of a column with a constant, as column op constant: a constant on the left mirrors the operator.</summary>
+  static bool RangeTerm(BoundBinary b, out BoundColumn column, out BinaryOp op, out BoundExpr constant)
+  {
+    column = null;
+    op = b.Op;
+    constant = null;
+    if (b.Op is not (BinaryOp.Less or BinaryOp.LessOrEqual or BinaryOp.Greater or BinaryOp.GreaterOrEqual))
+      return false;
+    if (b.Left is BoundColumn l && b.Right.IsConstant)
+    {
+      column = l;
+      constant = b.Right;
+      return true;
+    }
+    if (b.Right is BoundColumn r && b.Left.IsConstant)
+    {
+      column = r;
+      constant = b.Left;
+      op = b.Op switch
+      {
+        BinaryOp.Less => BinaryOp.Greater,
+        BinaryOp.LessOrEqual => BinaryOp.GreaterOrEqual,
+        BinaryOp.Greater => BinaryOp.Less,
+        _ => BinaryOp.LessOrEqual,
+      };
+      return true;
+    }
+    return false;
   }
 }
 

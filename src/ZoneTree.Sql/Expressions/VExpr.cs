@@ -1156,6 +1156,34 @@ internal sealed class VInList : VExpr
 
   bool ConstantList { get; }
 
+  /// <summary>Lists of at most this many integers are tested by a SIMD compare per value instead of a hash lookup.</summary>
+  internal const int ShortList = 16;
+
+  // A constant list of integers, built once per execution: parameters can change between
+  // executions, nothing else in it can.
+  long longExecution = -1;
+
+  long[] longValues;
+
+  void BuildLongList(DataChunk input, ExecContext context)
+  {
+    if (longValues != null && longExecution == context.ExecutionId && context.ExecutionId != 0)
+      return;
+    longExecution = context.ExecutionId;
+    longSet ??= [];
+    longSet.Clear();
+    setHasNull = false;
+    foreach (var e in values)
+    {
+      var ev = e.Evaluate(input, context);
+      if (ev.IsNull(0))
+        setHasNull = true;
+      else
+        longSet.Add(ev.I64[0]);
+    }
+    longValues = [.. longSet];
+  }
+
   // A constant list of text, blobs or reals, built once per execution: bytes are compared
   // raw (collated first under a collation), reals by value.
   long setExecution = -1;
@@ -1233,17 +1261,32 @@ internal sealed class VInList : VExpr
     var o = v.IsConstant ? ConstantResult() : Result(count);
     if (ConstantList && v.Type.Physical() == PhysicalType.Int64)
     {
-      // Constant lists of integers: one hash lookup per row. Parameters can change between executions.
-      longSet ??= [];
-      longSet.Clear();
-      setHasNull = false;
-      foreach (var e in values)
+      BuildLongList(input, context);
+      if (!v.IsConstant)
       {
-        var ev = e.Evaluate(input, context);
-        if (ev.IsNull(0))
-          setHasNull = true;
+        // Membership as 1 or 0 for every row (stale values under NULLs too), then the NULLs:
+        // the operand's, and rows not found in a list with a NULL in it.
+        var od = o.I64.AsSpan(0, count);
+        if (longValues.Length <= ShortList)
+          Kernels.In(v.I64, longValues, od);
         else
-          longSet.Add(ev.I64[0]);
+        {
+          var data = v.I64;
+          for (var i = 0; i < od.Length; ++i)
+            od[i] = longSet.Contains(data[i]) ? 1 : 0;
+        }
+        VectorKernels.PropagateNulls(v, o, count);
+        if (setHasNull)
+        {
+          for (var i = 0; i < od.Length; ++i)
+          {
+            if (od[i] == 0)
+              o.SetNull(i);
+          }
+        }
+        if (not)
+          Kernels.IsZero(od, od);
+        return o;
       }
       for (var i = 0; i < count; ++i)
       {

@@ -49,6 +49,12 @@ internal abstract class AggregateState
   /// <summary>Adds rows [0, count) of the argument vectors to their groups. NULL arguments are skipped by callers that need it.</summary>
   public abstract void Update(int[] groups, Vector[] arguments, int count);
 
+  /// <summary>
+  /// Adds rows [0, count) to group 0, which every entry of groups names: the ungrouped
+  /// aggregate. States with SIMD kernels override it; the others update by group.
+  /// </summary>
+  public virtual void UpdateUngrouped(int[] groups, Vector[] arguments, int count) => Update(groups, arguments, count);
+
   public abstract SqlValue Result(int group);
 
   /// <summary>
@@ -203,6 +209,16 @@ sealed class CountState(bool star) : AggregateState
     }
   }
 
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    if (star || !arguments[0].HasNulls)
+      counts[0] += count;
+    else if (arguments[0].IsConstant)
+      counts[0] += arguments[0].Nulls[0] != 0 ? 0 : count;
+    else
+      counts[0] += Kernels.CountClear(arguments[0].Nulls.AsSpan(0, count));
+  }
+
   public override SqlValue Result(int group) => SqlValue.Integer(group < counts.Length ? counts[group] : 0);
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
@@ -261,6 +277,13 @@ sealed class SumIntegerState : AggregateState
     {
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "integer overflow");
     }
+  }
+
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    var v = arguments[0];
+    if (v.IsConstant || !Kernels.TrySumInt64(v.I64.AsSpan(0, count), VectorKernels.Nulls(v, count), ref sums[0], ref seen[0]))
+      Update(groups, arguments, count);
   }
 
   public override SqlValue Result(int group) =>
@@ -324,6 +347,15 @@ sealed class SumRealState(bool total) : AggregateState
       sums[g] = t;
       seen[g] = true;
     }
+  }
+
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    var v = arguments[0];
+    if (!v.IsConstant && Kernels.TrySumDouble(v.F64.AsSpan(0, count), VectorKernels.Nulls(v, count), ref sums[0], ref compensation[0], out var added))
+      seen[0] |= added > 0;
+    else
+      Update(groups, arguments, count);
   }
 
   public override SqlValue Result(int group)
@@ -434,6 +466,15 @@ sealed class AvgState : AggregateState
     }
   }
 
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    var v = arguments[0];
+    if (!v.IsConstant && Kernels.TrySumDouble(v.F64.AsSpan(0, count), VectorKernels.Nulls(v, count), ref sums[0], ref compensation[0], out var added))
+      counts[0] += added;
+    else
+      Update(groups, arguments, count);
+  }
+
   public override SqlValue Result(int group)
   {
     if (group >= counts.Length || counts[group] == 0)
@@ -488,6 +529,21 @@ sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
     }
   }
 
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    var v = arguments[0];
+    if (v.IsConstant || !Kernels.TryMinMax(v.I64.AsSpan(0, count), VectorKernels.Nulls(v, count), isMax, out var x, out var any))
+    {
+      Update(groups, arguments, count);
+      return;
+    }
+    if (any && (!seen[0] || (isMax ? x > values[0] : x < values[0])))
+    {
+      values[0] = x;
+      seen[0] = true;
+    }
+  }
+
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.FromInt64(type, values[group]) : SqlValue.NullOf(type);
 
@@ -538,6 +594,22 @@ sealed class MinMaxRealState(bool isMax) : AggregateState
         values[g] = x;
         seen[g] = true;
       }
+    }
+  }
+
+  public override void UpdateUngrouped(int[] groups, Vector[] arguments, int count)
+  {
+    var v = arguments[0];
+    if (v.IsConstant || !Kernels.TryMinMax(v.F64.AsSpan(0, count), VectorKernels.Nulls(v, count), isMax, out var x, out var any))
+    {
+      Update(groups, arguments, count);
+      return;
+    }
+    // The chunk's extreme is never a zero here, so a tie with the kept value is the same bits.
+    if (any && (!seen[0] || (isMax ? x > values[0] : x < values[0])))
+    {
+      values[0] = x;
+      seen[0] = true;
     }
   }
 

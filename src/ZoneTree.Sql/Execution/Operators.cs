@@ -865,7 +865,10 @@ internal sealed class HashAggregateOp : Operator
               e.CopyRow(v, 0, r);
             args[i] = e;
           }
-          states[a].Update(groupIds, args, n);
+          if (ungrouped)
+            states[a].UpdateUngrouped(groupIds, args, n);
+          else
+            states[a].Update(groupIds, args, n);
           continue;
         }
         var mask = spec.Filter.Evaluate(chunk, context);
