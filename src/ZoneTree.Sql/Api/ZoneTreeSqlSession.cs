@@ -931,7 +931,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   bool HoldsTruncateRows(int storageId)
   {
     var (lower, upper) = StorageRange(storageId);
-    return Storage.Segments.Count(Database.Store, in lower, in upper) >= TruncateMinimumRows
+    return Storage.Segments.CountOnDisk(Database.Store, in lower, in upper) >= TruncateMinimumRows
         || CountKeys(storageId, TruncateMinimumRows) >= TruncateMinimumRows;
   }
 

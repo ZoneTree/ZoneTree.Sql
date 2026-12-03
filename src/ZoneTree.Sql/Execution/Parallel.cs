@@ -10,10 +10,9 @@ namespace ZoneTree.Sql.Execution;
 /// Splits a key range into partitions of about equal record counts, for parallel scans.
 /// </summary>
 /// <remarks>
-/// ZoneTree counts the records of the range over its disk segments (the active one and the
-/// bottom ones) and returns split keys that balance them, both from the segments' sparse
-/// arrays in memory. Records in memory segments are not counted; they land in whichever
-/// partition holds their keys.
+/// ZoneTree counts the records of the range over every segment and returns split keys that
+/// balance them: the disk segments from their sparse arrays, the segments in memory from a walk
+/// of their leaves. A table just loaded, whose rows are still in memory, splits as well.
 /// </remarks>
 internal static class RangeSplitter
 {

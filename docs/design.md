@@ -814,6 +814,12 @@ applications that must bound a statement's memory.
 Morsel-driven: pipelines split their sources into key ranges and run on worker threads. The split points come
 from engine ask E6. Parallel scans inside a read-write transaction need E8.
 
+- **Split points and row estimates** come from ZoneTree's `GetSplitKeys` and `CountRecords`, over every segment:
+  the disk segments from their sparse arrays, and the mutable and read-only segments in memory from a walk of
+  their leaves without locks. A table just loaded, whose rows are not merged to disk yet, is estimated and
+  scanned in parallel as one on disk would be. The counts are estimates: a row in several segments, and every
+  version a snapshot still needs, counts once in each.
+
 ### 9.7 Cancellation and timeouts
 
 `ZoneTreeSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement

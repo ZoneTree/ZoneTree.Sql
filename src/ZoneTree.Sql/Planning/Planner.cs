@@ -664,8 +664,8 @@ internal sealed partial class Planner
   readonly Dictionary<int, long> rowEstimates = [];
 
   /// <summary>
-  /// The stored records of a relation over one table, estimated from disk-segment positions;
-  /// -1 for any other relation. Records in memory segments are not counted.
+  /// The stored records of a relation over one table, estimated over every segment, on disk
+  /// and in memory (Storage.Segments); -1 for any other relation.
   /// </summary>
   long EstimateRows(LogicalNode node)
   {

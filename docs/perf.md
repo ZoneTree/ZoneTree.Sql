@@ -273,7 +273,8 @@ What got there, each step measured on the same data:
   blocks were cached. A1 went from 449 to 151 ms on one thread. `ScanCacheBudget` caps
   it; the default has no cap.
 - **Parallel aggregates.** An aggregate over filters, projections and hash-join probes
-  of one table splits the scan into key ranges at evenly spaced disk-segment positions.
+  of one table splits the scan into key ranges at evenly spaced positions of its records,
+  on disk and, for rows not merged yet, in the memory segments.
   Each range aggregates into its own groups; the groups merge by hash bucket in
   parallel, in range order, so results do not depend on scheduling. Every aggregate
   state merges exactly (compensated sums, DISTINCT sets) except `group_concat`.
