@@ -138,25 +138,7 @@ internal sealed class FilterOp : Operator
       }
       if (selection.Length < n)
         selection = new int[n];
-      var count = 0;
-      var values = mask.I64;
-      if (mask.HasNulls)
-      {
-        var nulls = mask.Nulls;
-        for (var i = 0; i < n; ++i)
-        {
-          if (values[i] != 0 && nulls[i] == 0)
-            selection[count++] = i;
-        }
-      }
-      else
-      {
-        for (var i = 0; i < n; ++i)
-        {
-          if (values[i] != 0)
-            selection[count++] = i;
-        }
-      }
+      var count = Kernels.SelectTrue(mask.I64.AsSpan(0, n), VectorKernels.Nulls(mask, n), selection);
       if (count == 0)
         continue;
       if (count == n)

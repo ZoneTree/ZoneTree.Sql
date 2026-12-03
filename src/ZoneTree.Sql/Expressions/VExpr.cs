@@ -330,6 +330,12 @@ internal sealed class VInt64Binary<TOp> : VExpr where TOp : struct, IInt64Binary
     }
     var o = Result(count);
     var od = o.I64;
+    if (VectorKernels.PropagateNulls(l, r, o, count))
+      return o;
+    // Vector lanes first; an overflowing lane, even under a NULL, sends the chunk row by
+    // row, which raises the error only for rows that are not NULL.
+    if (VectorKernels.TryBinary<TOp>(l, r, od, count))
+      return o;
     var anyNulls = l.HasNulls || r.HasNulls;
     if (!anyNulls)
     {
@@ -406,6 +412,11 @@ internal sealed class VDoubleBinary<TOp> : VExpr where TOp : struct, IDoubleBina
     }
     var o = Result(count);
     var od = o.F64;
+    if (VectorKernels.PropagateNulls(l, r, o, count))
+      return o;
+    // Vector lanes first; a NaN or a zero divisor, which make NULLs, sends the chunk row by row.
+    if (VectorKernels.TryBinary<TOp>(l, r, od, count))
+      return o;
     var ld = l.F64;
     var rd = r.F64;
     var lc = l.IsConstant;
@@ -558,31 +569,8 @@ internal sealed class VInt64Compare<TOp> : VExpr where TOp : struct, ICompareOp
     }
     var count = input.Count;
     var o = Result(count);
-    var od = o.I64;
-    var ld = l.I64;
-    var rd = r.I64;
-    if (r.IsConstant && !l.HasNulls)
-    {
-      if (r.IsNull(0))
-      {
-        for (var i = 0; i < count; ++i)
-          o.SetNull(i);
-        return o;
-      }
-      var b = rd[0];
-      for (var i = 0; i < count; ++i)
-        od[i] = TOp.Test(ld[i].CompareTo(b)) ? 1 : 0;
-      return o;
-    }
-    for (var i = 0; i < count; ++i)
-    {
-      if (l.IsNull(i) || r.IsNull(i))
-      {
-        o.SetNull(i);
-        continue;
-      }
-      od[i] = TOp.Test(ld[l.IsConstant ? 0 : i].CompareTo(rd[r.IsConstant ? 0 : i])) ? 1 : 0;
-    }
+    if (!VectorKernels.PropagateNulls(l, r, o, count))
+      VectorKernels.Compare<TOp>(l, r, o.I64, count);
     return o;
   }
 }
@@ -612,10 +600,12 @@ internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareO
     var l = left.Evaluate(input, context);
     var r = right.Evaluate(input, context);
     var constant = l.IsConstant && r.IsConstant;
+    var physical = l.Type.Physical();
+    if (!constant && physical is PhysicalType.Int64 or PhysicalType.Double && r.Type.Physical() == physical)
+      return EvaluateNumeric(l, r, input.Count);
     var count = constant ? 1 : input.Count;
     var o = constant ? ConstantResult() : Result(count);
     var od = o.I64;
-    var physical = l.Type.Physical();
     for (var i = 0; i < count; ++i)
     {
       var ln = l.IsNull(i);
@@ -655,6 +645,31 @@ internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareO
     }
     return o;
   }
+
+  /// <summary>Doubles, and integers under IS and IS NOT, compared by the kernels.</summary>
+  Vector EvaluateNumeric(Vector l, Vector r, int count)
+  {
+    var o = Result(count);
+    if (!nullSafe && VectorKernels.PropagateNulls(l, r, o, count))
+      return o;
+    if (l.Type.Physical() == PhysicalType.Double)
+      VectorKernels.CompareDouble<TOp>(l, r, o.I64, count);
+    else
+      VectorKernels.Compare<TOp>(l, r, o.I64, count);
+    if (nullSafe && (l.HasNulls || r.HasNulls))
+    {
+      // IS and IS NOT: two NULLs are equal, a NULL and a value are not, and the result is never NULL.
+      var od = o.I64;
+      for (var i = 0; i < count; ++i)
+      {
+        var ln = l.IsNull(i);
+        var rn = r.IsNull(i);
+        if (ln || rn)
+          od[i] = TOp.Test(ln && rn ? 0 : 1) ? 1 : 0;
+      }
+    }
+    return o;
+  }
 }
 
 // ───────────────────────────── Logic ─────────────────────────────
@@ -670,12 +685,12 @@ internal sealed class VAnd(VExpr left, VExpr right) : VExpr
     var count = constant ? 1 : input.Count;
     var o = constant ? ConstantResult() : Result(count);
     var od = o.I64;
-    if (!l.HasNulls && !r.HasNulls && !l.IsConstant && !r.IsConstant)
+    if (!l.IsConstant && !r.IsConstant)
     {
-      var ld = l.I64;
-      var rd = r.I64;
-      for (var i = 0; i < count; ++i)
-        od[i] = (ld[i] != 0) & (rd[i] != 0) ? 1 : 0;
+      if (!l.HasNulls && !r.HasNulls)
+        Kernels.And(l.I64, r.I64, od.AsSpan(0, count));
+      else
+        o.HasNulls = Kernels.And(l.I64, VectorKernels.NullsOrZeros(l, count), r.I64, VectorKernels.NullsOrZeros(r, count), od.AsSpan(0, count), o.Nulls);
       return o;
     }
     for (var i = 0; i < count; ++i)
@@ -706,6 +721,14 @@ internal sealed class VOr(VExpr left, VExpr right) : VExpr
     var count = constant ? 1 : input.Count;
     var o = constant ? ConstantResult() : Result(count);
     var od = o.I64;
+    if (!l.IsConstant && !r.IsConstant)
+    {
+      if (!l.HasNulls && !r.HasNulls)
+        Kernels.Or(l.I64, r.I64, od.AsSpan(0, count));
+      else
+        o.HasNulls = Kernels.Or(l.I64, VectorKernels.NullsOrZeros(l, count), r.I64, VectorKernels.NullsOrZeros(r, count), od.AsSpan(0, count), o.Nulls);
+      return o;
+    }
     for (var i = 0; i < count; ++i)
     {
       var ln = l.IsNull(i);
@@ -731,6 +754,12 @@ internal sealed class VNot(VExpr operand) : VExpr
     var v = operand.Evaluate(input, context);
     var count = v.IsConstant ? 1 : input.Count;
     var o = v.IsConstant ? ConstantResult() : Result(count);
+    if (!v.IsConstant)
+    {
+      Kernels.IsZero(v.I64, o.I64.AsSpan(0, count));
+      VectorKernels.PropagateNulls(v, o, count);
+      return o;
+    }
     for (var i = 0; i < count; ++i)
     {
       if (v.IsNull(i))
@@ -756,6 +785,11 @@ internal sealed class VIsNull(VExpr operand, bool not) : VExpr
       Array.Fill(od, not ? 1 : 0, 0, count);
       return o;
     }
+    if (!v.IsConstant)
+    {
+      Kernels.NullTest(v.Nulls, not, od.AsSpan(0, count));
+      return o;
+    }
     for (var i = 0; i < count; ++i)
       od[i] = v.IsNull(i) != not ? 1 : 0;
     return o;
@@ -772,6 +806,12 @@ internal sealed class VTruth(VExpr operand) : VExpr
     var count = v.IsConstant ? 1 : input.Count;
     var o = v.IsConstant ? ConstantResult() : Result(count);
     var physical = v.Type.Physical();
+    if (physical == PhysicalType.Int64 && !v.IsConstant)
+    {
+      Kernels.IsNonZero(v.I64, o.I64.AsSpan(0, count));
+      VectorKernels.PropagateNulls(v, o, count);
+      return o;
+    }
     for (var i = 0; i < count; ++i)
     {
       if (v.IsNull(i))
