@@ -98,7 +98,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   bool outputOnce;
 
-  bool timer;
+  bool timer = true;
 
   bool echo;
 

@@ -201,13 +201,13 @@ public class ShellTests
   }
 
   [Test]
-  public void TheTimerStartsOffAndInfoShowsIt()
+  public void TheTimerStartsOnAndInfoShowsIt()
   {
-    Assert.That(Run(null, ".info\n", "--memory").Out, Does.Match(@"Output\s+.* timer off\n"));
+    Assert.That(Run(null, ".info\n", "--memory").Out, Does.Match(@"Output\s+.* timer on\n"));
     // `.timer` alone reports the state and keeps it; `.timer on` and `.timer off` change it.
-    var result = Run(null, ".timer\n.info\n.timer on\n.timer\n.info\n.timer off\n.info\n", "--memory");
+    var result = Run(null, ".timer\n.info\n.timer off\n.timer\n.info\n.timer on\n.info\n", "--memory");
     var states = System.Text.RegularExpressions.Regex.Matches(result.Out, @"Output\s+.* timer (on|off)\n")
         .Select(m => m.Groups[1].Value);
-    Assert.That(states, Is.EqualTo(new[] { "off", "on", "off" }));
+    Assert.That(states, Is.EqualTo(new[] { "on", "off", "on" }));
   }
 }
