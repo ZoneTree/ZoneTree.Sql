@@ -131,8 +131,10 @@ engine. Ratio is ZoneTree.Sql over SQLite; above 1 is faster.
 O7 natively loads 444K rows/s against SQLite's 431K; the settling after it (memory segments
 merged to disk) takes 2.6 s against SQLite's 10 ms, which O7 reports apart. Against the
 2026-11-30 pass, autocommit updates and deletes gained most (O5 13x to 18x, O6 20x to 34x
-natively). Through ADO.NET, O1 fell from 1.86x to 1.51x, and O4 through ADO.NET and Dapper
-by about 15% while it held natively; that is under investigation.
+natively). Through ADO.NET, O1 measured 1.51x and 1.76x in two runs (1.86x on 2026-11-30).
+O4 through ADO.NET and Dapper repeated at 19.1x and 16.9x, below 2026-11-30's 22.4x and
+19.7x, while ZoneTree.Sql's own rate held: 188K to 191K ops/s through ADO.NET, 5% under the
+native API's 201K; SQLite's side moves between passes (see the workloads below).
 
 Rerun, one pair of engines per process:
 
@@ -348,8 +350,8 @@ above 1 faster; one run each.
 - **Disk space is the cost:** the container keeps the space that merges free inside the file
   and gives it back only when its free tail reaches 16 MiB; punching freed extents out of the
   file is opt-in (`SingleFileOptions.PunchThreshold`).
-- **The rest is level** within the 10% to 20% that single runs swing; the O1 row through
-  ADO.NET at 16 threads, against 1.10 natively, wants a second run.
+- **The rest is level** within the 10% to 20% that single runs swing: the O1 row through
+  ADO.NET at 16 threads measured 9.7M ops/s in a second run (0.91).
 
 ## TPC-H-derived (A5)
 
