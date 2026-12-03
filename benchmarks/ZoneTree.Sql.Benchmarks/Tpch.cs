@@ -429,14 +429,14 @@ public static class Tpch
 
   sealed class ZoneTreeSql(string directory) : IEngine
   {
-    readonly ZoneTreeSqlDatabase db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    readonly ZoneTreeSqlDatabase db = ZoneTreeSqlDatabase.Open(BenchStorage.Apply(new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
       MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DOP"), out var dop) ? dop : Math.Min(Environment.ProcessorCount, 16),
       // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit (default 20M records, at least
       // 10,000). A small limit gives SF 1 the bottom segments SF 10 has: a quick proxy for scale.
       DiskSegmentMaxItemCount = DiskSegmentMax,
-    });
+    }));
 
     static readonly int DiskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
 

@@ -223,11 +223,11 @@ public static class Analytics
     public void Dispose() => raw.sqlite3_close_v2(db);
   }
 
-  static ZoneTreeSqlOptions Options(string directory) => new()
+  static ZoneTreeSqlOptions Options(string directory) => BenchStorage.Apply(new()
   {
     DataDirectory = directory,
     CompressDiskSegments = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0",
-  };
+  });
 
   /// <summary>The raw iterator over the fact rows against the A1 statement, ZoneTree only.</summary>
   public static void Scan(string root, int rows)

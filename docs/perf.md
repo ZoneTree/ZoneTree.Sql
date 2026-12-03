@@ -312,6 +312,40 @@ The sqllogictest corpus runs with every eligible scan forced into partitions
 (`ZTSQL_FORCE_PARALLEL=3`) with the same results as serially. Tests compare forced
 parallel aggregates, sorts, windows and joins with serial runs row by row.
 
+## Single-file databases
+
+`ZTSQL_SINGLE_FILE=1` runs every benchmark on a single-file database (docs/design.md §2.7)
+instead of a directory. ZoneTree.Sql alone, right after the directory pass of 2026-12-03 on
+the same build; SQLite's side does not change with it. Ratio is single file over directory,
+above 1 faster; one run each.
+
+| Workload | Directory | Single file | Ratio |
+| --- | ---: | ---: | ---: |
+| O9 durable autocommit insert, 1 thread | 293 ops/s | 704 ops/s | 2.40 |
+| O9 durable autocommit insert, 16 threads | 2,145 ops/s | 3,275 ops/s | 1.53 |
+| O1–O3 native point and range reads, 1 thread | | | 0.93–0.96 |
+| O4–O6 native autocommit writes | | | 0.96–1.02 |
+| O1, 16 threads, native / ADO.NET | 11.5M / 10.7M ops/s | 12.7M / 7.2M ops/s | 1.10 / 0.68 |
+| O8 bank transfer, 16 threads | 177,601 ops/s | 144,758 ops/s | 0.82 |
+| O10 mixed 95/5, 16 threads | 2,143,591 ops/s | 2,602,215 ops/s | 1.21 |
+| O8 TPC-C-like, 16 threads | 41,419 ops/s | 40,370 ops/s | 0.97 |
+| L1 open and first point query, 1,000,000 rows | 17.4 ms | 18.1 ms | 0.96 |
+| L1 the same after a kill | 250.0 ms | 254.6 ms | 0.98 |
+| L3 peak memory, load of 1,000,000 profiles | 810.1 MB | 861.3 MB | 0.94 |
+| L3 disk after settling | 101.8 MB | 375.2 MB | 0.27 |
+| L4 DELETE of all 1,000,000 rows | 49.5 ms | 35.9 ms | 1.38 |
+| A1–A7 analytics, 2M rows | | | 0.83–1.08 |
+| TPC-H SF 1, 22 queries | 1,397.4 ms | 1,329.0 ms | 1.05 |
+| TPC-H SF 1 load | 30.2 s | 26.4 s | 1.14 |
+
+- **Durable commits are faster:** a sync writes the journal group durably in place and syncs
+  the file's own range, where a directory syncs each file it wrote.
+- **Disk space is the cost:** the container keeps the space that merges free inside the file
+  and gives it back only when its free tail reaches 16 MiB; punching freed extents out of the
+  file is opt-in (`SingleFileOptions.PunchThreshold`).
+- **The rest is level** within the 10% to 20% that single runs swing; the O1 row through
+  ADO.NET at 16 threads, against 1.10 natively, wants a second run.
+
 ## TPC-H-derived (A5)
 
 `benchmarks/ZoneTree.Sql.Benchmarks tpch [scale]`: an in-house generator that follows the
