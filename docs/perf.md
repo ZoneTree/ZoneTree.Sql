@@ -233,14 +233,19 @@ row, which that pass did not run (2026-11-30).
 | L4 DROP TABLE of 1,000,000 rows, 4 indexes | 3.0 ms | 28.6 ms | 9.46x |
 
 - **Two throughput targets fall short in this pass**: O8's bank transfer at 16 threads
-  (2.87x, target 3x) and O10's 50/50 mix (2.65x, target 3x). The other targets hold: O8
+  (2.87x, target 3x) and O10's 50/50 mix (2.65x, target 3x), where SQLite measured faster
+  than on 2026-11-30 (61.9K against 44.7K, 177K against 158K). The other targets hold: O8
   TPC-C-like at 16 threads, O8 at 1 thread, O9 at 1 thread (it waits for one sync, as SQLite
   does) and at 16 (concurrent commits share syncs), O10's 95/5 mix, O11.
-- **The 16-thread transaction workloads fell** against the 2026-11-30 pass, by ZoneTree.Sql's
-  own throughput: the bank transfer 212K to 178K ops/s, O10's 95/5 mix 2.87M to 2.14M, and
-  TPC-C-like 57.5K to 41.4K, while their 1-thread runs held or gained. It is under
-  investigation. Opening a loaded database (27 to 17 ms), recovery after a kill (410 to
-  250 ms), peak memory (909 to 810 MB) and CREATE INDEX (1.28x to 1.51x) improved.
+- **The 16-thread transaction workloads are noisy, not slower.** They measured below the
+  2026-11-30 pass (bank transfer 212K to 178K ops/s, O10's 95/5 mix 2.87M to 2.14M, TPC-C-like
+  57.5K to 41.4K), so the exact 2026-11-30 build (ZoneTree.Sql 069d135, ZoneTree e722215,
+  .NET 10) ran again beside today's code on .NET 10 and on .NET 11, twice each. All three fell
+  in the same ranges: bank transfer 154K to 197K, O10's 95/5 mix 2.49M to 3.05M, TPC-C-like
+  39K to 46K; the old build did not reach its own published numbers. The same binary swings
+  about 15% from run to run at 16 threads, so a single pass cannot show a smaller change.
+- **Improved**: opening a loaded database (27 to 17 ms), recovery after a kill (410 to
+  250 ms), peak memory (909 to 810 MB) and CREATE INDEX (1.28x to 1.51x).
 - **L4:** CREATE INDEX scans in parallel, sorts the entries and writes them in ordered batches.
   DELETE without a WHERE swaps the table's storage, as SQLite's truncate optimization
   does, and counts the deleted rows for `changes()` from the narrowest complete index, in
