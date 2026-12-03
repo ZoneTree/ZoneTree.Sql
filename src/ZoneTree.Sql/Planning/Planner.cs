@@ -1903,16 +1903,20 @@ internal sealed partial class Planner
   /// unchanged value's chunks, and a DELETE deletes them by the stored row.
   /// </summary>
   /// <remarks>
-  /// A column is read by the source's filters, sorts and limits, by SET expressions, RETURNING,
+  /// A column is read by the source's filters and limits, by SET expressions, RETURNING,
   /// CHECK constraints, generated columns, indexes (key, INCLUDE, expression and partial-index
   /// columns), this table's foreign keys, and other tables' foreign keys that reference it. A
   /// trigger on the statement's event may read any column through OLD and NEW: then none stays
-  /// a reference. The executor reads references itself before triggers and foreign-key actions
-  /// it meets at run time, should the schema have changed after planning.
+  /// a reference; so with a sort (DELETE ... ORDER BY ... LIMIT), which holds its rows. The
+  /// executor reads references itself before triggers and foreign-key actions it meets at run
+  /// time, should the schema have changed after planning.
   /// </remarks>
   void LeaveUnreadValues(LogicalScan scan, TableDef table, LogicalNode source, IEnumerable<BoundExpr> setValues, BoundReturning returning, TriggerEvent ev)
   {
     if (catalog.TriggersOf(table.Name).Any(t => t.Event == ev))
+      return;
+    // A sort holds its rows, and may hold them outside memory: it gets values, not references.
+    if (HasSort(source))
       return;
     var read = new HashSet<int>();
     ChainColumns(source, read);
@@ -1964,6 +1968,14 @@ internal sealed partial class Planner
     if (any)
       referenceScans[scan] = new OutOfRowReferences(columns, readOnlyOnly: false);
   }
+
+  static bool HasSort(LogicalNode node) => node switch
+  {
+    LogicalSort => true,
+    LogicalFilter f => HasSort(f.Input),
+    LogicalLimit l => HasSort(l.Input),
+    _ => false,
+  };
 
   /// <summary>The columns the filters, sorts and limits between a DML statement's source and its scan read.</summary>
   static void ChainColumns(LogicalNode node, HashSet<int> result)

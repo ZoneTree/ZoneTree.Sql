@@ -58,8 +58,8 @@ Every key starts with a **storage id**, an integer element:
 
 - `0` is the catalog: `(0, 1, objectId)` object records, `(0, 2, storageId)` pending drops, and `(0, 3)` the
   database record (format version, id counters).
-- `1` and above are storage objects. Each table and each index has its own id, and `TRUNCATE` gives a table
-  new ones.
+- `1` and above are storage objects. Each table and each index has its own id, each table one more for its
+  out-of-row values (§3.1), and `TRUNCATE` gives a table new ones.
 
 Ids are never reused, so keys a dropped object leaves behind can never reach a new object. That is what makes
 a constant-time `DROP` safe (§5.8). DDL is serialized by metadata locks (§5.6), so the id counters in the
@@ -122,6 +122,9 @@ bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound w
   scans a prefix range.
 - **Partial indexes** hold only the rows that match their predicate.
 - **Expression indexes** hold expression values. Only deterministic functions are allowed.
+- **Large values in keys** stay inline: an index entry holds a TEXT or BLOB key column's whole value, however
+  long, while the table's row may keep it out of row (§3.1). Moving long key values out of the index is not
+  done.
 - **Uniqueness:** before writing, read the unique key with `TryGetForUpdate`. ZoneTree protects keys read for
   update like written keys, under both isolation levels, so two transactions that insert the same value
   cannot both commit. Engine ask E3 makes the check and the write a single seek.
@@ -195,12 +198,14 @@ on Windows), which takes the place of the `LOCK` file.
 ## 3. Row format
 
 ```text
-byte    header: bits 0–3 format version; bits 4–5 offset width code (1, 2 or 4 bytes); bits 6–7 reserved
+byte    header: bits 0–3 format version; bits 4–5 offset width code (1, 2 or 4 bytes);
+        bit 6 set when some value is out of row (§3.1); bit 7 reserved
 varint  schema version of the table layout that wrote the row
 bytes   null bitmap: one bit per non-key column of that layout
+bytes   out-of-row bitmap: one bit per non-key column of that layout, only when bit 6 is set
 bytes   fixed section: every fixed-width column in layout order, at an offset known from the layout
 bytes   end offsets of the variable-width columns, in the offset width
-bytes   variable-width data
+bytes   variable-width data: inline values, and the descriptors of out-of-row values
 ```
 
 - **Fixed widths:** `INTEGER` 8, `REAL` 8, `BOOLEAN` 1, `DATE` 4, `TIME` 8, `TIMESTAMP` 8, `DECIMAL` 16,
@@ -218,9 +223,73 @@ bytes   variable-width data
     can be removed.
 - **Column ids** are stable within a table and never reused, so layouts map slots to columns across renames
   and drops.
-- **Large values** stay inline up to a configured maximum, which phase 1 sets from ZoneTree's measured
-  behavior with large values. Phase 7 adds out-of-row chunks under keys `(lobStorageId, rowKey, chunk)`, so
-  scans of other columns stop paying for large ones.
+- **Large values** longer than a threshold are stored out of row (§3.1).
+
+### 3.1 Large values out of row
+
+A row is one ZoneTree value, so a large TEXT or BLOB inside it would ride along with every read of the row:
+scans and point reads of other columns would read and decompress it, the row cache and the memory segments
+would hold it, and every update of the row would write it again. A value longer than
+`ZoneTreeSqlOptions.OutOfRowThreshold` therefore goes out of row, into chunks.
+
+- **Threshold:** 4096 bytes by default (connection-string key `Out Of Row Threshold`), about where SQLite
+  moves a value to overflow pages with its default 4 KB page. `int.MaxValue` keeps every value inline. Each
+  stored value records where it is, so the threshold can change between opens with no migration: it applies
+  to the values written from then on, and a value written again follows it.
+- **Chunks** are keys of the same transactional tree: `(overflowStorageId, rowKey, columnId, chunk)`, where
+  `rowKey` is the row key after the table's storage id (the rowid, or the primary key of a `WITHOUT ROWID`
+  table), the column id is the stable one (§3), and chunks count from 0. Every chunk but a value's last holds
+  64 KiB, below the 85,000 bytes from which .NET puts an array on the large-object heap. MVCC, transactions,
+  undo (§5.2), snapshot reads and crash recovery cover the chunks as they cover rows, and a row's chunks sort
+  together, in the row's order. The overflow storage id is the table's own, kept in its catalog record next to
+  the table's and its indexes' ids; every table has one, so a column added later needs no storage DDL.
+- **Row format:** a row without an out-of-row value keeps exactly the bytes it had before out-of-row storage
+  existed, and costs nothing more to write or read: the encoder compares each variable-width length with the
+  threshold, and the decoder tests bit 6 once per row. A row with one sets bit 6, adds the out-of-row bitmap,
+  and holds a descriptor in the value's slot: its length, 4 bytes little-endian.
+- **Maximum length:** SQLite's default `SQLITE_MAX_LENGTH`, 1,000,000,000 bytes, since a value is one .NET
+  array and arrays end near 2 GB. A longer value fails with `TooBig` (`string or blob too big`), at the write
+  and in `zeroblob` and `randomblob`.
+- **Reads:** decoding a row reads an out-of-row value only for a column it decodes, and projection pruning
+  (§8.1) decides those. It reads the chunks with the statement's transaction, at the row's snapshot, past the
+  row cache, into one array that a vector's `BytesRef` references. A column whose value nothing reads may stay
+  a *reference*: a `BytesRef` whose array is the chunks' key prefix, whose offset is -1 and whose length is the
+  value's. A span over a reference throws, so code that must not meet one fails loudly.
+- **References in DML:** the scan of an `UPDATE` or `DELETE` leaves as references the values of the columns
+  nothing in the statement reads: not the filters and limits, `SET` expressions, `RETURNING`, `CHECK`,
+  generated columns, indexes (key, `INCLUDE`, expression and partial-index columns), this table's foreign keys
+  or other tables' references to it. A trigger on the event, a sort, or an `UPDATE` that collects its rows
+  first (§8.5) turns them off. The executor reads references itself before a trigger or foreign-key action it
+  meets at run time.
+- **References in results:** a query whose columns reach the results through projections, filters, limits and
+  the trim of hidden columns over one scan leaves those columns' values as references, in a read-only
+  transaction, which writes nothing while the rows are read. The native API reads such a value when asked for
+  it. ADO.NET's `GetBytes`, `GetChars` and `GetStream` read only the chunks a part needs, as
+  Microsoft.Data.Sqlite's blob streaming reads only the pages it needs: `GetChars` decodes the UTF-8 in blocks
+  and goes on from its last position, so sequential calls decode the text once. A stream still open when the
+  reader leaves the row reads the rest of the value first, since the statement's transaction may end. In a
+  read-write transaction the scan reads every value.
+- **Writes:**
+  - `INSERT`, `REPLACE` and upsert write the chunks after the row.
+  - `UPDATE` keeps the chunks and descriptor of a value it leaves unchanged: a reference, or a value read and
+    equal to the old one (the same array, or the same bytes). A changed value is written over the old chunks,
+    and the chunks past its new end are deleted; a value that moves inline or becomes NULL loses them all; a new
+    key moves every value. Changed chunks always write the row, so readers and conflict checks see it change.
+    The writer reads the stored row again first, since a trigger, cascade or `REPLACE` of the same statement
+    may have changed it since the scan, and decides by its descriptors.
+  - `DELETE` deletes the chunks by the stored row's descriptors, in the row's own layout, so a dropped
+    column's chunks go too; an `UPDATE` of an old row deletes them as well.
+  - The truncate optimization gives the overflow storage id a new id with the table's (§5.8); `DROP TABLE`
+    leaves it to the purger.
+  - In an explicit transaction, each chunk written over or deleted is read for its before-image (§5.2), so a
+    statement that rewrites or deletes large values holds them in memory until it ends, or until the savepoint
+    that keeps its undo log is released.
+  - Chunk writes skip the row cache's bookkeeping, since it never holds chunks: a transaction that writes a
+    large value does not mark the whole cache stale.
+- **`PRAGMA integrity_check`** checks that every descriptor's chunks exist with the sizes its length implies,
+  and that the keys under each overflow storage id are no more than the values' chunks: no chunk is orphaned.
+- **Read whole:** a value in an index key (§2.5) is always inline; a value a sort, join, aggregate,
+  `INSERT ... SELECT` or `CREATE TABLE ... AS` reads is read into memory whole, as before.
 
 ## 4. Catalog
 
@@ -375,14 +444,14 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 ### 5.8 Dropping and truncating
 
 - **`DROP TABLE` and `DROP INDEX`** delete the catalog record and add a pending-drop record for each storage
-  id, all inside the DDL transaction. After the commit, nothing can reach those ids.
+  id (a table's overflow storage id too, §3.1), all inside the DDL transaction. After the commit, nothing can reach those ids.
 - **The reaper** is a background task. It deletes a dropped id's keys in transactions of 16K keys, under
   `Snapshot` isolation: nobody else can reach those keys, so no conflict occurs. Then it removes the
   pending-drop record. After a restart it resumes from the catalog. `DROP` therefore returns in constant time
   (L4).
 - **`TRUNCATE` optimization:** an autocommit `DELETE FROM t` with no `WHERE`, `RETURNING`, `ORDER BY` or
   `LIMIT`, on a stored table without `DELETE` triggers and not named by an enforced foreign key, gives the
-  table and its indexes new storage ids, and drops the old ones as above.
+  table, its indexes and its out-of-row values new storage ids, and drops the old ones as above.
   - The swap commits under the schema write lock, so no other write commits with it. A writer of the old
     definition fails at commit and runs again against the new one (autocommit statements do so by
     themselves).
@@ -714,6 +783,7 @@ query.Reset();
 | `Busy Timeout` | Seconds; default 5 |
 | `Foreign Keys` | Default `true` |
 | `Auto Sync Interval` | Milliseconds; default 0 (off) |
+| `Out Of Row Threshold` | Bytes; default 4096 (§3.1) |
 
 **Behavior:**
 
@@ -731,7 +801,7 @@ query.Reset();
 | `INTEGER` | `long` | `int`, `short`, `byte`, `bool`, `decimal`, `double`, with lossless checks |
 | `REAL` | `double` | `float`, `decimal` |
 | `TEXT` | `string` | `ReadOnlyMemory<byte>` (UTF-8, no copy), `GetChars`, `GetTextReader` |
-| `BLOB` | `byte[]` | `GetBytes`, `GetStream` |
+| `BLOB` | `byte[]` | `GetBytes`, `GetStream` (of an out-of-row value, reading only the chunks it needs, §3.1) |
 | `BOOLEAN` | `bool` | `long` (1 or 0) |
 | `DECIMAL` | `decimal` | `double` |
 | `DATE` | `DateOnly` | `DateTime` |
