@@ -1520,13 +1520,11 @@ internal sealed class NestedLoopJoinOp : Operator
     build.Clear();
     held.Release();
     var memory = context.Memory;
-    var rowBytes = MemoryEstimate.RowBytes(right.Types);
-    var hasBytes = MemoryEstimate.HasBytes(right.Types);
     DataChunk chunk;
     while ((chunk = right.Next(context)) != null)
     {
       if (memory != null)
-        held.Add(memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, rowBytes, hasBytes));
+        held.Add(memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(right.Types), MemoryEstimate.HasBytes(right.Types)));
       build.Append(chunk);
     }
     right.Close();

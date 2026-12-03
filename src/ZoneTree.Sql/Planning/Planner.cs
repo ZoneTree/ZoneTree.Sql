@@ -1750,8 +1750,6 @@ internal sealed partial class Planner
       cteOperators[cte] = op;
     }
     var rows = new ColumnStore(cte.Columns.Select(c => c.Type).ToArray());
-    var rowBytes = MemoryEstimate.RowBytes(rows.Types);
-    var hasBytes = MemoryEstimate.HasBytes(rows.Types);
     op.Open(context);
     try
     {
@@ -1761,7 +1759,7 @@ internal sealed partial class Planner
         if (chunk.Count == 0)
           continue;
         // A materialized CTE lives for the execution: past a memory limit the statement fails cleanly.
-        context.Memory?.Reserve(MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, rowBytes, hasBytes));
+        context.Memory?.Reserve(MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), MemoryEstimate.HasBytes(rows.Types)));
         rows.Append(chunk);
       }
     }

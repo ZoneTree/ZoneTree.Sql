@@ -87,9 +87,9 @@ internal sealed partial class WindowOp : Operator
     var memory = context.Memory;
     // A single window's input can spill; its result and sort order come with each row.
     var spillable = memory != null && windows.Length == 1;
-    var rowBytes = MemoryEstimate.RowBytes(store.Types) + (spillable ? 40 : 0);
-    var hasBytes = MemoryEstimate.HasBytes(store.Types);
-    var all = new Vector[types.Count];
+    var rowBytes = memory == null ? 0 : MemoryEstimate.RowBytes(store.Types) + (spillable ? 40 : 0);
+    var hasBytes = memory != null && MemoryEstimate.HasBytes(store.Types);
+    var all = memory == null ? null : new Vector[types.Count];
     DataChunk chunk;
     var extra = new Vector[types.Count - width];
     while ((chunk = input.Next(context)) != null)
