@@ -465,6 +465,16 @@ public sealed class OutOfRowTests : SqlTestBase
     Assert.That((byte[])Session.ExecuteScalar("SELECT data FROM c WHERE id = 2"), Is.EqualTo(Bytes(Threshold + 2, 4)));
     Exec("UPDATE p SET body = ? WHERE id = 1", body + "!");
     Assert.That(Query("SELECT n FROM p"), Is.EqualTo((body.Length + 1).ToString()));
+    // A large generated column computed again to the same value keeps its chunks.
+    Exec("CREATE TABLE g (id INTEGER PRIMARY KEY, n INTEGER, body TEXT, copy TEXT GENERATED ALWAYS AS (body || '') STORED)");
+    Exec("INSERT INTO g (id, n, body) VALUES (1, 0, ?)", body);
+    var chunks = KeysOf(Database, Database.Catalog.Tables["g"].OverflowStorageId);
+    Assert.That(chunks, Has.Count.EqualTo(4));
+    Exec("UPDATE g SET n = 1");
+    var after = KeysOf(Database, Database.Catalog.Tables["g"].OverflowStorageId);
+    for (var i = 0; i < chunks.Count; ++i)
+      Assert.That(after[i].Value, Is.SameAs(chunks[i].Value));
+    Assert.That(Query("SELECT copy = body FROM g"), Is.EqualTo("1"));
     // The cascade deletes the children's chunks with them.
     Exec("DELETE FROM p WHERE id = 1");
     Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));

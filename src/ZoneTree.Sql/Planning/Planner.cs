@@ -1943,8 +1943,13 @@ internal sealed partial class Planner
       Names(check.Expression);
     foreach (var c in table.Columns)
     {
+      // A generated column is computed again on every write: its old value is read to compare,
+      // which keeps its chunks when it comes out the same.
       if (c.Generated != null)
+      {
         Names(c.Generated);
+        named.Add(c.Name);
+      }
     }
     foreach (var other in catalog.Tables.Values)
     {
