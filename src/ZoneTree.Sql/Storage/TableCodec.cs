@@ -220,15 +220,21 @@ internal sealed class TableCodec
   public byte[] EncodeStaged(int threshold, out bool outOfRow) => Table.Layout.Encode(layoutValues, threshold, out outOfRow);
 
   /// <summary>
-  /// For each ordinal (and the rowid's slot), true when an index reads the column: as a key or
-  /// INCLUDE column, in a key expression, or in a partial index's condition. Index maintenance
-  /// needs these values; others may stay out-of-row references.
+  /// For each ordinal (and the rowid's slot), true when the row's key or an index reads the
+  /// column: a primary-key column (a collated one keeps its value in the row too), or an index's
+  /// key or INCLUDE column, a column in a key expression or in a partial index's condition. Key and
+  /// index maintenance needs these values; others may stay out-of-row references.
   /// </summary>
   public bool[] IndexedOrdinals => indexed ??= IndexedOrdinalsOf(Table);
 
   public static bool[] IndexedOrdinalsOf(TableDef table)
   {
     var result = new bool[table.Columns.Length + 1];
+    foreach (var k in table.Key)
+    {
+      if (k.Ordinal >= 0)
+        result[k.Ordinal] = true;
+    }
     foreach (var index in table.Indexes)
     {
       foreach (var c in index.Columns)

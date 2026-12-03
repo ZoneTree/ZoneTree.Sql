@@ -283,6 +283,17 @@ public sealed class OutOfRowTests : SqlTestBase
     Exec("REPLACE INTO t VALUES ('x', 12, 1, ?)", Bytes(Threshold + 1, 4));
     Assert.That(Chunks(), Is.EqualTo(2));
     Assert.That((byte[])Session.ExecuteScalar("SELECT big FROM t WHERE a = 'x'"), Is.EqualTo(Bytes(Threshold + 1, 4)));
+    // A collated key column keeps its value in the row too, out of row when long: the key's
+    // maintenance reads it.
+    Exec("CREATE TABLE k (name TEXT COLLATE NOCASE PRIMARY KEY, n INTEGER, big TEXT) WITHOUT ROWID");
+    var name = new string('N', Threshold + 10);
+    Exec("INSERT INTO k VALUES (?, 0, ?)", name, new string('b', Chunk));
+    Exec("UPDATE k SET n = n + 1");
+    Exec("REPLACE INTO k VALUES (?, 5, 'small')", name.ToLowerInvariant());
+    Assert.That(Query("SELECT n, length(name), big, name = ? FROM k", name.ToLowerInvariant()), Is.EqualTo($"5|{name.Length}|small|1"));
+    Assert.That(Chunks("k"), Is.EqualTo(1));
+    Exec("DELETE FROM k");
+    Assert.That(Chunks("k"), Is.EqualTo(0));
   }
 
   [Test]
