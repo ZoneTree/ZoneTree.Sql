@@ -386,11 +386,15 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   - The swap commits under the schema write lock, so no other write commits with it. A writer of the old
     definition fails at commit and runs again against the new one (autocommit statements do so by
     themselves).
-  - `changes()` counts the old storage's smallest complete index in a snapshot taken under the same lock:
-    exactly the rows the swap removed.
+  - `changes()` counts the old storage's narrowest complete index, by the widths of its column types, in
+    a snapshot taken under the same lock: exactly the rows the swap removed. A large index is counted as
+    a parallel scan reads: split into a key range per worker at disk-segment positions, each range read
+    in batches on its own thread through a read-only transaction that began under the lock too, so at
+    the same snapshot.
   - An `AUTOINCREMENT` table continues after the largest id it handed out, as SQLite does; other rowid
     tables start again at 1, as in SQLite.
-  - It applies only from 1,024 rows, where a DDL transaction and a re-plan cost less than the deletes, and
+  - It applies only from 1,024 rows, where a DDL transaction and a re-plan cost less than the deletes (by
+    the disk segments' record count, which reads nothing, or else by counting the first keys), and
     only while no session holds an explicit transaction open: a transaction that already read the table
     would fail with `SchemaChanged` after the swap, where SQLite's reader keeps its snapshot. Otherwise
     the rows are deleted one by one.

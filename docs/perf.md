@@ -199,7 +199,8 @@ SQLite runs in WAL mode with `synchronous=NORMAL` and writers take `BEGIN IMMEDI
 Every write workload checks itself after it runs: transfers conserve money, TPC-C's
 consistency conditions hold, counters count every increment, and a killed load recovers
 every row. All checks passed. The table is from the first idle pass; the L1 row after a kill
-and the L4 rows are from later runs on the code with bottom-up recovery and ingest.
+and the L4 rows are from later runs on the code with bottom-up recovery and ingest, the
+DELETE row from a run on the parallel count.
 
 | Workload | ZoneTree.Sql | SQLite | ZoneTree.Sql better by |
 | --- | ---: | ---: | ---: |
@@ -225,7 +226,7 @@ and the L4 rows are from later runs on the code with bottom-up recovery and inge
 | L3 disk after settling | 101.8 MB | 177.9 MB | 1.75x |
 | L3 peak memory, load of 1,000,000 profiles, workstation GC | 851.5 MB | - |  |
 | L4 CREATE INDEX on 1,000,000 rows | 400.5 ms | 511.2 ms | 1.28x |
-| L4 DELETE of all 1,000,000 rows, 3 indexes | 176.6 ms | 34.0 ms | 0.19x |
+| L4 DELETE of all 1,000,000 rows, 3 indexes | 53.5 ms | 34.1 ms | 0.64x |
 | L4 DROP TABLE of 1,000,000 rows, 4 indexes | 2.9 ms | 32.6 ms | 11.25x |
 
 - **Every throughput target of the plan is met**: O8 ≥ 3x at 16 threads and ≥ 1.2x at 1,
@@ -233,7 +234,12 @@ and the L4 rows are from later runs on the code with bottom-up recovery and inge
   commits share syncs), O10 ≥ 3x, O11 ≥ 1x.
 - **L4:** CREATE INDEX scans in parallel, sorts the entries and writes them in ordered batches.
   DELETE without a WHERE swaps the table's storage, as SQLite's truncate optimization
-  does; most of its time is counting the deleted rows for `changes()`.
+  does, and counts the deleted rows for `changes()` from the narrowest complete index, in
+  parallel key ranges at the swap's snapshot. It was 176.6 ms counting on one thread. The
+  count still reads every key, about 200 ns each on one thread with cold blocks: 1M keys take
+  20 to 50 ms on 16 threads, and the whole DELETE measured 36.5 to 62.3 ms. SQLite adds up
+  each page's cell count as it frees the pages. The first DELETE in a process also spends
+  about 11 ms compiling its code (`DOTNET_TieredCompilation=0`).
 - **One-time costs trail:** opening a loaded database, recovery after a kill (WAL replay
   into the memory segment) and process start. Peak memory is the memory segment, which
   holds 1M records by default (`MutableSegmentMaxItemCount`); after settling, the disk

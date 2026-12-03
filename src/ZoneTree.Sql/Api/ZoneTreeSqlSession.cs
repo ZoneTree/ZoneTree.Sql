@@ -781,11 +781,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
     // where SQLite's reader keeps its snapshot: with one open, rows are deleted one by one.
     if (Volatile.Read(ref Database.OpenTransactions) > 0)
       return false;
-    if (CountKeys(table.StorageId, TruncateMinimumRows, null) < TruncateMinimumRows)
+    if (!HoldsTruncateRows(table.StorageId))
       return false;
     AcquireDdlGate();
     try
     {
+      var (lower, upper) = StorageRange(SmallestStorage(table));
+      var splits = CountSplits(lower, upper);
       var deadline = DateTime.UtcNow + BusyTimeout;
       while (true)
       {
@@ -793,6 +795,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
           throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {table.Name} changed");
         var tx = new Transaction(Database.Store, false, false, recordUndo: false);
         Transaction rows = null;
+        Transaction[] workers = null;
         TableDef replaced = null;
         var committed = false;
         try
@@ -805,6 +808,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
           try
           {
             rows = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+            // The count's workers begin here too: no commit lands while the lock is held, so
+            // they read at the snapshot of rows (null if one did, and the count runs serially).
+            if (splits.Count > 0)
+              workers = ParallelScan.Snapshots(new ExecContext { Database = Database, Transaction = rows }, Math.Min(Database.Options.MaxDegreeOfParallelism, splits.Count + 1));
             // AUTOINCREMENT ids stay above every id the old storage handed out; its mark is
             // reserved ahead of them.
             if (table.AutoIncrement)
@@ -830,15 +837,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
         {
           tx.Rollback();
           rows?.Dispose();
+          End(workers);
           throw;
         }
         if (committed)
         {
           using (rows)
-            removed = CountKeys(SmallestStorage(table), long.MaxValue, rows);
+            removed = CountRows(rows, workers, splits, lower, upper);
           return true;
         }
         rows?.Dispose();
+        End(workers);
         if (DateTime.UtcNow > deadline)
           throw ZoneTreeSqlException.Conflict();
         Thread.Sleep(Random.Shared.Next(1, 5));
@@ -850,16 +859,25 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
-  /// <summary>The storage holding one entry per row with the fewest columns: a complete index, or the table.</summary>
+  /// <summary>
+  /// The storage holding one entry per row with the narrowest entries, a complete index or the
+  /// table, by the widths of their column types: counting it reads and decompresses the fewest bytes.
+  /// </summary>
   static int SmallestStorage(TableDef table)
   {
     var storage = table.StorageId;
-    var width = int.MaxValue;
+    var width = 0;
+    foreach (var column in table.Columns)
+      width += Width(column.Type);
     foreach (var index in table.Indexes)
     {
       if (index.Where != null)
         continue;
-      var w = index.Columns.Length + index.Include.Length;
+      var w = 0;
+      foreach (var key in index.Columns)
+        w += key.IsExpression ? Width(SqlType.Text) : Width(table, key.Ordinal);
+      foreach (var ordinal in index.Include)
+        w += Width(table, ordinal);
       if (w < width)
       {
         width = w;
@@ -869,35 +887,116 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return storage;
   }
 
-  /// <summary>Counts the keys of a storage id, up to a limit, in a transaction (or a new one).</summary>
-  long CountKeys(int storageId, long limit, Transaction tx)
+  /// <summary>The width of a column; the ordinal past the last column is the rowid.</summary>
+  static int Width(TableDef table, int ordinal) =>
+      Width(ordinal < table.Columns.Length ? table.Columns[ordinal].Type : SqlType.Integer);
+
+  /// <summary>About the bytes a stored value of a type takes: text and blobs as short strings.</summary>
+  static int Width(SqlType type) => type switch
+  {
+    SqlType.Boolean => 1,
+    SqlType.Integer or SqlType.Real or SqlType.Date or SqlType.Time or SqlType.Timestamp => 8,
+    SqlType.Decimal or SqlType.Uuid => 16,
+    _ => 24,
+  };
+
+  /// <summary>
+  /// True when a storage holds enough keys for the truncate: by the disk segments' record count,
+  /// which costs no read, or else by counting its first keys.
+  /// </summary>
+  /// <remarks>
+  /// The disk count can include versions and tombstones of deleted rows, so a table of few rows
+  /// may swap; both ways delete the same rows, and the threshold only weighs their costs.
+  /// </remarks>
+  bool HoldsTruncateRows(int storageId)
+  {
+    var (lower, upper) = StorageRange(storageId);
+    return Storage.Segments.Count(Database.Store, in lower, in upper) >= TruncateMinimumRows
+        || CountKeys(storageId, TruncateMinimumRows) >= TruncateMinimumRows;
+  }
+
+  /// <summary>The keys of a storage id: [lower, upper).</summary>
+  static (Storage.StoreKey Lower, Storage.StoreKey Upper) StorageRange(int storageId)
   {
     var b = new Storage.KeyBuilder();
     b.WriteInt64(storageId);
     var lower = b.ToKey();
     b.AppendPrefixEnd();
-    var upper = b.ToKey();
-    var own = tx == null;
-    tx ??= new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
-    try
+    return (lower, b.ToKey());
+  }
+
+  /// <summary>Counts the keys of a storage id, up to a limit, in a new read-only transaction.</summary>
+  long CountKeys(int storageId, long limit)
+  {
+    var (lower, upper) = StorageRange(storageId);
+    using var tx = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    return CountRange(tx, in lower, in upper, limit);
+  }
+
+  /// <summary>Counts the keys in [lower, upper), up to a limit, reading them in batches.</summary>
+  static long CountRange(Transaction tx, in Storage.StoreKey lower, in Storage.StoreKey upper, long limit)
+  {
+    // A large count prefetches from the disk segments, as a scan does. It adds nothing to the
+    // block cache: the truncate counts storage that is about to be purged.
+    using var it = tx.CreateIterator(false, limit > TruncateMinimumRows ? 64 : 0, false);
+    it.Seek(in lower, in upper, false);
+    var keys = new Storage.StoreKey[(int)Math.Min(limit, DataChunk.DefaultCapacity)];
+    var values = new byte[keys.Length][];
+    long count = 0;
+    while (count < limit)
     {
-      long count = 0;
-      using var it = tx.CreateIterator(false, 0, false);
-      it.Seek(in lower);
-      while (count < limit && it.Next())
-      {
-        var key = it.CurrentKey;
-        if (Storage.StoreKey.Compare(in key, in upper) >= 0)
-          break;
-        ++count;
-      }
-      return count;
+      var wanted = (int)Math.Min(keys.Length, limit - count);
+      var read = it.Read(keys.AsSpan(0, wanted), values.AsSpan(0, wanted));
+      count += read;
+      // A short read ended the range.
+      if (read < wanted)
+        break;
     }
-    finally
-    {
-      if (own)
-        tx.Dispose();
-    }
+    return count;
+  }
+
+  /// <summary>
+  /// Keys that split [lower, upper) into a partition per worker for a parallel count, as a
+  /// parallel scan splits its range; empty when the range is small or parallelism is off.
+  /// </summary>
+  /// <remarks>
+  /// A partition that starts inside a block decompresses all of it: one partition per worker
+  /// decompresses fewer blocks twice than the four per worker a scan takes.
+  /// </remarks>
+  List<Storage.StoreKey> CountSplits(Storage.StoreKey lower, Storage.StoreKey upper)
+  {
+    var degree = Database.Options.MaxDegreeOfParallelism;
+    if (degree <= 1 || ParallelScan.InWorker)
+      return [];
+    using var probe = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
+    return RangeSplitter.Split(new ExecContext { Database = Database, Transaction = probe }, lower, upper, degree);
+  }
+
+  /// <summary>
+  /// Counts the keys in [lower, upper) at the snapshot of <paramref name="serial"/>: a partition
+  /// between split keys at a time on each worker's transaction, which began at the same
+  /// snapshot, or on <paramref name="serial"/> alone when there are none. Ends the workers' transactions.
+  /// </summary>
+  long CountRows(Transaction serial, Transaction[] workers, List<Storage.StoreKey> splits, Storage.StoreKey lower, Storage.StoreKey upper)
+  {
+    if (workers == null)
+      return CountRange(serial, in lower, in upper, long.MaxValue);
+    var bounds = new Storage.StoreKey[splits.Count + 2];
+    bounds[0] = lower;
+    splits.CopyTo(bounds, 1);
+    bounds[^1] = upper;
+    var counts = new long[splits.Count + 1];
+    ParallelScan.Run(new ExecContext { Database = Database, Transaction = serial }, workers, counts.Length,
+        (w, p, worker) => counts[p] = CountRange(worker.Transaction, in bounds[p], in bounds[p + 1], long.MaxValue));
+    return counts.Sum();
+  }
+
+  static void End(Transaction[] transactions)
+  {
+    if (transactions == null)
+      return;
+    foreach (var t in transactions)
+      t.Rollback();
   }
 
   internal void ExecuteDdl(Statement statement, string sql, Interruption interruption = default)

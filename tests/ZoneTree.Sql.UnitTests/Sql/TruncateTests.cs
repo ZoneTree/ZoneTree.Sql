@@ -29,16 +29,22 @@ public sealed class TruncateTests
     s.Execute($"INSERT INTO t SELECT value, 'v' || value, value * 2 FROM generate_series(1, {rows})");
   }
 
+  /// <summary>In memory; parallel forces the count of deleted rows, and queries, into partitions.</summary>
+  static ZoneTreeSqlDatabase Open(bool parallel) => parallel
+      ? ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, MaxDegreeOfParallelism = 4, ForceParallelPartitions = 7 })
+      : ZoneTreeSqlDatabase.OpenInMemory();
+
   static int[] Storage(ZoneTreeSqlDatabase db, string table)
   {
     var t = db.Catalog.Tables[table];
     return [t.StorageId, .. t.Indexes.Select(i => i.StorageId)];
   }
 
-  [Test]
-  public void SwapsTheStorageAndCountsTheRows()
+  [TestCase(false)]
+  [TestCase(true)]
+  public void SwapsTheStorageAndCountsTheRows(bool parallel)
   {
-    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var db = Open(parallel);
     using var s = db.OpenSession();
     Fill(s, 5000);
     var old = Storage(db, "t");
@@ -60,6 +66,47 @@ public sealed class TruncateTests
     Assert.That(s.ExecuteScalar("SELECT id FROM t WHERE v = 'a'"), Is.EqualTo(1L));
     Assert.That(() => s.Execute("INSERT INTO t (v, w) VALUES ('b', 1)"), Throws.InstanceOf<ZoneTreeSqlException>());
     Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void CountsTheRowsInParallelFromDiskSegments()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "ztsql-truncate-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = root, MaxDegreeOfParallelism = 4, ParallelScanThreshold = 1 });
+      using var s = db.OpenSession();
+      Fill(s, 100_000);
+      // On disk, the splits come from the disk segments; rows written since sit in memory.
+      s.Execute("VACUUM");
+      s.Execute("UPDATE t SET w = -w WHERE id % 1000 = 0");
+      s.Execute("DELETE FROM t WHERE id > 99000");
+      s.Execute("INSERT INTO t SELECT value, 'n' || value, value * 2 FROM generate_series(200001, 200500)");
+      var old = Storage(db, "t");
+      Assert.That(s.Execute("DELETE FROM t"), Is.EqualTo(99_500));
+      Assert.That(Storage(db, "t").Intersect(old), Is.Empty);
+      Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(0L));
+    }
+    finally
+    {
+      if (Directory.Exists(root))
+        Directory.Delete(root, true);
+    }
+  }
+
+  [Test]
+  public void CountsFromTheNarrowestIndexEvenOneOnTheRowid()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    // The table has no INTEGER PRIMARY KEY: the index's key column is the rowid itself.
+    s.Execute("CREATE TABLE r (a TEXT, b TEXT)");
+    s.Execute("CREATE INDEX r_a ON r (a)");
+    s.Execute("CREATE INDEX r_rowid ON r (rowid)");
+    s.Execute("INSERT INTO r SELECT 'x' || value, 'y' FROM generate_series(1, 3000)");
+    var old = Storage(db, "r");
+    Assert.That(s.Execute("DELETE FROM r"), Is.EqualTo(3000));
+    Assert.That(Storage(db, "r").Intersect(old), Is.Empty);
   }
 
   [Test]
@@ -176,10 +223,11 @@ public sealed class TruncateTests
     Assert.That(Storage(db, "c").Intersect(child), Is.Empty);
   }
 
-  [Test]
-  public void AWriterOfTheOldStorageFailsAndRunsAgain()
+  [TestCase(false)]
+  [TestCase(true)]
+  public void AWriterOfTheOldStorageFailsAndRunsAgain(bool parallel)
   {
-    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var db = Open(parallel);
     using var s = db.OpenSession();
     using var writer = db.OpenSession();
     Fill(s, 5000);
