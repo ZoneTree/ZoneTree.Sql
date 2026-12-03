@@ -255,54 +255,68 @@ internal sealed partial class Planner
     // thread. Each relation is tried first, as the pipeline's scan.
     var degree = Math.Max(1, database?.Options.MaxDegreeOfParallelism ?? 1);
     var threshold = database?.Options.ParallelScanThreshold ?? long.MaxValue;
+    int Workers(int first) => degree > 1 && baseRows[first] >= threshold ? degree : 1;
+    JoinStep First(int first) => new() { Relation = first, Method = JoinMethod.Hash, Rows = rows[first], RelationRows = rows[first] };
+    bool Connects(int set, int r) => edges.Exists(e => e.A == r && (set & (1 << e.B)) != 0 || e.B == r && (set & (1 << e.A)) != 0);
+    // Whether a relation outside the set joins it by an equality: then no cross product is taken.
+    bool Connected(int set)
+    {
+      for (var r = 0; r < n; ++r)
+      {
+        if ((set & (1 << r)) == 0 && Connects(set, r))
+          return true;
+      }
+      return false;
+    }
+    // The cost of joining relation r to the set by its cheaper method; infinity for a cross
+    // product while a relation that an equality connects remains.
+    double Step(int set, bool connected, int r, int workers, out JoinStep step)
+    {
+      var joinedEdges = edges.Where(e => e.A == r && (set & (1 << e.B)) != 0 || e.B == r && (set & (1 << e.A)) != 0).ToList();
+      step = null;
+      if (connected && joinedEdges.Count == 0)
+        return double.PositiveInfinity;
+      var bit = 1 << r;
+      var before = cardinality[set];
+      var after = cardinality[set | bit];
+      // A hash join builds the relation's table on one thread; the pipeline probes it.
+      var best = baseRows[r] + BuildCost * rows[r] + (ProbeCost * before + EmitCost * after) / workers;
+      step = new JoinStep { Relation = r, Method = JoinMethod.Hash, RowsBefore = before, Rows = after, RelationRows = rows[r] };
+      if (FindLookup(tables[r], r, joinedEdges, baseRows[r], rows[r]) is { } lookup)
+      {
+        var fetch = lookup.Index == null ? PrimaryKeyFetchCost : IndexFetchCost;
+        var index = (before * (SeekCost + lookup.RowsPerLookup * fetch) + EmitCost * after) / workers;
+        if (index < best)
+        {
+          best = index;
+          step = new JoinStep { Relation = r, Method = JoinMethod.Index, Lookup = lookup, RowsBefore = before, Rows = after, RelationRows = rows[r] };
+        }
+      }
+      return best;
+    }
     double bestCost = double.PositiveInfinity;
     JoinStep[] bestLast = null;
     int[] bestPrevious = null;
     for (var first = 0; first < n; ++first)
     {
-      var workers = degree > 1 && baseRows[first] >= threshold ? degree : 1;
+      var workers = Workers(first);
       var cost = new double[full + 1];
       var last = new JoinStep[full + 1];
       var previous = new int[full + 1];
       Array.Fill(cost, double.PositiveInfinity);
       cost[1 << first] = baseRows[first] / workers;
-      last[1 << first] = new JoinStep { Relation = first, Method = JoinMethod.Hash, Rows = rows[first], RelationRows = rows[first] };
+      last[1 << first] = First(first);
       for (var set = 1; set <= full; ++set)
       {
         if (double.IsPositiveInfinity(cost[set]) || set == full)
           continue;
-        var connected = false;
-        for (var r = 0; r < n; ++r)
-        {
-          if ((set & (1 << r)) == 0 && edges.Exists(e => e.A == r && (set & (1 << e.B)) != 0 || e.B == r && (set & (1 << e.A)) != 0))
-            connected = true;
-        }
+        var connected = Connected(set);
         for (var r = 0; r < n; ++r)
         {
           var bit = 1 << r;
           if ((set & bit) != 0)
             continue;
-          var joinedEdges = edges.Where(e => e.A == r && (set & (1 << e.B)) != 0 || e.B == r && (set & (1 << e.A)) != 0).ToList();
-          // A cross product only when nothing joins by a condition.
-          if (connected && joinedEdges.Count == 0)
-            continue;
-          var before = cardinality[set];
-          var after = cardinality[set | bit];
-          // A hash join builds the relation's table on one thread; the pipeline probes it.
-          var hash = baseRows[r] + BuildCost * rows[r] + (ProbeCost * before + EmitCost * after) / workers;
-          var step = new JoinStep { Relation = r, Method = JoinMethod.Hash, RowsBefore = before, Rows = after, RelationRows = rows[r] };
-          var best = hash;
-          if (FindLookup(tables[r], r, joinedEdges, baseRows[r], rows[r]) is { } lookup)
-          {
-            var fetch = lookup.Index == null ? PrimaryKeyFetchCost : IndexFetchCost;
-            var index = (before * (SeekCost + lookup.RowsPerLookup * fetch) + EmitCost * after) / workers;
-            if (index < best)
-            {
-              best = index;
-              step = new JoinStep { Relation = r, Method = JoinMethod.Index, Lookup = lookup, RowsBefore = before, Rows = after, RelationRows = rows[r] };
-            }
-          }
-          var total = cost[set] + best;
+          var total = cost[set] + Step(set, connected, r, workers, out var step);
           if (total < cost[set | bit])
           {
             cost[set | bit] = total;
@@ -320,6 +334,18 @@ internal sealed partial class Planner
     }
     if (bestLast == null)
       return null;
+    // An order within the model's margin of the best keeps the FROM clause's order: the model sees
+    // the orders as equal, but they are not, for one in the order of their rows, which a source of
+    // an INSERT writes fastest with its keys ascending, and the FROM order is the one users write.
+    var written = new List<JoinStep> { First(0) };
+    var writtenCost = baseRows[0] / Workers(0);
+    for (int r = 1, set = 1; r < n && writtenCost <= bestCost * (1 + FromOrderMargin); set |= 1 << r, ++r)
+    {
+      writtenCost += Step(set, Connected(set), r, Workers(0), out var step);
+      written.Add(step);
+    }
+    if (writtenCost <= bestCost * (1 + FromOrderMargin))
+      return written;
     var lastStep = bestLast;
     var previousSet = bestPrevious;
     var order = new List<JoinStep>();
@@ -328,6 +354,9 @@ internal sealed partial class Planner
     order.Reverse();
     return order;
   }
+
+  /// <summary>How much costlier than the best order the FROM clause's order may be and still be kept.</summary>
+  const double FromOrderMargin = 0.01;
 
   /// <summary>Whether a set of a table's columns includes its primary key or a unique index.</summary>
   static bool CoversUniqueKey(TableDef table, HashSet<int> ordinals)

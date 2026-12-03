@@ -606,7 +606,10 @@ phase 5.
 
 ### 8.4 Joins
 
-- **Order:** dynamic programming over connected subgraphs (DPccp) up to 12 relations, greedy above.
+- **Order:** dynamic programming over left-deep orders up to 10 relations whose sizes are known, greedy
+  otherwise. An order within 1% of the best cost keeps the FROM clause's order: the model sees such orders
+  as equal, though they are not, for one in the order of their rows. A cross join of small tables whose
+  FROM order makes the inserted keys ascend writes about 40% faster than one that interleaves them.
 - **Algorithms:**
   - index nested loop when the inner side has an index on the join key and the outer side is small (most
     OLTP joins). Seeks are batched per chunk.
