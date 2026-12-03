@@ -177,6 +177,20 @@ internal static class Pragmas
           r.Add(SqlValue.Text(session.Database.Options.WriteConcurrency.ToString().ToLowerInvariant()));
           return (r.Columns, r.Rows);
         }
+      case "query_memory_limit":
+        {
+          // An extension: the session's memory limit per statement, in bytes (0: none).
+          if (argument != null)
+          {
+            if (!long.TryParse(argument, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var limit) || limit < 0)
+              throw ZoneTreeSqlException.Error($"invalid query_memory_limit: {argument}");
+            session.QueryMemoryLimit = limit;
+            return ([], null);
+          }
+          var r = new Result(("query_memory_limit", SqlType.Integer));
+          r.Add(SqlValue.Integer(session.QueryMemoryLimit));
+          return (r.Columns, r.Rows);
+        }
       case "index_list":
         {
           var r = new Result(("seq", SqlType.Integer), ("name", SqlType.Text), ("unique", SqlType.Integer), ("origin", SqlType.Text), ("partial", SqlType.Integer));

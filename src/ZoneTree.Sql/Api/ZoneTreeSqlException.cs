@@ -13,6 +13,11 @@ public enum ZoneTreeSqlErrorCode
   Busy = 5,
   /// <summary>A lock could not be taken in time.</summary>
   Locked = 6,
+  /// <summary>
+  /// A statement needed more memory than its limit allows (<see cref="ZoneTreeSqlSession.QueryMemoryLimit"/>)
+  /// for rows that cannot spill to disk.
+  /// </summary>
+  NoMem = 7,
   ReadOnly = 8,
   Interrupt = 9,
   IoErr = 10,

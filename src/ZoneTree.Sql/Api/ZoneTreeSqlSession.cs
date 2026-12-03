@@ -44,6 +44,26 @@ public sealed class ZoneTreeSqlSession : IDisposable
     Synchronous = database.Options.Synchronous;
     ForeignKeys = database.Options.ForeignKeys;
     BusyTimeout = database.Options.BusyTimeout;
+    queryMemoryLimit = Math.Max(0, database.Options.QueryMemoryLimit);
+  }
+
+  long queryMemoryLimit;
+
+  /// <summary>
+  /// The memory each statement execution of this session may use for the rows it holds, in
+  /// bytes; PRAGMA query_memory_limit sets it too. Past it, sorts, hash aggregates, hash joins,
+  /// DISTINCT and set operations spill to disk with the same results, and anything else that
+  /// holds rows fails with <see cref="ZoneTreeSqlErrorCode.NoMem"/>. 0 sets no limit. Starts at
+  /// <see cref="ZoneTreeSqlOptions.QueryMemoryLimit"/>.
+  /// </summary>
+  public long QueryMemoryLimit
+  {
+    get => queryMemoryLimit;
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfNegative(value);
+      queryMemoryLimit = value;
+    }
   }
 
   public ZoneTreeSqlDatabase Database { get; }

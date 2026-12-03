@@ -124,27 +124,41 @@ internal static class ParallelScan
 
   /// <summary>
   /// Builds each hash join's table once, at the statement's snapshot, for every pipeline
-  /// to probe: workers then read the tables and never write them. Returns the undo.
+  /// to probe: workers then read the tables and never write them. Gives the undo; false,
+  /// with nothing shared, when a memory limit has no room for a table: the query then runs
+  /// serially, where the join spills to disk.
   /// </summary>
-  public static Action ShareJoins(ExecContext context, IReadOnlyList<Operator> pipelines)
+  public static bool TryShareJoins(ExecContext context, IReadOnlyList<Operator> pipelines, out Action unshare)
   {
     var joins = pipelines.Select(Joins).ToList();
+    unshare = static () => { };
     if (joins[0].Count == 0)
-      return static () => { };
-    for (var j = 0; j < joins[0].Count; ++j)
-    {
-      var table = joins[0][j].BuildTable(context);
-      foreach (var list in joins)
-        list[j].Share(table);
-    }
-    return () =>
+      return true;
+    var tables = new List<HashJoinOp.Table>();
+    void Undo()
     {
       foreach (var list in joins)
       {
         foreach (var join in list)
           join.Share(null);
       }
-    };
+      foreach (var t in tables)
+        t.Release();
+    }
+    for (var j = 0; j < joins[0].Count; ++j)
+    {
+      var table = joins[0][j].BuildTable(context);
+      if (table == null)
+      {
+        Undo();
+        return false;
+      }
+      tables.Add(table);
+      foreach (var list in joins)
+        list[j].Share(table);
+    }
+    unshare = Undo;
+    return true;
   }
 
   /// <summary>
@@ -194,6 +208,7 @@ internal static class ParallelScan
     Parameters = context.Parameters,
     StatementTime = context.StatementTime,
     Interruption = context.Interruption,
+    Memory = context.Memory,
     ExecutionId = context.ExecutionId,
     SharedSubqueries = shared,
   };
@@ -321,7 +336,7 @@ internal static class ParallelScan
 /// aggregate states merge exactly (sums with their compensation, DISTINCT values by
 /// their sets); group_concat, which depends on input order, is not run this way.
 /// </remarks>
-internal sealed class ParallelAggregateOp : Operator
+internal sealed partial class ParallelAggregateOp : Operator
 {
   readonly Func<HashAggregateOp> factory;
 
@@ -365,7 +380,14 @@ internal sealed class ParallelAggregateOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    var unshare = ParallelScan.ShareJoins(context, used.Select(x => x.Input).ToList());
+    spilledTail?.Dispose();
+    spilledTail = null;
+    if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
+    {
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
     var transactions = ParallelScan.Snapshots(context, workers);
     if (transactions == null)
     {
@@ -388,7 +410,9 @@ internal sealed class ParallelAggregateOp : Operator
     {
       unshare();
     }
-    results = serial.Ungrouped ? MergeUngrouped(partials) : MergeGrouped(context, partials, workers);
+    results = serial.Ungrouped ? MergeUngrouped(partials)
+        : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
+        : MergeGrouped(context, partials, workers);
     bucket = 0;
     position = 0;
   }
@@ -465,7 +489,7 @@ internal sealed class ParallelAggregateOp : Operator
       position = 0;
     }
     if (bucket >= results.Count)
-      return null;
+      return spilledTail?.Next(context);
     var (groups, states) = results[bucket];
     output ??= NewChunk(Types);
     ResetNulls(output);
@@ -506,7 +530,7 @@ internal sealed class ParallelAggregateOp : Operator
 /// that breaks ties by run returns exactly the rows of a serial stable sort, in the same
 /// order, ties included.
 /// </remarks>
-internal sealed class ParallelSortOp : Operator
+internal sealed partial class ParallelSortOp : Operator
 {
   readonly Func<SortOp> factory;
 
@@ -551,7 +575,14 @@ internal sealed class ParallelSortOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    var unshare = ParallelScan.ShareJoins(context, used.Select(x => x.Input).ToList());
+    spilled?.Dispose();
+    spilled = null;
+    if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
+    {
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
     var transactions = ParallelScan.Snapshots(context, workers);
     if (transactions == null)
     {
@@ -575,6 +606,11 @@ internal sealed class ParallelSortOp : Operator
     finally
     {
       unshare();
+    }
+    if (context.Memory is { } memory)
+    {
+      MergeBudgeted(context, memory, runs, skip, take);
+      return;
     }
     // The runs, one after another in partition order, each in its sort order.
     rows = serial.NewStore();
@@ -649,6 +685,8 @@ internal sealed class ParallelSortOp : Operator
   {
     if (useSerial)
       return serial.Next(context);
+    if (spilled != null)
+      return spilled.Next(context);
     if (position >= end)
       return null;
     var n = Math.Min(DataChunk.DefaultCapacity, end - position);
@@ -748,6 +786,11 @@ internal sealed class ParallelGatherOp : Operator
 
   ColumnStore[] results;
 
+  /// <summary>What each partition's rows reserved, returned as the consumer reads past them.</summary>
+  long[] charges;
+
+  QueryMemory chargedMemory;
+
   int part;
 
   int position;
@@ -777,7 +820,12 @@ internal sealed class ParallelGatherOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    var unshare = ParallelScan.ShareJoins(context, used);
+    if (!ParallelScan.TryShareJoins(context, used, out var unshare))
+    {
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
     var transactions = ParallelScan.Snapshots(context, workers);
     if (transactions == null)
     {
@@ -787,10 +835,17 @@ internal sealed class ParallelGatherOp : Operator
       return;
     }
     results = new ColumnStore[partitions.Count];
+    var memory = context.Memory;
+    var rowBytes = MemoryEstimate.RowBytes(Types);
+    var hasBytes = MemoryEstimate.HasBytes(Types);
+    var reserved = new long[partitions.Count];
+    var overBudget = false;
     try
     {
       ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
       {
+        if (Volatile.Read(ref overBudget))
+          return;
         var op = used[w];
         ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper);
         var rows = new ColumnStore(Types);
@@ -800,8 +855,20 @@ internal sealed class ParallelGatherOp : Operator
           DataChunk chunk;
           while ((chunk = op.Next(worker)) != null)
           {
-            if (chunk.Count > 0)
-              rows.Append(chunk);
+            if (chunk.Count == 0)
+              continue;
+            if (memory != null)
+            {
+              // Rows held for the consumer: past the budget the gather gives way to a serial read.
+              var bytes = MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, rowBytes, hasBytes);
+              if (!memory.TryReserve(bytes))
+              {
+                Volatile.Write(ref overBudget, true);
+                return;
+              }
+              reserved[p] += bytes;
+            }
+            rows.Append(chunk);
           }
         }
         finally
@@ -815,6 +882,17 @@ internal sealed class ParallelGatherOp : Operator
     {
       unshare();
     }
+    if (overBudget)
+    {
+      // The serial pipeline streams its rows instead of holding them.
+      memory.Release(reserved.Sum());
+      results = null;
+      useSerial = true;
+      serial.Open(context);
+      return;
+    }
+    charges = memory == null ? null : reserved;
+    chargedMemory = memory;
     part = 0;
     position = 0;
   }
@@ -826,6 +904,11 @@ internal sealed class ParallelGatherOp : Operator
     while (part < results.Length && position >= results[part].Count)
     {
       results[part] = null;
+      if (charges != null)
+      {
+        chargedMemory.Release(charges[part]);
+        charges[part] = 0;
+      }
       ++part;
       position = 0;
     }

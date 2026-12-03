@@ -22,6 +22,8 @@ public sealed class SltRunner
     public int Passed;
     public int Failed;
     public int Skipped;
+    /// <summary>Spill files the file's statements created: under ZTSQL_QUERY_MEMORY_LIMIT, that spilling ran.</summary>
+    public long SpillFiles;
     public readonly List<string> Failures = [];
   }
 
@@ -54,6 +56,10 @@ public sealed class SltRunner
     // ZTSQL_FORCE_PARALLEL=n splits every eligible scan into n partitions, so the corpus
     // checks parallel plans against the same expected results.
     var forced = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_FORCE_PARALLEL"), out var n) ? n : 0;
+    // ZTSQL_QUERY_MEMORY_LIMIT=bytes gives every statement's spilling operators that tiny a
+    // limit, so sorts, hash aggregates, joins, DISTINCT and set operations spill to disk and
+    // the corpus checks them against the same expected results.
+    var memoryLimit = long.TryParse(Environment.GetEnvironmentVariable("ZTSQL_QUERY_MEMORY_LIMIT"), out var bytes) ? bytes : 0;
     // ZTSQL_SLT_DISK=1 runs on a database in a temporary directory, checkpointed before
     // the first query after statements: tables then have stored-record estimates, which
     // the planner uses to choose hash-join sides.
@@ -66,6 +72,7 @@ public sealed class SltRunner
       DataDirectory = directory,
       ForceParallelPartitions = forced,
       MaxDegreeOfParallelism = forced > 1 ? 4 : 1,
+      ForceQueryMemoryLimit = memoryLimit,
     });
     using var session = database.OpenSession();
     var dirty = false;
@@ -185,6 +192,7 @@ public sealed class SltRunner
       else
         Fail(result, name, recordLine, text, $"expected {Describe(expected)} but got {Describe(Render(actual, hashThreshold))}");
     }
+    result.SpillFiles = database.SpillFiles;
     return result;
   }
 

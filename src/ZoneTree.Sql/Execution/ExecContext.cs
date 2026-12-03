@@ -46,6 +46,12 @@ internal sealed class ExecContext
   public Interruption Interruption { get; set; }
 
   /// <summary>
+  /// The statement's memory budget and spill files, shared by parallel workers; null when
+  /// no limit is set, and then nothing is counted.
+  /// </summary>
+  public QueryMemory Memory { get; set; }
+
+  /// <summary>
   /// In a parallel query's workers: the results of uncorrelated subqueries, computed once
   /// by the first worker that needs one and read by the others.
   /// </summary>

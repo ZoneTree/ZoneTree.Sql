@@ -99,8 +99,12 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     Options = options;
     IsReadOnly = options.ReadOnly;
     Store = Store.Open(options);
+    TempDirectory = ResolveTempDirectory(options, Store.SingleFile, out var ownsTemp);
     try
     {
+      // Spill files a crash left behind; the directory is the database's own.
+      if (ownsTemp)
+        EmptyTempDirectory(TempDirectory);
       using (var tx = new Transaction(Store, readOnly: true, snapshotIsolation: false, recordUndo: false))
         catalog = CatalogStore.Load(tx, functions);
       // A read-only database leaves what a crash or a drop left: it writes nothing.
@@ -138,6 +142,59 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   }
 
   internal long NextExecutionId() => Interlocked.Increment(ref executionId);
+
+  /// <summary>Where statements spill to disk under a memory limit (<see cref="ZoneTreeSqlOptions.TempDirectory"/>).</summary>
+  internal string TempDirectory { get; }
+
+  long spillFiles;
+
+  long spilledBytes;
+
+  /// <summary>Spill files statements created since the database opened: tests check that a spill happened.</summary>
+  internal long SpillFiles => Interlocked.Read(ref spillFiles);
+
+  /// <summary>Bytes statements wrote to spill files since the database opened.</summary>
+  internal long SpilledBytes => Interlocked.Read(ref spilledBytes);
+
+  internal void CountSpillFile() => Interlocked.Increment(ref spillFiles);
+
+  internal void CountSpilledBytes(long bytes) => Interlocked.Add(ref spilledBytes, bytes);
+
+  /// <summary>
+  /// The spill directory: the option when set; a directory database's own temp directory,
+  /// which ownsTemp marks, so it is emptied at open; else the system's temporary directory.
+  /// A read-only database changes nothing in its directory.
+  /// </summary>
+  static string ResolveTempDirectory(ZoneTreeSqlOptions options, bool singleFile, out bool ownsTemp)
+  {
+    ownsTemp = false;
+    if (!string.IsNullOrEmpty(options.TempDirectory))
+      return Path.GetFullPath(options.TempDirectory);
+    if (options.InMemory || singleFile || options.ReadOnly)
+      return Path.GetTempPath();
+    ownsTemp = true;
+    return Path.Combine(Path.GetFullPath(options.DataDirectory), "temp");
+  }
+
+  static void EmptyTempDirectory(string directory)
+  {
+    if (!Directory.Exists(directory))
+      return;
+    foreach (var file in Directory.EnumerateFiles(directory, "*.spill"))
+    {
+      try
+      {
+        File.Delete(file);
+      }
+      catch (IOException)
+      {
+        // In use or gone: a later open tries again.
+      }
+      catch (UnauthorizedAccessException)
+      {
+      }
+    }
+  }
 
   /// <summary>
   /// Storage and object ids of TEMP objects start here: their keys sort after every stored

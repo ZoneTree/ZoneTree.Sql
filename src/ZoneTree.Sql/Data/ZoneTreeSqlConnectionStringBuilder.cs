@@ -19,7 +19,7 @@ public enum ZoneTreeSqlCacheMode
 
 /// <summary>
 /// Connection string keys: Data Source, Single File, Mode, Cache, Synchronous, Write Concurrency,
-/// Busy Timeout, Foreign Keys, Pooling.
+/// Busy Timeout, Foreign Keys, Pooling, Query Memory Limit, Temp Directory.
 /// </summary>
 public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuilder
 {
@@ -100,5 +100,23 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
   {
     get => !bool.TryParse(Get("Pooling"), out var b) || b;
     set => this["Pooling"] = value;
+  }
+
+  /// <summary>
+  /// The connection's memory limit per statement, in bytes, past which statements spill to disk
+  /// (<see cref="ZoneTreeSqlSession.QueryMemoryLimit"/>); 0 sets none. Unset, the session keeps the
+  /// database's default.
+  /// </summary>
+  public long QueryMemoryLimit
+  {
+    get => long.TryParse(Get("Query Memory Limit", "QueryMemoryLimit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
+    set => this["Query Memory Limit"] = value.ToString(CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>Where statements spill to disk (<see cref="ZoneTreeSqlOptions.TempDirectory"/>), set when the database opens.</summary>
+  public string TempDirectory
+  {
+    get => Get("Temp Directory", "TempDirectory");
+    set => this["Temp Directory"] = value;
   }
 }

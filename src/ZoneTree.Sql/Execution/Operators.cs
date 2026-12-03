@@ -370,7 +370,7 @@ internal sealed class LimitOp : Operator
 }
 
 /// <summary>Sorts its whole input; with a limit, keeps only the best rows in a heap.</summary>
-internal sealed class SortOp : Operator
+internal sealed partial class SortOp : Operator
 {
   readonly Operator input;
 
@@ -429,8 +429,11 @@ internal sealed class SortOp : Operator
     return (take, Math.Max(0, LimitOp.Evaluate(offset, context, 0)));
   }
 
-  /// <summary>One partition's rows in sort order: the first count slots of order in store.</summary>
-  internal readonly record struct Run(ColumnStore Store, int[] Order, int Count);
+  /// <summary>
+  /// One partition's rows in sort order: the first count slots of order in store, after the
+  /// runs in Spill when the sort spilled to disk.
+  /// </summary>
+  internal readonly record struct Run(ColumnStore Store, int[] Order, int Count, SortSpill Spill = null);
 
   /// <summary>Sorts the input, opened for one range, keeping its first keep rows.</summary>
   public Run SortRun(ExecContext context, long keep)
@@ -439,8 +442,14 @@ internal sealed class SortOp : Operator
     try
     {
       store = NewStore();
+      ResetSpill();
       Fill(context, keep);
-      return new Run(store, order, (int)Math.Min(keep, order.Length));
+      // The run, its spill and what it reserved belong to the caller now.
+      var run = new Run(store, order, (int)Math.Min(keep, order.Length), runs);
+      runs = null;
+      chargedMemory = null;
+      topHold = default;
+      return run;
     }
     finally
     {
@@ -455,7 +464,13 @@ internal sealed class SortOp : Operator
     input.Open(context);
     var (take, skip) = Bounds(context);
     store ??= NewStore();
+    ResetSpill();
     Fill(context, take == long.MaxValue ? long.MaxValue : take + skip);
+    if (runs != null)
+    {
+      MergeRuns(context, context.Memory, skip, take);
+      return;
+    }
     position = (int)Math.Min(skip, order.Length);
     end = take == long.MaxValue ? order.Length : (int)Math.Min(order.Length, position + take);
   }
@@ -470,6 +485,11 @@ internal sealed class SortOp : Operator
     if (heapSize <= 100_000)
     {
       TopN(context, (int)heapSize, keyVectors, comparer);
+      return;
+    }
+    if (context.Memory is { } memory)
+    {
+      FillBudgeted(context, memory, keyVectors, comparer);
       return;
     }
     DataChunk chunk;
@@ -544,6 +564,7 @@ internal sealed class SortOp : Operator
           SiftDown(heap, 0, Cmp);
         }
       }
+      ChargeTopN(context, chunk);
     }
     var kept = heap.ToArray();
     Array.Sort(kept, (a, b) => Cmp(a, b));
@@ -584,6 +605,8 @@ internal sealed class SortOp : Operator
 
   public override DataChunk Next(ExecContext context)
   {
+    if (spilled != null)
+      return spilled.Next(context);
     var stop = Math.Min(end, order.Length);
     if (position >= stop)
       return null;
@@ -600,7 +623,7 @@ internal sealed class SortOp : Operator
 }
 
 /// <summary>Assigns group ids to rows by their key values.</summary>
-internal sealed class GroupTable
+internal sealed partial class GroupTable
 {
   readonly SqlType[] keyTypes;
 
@@ -737,7 +760,7 @@ internal sealed class GroupTable
   }
 }
 
-internal sealed class HashAggregateOp : Operator
+internal sealed partial class HashAggregateOp : Operator
 {
   readonly Operator input;
 
@@ -764,6 +787,8 @@ internal sealed class HashAggregateOp : Operator
   {
     public GroupTable Groups;
     public AggregateState[] States;
+    /// <summary>The rows of groups that did not fit the budget, by partition; null when none spilled.</summary>
+    public SpillPartitions Spill;
   }
 
   public Operator Input => input;
@@ -789,7 +814,12 @@ internal sealed class HashAggregateOp : Operator
       groups = NewGroupTable();
       states = NewStates();
       Consume(context);
-      return new Partial { Groups = groups, States = states };
+      // The partial, its spill and what it reserved belong to the caller now.
+      var partial = new Partial { Groups = groups, States = states, Spill = spill };
+      spill = null;
+      chargedMemory = null;
+      charged = 0;
+      return partial;
     }
     finally
     {
@@ -827,6 +857,7 @@ internal sealed class HashAggregateOp : Operator
   public override void Open(ExecContext context)
   {
     input.Open(context);
+    ResetSpill();
     groups ??= NewGroupTable();
     groups.Clear();
     states = NewStates();
@@ -839,6 +870,11 @@ internal sealed class HashAggregateOp : Operator
 
   void Consume(ExecContext context)
   {
+    if (context.Memory is { } memory)
+    {
+      ConsumeBudgeted(context, memory);
+      return;
+    }
     var groupIds = new int[DataChunk.DefaultCapacity];
     var keyVectors = new Vector[groupBy.Length];
     var argumentVectors = aggregates.Select(a => new Vector[a.Arguments.Length]).ToArray();
@@ -911,7 +947,7 @@ internal sealed class HashAggregateOp : Operator
   public override DataChunk Next(ExecContext context)
   {
     if (position >= groups.Count)
-      return null;
+      return spill != null || spilledOutput != null ? NextSpilled(context) : null;
     output ??= NewChunk(Types);
     ResetNulls(output);
     var n = Math.Min(DataChunk.DefaultCapacity, groups.Count - position);
@@ -937,7 +973,7 @@ internal sealed class HashAggregateOp : Operator
 }
 
 /// <summary>Removes duplicate rows, streaming the first occurrence of each.</summary>
-internal sealed class DistinctOp : Operator
+internal sealed partial class DistinctOp : Operator
 {
   readonly Operator input;
 
@@ -961,12 +997,15 @@ internal sealed class DistinctOp : Operator
   public override void Open(ExecContext context)
   {
     input.Open(context);
+    ResetSpill();
     seen ??= new GroupTable(Types, collations);
     seen.Clear();
   }
 
   public override DataChunk Next(ExecContext context)
   {
+    if (context.Memory is { } memory)
+      return NextBudgeted(context, memory);
     while (true)
     {
       var chunk = input.Next(context);
@@ -1009,7 +1048,7 @@ internal sealed class DistinctOp : Operator
 /// A hash join on equality keys, with an optional residual condition over the joined row.
 /// The right side is built into a hash table; the left side streams.
 /// </summary>
-internal sealed class HashJoinOp : Operator
+internal sealed partial class HashJoinOp : Operator
 {
   readonly Operator left;
 
@@ -1040,6 +1079,15 @@ internal sealed class HashJoinOp : Operator
     public Dictionary<long, int> LongHeads;
     public Dictionary<ByteKey, int> ByteHeads;
     public int[] Next;
+    /// <summary>What a shared table reserved from a memory limit, returned when it is unshared.</summary>
+    public QueryMemory Memory;
+    public long Charged;
+
+    public void Release()
+    {
+      Memory?.Release(Charged);
+      Charged = 0;
+    }
   }
 
   Table shared;
@@ -1066,9 +1114,11 @@ internal sealed class HashJoinOp : Operator
 
   long builtVersion;
 
-  /// <summary>Builds the right side's table, to share.</summary>
+  /// <summary>Builds the right side's table, to share; null when a memory limit has no room for it.</summary>
   public Table BuildTable(ExecContext context)
   {
+    if (context.Memory is { } memory)
+      return BuildTableBudgeted(context, memory);
     var table = new Table
     {
       Rows = new ColumnStore(right.Types),
@@ -1134,6 +1184,13 @@ internal sealed class HashJoinOp : Operator
 
   public override void Open(ExecContext context)
   {
+    if (context.Memory is { } memory)
+    {
+      OpenBudgeted(context, memory);
+      return;
+    }
+    budgeted = false;
+    ResetSpill();
     if (shared != null)
     {
       build = shared.Rows;
@@ -1149,7 +1206,7 @@ internal sealed class HashJoinOp : Operator
     }
     else
     {
-      if (build == null || !ownsTable)
+      if (build == null || !ownsTable || build.Columns.Length != right.Types.Length)
       {
         build = new ColumnStore(right.Types);
         longHeads = [];
@@ -1240,6 +1297,8 @@ internal sealed class HashJoinOp : Operator
 
   public override DataChunk Next(ExecContext context)
   {
+    if (budgeted)
+      return NextBudgeted(context);
     if (output != null)
     {
       free.Push(output);
@@ -1439,6 +1498,9 @@ internal sealed class NestedLoopJoinOp : Operator
 
   bool unmatchedEmitted;
 
+  /// <summary>What the materialized right side reserved from a memory limit.</summary>
+  MemoryHold held;
+
   public NestedLoopJoinOp(Operator left, Operator right, VExpr condition, Parsing.JoinKind kind)
   {
     this.left = left;
@@ -1456,9 +1518,17 @@ internal sealed class NestedLoopJoinOp : Operator
     right.Open(context);
     build ??= new ColumnStore(right.Types);
     build.Clear();
+    held.Release();
+    var memory = context.Memory;
+    var rowBytes = MemoryEstimate.RowBytes(right.Types);
+    var hasBytes = MemoryEstimate.HasBytes(right.Types);
     DataChunk chunk;
     while ((chunk = right.Next(context)) != null)
+    {
+      if (memory != null)
+        held.Add(memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, rowBytes, hasBytes));
       build.Append(chunk);
+    }
     right.Close();
     rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
     left.Open(context);
@@ -1630,7 +1700,7 @@ internal sealed class NestedLoopJoinOp : Operator
 }
 
 /// <summary>UNION [ALL], INTERSECT and EXCEPT.</summary>
-internal sealed class SetOperationOp : Operator
+internal sealed partial class SetOperationOp : Operator
 {
   readonly Operator left;
 
@@ -1665,6 +1735,11 @@ internal sealed class SetOperationOp : Operator
 
   public override void Open(ExecContext context)
   {
+    if (context.Memory is { } memory)
+    {
+      OpenBudgeted(context, memory);
+      return;
+    }
     left.Open(context);
     onRight = false;
     seen ??= new GroupTable(Types, collations);
@@ -1689,6 +1764,8 @@ internal sealed class SetOperationOp : Operator
 
   public override DataChunk Next(ExecContext context)
   {
+    if (context.Memory is { } memory)
+      return NextBudgeted(context, memory);
     while (true)
     {
       DataChunk chunk;
@@ -1886,6 +1963,11 @@ internal sealed class RecursiveCteOp : Operator
 
   DataChunk output;
 
+  /// <summary>What the rows seen and the current step reserved from a memory limit.</summary>
+  MemoryHold held;
+
+  long stepBytes;
+
   public RecursiveCteOp(CteDefinition cte, Operator initial, Operator recursive)
   {
     this.cte = cte;
@@ -1906,6 +1988,23 @@ internal sealed class RecursiveCteOp : Operator
     initial.Open(context);
     initialDone = false;
     position = 0;
+    held.Release();
+    stepBytes = 0;
+  }
+
+  /// <summary>
+  /// Reserves a step's rows, and for UNION the distinct rows seen, which the recursion holds;
+  /// the step before is given back. Past the limit the statement fails cleanly.
+  /// </summary>
+  void Charge(ExecContext context, ColumnStore step, int seenBefore)
+  {
+    if (context.Memory is not { } memory)
+      return;
+    var rowBytes = MemoryEstimate.RowBytes(Types);
+    var bytes = MemoryEstimate.Rows(step.Columns, 0, step.Count, rowBytes, MemoryEstimate.HasBytes(Types));
+    var seenBytes = (seen.Count - seenBefore) * (rowBytes + 56) + MemoryEstimate.VariableBytes(seen.Keys.Columns, seenBefore, seen.Count - seenBefore);
+    held.Grow(memory, held.Held - stepBytes + bytes + seenBytes);
+    stepBytes = bytes;
   }
 
   void Add(DataChunk chunk, ColumnStore target)
@@ -1948,6 +2047,7 @@ internal sealed class RecursiveCteOp : Operator
       // Everything produced so far was returned: produce the next step.
       context.CheckCancellation();
       var step = new ColumnStore(Types);
+      var seenBefore = seen.Count;
       if (!initialDone)
       {
         DataChunk chunk;
@@ -1973,6 +2073,7 @@ internal sealed class RecursiveCteOp : Operator
         }
         recursive.Close();
       }
+      Charge(context, step, seenBefore);
       context.WorkingTables[cte] = step;
       if (step.Count == 0)
         return null;

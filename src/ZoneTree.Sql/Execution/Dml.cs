@@ -282,6 +282,8 @@ internal sealed class DmlExecutor
       if (v.IsConstant)
         v.Flatten(tableChunk.Count);
     }
+    // RETURNING rows wait for the statement to end: past a memory limit it fails cleanly.
+    context.Memory?.Reserve(MemoryEstimate.Rows(vectors, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), true));
     rows.Append(chunk);
   }
 
@@ -443,6 +445,8 @@ internal sealed class DmlExecutor
       DataChunk chunk;
       while ((chunk = plan.Source.Next(context)) != null)
       {
+        // The source is held whole before the first write: past a memory limit the statement fails cleanly.
+        context.Memory?.Reserve(chunk.Count * (32L * w.Codec.RowWidth + 24) + MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
         for (var r = 0; r < chunk.Count; ++r)
         {
           var values = new SqlValue[w.Codec.RowWidth];

@@ -50,6 +50,9 @@ internal sealed class WindowOp : Operator
 
   DataChunk output;
 
+  /// <summary>What the materialized input and the results reserved from a memory limit.</summary>
+  MemoryHold held;
+
   static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
   public WindowOp(Operator input, WindowSpecPlan[] windows)
@@ -79,6 +82,11 @@ internal sealed class WindowOp : Operator
         types.Add(SqlType.Boolean);
     }
     store = new ColumnStore([.. types]);
+    held.Release();
+    var memory = context.Memory;
+    var rowBytes = MemoryEstimate.RowBytes(store.Types);
+    var hasBytes = MemoryEstimate.HasBytes(store.Types);
+    var all = new Vector[types.Count];
     DataChunk chunk;
     var extra = new Vector[types.Count - width];
     while ((chunk = input.Next(context)) != null)
@@ -97,9 +105,19 @@ internal sealed class WindowOp : Operator
         if (spec.Filter != null)
           extra[e++] = Full(spec.Filter.Evaluate(chunk, context), chunk.Count);
       }
+      if (memory != null)
+      {
+        // The window holds its whole input: past the limit the statement fails cleanly.
+        Array.Copy(chunk.Columns, all, width);
+        Array.Copy(extra, 0, all, width, extra.Length);
+        held.Add(memory, MemoryEstimate.Rows(all, 0, chunk.Count, rowBytes, hasBytes));
+      }
       store.Append(chunk, extra);
     }
     input.Close();
+    // Per row: each window's result and sort order.
+    if (memory != null)
+      held.Add(memory, store.Count * (32L * windows.Length + 8));
     results = new SqlValue[windows.Length][];
     for (var w = 0; w < windows.Length; ++w)
     {
