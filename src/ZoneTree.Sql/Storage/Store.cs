@@ -240,6 +240,24 @@ internal sealed class Store : IDisposable
     container?.Dispose();
   }
 
+  /// <summary>True while either tree merges segments in the background: closing waits for the running merges.</summary>
+  public bool IsMerging
+  {
+    get
+    {
+      var tree = Tree.Maintenance.ZoneTree.Maintenance;
+      var system = System.Maintenance;
+      return tree.IsMerging || tree.IsBottomSegmentsMerging || system.IsMerging || system.IsBottomSegmentsMerging;
+    }
+  }
+
+  /// <summary>Asks the running merges of both trees to stop at their next check; later merges run as usual.</summary>
+  public void CancelMerges()
+  {
+    treeMaintainer.TryCancelBackgroundThreads();
+    systemMaintainer.TryCancelBackgroundThreads();
+  }
+
   /// <summary>Moves memory segments to disk and waits for the merges (tests, VACUUM).</summary>
   public void Checkpoint()
   {

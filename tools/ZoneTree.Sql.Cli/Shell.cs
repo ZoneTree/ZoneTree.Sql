@@ -876,7 +876,48 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       session.Rollback();
     }
     session?.Dispose();
-    database?.Dispose();
+    CloseDatabase();
     stdout.Flush();
+  }
+
+  /// <summary>Set by Ctrl+C while closing waits for a merge: the merge was asked to stop.</summary>
+  volatile bool mergeStopped;
+
+  /// <summary>
+  /// Closes the database, which waits for a merge that is running. On a terminal the wait shows a status line
+  /// at once, and Ctrl+C stops the merge: the database still closes cleanly, and the merge runs again after the
+  /// next open. A second Ctrl+C quits without waiting.
+  /// </summary>
+  void CloseDatabase()
+  {
+    if (database == null)
+      return;
+    if (!decorate || !database.IsMerging)
+    {
+      database.Dispose();
+      return;
+    }
+    void StopMerge(object sender, ConsoleCancelEventArgs e)
+    {
+      if (mergeStopped)
+        return;
+      e.Cancel = true;
+      mergeStopped = true;
+      database.CancelMerges();
+    }
+    Console.CancelKeyPress += StopMerge;
+    try
+    {
+      using (LiveStatus.Start(stdout, theme, glyphs, true, elapsed => theme.Paint(theme.Muted, mergeStopped
+          ? $"Closing {glyphs.Dot} stopping the merge {glyphs.Dot} {Terminal.FormatElapsed(elapsed)}"
+          : $"Closing {glyphs.Dot} finishing a merge {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"), delay: 0))
+        database.Dispose();
+    }
+    finally
+    {
+      Console.CancelKeyPress -= StopMerge;
+    }
+    if (mergeStopped)
+      Note("The merge stopped; it runs again after the next open.");
   }
 }

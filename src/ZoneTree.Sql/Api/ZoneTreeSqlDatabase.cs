@@ -354,6 +354,20 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     Store.Checkpoint();
   }
 
+  /// <summary>
+  /// True while the database merges segments in the background. <see cref="Dispose"/> waits for a running merge
+  /// to finish, which on a large database can take a while; <see cref="CancelMerges"/> stops it instead.
+  /// </summary>
+  public bool IsMerging => Store.IsMerging;
+
+  /// <summary>
+  /// Asks the running background merges to stop at their next check. A stopped merge discards its partial output
+  /// and changes no data: the segments it read stay as they were, and it runs again later, after the next open at
+  /// the latest. Call it before <see cref="Dispose"/> to close without waiting for a merge.
+  /// </summary>
+  public void CancelMerges() => Store.CancelMerges();
+
+  /// <summary>Closes the database. A merge that is running finishes first, unless <see cref="CancelMerges"/> stopped it.</summary>
   public void Dispose()
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)
