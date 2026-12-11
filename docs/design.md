@@ -662,11 +662,14 @@ standard, with PostgreSQL as the reference.
   conversion must be lossless or it fails, as a `STRICT` table raises `SQLITE_CONSTRAINT_DATATYPE`. A
   parameter that no context types, such as `SELECT ?1`, takes the type of the value bound to it, as in
   SQLite; an unbound one is NULL.
-- **A parameter has one type in a statement.** An occurrence without a context, a result column or a `VALUES`
-  column, takes the type a context gives another occurrence: in `SELECT ?1 ... HAVING sum(total) >= ?1` the
-  result column is `REAL`, as `sum(total)` is. When occurrences would take different types, one bound before a
-  context gave the parameter another, the statement binds again with the parameter's type fixed to that
-  context's, and an occurrence whose context needs another type converts the value as it would convert alone.
+- **A parameter has one type in a statement,** which its value is converted to before the statement runs. Each
+  occurrence binds as it would alone: its context types it, or it takes the type of its value, as `-?1` and
+  `abs(?1)` do. An occurrence without a context, a result column or a `VALUES` column, takes the type a context
+  gives another occurrence: in `SELECT ?1 ... HAVING sum(total) >= ?1` the result column is `REAL`, as
+  `sum(total)` is. When contexts give a parameter different types, as `name = ?1 AND r > ?1` does, it keeps the
+  type of its value, and each occurrence converts the value to its context's type as it would convert alone:
+  with 5, `name` is compared with `'5'` and `r` with `5.0`. When an occurrence took another type than the one
+  the parameter ends with, the statement binds again with the parameter's type fixed.
 - **Typed values of different types do not compare silently.** `text_column = integer_column` is an error
   that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
 - **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`

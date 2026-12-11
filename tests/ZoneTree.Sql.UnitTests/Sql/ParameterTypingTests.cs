@@ -1,4 +1,5 @@
 using Dapper;
+using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
@@ -168,6 +169,75 @@ public sealed class ParameterTypingTests : SqlTestBase
     var alone = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t WHERE n = ?1", "five"));
     var both = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t WHERE name = ?1 OR n = ?1", "five"));
     Assert.That(both.Message, Is.EqualTo(alone.Message));
+  }
+
+  [Test]
+  public void AParameterInContextsOfDifferentTypesKeepsItsValuesType()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT, r REAL)");
+    Exec("INSERT INTO t VALUES (1, 50, '5', 5.5), (2, 7, '7', 7)");
+    // Each occurrence converts the value as it would alone: name = '5' and r > 5.0, in either order.
+    Assert.That(Query("SELECT id FROM t WHERE name = ?1", 5L), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t WHERE r > ?1 ORDER BY id", 5L), Is.EqualTo("1\n2"));
+    Assert.That(Query("SELECT id FROM t WHERE name = ?1 AND r > ?1", 5L), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t WHERE r > ?1 AND name = ?1", 5L), Is.EqualTo("1"));
+    // CAST(?1 AS TEXT) is the text bound, not the INTEGER that n = ?1 converts it to.
+    Assert.That(Query("SELECT CAST(?1 AS TEXT) FROM t WHERE n = ?1", "07"), Is.EqualTo("07"));
+
+    // A statement planned for one type of value plans again for another.
+    using var s = Session.Prepare("SELECT id FROM t WHERE name = ?1 AND r > ?1");
+    s.Bind(1, 5L);
+    Assert.That(Rows(s), Is.EqualTo("Integer 1"));
+    s.Bind(1, "7");
+    Assert.That(Rows(s), Is.EqualTo(""));
+    s.Bind(1, "5");
+    Assert.That(Rows(s), Is.EqualTo("Integer 1"));
+    s.Bind(1, 5.0);
+    Assert.That(Rows(s), Is.EqualTo(""));
+    s.BindNull(1);
+    Assert.That(Rows(s), Is.EqualTo(""));
+
+    // INSERT ... VALUES stores '007' as the TEXT and the INTEGER column each store it, in either order.
+    Exec("CREATE TABLE u (id INTEGER PRIMARY KEY, a TEXT, b INTEGER)");
+    Exec("INSERT INTO u VALUES (1, '007', '007')");
+    Exec("INSERT INTO u (id, a, b) VALUES (2, ?1, ?1)", "007");
+    Exec("INSERT INTO u (id, b, a) VALUES (3, ?1, ?1)", "007");
+    Exec("INSERT INTO u (id, a, b) VALUES (4, ?1, ?1)", 7L);
+    Exec("UPDATE u SET a = ?1, b = ?1 WHERE id = 4", "008");
+    Assert.That(Query("SELECT id, a, b, typeof(a), typeof(b) FROM u ORDER BY id"), Is.EqualTo(
+        "1|007|7|text|integer\n" +
+        "2|007|7|text|integer\n" +
+        "3|007|7|text|integer\n" +
+        "4|008|8|text|integer"));
+  }
+
+  [Test]
+  public void ArithmeticOnAParameterThatAnotherContextGivesText()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT)");
+    Exec("INSERT INTO t VALUES (1, 50, '5'), (2, -7, '7')");
+    // ?1 * 10 is INTEGER arithmetic on the value, name = ?1 compares its text, in either order.
+    Assert.That(Query("SELECT id FROM t WHERE n = ?1 * 10 OR name = ?1 ORDER BY id", 5L), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t WHERE name = ?1 OR n = ?1 * 10 ORDER BY id", 5L), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t WHERE n = ?1 * 10 OR name = ?1 ORDER BY id", 0.7), Is.EqualTo(""));
+    // Negation and a function take the value's type as well.
+    Assert.That(Query("SELECT id FROM t WHERE n = -?1 AND name = ?1", 7L), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE name = ?1 AND n = -?1", 7L), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE n = abs(?1) * 10 AND name = ?1", 5L), Is.EqualTo("1"));
+    Assert.That(Query("SELECT ?1 * 10, -?1, abs(?1) FROM t WHERE name = ?1", 5L), Is.EqualTo("50|-5|5"));
+  }
+
+  [Test]
+  public void UpdateSetBindsOnce()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT)");
+    const string sql = "UPDATE t SET n = ?1, name = ?2 WHERE id = ?3";
+    // A value of another type than its column's: each binding names the table once.
+    var tables = 0;
+    var binder = new Binder(Database.Catalog, sql, [SqlType.Text, SqlType.Integer, SqlType.Integer], false) { OnTable = (_, _, _) => ++tables };
+    var bound = binder.Bind(Database.Parse(sql)[0]);
+    Assert.That(tables, Is.EqualTo(1));
+    Assert.That(bound.ParameterTypes, Is.EqualTo(new[] { SqlType.Integer, SqlType.Text, SqlType.Integer }));
   }
 
   [Test]

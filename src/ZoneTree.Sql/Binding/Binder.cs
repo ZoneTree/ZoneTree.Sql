@@ -106,7 +106,14 @@ internal sealed class Binder
 
   readonly bool caseSensitiveLike;
 
+  /// <summary>
+  /// By parameter slot: the type the parameter has so far in this binding, the last a context gave it, or its
+  /// value's that a result column took before any context gave it one; NULL while it has none.
+  /// </summary>
   SqlType[] parameterTypes = new SqlType[8];
+
+  /// <summary>By parameter slot: the type the first context gave the parameter in this binding, or NULL.</summary>
+  SqlType[] contextTypes = new SqlType[8];
 
   int parameterCount;
 
@@ -116,8 +123,20 @@ internal sealed class Binder
   /// </summary>
   SqlType[] fixedTypes;
 
-  /// <summary>The parameters a context gave a type after an occurrence took another, and that type (<see cref="SetType"/>); or null.</summary>
-  List<(int Slot, SqlType Type)> retyped;
+  /// <summary>The parameters whose contexts gave them different types in this binding, or null.</summary>
+  List<int> conflicts;
+
+  /// <summary>
+  /// Set when an occurrence of a parameter took another type than a context gave it in this binding: the
+  /// statement binds again (<see cref="Bind"/>).
+  /// </summary>
+  bool retype;
+
+  /// <summary>
+  /// The occurrences that took their value's type (<see cref="Settle"/>) and that no context typed since: each
+  /// gives its parameter that type when the binding ends (<see cref="EndOccurrences"/>). Null when there are none.
+  /// </summary>
+  List<BoundParameter> valueTyped;
 
   readonly HashSet<TableDef> tables = [];
 
@@ -143,10 +162,11 @@ internal sealed class Binder
   }
 
   /// <summary>
-  /// Binds a statement. A parameter has one type in it: when an occurrence took a type before a context gave
-  /// the parameter another (a result column that took its value's type, or a context of another type), the
-  /// statement binds again with the parameter's type fixed to the context's (<see cref="SetType"/>). Each
-  /// binding again fixes another parameter, and a fixed one keeps its type, so it ends.
+  /// Binds a statement. A parameter has one type in it, which its value is converted to before execution. Each
+  /// occurrence binds as it would alone: its context types it, or its value does (<see cref="Settle"/>). When the
+  /// occurrences took different types, the statement binds again with the parameter's type fixed
+  /// (<see cref="FixTypes"/>), and an occurrence that needs another type converts the value. Each binding again
+  /// fixes another parameter, and a fixed one keeps its type, so it ends.
   /// </summary>
   public BoundStatement Bind(Statement statement)
   {
@@ -160,18 +180,10 @@ internal sealed class Binder
         DeleteStatement d => BindDelete(d),
         _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
       };
-      if (retyped != null)
+      EndOccurrences();
+      if (retype)
       {
-        if (fixedTypes == null || fixedTypes.Length < parameterTypes.Length)
-          Array.Resize(ref fixedTypes, parameterTypes.Length);
-        foreach (var (slot, type) in retyped)
-        {
-          if (fixedTypes[slot] == SqlType.Null)
-            fixedTypes[slot] = type;
-        }
-        retyped = null;
-        parameterTypes = (SqlType[])fixedTypes.Clone();
-        parameterCount = 0;
+        FixTypes();
         continue;
       }
       result.ParameterTypes = parameterTypes[..parameterCount];
@@ -544,6 +556,7 @@ internal sealed class Binder
     for (var c = 0; c < width; ++c)
     {
       SqlType t;
+      var results = false;
       if (targetTypes != null)
         t = targetTypes[c];
       else
@@ -553,14 +566,19 @@ internal sealed class Binder
         if (t == SqlType.Null)
         {
           foreach (var r in bound)
-            r[c] = Settle(r[c]);
+            r[c] = SettleResult(r[c]);
           t = Functions.CommonType(bound.Select(r => r[c].Type).ToArray());
+          results = true;
         }
         if (t == SqlType.Null)
           t = bound[0][c].Type;
       }
       foreach (var r in bound)
-        r[c] = t == SqlType.Null ? r[c] : Coerce(r[c], t);
+      {
+        // A parameter of such a column that has the column's type keeps it, as a result column does.
+        if (t != SqlType.Null && !(results && r[c].Type == t))
+          r[c] = Coerce(r[c], t);
+      }
       columns.Add(new OutputColumn("column" + (c + 1), t));
     }
     return new LogicalValues { Rows = bound, Columns = columns };
@@ -697,8 +715,8 @@ internal sealed class Binder
         }
         continue;
       }
-      // A result column gives a parameter no type: it takes its value's, as in SQLite.
-      var e = Settle(BindExpr(rc.Expression, scope, ExprMode.AllowAggregates));
+      // A result column gives a parameter no type: it takes a context's, or its value's, as in SQLite.
+      var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregates));
       var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
       items.Add(new SelectItem { Expr = e, Name = name, Source = (e as BoundColumn)?.Source, Table = rc.Expression is ColumnExpr ? (e as BoundColumn)?.Source != null ? null : null : null });
     }
@@ -1472,71 +1490,149 @@ internal sealed class Binder
     if (index < 0)
       throw ZoneTreeSqlException.Error("invalid parameter index");
     if (index >= parameterTypes.Length)
-      Array.Resize(ref parameterTypes, Math.Max(index + 1, parameterTypes.Length * 2));
+    {
+      var length = Math.Max(index + 1, parameterTypes.Length * 2);
+      Array.Resize(ref parameterTypes, length);
+      Array.Resize(ref contextTypes, length);
+    }
     parameterCount = Math.Max(parameterCount, index + 1);
-    var type = parameterTypes[index];
-    if (type == SqlType.Null && index < parameterHints.Length)
-      type = SqlType.Null;
-    return new BoundParameter { Index = index, Type = type };
+    // Each occurrence binds as it would alone: its context types it, or its value does.
+    return new BoundParameter { Index = index };
   }
 
+  /// <summary>The type of the value bound to a parameter slot when the statement was planned, or NULL.</summary>
+  SqlType Hint(int slot) => slot < parameterHints.Length ? parameterHints[slot] : SqlType.Null;
+
+  /// <summary>The type a binding again fixed for a parameter slot (<see cref="FixTypes"/>), or NULL.</summary>
+  SqlType Fixed(int slot) => fixedTypes != null && slot < fixedTypes.Length ? fixedTypes[slot] : SqlType.Null;
+
   /// <summary>
-  /// A parameter whose type no context fixed takes the type of its first value. It counts as hinted even
-  /// without a value, which leaves it NULL: a statement planned so plans again when a value comes. An
-  /// occurrence bound before another took a type takes that one.
+  /// An untyped parameter occurrence takes the type of its value, as a literal of that type would have it. It
+  /// counts as hinted even without a value, which leaves it untyped: a statement planned so plans again when a
+  /// value comes.
   /// </summary>
   /// <param name="e">The expression.</param>
   /// <param name="context">
   /// The caller types the expression right after (<see cref="Coerce"/>): the value's type only guides the
-  /// type it picks, and the parameter takes the picked one as its first.
+  /// type it picks. Otherwise the occurrence keeps its value's type, which it gives the parameter when the
+  /// binding ends, unless a context types it first (<see cref="EndOccurrences"/>).
   /// </param>
   BoundExpr Settle(BoundExpr e, bool context = false)
   {
-    if (e is BoundParameter p && p.Type == SqlType.Null)
-    {
-      var taken = parameterTypes[p.Index];
-      if (taken != SqlType.Null)
-        return new BoundParameter { Index = p.Index, Type = taken };
-      hinted.Add(p.Index);
-      var hint = p.Index < parameterHints.Length ? parameterHints[p.Index] : SqlType.Null;
-      if (hint != SqlType.Null)
-      {
-        if (!context)
-          SetType(p.Index, hint);
-        return new BoundParameter { Index = p.Index, Type = hint };
-      }
-    }
-    return e;
+    if (e is not BoundParameter { Type: SqlType.Null } p)
+      return e;
+    var slot = p.Index;
+    hinted.Add(slot);
+    var hint = Hint(slot);
+    if (hint == SqlType.Null)
+      return e;
+    var typed = new BoundParameter { Index = slot, Type = hint, Collation = p.Collation };
+    if (!context && Fixed(slot) == SqlType.Null)
+      (valueTyped ??= []).Add(typed);
+    return typed;
   }
 
   /// <summary>
-  /// Gives a parameter's occurrence the type its context needs, which the parameter takes. A parameter
-  /// whose type a binding again fixed (<see cref="Bind"/>) keeps it: the occurrence converts it, as its value
-  /// converts to the context's type when the parameter takes that type.
+  /// A result column, or a VALUES column of parameters and NULLs alone, gives a parameter no type: it takes the
+  /// type a context gives another occurrence, and while none has, the type of its value, as in SQLite.
+  /// </summary>
+  BoundExpr SettleResult(BoundExpr e)
+  {
+    if (e is not BoundParameter { Type: SqlType.Null } p)
+      return e;
+    var slot = p.Index;
+    var type = parameterTypes[slot];
+    if (type == SqlType.Null)
+    {
+      hinted.Add(slot);
+      type = Hint(slot);
+      if (type == SqlType.Null)
+        return e;
+      parameterTypes[slot] = type;
+    }
+    return new BoundParameter { Index = slot, Type = type, Collation = p.Collation };
+  }
+
+  /// <summary>
+  /// Gives a parameter's occurrence the type its context needs. A parameter whose type a binding again fixed
+  /// (<see cref="FixTypes"/>) keeps it: the occurrence converts it to the context's type, as the value
+  /// converts when the parameter has that type.
   /// </summary>
   BoundExpr TypeParameter(BoundParameter p, SqlType target)
   {
     var slot = p.Index;
-    var fixedType = fixedTypes != null && slot < fixedTypes.Length ? fixedTypes[slot] : SqlType.Null;
+    var fixedType = Fixed(slot);
     if (fixedType != SqlType.Null)
     {
-      BoundExpr typed = p.Type == fixedType ? p : new BoundParameter { Index = slot, Type = fixedType };
-      return fixedType == target ? typed : new BoundCast { Operand = typed, Type = target, Implicit = true };
+      BoundExpr typed = p.Type == fixedType ? p : new BoundParameter { Index = slot, Type = fixedType, Collation = p.Collation };
+      return fixedType == target ? typed : new BoundCast { Operand = typed, Type = target, Implicit = true, Collation = p.Collation };
     }
-    SetType(slot, target);
-    return p.Type == target ? p : new BoundParameter { Index = slot, Type = target };
+    // An occurrence that took its value's type takes its context's instead.
+    valueTyped?.Remove(p);
+    GiveType(slot, target);
+    return p.Type == target ? p : new BoundParameter { Index = slot, Type = target, Collation = p.Collation };
   }
 
   /// <summary>
-  /// Sets a parameter's type. When it had another, an occurrence bound with that one may keep it while the
-  /// value is converted to this one: the statement binds again (<see cref="Bind"/>).
+  /// A context gives a parameter a type. When another context gave it another type, or a result column took
+  /// another, the statement binds again (<see cref="FixTypes"/>).
   /// </summary>
-  void SetType(int slot, SqlType type)
+  void GiveType(int slot, SqlType type)
   {
+    var first = contextTypes[slot];
+    if (first == SqlType.Null)
+      contextTypes[slot] = type;
+    else if (first != type)
+    {
+      (conflicts ??= []).Add(slot);
+      retype = true;
+    }
     var taken = parameterTypes[slot];
     if (taken != SqlType.Null && taken != type)
-      (retyped ??= []).Add((slot, type));
+      retype = true;
     parameterTypes[slot] = type;
+  }
+
+  /// <summary>Each occurrence that kept its value's type gives its parameter that type, as a context does.</summary>
+  void EndOccurrences()
+  {
+    if (valueTyped == null)
+      return;
+    foreach (var p in valueTyped)
+      GiveType(p.Index, p.Type);
+    valueTyped = null;
+  }
+
+  /// <summary>
+  /// Fixes the type of each parameter a context typed, for the binding again. Where its contexts agree, the
+  /// parameter has their type, and a result column takes it too. Where they disagree, the parameter keeps its
+  /// value's type and each occurrence converts the value to its context's, as it would convert alone; a
+  /// statement planned so plans again for a value of another type. Without a value, which is NULL then, the
+  /// parameter has the first context's type.
+  /// </summary>
+  void FixTypes()
+  {
+    if (fixedTypes == null || fixedTypes.Length < parameterTypes.Length)
+      Array.Resize(ref fixedTypes, parameterTypes.Length);
+    for (var slot = 0; slot < parameterCount; ++slot)
+    {
+      var type = contextTypes[slot];
+      if (type == SqlType.Null || fixedTypes[slot] != SqlType.Null)
+        continue;
+      if (conflicts != null && conflicts.Contains(slot))
+      {
+        hinted.Add(slot);
+        var hint = Hint(slot);
+        if (hint != SqlType.Null)
+          type = hint;
+      }
+      fixedTypes[slot] = type;
+    }
+    fixedTypes.CopyTo(parameterTypes, 0);
+    Array.Clear(contextTypes);
+    conflicts = null;
+    retype = false;
+    parameterCount = 0;
   }
 
   BoundExpr BindUnary(UnaryExpr u, Scope scope, ExprMode mode)
@@ -2561,8 +2657,9 @@ internal sealed class Binder
       ordinal = column.Ordinal;
       type = column.Type;
     }
-    var e = Settle(BindExpr(value, scope, ExprMode.Plain));
-    if (e.Type != type)
+    var e = BindExpr(value, scope, ExprMode.Plain);
+    // A parameter takes the column's type, as in INSERT: its value converts as the column stores it.
+    if (e.Type != type || e is BoundParameter)
       e = IsUntyped(e) || e.Type == SqlType.Null ? Coerce(e, type) : StoreConversion(e, type);
     return (ordinal, e);
   }
@@ -2585,7 +2682,7 @@ internal sealed class Binder
         }
         continue;
       }
-      var e = Settle(BindExpr(rc.Expression, scope, ExprMode.Plain));
+      var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.Plain));
       result.Expressions.Add(e);
       result.Columns.Add(new OutputColumn(rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression)), e.Type, Collation: e.Collation));
     }
