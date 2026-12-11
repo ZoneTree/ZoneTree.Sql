@@ -300,6 +300,43 @@ public sealed class ParameterTypingTests : SqlTestBase
   }
 
   /// <summary>
+  /// A parameter as a GROUP BY term takes the type of its value, as a result column does: the groups' keys hold
+  /// its values as they are, beside other keys. An unbound one is NULL, and a value bound later plans again.
+  /// </summary>
+  [Test]
+  public void AGroupByParameterTakesTheTypeOfItsValue()
+  {
+    using (var s = Session.Prepare("SELECT ?1 GROUP BY ?1, ?2, ?3"))
+    {
+      s.Bind(1, "v459");
+      s.Bind(2, 11L);
+      s.Bind(3, new DateOnly(2024, 2, 29));
+      Assert.That(Describe(s), Is.EqualTo("Text Text v459"));
+    }
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT)");
+    Exec("INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'a')");
+    var values = new object[]
+    {
+      7L, 2.5, "x", new byte[] { 1 }, true, 1.50m, new DateOnly(2024, 2, 29), new TimeOnly(12, 0), new DateTime(2024, 2, 29),
+      Guid.Parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+    };
+    using var g = Session.Prepare("SELECT k, ?1, count(*) FROM t GROUP BY k, ?1 ORDER BY k");
+    Assert.That(Rows(g), Is.EqualTo("Text a, Null NULL, Integer 2\nText b, Null NULL, Integer 1"));
+    using var alone = Session.Prepare("SELECT ?1");
+    foreach (var value in values)
+    {
+      alone.Bind(1, value);
+      var v = Rows(alone);
+      g.Bind(1, value);
+      Assert.That(Rows(g), Is.EqualTo($"Text a, {v}, Integer 2\nText b, {v}, Integer 1"), v);
+    }
+    using var c = Session.Prepare("SELECT count(*) FROM t GROUP BY ?1, ?2");
+    c.Bind(1, "x");
+    c.Bind(2, 3L);
+    Assert.That(Rows(c), Is.EqualTo("Integer 3"));
+  }
+
+  /// <summary>
   /// Each type as a truth value, bound, stored and as a literal: a number, and the 64-bit form of a BOOLEAN,
   /// DATE, TIME or TIMESTAMP, is true when it is not zero, TEXT and BLOB by their leading number as in SQLite,
   /// and NULL is NULL. A UUID has none: it fails as its CAST to BOOLEAN does.

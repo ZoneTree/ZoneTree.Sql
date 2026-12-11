@@ -796,7 +796,8 @@ internal sealed class Binder
               continue;
             }
           }
-          var ge = BindExpr(g, scope, ExprMode.Plain);
+          // A parameter gives a group key no type: it takes its value's, as the key's values have it.
+          var ge = Settle(BindExpr(g, scope, ExprMode.Plain));
           groupExprs.Add(ge);
         }
       }
