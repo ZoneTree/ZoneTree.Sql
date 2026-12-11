@@ -40,6 +40,11 @@ The `ztsql` shell is a .NET tool, for .NET 11:
 dotnet tool install -g ZoneTree.Sql.Cli
 ```
 
+Or download it as a native executable, which needs no .NET and starts in milliseconds, from the
+[releases](https://github.com/ZoneTree/ZoneTree.Sql/releases): Linux (x64, Arm64; glibc 2.39 or later), macOS
+(Intel, Apple silicon) and Windows (x64). On macOS, a downloaded `ztsql` runs after
+`xattr -d com.apple.quarantine ztsql`, since it is not notarized.
+
 ## Quick start
 
 ### Native API
@@ -323,6 +328,14 @@ dotnet test -c Release
 
 The build uses the ZoneTree NuGet package. To work on ZoneTree and ZoneTree.Sql together, clone
 [ZoneTree](https://github.com/ZoneTree/ZoneTree) next to this repository, and the build uses its source instead.
+
+A native `ztsql` for the machine you are on (Native AOT needs
+[its prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites): clang and
+zlib on Linux, Xcode's command line tools on macOS, Visual Studio's C++ tools on Windows):
+
+```bash
+dotnet publish tools/ZoneTree.Sql.Cli -c Release --use-current-runtime -p:Native=true -o publish
+```
 
 ## Contributing
 

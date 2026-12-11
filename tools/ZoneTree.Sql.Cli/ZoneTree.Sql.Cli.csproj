@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- One framework: clear the list Directory.Build.props sets, or restore keeps generating imports
+         per framework, which a single-framework build skips, and Native AOT quietly falls back to JIT. -->
+    <TargetFrameworks></TargetFrameworks>
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>ztsql</AssemblyName>
     <RootNamespace>ZoneTree.Sql.Cli</RootNamespace>
@@ -14,7 +17,7 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <!-- dotnet publish -c Release -f net10.0 -r linux-x64 -p:Native=true makes a native executable that
+    <!-- dotnet publish -c Release -r linux-x64 -p:Native=true makes a native executable that
          starts without JIT. PublishAot set here, not on the command line, stays out of the
          referenced projects, some of whose target frameworks have no AOT. -->
     <PublishAot Condition="'$(Native)' == 'true'">true</PublishAot>

@@ -43,6 +43,23 @@ jobs:
       # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
       - name: Test
         run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
+      # ztsql as releases ship it: a native executable (Native AOT) for this runner's platform. A publish that
+      # falls back to JIT writes ztsql.dll instead of failing, so the check looks for it.
+      - name: Native AOT prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: Publish ztsql natively
+        run: dotnet publish tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj -c Release --use-current-runtime -p:Native=true -o publish
+      - name: Check native ztsql
+        shell: bash
+        run: |
+          if [ -e publish/ztsql.dll ]; then
+            echo "::error::ztsql was published for the JIT, not as a native executable."
+            exit 1
+          fi
+          exe=publish/ztsql
+          if [ -e publish/ztsql.exe ]; then exe=publish/ztsql.exe; fi
+          ./$exe --memory -q --ascii -c "CREATE TABLE t (x INTEGER)" -c "INSERT INTO t VALUES (40), (2)" -c "SELECT sum(x) FROM t"
 
   # SQLite's sqllogictest corpus: the select and evidence files, as they are, then with every forced mode
   # at once (parallel scans, spilling under a tiny memory limit, every value out of row). The full corpus,

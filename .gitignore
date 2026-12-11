@@ -1,6 +1,7 @@
 .vs/
 .idea/
 bin/
+publish/
 obj/
 *.user
 .tmp/

@@ -2,8 +2,10 @@ name: Publish NuGet Packages
 
 # Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql and the ztsql tool
 # (ZoneTree.Sql.Cli) at the Version in Directory.Build.props, built against the ZoneTree package in
-# Directory.Packages.props, then tags the commit v<version> and creates a GitHub release.
-# Any failure stops the run: nothing is tagged, released or uploaded unless nuget.org accepted both packages.
+# Directory.Packages.props, then tags the commit v<version> and creates a GitHub release with the packages
+# and ztsql as a native executable for Linux, macOS and Windows.
+# Any failure stops the run: nothing is pushed until every platform's ztsql is built and the tests pass,
+# and nothing is tagged, released or uploaded unless nuget.org accepted both packages.
 on:
   workflow_dispatch:
     inputs:
@@ -21,9 +23,12 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
-  publish:
+  # Refuses a version that is already tagged or already on nuget.org, before anything is built.
+  version:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -34,7 +39,6 @@ jobs:
             10.0.x
             11.0.x
 
-      # Refuses a version that is already tagged or already on nuget.org, before anything is built.
       - name: Version
         id: version
         shell: bash
@@ -64,6 +68,92 @@ jobs:
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # ztsql as a native executable (Native AOT), which starts in milliseconds and needs no .NET installed.
+  # Native AOT compiles only for the operating system it runs on, so each platform builds on its own runner.
+  # Linux builds on Ubuntu 24.04, so the executables run on glibc 2.39 or later.
+  ztsql:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+          - rid: osx-x64
+            # GitHub's last Intel macOS image, available until August 2027.
+            os: macos-15-intel
+          - rid: osx-arm64
+            os: macos-latest
+          - rid: win-x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      EXE: ${{ startsWith(matrix.rid, 'win') && 'ztsql.exe' || 'ztsql' }}
+      ARCHIVE: ztsql-${{ needs.version.outputs.version }}-${{ matrix.rid }}${{ startsWith(matrix.rid, 'win') && '.zip' || '.tar.gz' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # Native AOT links with clang and zlib on Linux; macOS uses Xcode's tools and Windows Visual Studio's.
+      - name: Native AOT prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Publish ztsql
+        run: dotnet publish tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj -c Release -r ${{ matrix.rid }} -p:Native=true -o publish
+
+      # A publish that falls back to JIT writes ztsql.dll next to a small launcher instead of failing.
+      - name: Check ztsql
+        shell: bash
+        run: |
+          if [ -e publish/ztsql.dll ]; then
+            echo "::error::ztsql was published for the JIT, not as a native executable."
+            exit 1
+          fi
+          ./publish/$EXE --version
+          ./publish/$EXE --memory -q --ascii -c "CREATE TABLE t (x INTEGER)" -c "INSERT INTO t VALUES (40), (2)" -c "SELECT sum(x) FROM t"
+
+      - name: Archive
+        shell: bash
+        run: |
+          mkdir stage
+          cp publish/$EXE LICENSE stage/
+          if [[ $ARCHIVE == *.zip ]]; then
+            (cd stage && 7z a -tzip "../$ARCHIVE" .)
+          else
+            tar -czf "$ARCHIVE" -C stage .
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ztsql-${{ matrix.rid }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    needs: [version, ztsql]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
       - name: Build
         run: dotnet build --configuration Release
 
@@ -74,6 +164,18 @@ jobs:
         run: |
           dotnet pack src/ZoneTree.Sql/ZoneTree.Sql.csproj --no-build --configuration Release -o artifacts/packages
           dotnet pack tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj --no-build --configuration Release -o artifacts/packages
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ztsql-*
+          merge-multiple: true
+          path: artifacts/ztsql
+
+      - name: Checksums
+        run: |
+          cd artifacts/ztsql
+          sha256sum ztsql-* > "ztsql-$VERSION-SHA256SUMS.txt"
+          cat "ztsql-$VERSION-SHA256SUMS.txt"
 
       # Exchanges the OIDC token for a temporary API key (valid for an hour), per the trusted publishing
       # policy on nuget.org. user is the nuget.org profile name of the policy's creator.
@@ -87,16 +189,16 @@ jobs:
       # package (.snupkg) next to each is pushed along with it. The library goes first: the tool depends on it.
       - name: Publish the packages to nuget.org
         run: |
-          dotnet nuget push "artifacts/packages/ZoneTree.Sql.${{ steps.version.outputs.version }}.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
-          dotnet nuget push "artifacts/packages/ZoneTree.Sql.Cli.${{ steps.version.outputs.version }}.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
+          dotnet nuget push "artifacts/packages/ZoneTree.Sql.$VERSION.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
+          dotnet nuget push "artifacts/packages/ZoneTree.Sql.Cli.$VERSION.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
 
       - name: Tag and GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "v${{ steps.version.outputs.version }}" artifacts/packages/*
+          gh release create "v$VERSION" artifacts/packages/* artifacts/ztsql/*
           --target "$GITHUB_SHA"
-          --title "ZoneTree.Sql ${{ steps.version.outputs.version }}"
+          --title "ZoneTree.Sql $VERSION"
           --generate-notes
 
       - uses: actions/upload-artifact@v7
