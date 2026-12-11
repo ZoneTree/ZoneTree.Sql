@@ -84,7 +84,10 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Receives ZoneTree's log messages. Null keeps ZoneTree's default logger.</summary>
   public IZoneTreeLogger Logger { get; set; }
 
-  /// <summary>Statements kept in the database-wide plan cache.</summary>
+  /// <summary>
+  /// Reserved; it has no effect. Plans are cached per statement and per session, which keeps up to 256 statements
+  /// (docs/design.md §8.6): no cache is shared by the database's sessions.
+  /// </summary>
   public int PlanCacheCapacity { get; set; } = 4096;
 
   /// <summary>Every n-th disk record is kept in memory to narrow searches. Smaller is faster and uses more memory: 64 reads points 20% faster than ZoneTree's default 1024 (docs/perf.md).</summary>
