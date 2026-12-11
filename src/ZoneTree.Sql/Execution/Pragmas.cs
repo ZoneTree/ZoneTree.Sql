@@ -70,9 +70,13 @@ internal static class Pragmas
   static bool TryQueryMemoryLimit(string value, out long limit) =>
       long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out limit) && limit >= 0;
 
-  /// <summary>PRAGMA threads: SQLite's auxiliary threads, from 0; the degree of parallelism is one more.</summary>
+  /// <summary>
+  /// PRAGMA threads: SQLite's auxiliary threads, from 0 to 1,023; the degree of parallelism is one more, up to
+  /// the bound of the database's option.
+  /// </summary>
   static bool TryThreads(string value, out int threads) =>
-      int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out threads) && threads >= 0 && threads < int.MaxValue;
+      int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out threads)
+      && threads >= 0 && threads < ZoneTreeSqlOptions.DegreeOfParallelismLimit;
 
   /// <summary>
   /// Refuses, under a session's restrictions, a pragma that sets what they do not allow: a setting

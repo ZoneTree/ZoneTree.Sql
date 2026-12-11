@@ -127,9 +127,20 @@ public sealed class ZoneTreeSqlOptions
 
   /// <summary>
   /// Threads a read-only query may scan with: aggregates and sorts over a large scan
-  /// split it into key ranges read in parallel. 1 turns parallel scans off.
+  /// split it into key ranges read in parallel. 1 turns parallel scans off. It is read as
+  /// a degree from 1 to 1,024, the bound a session's degree is set within: a value below
+  /// reads as 1, and one above as 1,024.
   /// </summary>
   public int MaxDegreeOfParallelism { get; set; } = Math.Min(Environment.ProcessorCount, 16);
+
+  /// <summary>
+  /// The largest degree of parallelism: more threads than any machine has processors, as
+  /// PostgreSQL bounds its parallel workers.
+  /// </summary>
+  internal const int DegreeOfParallelismLimit = 1024;
+
+  /// <summary><see cref="MaxDegreeOfParallelism"/> as it is read: from 1 to <see cref="DegreeOfParallelismLimit"/>.</summary>
+  internal int DegreeOfParallelism => Math.Clamp(MaxDegreeOfParallelism, 1, DegreeOfParallelismLimit);
 
   /// <summary>Stored records a scan must span before it runs in parallel.</summary>
   public long ParallelScanThreshold { get; set; } = 100_000;

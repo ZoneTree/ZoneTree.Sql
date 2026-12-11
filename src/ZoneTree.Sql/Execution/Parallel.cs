@@ -214,7 +214,7 @@ internal static class ParallelScan
   /// kept in a plan.
   /// </summary>
   public static int Degree(ExecContext context) =>
-      context.Session?.MaxDegreeOfParallelism ?? context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+      context.Session?.MaxDegreeOfParallelism ?? context.Database?.Options.DegreeOfParallelism ?? 1;
 
   /// <summary>A context for a worker: its own transaction, the statement's parameters and time.</summary>
   public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction, System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>> shared) => new()

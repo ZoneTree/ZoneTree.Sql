@@ -101,20 +101,22 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   /// <remarks>
   /// Under <see cref="ZoneTreeSqlRestrictions.MaxDegreeOfParallelism"/> it reads as at most the cap,
-  /// and a value past the cap fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>. A value below 1 throws
-  /// <see cref="ArgumentOutOfRangeException"/>.
+  /// and a value past the cap fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>. A value below 1 or
+  /// above 1,024, the bound the database's option is read within, throws
+  /// <see cref="ArgumentOutOfRangeException"/>; PRAGMA threads takes 0 to 1,023.
   /// </remarks>
   public int MaxDegreeOfParallelism
   {
     get
     {
-      var degree = maxDegreeOfParallelism > 0 ? maxDegreeOfParallelism : Math.Max(1, Database.Options.MaxDegreeOfParallelism);
+      var degree = maxDegreeOfParallelism > 0 ? maxDegreeOfParallelism : Database.Options.DegreeOfParallelism;
       var cap = restrictions?.MaxDegreeOfParallelism ?? 0;
       return cap > 0 && degree > cap ? cap : degree;
     }
     set
     {
       ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+      ArgumentOutOfRangeException.ThrowIfGreaterThan(value, ZoneTreeSqlOptions.DegreeOfParallelismLimit);
       restrictions?.AuthorizeDegreeOfParallelism(value, "a degree of parallelism of", 0);
       maxDegreeOfParallelism = value;
     }

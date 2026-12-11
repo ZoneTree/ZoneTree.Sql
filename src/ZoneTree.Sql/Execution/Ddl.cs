@@ -46,7 +46,7 @@ internal sealed class DdlExecutor
   /// </summary>
   public ZoneTreeSqlSession Session { get; init; }
 
-  int Degree => Math.Max(1, Session?.MaxDegreeOfParallelism ?? database.Options.MaxDegreeOfParallelism);
+  int Degree => Session?.MaxDegreeOfParallelism ?? database.Options.DegreeOfParallelism;
 
   public DdlExecutor(ZoneTreeSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
   {

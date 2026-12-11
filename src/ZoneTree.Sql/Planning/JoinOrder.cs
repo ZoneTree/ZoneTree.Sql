@@ -253,7 +253,7 @@ internal sealed partial class Planner
     // The first relation is scanned and the rest probed or looked up in one pipeline,
     // which runs on every worker when that scan is large; hash tables are built on one
     // thread. Each relation is tried first, as the pipeline's scan.
-    var degree = Math.Max(1, database?.Options.MaxDegreeOfParallelism ?? 1);
+    var degree = database?.Options.DegreeOfParallelism ?? 1;
     var threshold = database?.Options.ParallelScanThreshold ?? long.MaxValue;
     int Workers(int first) => degree > 1 && baseRows[first] >= threshold ? degree : 1;
     JoinStep First(int first) => new() { Relation = first, Method = JoinMethod.Hash, Rows = rows[first], RelationRows = rows[first] };

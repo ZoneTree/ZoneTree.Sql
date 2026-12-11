@@ -999,7 +999,10 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
   serially. Each session has its own, `ZoneTreeSqlSession.MaxDegreeOfParallelism`, which follows the option
   until set, and which a host may cap (§5.11). `PRAGMA threads` reads and sets it with SQLite's meaning,
   the auxiliary threads a statement may start: the degree less one, so `PRAGMA threads = 0` turns parallel
-  query off for the session, and, as in SQLite, it returns the value it sets.
+  query off for the session, and, as in SQLite, it returns the value it sets. A degree is from 1 to 1,024,
+  more threads than a machine has processors, as PostgreSQL bounds its parallel workers: the session's
+  property and `PRAGMA threads` (0 to 1,023) refuse a value outside, and the option reads as the nearest
+  bound.
   - The session's degree is read when a statement runs, where the parallel operators split their scans
     (`ParallelScan.Partitions`) and start their workers, and by the window functions, `CREATE INDEX`'s
     backfill and sort, `ANALYZE` and the truncate's count (§5.8). A plan never holds it, so a prepared

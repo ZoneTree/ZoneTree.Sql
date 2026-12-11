@@ -123,12 +123,22 @@ public sealed partial class SessionParallelismTests
   public void RefusesInvalidValues()
   {
     Assert.That(() => session.MaxDegreeOfParallelism = 0, Throws.TypeOf<ArgumentOutOfRangeException>());
-    foreach (var value in new[] { "-1", "x", "2147483647" })
+    Assert.That(() => session.MaxDegreeOfParallelism = 1025, Throws.TypeOf<ArgumentOutOfRangeException>());
+    foreach (var value in new[] { "-1", "x", "1024", "100000", "2147483647" })
     {
       var e = Assert.Throws<ZoneTreeSqlException>(() => session.Execute($"PRAGMA threads = '{value}'"));
       Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error), value);
     }
     Assert.That(session.MaxDegreeOfParallelism, Is.EqualTo(4));
+    // The degree goes up to 1,024, as the database's option reads.
+    Assert.That(Query(session, "PRAGMA threads = 1023"), Is.EqualTo("1023"));
+    session.MaxDegreeOfParallelism = 1024;
+    session.Reset();
+    db.Options.MaxDegreeOfParallelism = 5000;
+    Assert.That((session.MaxDegreeOfParallelism, Query(session, "PRAGMA threads")), Is.EqualTo((1024, "1023")));
+    db.Options.MaxDegreeOfParallelism = 0;
+    Assert.That((session.MaxDegreeOfParallelism, Query(session, "PRAGMA threads")), Is.EqualTo((1, "0")));
+    db.Options.MaxDegreeOfParallelism = 4;
   }
 
   [Test]

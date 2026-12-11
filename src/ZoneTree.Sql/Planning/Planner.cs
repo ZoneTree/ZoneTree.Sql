@@ -613,7 +613,7 @@ internal sealed partial class Planner
   /// </summary>
   internal Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
   {
-    if ((database?.Options.MaxDegreeOfParallelism ?? 1) <= 1 || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
+    if ((database?.Options.DegreeOfParallelism ?? 1) <= 1 || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
       return built;
     var scan = node;
     while (scan is LogicalFilter or LogicalProject or LogicalTrim)
