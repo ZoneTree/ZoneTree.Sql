@@ -38,7 +38,7 @@ static class CommandTable
     new("create-database", "NAME [--single-file]", "Create a database; in one file with --single-file", "Server"),
     new("drop-database", "NAME", "Drop a database: its sessions end, and it is deleted", "Server"),
     new("users", "", "List the users, their roles, and who administers", "Server"),
-    new("set-user", "NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]", "Add or change a user; asks for its new password twice", "Server"),
+    new("set-user", "NAME [--admin] [--role DB=read|write|owner ...] [--keep-password | --certificate]", "Add or change a user; asks for its new password twice, or logs it in by client certificate", "Server"),
     new("remove-user", "NAME", "Remove a user; its sessions end", "Server"),
     new("sessions", "", "List the server's sessions and what they run", "Server"),
     new("kill", "ID", "End a session, interrupting its statement", "Server"),

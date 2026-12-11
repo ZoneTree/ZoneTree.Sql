@@ -1189,8 +1189,9 @@ server's own business, and works only on a database ztsql opened.
 
 Administrators get the server's administration as dot commands, listed under "Server" by `.help` on a server:
 `.databases`, `.create-database NAME [--single-file]`, `.drop-database NAME`, `.users`,
-`.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]` (asks for the new password twice;
-the client derives the SCRAM credential, so the password never reaches the server), `.remove-user NAME`,
+`.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password | --certificate]` (asks for the new
+password twice; the client derives the SCRAM credential, so the password never reaches the server; `--certificate`
+makes a user who logs in with a client certificate that names it, on a server that binds users to certificates), `.remove-user NAME`,
 `.sessions`, `.kill ID` and `.drain [SECONDS]`; `.use [DATABASE]` moves the shell to another database. Lists
 print as results, in the output mode. Anyone else gets the server's `Auth` error. Connected without a database,
 to a server that has no default one, the shell runs the server's commands until `.use` opens one.

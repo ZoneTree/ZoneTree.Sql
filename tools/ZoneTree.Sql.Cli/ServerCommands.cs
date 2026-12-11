@@ -58,8 +58,13 @@ sealed partial class Shell
       case "users":
         {
           var users = Remote.Wait(admin.ListUsersAsync(cancel));
-          PrintList([("name", SqlType.Text), ("admin", SqlType.Boolean), ("roles", SqlType.Text)],
-              users.Select(u => new[] { SqlValue.Text(u.Name), SqlValue.Boolean(u.IsAdmin), SqlValue.Text(Roles(u.Roles)) }));
+          // A user logs in with a password, or with a client certificate alone.
+          PrintList([("name", SqlType.Text), ("admin", SqlType.Boolean), ("login", SqlType.Text), ("roles", SqlType.Text)],
+              users.Select(u => new[]
+              {
+                SqlValue.Text(u.Name), SqlValue.Boolean(u.IsAdmin), SqlValue.Text(u.IsCertificateOnly ? "certificate" : "password"),
+                SqlValue.Text(Roles(u.Roles)),
+              }));
           break;
         }
       case "set-user":
@@ -158,6 +163,7 @@ sealed partial class Shell
     string name = null;
     var isAdmin = false;
     var keepPassword = false;
+    var certificate = false;
     var roles = new Dictionary<string, ZoneTreeSqlClientRole>(StringComparer.OrdinalIgnoreCase);
     for (var i = 0; i < args.Count; ++i)
     {
@@ -168,6 +174,9 @@ sealed partial class Shell
           break;
         case "--keep-password":
           keepPassword = true;
+          break;
+        case "--certificate":
+          certificate = true;
           break;
         case "--role":
           {
@@ -185,17 +194,21 @@ sealed partial class Shell
           }
         default:
           if (args[i].StartsWith("--", StringComparison.Ordinal))
-            throw new ShellException($"unknown option {args[i]}; the options are --admin, --role DATABASE=ROLE and --keep-password");
+            throw new ShellException($"unknown option {args[i]}; the options are --admin, --role DATABASE=ROLE, --keep-password and --certificate");
           if (name != null)
-            throw new ShellException("usage: .set-user NAME [--admin] [--role DATABASE=read|write|owner ...] [--keep-password]");
+            throw new ShellException(SetUserUsage);
           name = args[i];
           break;
       }
     }
     if (name == null)
-      throw new ShellException("usage: .set-user NAME [--admin] [--role DATABASE=read|write|owner ...] [--keep-password]");
-    var password = keepPassword ? null : NewPassword(name);
-    Remote.Wait(server.Client.Admin.SetUserAsync(name, password, isAdmin, roles, stop.Token));
+      throw new ShellException(SetUserUsage);
+    if (certificate && keepPassword)
+      throw new ShellException("--certificate leaves the user without a password, and --keep-password keeps it: give one of them");
+    if (certificate)
+      Remote.Wait(server.Client.Admin.SetCertificateUserAsync(name, isAdmin, roles, stop.Token));
+    else
+      Remote.Wait(server.Client.Admin.SetUserAsync(name, keepPassword ? null : NewPassword(name), isAdmin, roles, stop.Token));
     var what = new List<string>();
     if (isAdmin)
       what.Add("administrator");
@@ -205,8 +218,12 @@ sealed partial class Shell
       what.Add("no roles");
     if (keepPassword)
       what.Add("password kept");
+    if (certificate)
+      what.Add("logs in with a client certificate that names it");
     Success($"Set user {theme.Paint(theme.Accent, name)}" + theme.Paint(theme.Muted, $" {glyphs.Dot} {string.Join($" {glyphs.Dot} ", what)}"));
   }
+
+  const string SetUserUsage = "usage: .set-user NAME [--admin] [--role DATABASE=read|write|owner ...] [--keep-password | --certificate]";
 
   static (string Database, ZoneTreeSqlClientRole Role) ParseRole(string text)
   {
@@ -276,11 +293,14 @@ sealed partial class Shell
     if (session.InTransaction)
       throw new ShellException("this shell's transaction is open, and the drain would wait for it; COMMIT or ROLLBACK first");
     var watch = Stopwatch.StartNew();
+    int? interrupted;
     using (LiveStatus.Start(stdout, theme, glyphs, decorate, elapsed =>
         theme.Paint(theme.Muted, $"Draining {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops waiting")))
-      Remote.Wait(server.Client.Admin.DrainAsync(TimeSpan.FromSeconds(seconds), stop.Token));
+      interrupted = Remote.Wait(server.Client.Admin.DrainAsync(TimeSpan.FromSeconds(seconds), stop.Token));
     // The drain ended every session, this shell's too.
     Detach();
-    Success("The server drained: its sessions ended, and it opens no more" + theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}"));
+    var rolledBack = interrupted is > 0 ? $" {glyphs.Dot} {Terminal.Count(interrupted.Value, "session")} interrupted and rolled back" : "";
+    Success("The server drained: its sessions ended, and it takes no more connections" +
+        theme.Paint(theme.Muted, $"{rolledBack} {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}"));
   }
 }

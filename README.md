@@ -207,8 +207,9 @@ on the server. On a server, `.help` lists its commands, which an administrator r
 .create-database NAME [--single-file]           Create a database, in one file with --single-file
 .drop-database NAME                             Drop a database: its sessions end, and it is deleted
 .users                                          The users, their roles, and who administers
-.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]
-                                                Add or change a user; asks for its password twice
+.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password | --certificate]
+                                                Add or change a user; asks for its password twice,
+                                                or logs it in by client certificate
 .remove-user NAME                               Remove a user; its sessions end
 .sessions                                       Who runs what, and for how long
 .kill ID                                        End a session, interrupting its statement

@@ -976,13 +976,32 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   /// </summary>
   (RemoteServer, ShellSession) Connect(ZoneTreeSqlClientOptions address, bool readOnly)
   {
-    if (!string.IsNullOrEmpty(address.User) && address.Password == null)
-      address.Password = Password(address);
     if (readOnly)
       address.ReadOnly = true;
     // What .sessions shows for the shell's sessions.
     address.ApplicationName ??= "ztsql";
-    var next = RemoteServer.Connect(address);
+    RemoteServer next;
+    if (string.IsNullOrEmpty(address.User) || address.Password != null)
+      next = RemoteServer.Connect(address);
+    else if (address.TlsClientCertificate == null || Environment.GetEnvironmentVariable("ZTSQL_PASSWORD") is { Length: > 0 })
+    {
+      address.Password = Password(address);
+      next = RemoteServer.Connect(address);
+    }
+    else
+    {
+      // A client certificate may be the whole login (a certificate-only user): the password is asked for only
+      // when the server wants one too.
+      try
+      {
+        next = RemoteServer.Connect(address);
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Perm && console.ReadPassword != null)
+      {
+        address.Password = Password(address);
+        next = RemoteServer.Connect(address);
+      }
+    }
     try
     {
       return (next, OpenRemote(next, address.Database, defaultOptional: address.Database == null));

@@ -476,8 +476,8 @@ public class RemoteShellTests
         .users
         """, new Answers(AdminPassword, "bob-1", "bob-1", "carol-1", "carol-1"), Address());
     Assert.That(result.Error, Is.Empty);
-    Assert.That(result.Out, Is.EqualTo("name,admin,roles\nada,false,main=write\nroot,true,\n" +
-        "name,admin,roles\nada,false,main=write\nbob,false,\"main=read, spare=write\"\ncarol,true,\nroot,true,\n"));
+    Assert.That(result.Out, Is.EqualTo("name,admin,login,roles\nada,false,password,main=write\nroot,true,password,\n" +
+        "name,admin,login,roles\nada,false,password,main=write\nbob,false,password,\"main=read, spare=write\"\ncarol,true,password,\nroot,true,password,\n"));
 
     // bob reads main and writes spare, with the password the administrator typed.
     var bob = Run(null, new Answers("bob-1"), Address("bob"), "--csv", "--no-header", "SELECT 1", "CREATE TABLE t (x INTEGER)");
@@ -489,7 +489,7 @@ public class RemoteShellTests
     result = Run(".set-user bob --role main=write --keep-password\n.set-user bob\n.mode csv\n.users\n",
         new Answers(AdminPassword, "new", "different"), Address());
     Assert.That(result.Error, Does.Contain("the passwords differ; the user is unchanged"));
-    Assert.That(result.Out, Does.Contain("bob,false,main=write\n"));
+    Assert.That(result.Out, Does.Contain("bob,false,password,main=write\n"));
     Assert.That(Run(null, new Answers("bob-1"), Address("bob"), "CREATE TABLE b (x INTEGER)").Error, Is.Empty);
 
     result = RunAsAdmin(".remove-user bob\n");
@@ -602,6 +602,101 @@ public class RemoteShellTests
     Assert.That((url.Error, url.Out), Is.EqualTo(("", "answer\n43\n")));
     // Without the root, the server's certificate is not trusted.
     Assert.Throws<ZoneTreeSqlException>(() => Run(null, null, "--server", $"Server=localhost:{port};Database=main;Tls=VerifyFull;Connect Timeout=5", "SELECT 1"));
+  }
+
+  [Test]
+  public async Task AClientCertificateCanBeTheWholeLogin()
+  {
+    using var authority = Authority("ztsql clients");
+    using var serverCertificate = Issue(authority, "localhost", "1.3.6.1.5.5.7.3.1");
+    using var appCertificate = Issue(authority, "app", ClientAuthentication);
+    using var adaCertificate = Issue(authority, User, ClientAuthentication);
+    var root = Path.Combine(directory, "root.pem");
+    File.WriteAllText(root, authority.ExportCertificatePem());
+    string Pfx(string name, X509Certificate2 certificate)
+    {
+      var file = Path.Combine(directory, name + ".pfx");
+      File.WriteAllBytes(file, certificate.Export(X509ContentType.Pkcs12));
+      return file;
+    }
+    var appFile = Pfx("app", appCertificate);
+    var adaFile = Pfx(User, adaCertificate);
+    host.Users["app"] = ZoneTreeSqlServerUser.CreateForCertificate("app", new Dictionary<string, ZoneTreeSqlRole> { ["main"] = ZoneTreeSqlRole.Read });
+    // TCP binds users to their certificates; the administrator comes through a Unix socket, with a password.
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    var options = new ZoneTreeSqlServerOptions
+    {
+      Users = host,
+      Administration = host,
+      TlsCertificate = serverCertificate,
+      TlsClientCertificateMode = ZoneTreeSqlClientCertificateMode.VerifyFull,
+    };
+    options.TlsClientCertificateRoots.Add(X509CertificateLoader.LoadCertificate(authority.RawData));
+    options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
+    var adminSocket = Path.Combine(Path.GetTempPath(), $"zt-{Guid.NewGuid():N}"[..11] + ".sock");
+    options.EndPoints.Add(new UnixDomainSocketEndPoint(adminSocket));
+    options.Databases["main"] = database;
+    await using var bound = await ZoneTreeSqlServer.StartAsync(options);
+    var port = ((IPEndPoint)bound.LocalEndPoints[0]).Port;
+    string Server(string user, string certificate) =>
+        $"Server=localhost:{port};Database=main;User={user};Tls Root Certificate={root};Tls Client Certificate={certificate}";
+
+    // The certificate is app's whole login: nothing is asked.
+    var app = Run(null, null, "--csv", "--server", Server("app", appFile), "SELECT 42 AS answer");
+    Assert.That((app.Error, app.Out), Is.EqualTo(("", "answer\n42\n")));
+    // ada has a password too, asked for once the server wants it.
+    var answers = new Answers(UserPassword);
+    var ada = Run(null, answers, "--csv", "--server", Server(User, adaFile), "SELECT 43 AS answer");
+    Assert.That((ada.Error, ada.Out), Is.EqualTo(("", "answer\n43\n")));
+    Assert.That(answers.Prompts, Has.Count.EqualTo(1));
+
+    // An administrator makes certificate users, and .users tells them apart.
+    var admin = Run(".set-user bot --certificate --role main=write\n.mode csv\n.users\n", new Answers(AdminPassword),
+        $"zt+unix://{Admin}@{adminSocket}?database=main");
+    Assert.That(admin.Error, Is.Empty);
+    Assert.That(admin.Out, Does.Contain("app,false,certificate,main=read\n").And.Contain("bot,false,certificate,main=write\n")
+        .And.Contain($"{User},false,password,main=write\n"));
+    File.Delete(adminSocket);
+  }
+
+  [Test]
+  public void ACertificateUserNeedsAServerThatBindsThem()
+  {
+    var result = RunAsAdmin(".set-user bot --certificate\n.set-user bot --certificate --keep-password\n");
+    Assert.That(result.Error, Does.Contain("does not bind users to client certificates"));
+    Assert.That(result.Error, Does.Contain("give one of them"));
+  }
+
+  const string ClientAuthentication = "1.3.6.1.5.5.7.3.2";
+
+  static X509Certificate2 Authority(string name)
+  {
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+    request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+    using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
+  }
+
+  /// <summary>A certificate the authority signs for a name, as a DNS name, for a usage (server or client authentication).</summary>
+  static X509Certificate2 Issue(X509Certificate2 authority, string name, string usage)
+  {
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+    var san = new SubjectAlternativeNameBuilder();
+    san.AddDnsName(name);
+    request.CertificateExtensions.Add(san.Build());
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(usage)], false));
+    request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(authority, true, false));
+    var serial = RandomNumberGenerator.GetBytes(16);
+    serial[0] &= 0x7F;
+    using var issued = request.Create(authority, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serial);
+    using var withKey = issued.CopyWithPrivateKey(key);
+    return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pkcs12), null);
   }
 
   static X509Certificate2 SelfSigned(string name)
