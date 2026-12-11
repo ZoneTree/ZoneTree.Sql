@@ -2,13 +2,14 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>net11.0</TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>ztsql</AssemblyName>
     <RootNamespace>ZoneTree.Sql.Cli</RootNamespace>
     <PackageId>ZoneTree.Sql.Cli</PackageId>
     <Description>ztsql: an interactive shell for ZoneTree.Sql databases.</Description>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>ztsql</ToolCommandName>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsAotCompatible>true</IsAotCompatible>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
@@ -18,6 +19,10 @@
          referenced projects, some of whose target frameworks have no AOT. -->
     <PublishAot Condition="'$(Native)' == 'true'">true</PublishAot>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
