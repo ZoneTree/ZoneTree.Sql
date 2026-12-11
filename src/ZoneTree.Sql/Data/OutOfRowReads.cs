@@ -144,14 +144,25 @@ internal sealed class OutOfRowText(OutOfRowValue value)
   {
     if (totalChars >= 0)
       return totalChars;
+    // Decoded, not counted with GetCharCount, which keeps no state: the decoder keeps the bytes of a
+    // character that a block boundary splits for the next block, as NextBlock's does.
     var counter = new UTF8Encoding(false, false).GetDecoder();
     var buffer = new byte[BlockBytes];
+    Span<char> chars = stackalloc char[1024];
     long count = 0;
     for (long at = 0; at < value.Length; at += BlockBytes)
     {
       var n = (int)Math.Min(BlockBytes, value.Length - at);
       value.Read(at, buffer.AsSpan(0, n));
-      count += counter.GetCharCount(buffer, 0, n, flush: at + n >= value.Length);
+      ReadOnlySpan<byte> rest = buffer.AsSpan(0, n);
+      bool completed;
+      do
+      {
+        counter.Convert(rest, chars, flush: at + n >= value.Length, out var used, out var decoded, out completed);
+        rest = rest[used..];
+        count += decoded;
+      }
+      while (!completed);
     }
     return totalChars = count;
   }

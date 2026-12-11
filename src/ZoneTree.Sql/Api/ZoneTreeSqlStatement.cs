@@ -13,6 +13,55 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql;
 
+/// <summary>What a statement is (<see cref="ZoneTreeSqlStatement.Kind"/>).</summary>
+public enum ZoneTreeSqlStatementKind
+{
+  /// <summary>A query: SELECT, VALUES, or WITH with either.</summary>
+  Query,
+
+  /// <summary>INSERT or REPLACE, which changes rows.</summary>
+  Insert,
+
+  /// <summary>UPDATE, which changes rows.</summary>
+  Update,
+
+  /// <summary>DELETE, which changes rows.</summary>
+  Delete,
+
+  /// <summary>CREATE, ALTER or DROP of a table, index, view or trigger.</summary>
+  Ddl,
+
+  /// <summary>BEGIN.</summary>
+  Begin,
+
+  /// <summary>COMMIT or END.</summary>
+  Commit,
+
+  /// <summary>ROLLBACK, or ROLLBACK TO a savepoint.</summary>
+  Rollback,
+
+  /// <summary>SAVEPOINT.</summary>
+  Savepoint,
+
+  /// <summary>RELEASE of a savepoint.</summary>
+  Release,
+
+  /// <summary>PRAGMA.</summary>
+  Pragma,
+
+  /// <summary>EXPLAIN or EXPLAIN ANALYZE.</summary>
+  Explain,
+
+  /// <summary>REINDEX.</summary>
+  Reindex,
+
+  /// <summary>ANALYZE.</summary>
+  Analyze,
+
+  /// <summary>VACUUM or VACUUM INTO.</summary>
+  Vacuum,
+}
+
 /// <summary>
 /// A prepared statement: bind parameters, step through rows, read typed columns, reset.
 /// Not thread-safe.
@@ -24,29 +73,9 @@ namespace ZoneTree.Sql;
 /// </remarks>
 public sealed class ZoneTreeSqlStatement : IDisposable
 {
-  enum Kind
-  {
-    Query,
-    Insert,
-    Update,
-    Delete,
-    Ddl,
-    Begin,
-    Commit,
-    Rollback,
-    Savepoint,
-    Release,
-    Pragma,
-    Explain,
-    NoOp,
-    Reindex,
-    Analyze,
-    Vacuum,
-  }
-
   readonly ZoneTreeSqlSession session;
 
-  readonly Kind kind;
+  readonly ZoneTreeSqlStatementKind kind;
 
   SqlValue[] parameters;
 
@@ -116,25 +145,26 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     Syntax = syntax;
     kind = syntax switch
     {
-      SelectStatement => Kind.Query,
-      InsertStatement => Kind.Insert,
-      UpdateStatement => Kind.Update,
-      DeleteStatement => Kind.Delete,
-      CreateTableStatement or CreateIndexStatement or CreateViewStatement or DropStatement or AlterTableStatement or CreateTriggerStatement => Kind.Ddl,
-      BeginStatement => Kind.Begin,
-      CommitStatement => Kind.Commit,
-      RollbackStatement => Kind.Rollback,
-      SavepointStatement => Kind.Savepoint,
-      ReleaseStatement => Kind.Release,
-      PragmaStatement => Kind.Pragma,
-      ExplainStatement => Kind.Explain,
-      AnalyzeStatement => Kind.Analyze,
-      VacuumStatement => Kind.Vacuum,
-      ReindexStatement => Kind.Reindex,
+      SelectStatement => ZoneTreeSqlStatementKind.Query,
+      InsertStatement => ZoneTreeSqlStatementKind.Insert,
+      UpdateStatement => ZoneTreeSqlStatementKind.Update,
+      DeleteStatement => ZoneTreeSqlStatementKind.Delete,
+      CreateTableStatement or CreateIndexStatement or CreateViewStatement or DropStatement or AlterTableStatement or CreateTriggerStatement
+          => ZoneTreeSqlStatementKind.Ddl,
+      BeginStatement => ZoneTreeSqlStatementKind.Begin,
+      CommitStatement => ZoneTreeSqlStatementKind.Commit,
+      RollbackStatement => ZoneTreeSqlStatementKind.Rollback,
+      SavepointStatement => ZoneTreeSqlStatementKind.Savepoint,
+      ReleaseStatement => ZoneTreeSqlStatementKind.Release,
+      PragmaStatement => ZoneTreeSqlStatementKind.Pragma,
+      ExplainStatement => ZoneTreeSqlStatementKind.Explain,
+      AnalyzeStatement => ZoneTreeSqlStatementKind.Analyze,
+      VacuumStatement => ZoneTreeSqlStatementKind.Vacuum,
+      ReindexStatement => ZoneTreeSqlStatementKind.Reindex,
       _ => throw ZoneTreeSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
     // The host's restrictions refuse a statement here, and again when it runs: they may change in between.
-    if (kind is Kind.Pragma or Kind.Vacuum)
+    if (kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Vacuum)
       session.Restrictions?.Authorize(syntax);
     var count = 0;
     foreach (var p in syntax.Parameters)
@@ -157,12 +187,15 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>The SQL text the statement was prepared from: for a statement of a script, the whole script.</summary>
   public string Sql { get; }
 
+  /// <summary>The statement's syntax tree, which the database's parse cache shares among sessions: read only.</summary>
+  internal Statement Syntax { get; }
+
   /// <summary>
-  /// The statement's syntax tree, of the public types of ZoneTree.Sql.Parsing. Its type tells a statement
-  /// that changes rows (<see cref="InsertStatement"/>, <see cref="UpdateStatement"/>, <see cref="DeleteStatement"/>)
-  /// from others, as the ADO.NET provider does when it sums the rows changed.
+  /// What the statement is. <see cref="ZoneTreeSqlStatementKind.Insert"/>, <see cref="ZoneTreeSqlStatementKind.Update"/>
+  /// and <see cref="ZoneTreeSqlStatementKind.Delete"/> change rows, whose number <see cref="Execute"/> returns, as the
+  /// ADO.NET provider sums them for RecordsAffected.
   /// </summary>
-  public Statement Syntax { get; }
+  public ZoneTreeSqlStatementKind Kind => kind;
 
   internal bool IsBroken { get; private set; }
 
@@ -291,7 +324,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     if (columns != null)
       return;
-    if (kind is Kind.Query or Kind.Insert or Kind.Update or Kind.Delete)
+    if (kind is ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
+        or ZoneTreeSqlStatementKind.Delete)
     {
       EnsurePlan();
       columns = plan switch
@@ -596,7 +630,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void EnsurePlan()
   {
-    if (kind is not (Kind.Query or Kind.Insert or Kind.Update or Kind.Delete))
+    if (kind is not (ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
+        or ZoneTreeSqlStatementKind.Delete))
       return;
     var catalog = session.Catalog;
     if (plan == null && !analyzing && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
@@ -631,7 +666,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     boundHints = hints;
     hinted = binder.HintedParameters;
     // A query's rows go to the API, which reads an out-of-row value only when asked for it.
-    var planner = new Planner(session.Database, catalog) { ResultReferences = kind == Kind.Query };
+    var planner = new Planner(session.Database, catalog) { ResultReferences = kind == ZoneTreeSqlStatementKind.Query };
     plan = planner.Build(bound);
     dml ??= new DmlExecutor(session.Database);
     boundCatalog = catalog;
@@ -771,7 +806,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     while (Step())
     {
     }
-    var changes = kind is Kind.Insert or Kind.Update or Kind.Delete ? session.Changes : 0;
+    var changes = kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete
+        ? session.Changes
+        : 0;
     Reset();
     _ = before;
     return changes;
@@ -793,21 +830,34 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   public async ValueTask<bool> StepAsync(CancellationToken cancellationToken = default)
   {
-    if (!started)
-      await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
-    bool row;
-    try
+    var resume = default(ZoneTreeSqlSession.AutocommitRetries);
+    while (true)
     {
-      using (session.EnterAsync(cancellationToken))
-        row = Step();
+      if (!started)
+        await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
+      bool row;
+      try
+      {
+        using (session.EnterAsync(cancellationToken))
+        {
+          retries = resume;
+          row = Step();
+        }
+      }
+      catch (ZoneTreeSqlException) when (retries.Stopped)
+      {
+        resume = await WaitToRetryAsync(cancellationToken).ConfigureAwait(false);
+        continue;
+      }
+      finally
+      {
+        retries = default;
+        // A commit that stands is awaited even when the work failed after it.
+        if (session.HasPendingSync)
+          await session.AwaitSync().ConfigureAwait(false);
+      }
+      return row;
     }
-    finally
-    {
-      // A commit that stands is awaited even when the work failed after it.
-      if (session.HasPendingSync)
-        await session.AwaitSync().ConfigureAwait(false);
-    }
-    return row;
   }
 
   /// <summary>
@@ -817,21 +867,61 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   public async ValueTask<long> ExecuteAsync(CancellationToken cancellationToken = default)
   {
-    if (started)
-      Reset();
-    await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
-    long changes;
+    var resume = default(ZoneTreeSqlSession.AutocommitRetries);
+    while (true)
+    {
+      if (started)
+        Reset();
+      await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
+      long changes;
+      try
+      {
+        using (session.EnterAsync(cancellationToken))
+        {
+          retries = resume;
+          changes = Execute();
+        }
+      }
+      catch (ZoneTreeSqlException) when (retries.Stopped)
+      {
+        resume = await WaitToRetryAsync(cancellationToken).ConfigureAwait(false);
+        continue;
+      }
+      finally
+      {
+        retries = default;
+        if (session.HasPendingSync)
+          await session.AwaitSync().ConfigureAwait(false);
+      }
+      return changes;
+    }
+  }
+
+  /// <summary>
+  /// The conflict retries of the execution's autocommit DML, which <see cref="ZoneTreeSqlSession.RunAutocommit"/>
+  /// goes on with or stops at a wait; default outside an async method's run of the statement.
+  /// </summary>
+  ZoneTreeSqlSession.AutocommitRetries retries;
+
+  /// <summary>
+  /// Awaits the wait at which an autocommit statement's conflict retries stopped, where a synchronous method
+  /// blocks its thread, and ends the failed execution; returns the retries for the next, which goes on with
+  /// them. A token cancelled meanwhile fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>.
+  /// </summary>
+  async ValueTask<ZoneTreeSqlSession.AutocommitRetries> WaitToRetryAsync(CancellationToken cancellationToken)
+  {
+    var resume = retries;
+    resume.Resume = true;
+    Reset();
     try
     {
-      using (session.EnterAsync(cancellationToken))
-        changes = Execute();
+      await Task.Delay(resume.Wait, cancellationToken).ConfigureAwait(false);
     }
-    finally
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
     {
-      if (session.HasPendingSync)
-        await session.AwaitSync().ConfigureAwait(false);
+      throw ZoneTreeSqlException.Interrupted();
     }
-    return changes;
+    return resume;
   }
 
   /// <summary>
@@ -849,7 +939,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (!session.NeedsWriterGate(Syntax))
       return default;
     // Step binds DML before it takes the gate: a statement that fails to bind fails without waiting.
-    if (kind is Kind.Insert or Kind.Update or Kind.Delete && !TryPlan())
+    if (kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete
+        && !TryPlan())
       return default;
     return TakeWriterGateAsync(cancellationToken);
   }
@@ -894,27 +985,27 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     switch (kind)
     {
-      case Kind.Query:
+      case ZoneTreeSqlStatementKind.Query:
         StartQuery();
         break;
-      case Kind.Insert:
-      case Kind.Update:
-      case Kind.Delete:
+      case ZoneTreeSqlStatementKind.Insert:
+      case ZoneTreeSqlStatementKind.Update:
+      case ZoneTreeSqlStatementKind.Delete:
         RunDml();
         break;
-      case Kind.Ddl:
+      case ZoneTreeSqlStatementKind.Ddl:
         session.ExecuteDdl(Syntax, Sql, interruption);
         Done();
         break;
-      case Kind.Begin:
+      case ZoneTreeSqlStatementKind.Begin:
         session.Begin((BeginStatement)Syntax);
         Done();
         break;
-      case Kind.Commit:
+      case ZoneTreeSqlStatementKind.Commit:
         session.Commit();
         Done();
         break;
-      case Kind.Rollback:
+      case ZoneTreeSqlStatementKind.Rollback:
         {
           var r = (RollbackStatement)Syntax;
           if (r.Savepoint != null)
@@ -924,29 +1015,26 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           Done();
           break;
         }
-      case Kind.Savepoint:
+      case ZoneTreeSqlStatementKind.Savepoint:
         session.Savepoint(((SavepointStatement)Syntax).Name);
         Done();
         break;
-      case Kind.Release:
+      case ZoneTreeSqlStatementKind.Release:
         session.Release(((ReleaseStatement)Syntax).Name);
         Done();
         break;
-      case Kind.Pragma:
+      case ZoneTreeSqlStatementKind.Pragma:
         session.Restrictions?.Authorize(Syntax);
         SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql));
         break;
-      case Kind.Explain:
+      case ZoneTreeSqlStatementKind.Explain:
         SetBuffered(((ExplainStatement)Syntax).Analyze ? ExplainAnalyze((ExplainStatement)Syntax) : Explain((ExplainStatement)Syntax));
         break;
-      case Kind.NoOp:
-        Done();
-        break;
-      case Kind.Analyze:
+      case ZoneTreeSqlStatementKind.Analyze:
         Execution.Analyzer.Analyze(session, (AnalyzeStatement)Syntax, interruption);
         Done();
         break;
-      case Kind.Vacuum:
+      case ZoneTreeSqlStatementKind.Vacuum:
         {
           session.Restrictions?.Authorize(Syntax);
           if (session.InTransaction)
@@ -971,7 +1059,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           Done();
           break;
         }
-      case Kind.Reindex:
+      case ZoneTreeSqlStatementKind.Reindex:
         {
           // Index entries are maintained with every write, so REINDEX only checks its argument.
           var name = ((ReindexStatement)Syntax).Name?.Name;
@@ -1086,7 +1174,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
             && session.TryTruncate(delete, deletePlan, Sql, out var removed))
           result = new DmlResult { Changes = removed };
         else
-          result = session.RunAutocommit(tx => RunPlan(tx, ctx));
+          result = session.RunAutocommit(tx => RunPlan(tx, ctx), ref retries);
       }
       catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Schema && !session.InTransaction && attempt < 10)
       {
@@ -1151,7 +1239,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     while (inner.Step())
       ++rows;
     var execution = watch.Elapsed.TotalMilliseconds;
-    var dmlStatement = inner.kind is Kind.Insert or Kind.Update or Kind.Delete;
+    var dmlStatement = inner.kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
     var count = dmlStatement ? session.Changes : rows;
     // An INSERT ... VALUES evaluates its rows without an operator.
     var top = inner.plan is InsertPlan { ValuesRows: not null } ? null : TopOperator(inner.plan);
@@ -1267,7 +1355,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     done = false;
     chunk = null;
     row = -1;
-    if (kind is Kind.Pragma or Kind.Explain)
+    if (kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Explain)
       columns = null;
   }
 

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
 
@@ -25,7 +24,7 @@ public sealed class AsyncExecutionTests : SqlTestBase
     Assert.That(await Session.ExecuteAsync("INSERT INTO t (name, score) VALUES (?1, ?2), (?3, ?4)", "a", 1.5, "b", 2.5), Is.EqualTo(2));
     Assert.That(Exec("INSERT INTO t (name, score) VALUES ('c', 3.5)"), Is.EqualTo(1));
     using var update = Session.Prepare("UPDATE t SET score = score + ?1 WHERE score > 2");
-    Assert.That(update.Syntax, Is.InstanceOf<UpdateStatement>());
+    Assert.That(update.Kind, Is.EqualTo(ZoneTreeSqlStatementKind.Update));
     update.Bind(1, 1.0);
     Assert.That(await update.ExecuteAsync(), Is.EqualTo(2));
     Assert.That(update.Execute(), Is.EqualTo(2));
@@ -39,7 +38,7 @@ public sealed class AsyncExecutionTests : SqlTestBase
 
     // RETURNING: its rows come after the commit.
     using var returning = Session.Prepare("INSERT INTO t (name, score) VALUES ('d', 9) RETURNING id, name");
-    Assert.That(returning.Syntax, Is.InstanceOf<InsertStatement>());
+    Assert.That(returning.Kind, Is.EqualTo(ZoneTreeSqlStatementKind.Insert));
     Assert.That(await returning.StepAsync(), Is.True);
     Assert.That((returning.GetInt64(0), returning.GetString(1)), Is.EqualTo((4L, "d")));
     Assert.That(await returning.StepAsync(), Is.False);
@@ -268,6 +267,150 @@ public sealed class AsyncExecutionTests : SqlTestBase
   }
 
   [Test]
+  public async Task TheRetryingExecuteAsyncAwaitsAnAsyncBodyInTheTransaction()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    string Ids() => Query("SELECT group_concat(id) FROM (SELECT id FROM t ORDER BY id)");
+
+    // An async lambda binds to an overload that awaits it: its awaited writes are in the transaction, which
+    // commits after them.
+    var inTransaction = new List<bool>();
+    await Session.ExecuteAsync(async tx =>
+    {
+      await Task.Yield();
+      inTransaction.Add(tx.InTransaction);
+      await tx.ExecuteAsync("INSERT INTO t VALUES (1, 1)");
+    });
+    var count = await Session.ExecuteAsync(async tx =>
+    {
+      await Task.Yield();
+      inTransaction.Add(tx.InTransaction);
+      await tx.ExecuteAsync("INSERT INTO t VALUES (2, 2)");
+      return (long)tx.ExecuteScalar("SELECT count(*) FROM t");
+    });
+    Assert.That((inTransaction, count, Session.InTransaction), Is.EqualTo((new List<bool> { true, true }, 2L, false)));
+
+    // A failure after an await rolls the awaited writes back.
+    var e = Assert.ThrowsAsync<InvalidOperationException>(async () => await Session.ExecuteAsync(async tx =>
+    {
+      await tx.ExecuteAsync("INSERT INTO t VALUES (3, 3)");
+      await Task.Yield();
+      await tx.ExecuteAsync("INSERT INTO t VALUES (4, 4)");
+      throw new InvalidOperationException("failed");
+    }));
+    Assert.That(e.Message, Is.EqualTo("failed"));
+    Assert.ThrowsAsync<InvalidOperationException>(async () => await Session.ExecuteAsync<long>(async tx =>
+    {
+      await tx.ExecuteAsync("INSERT INTO t VALUES (3, 3)");
+      await Task.Yield();
+      throw new InvalidOperationException("failed");
+    }));
+    Assert.That((Ids(), Session.InTransaction), Is.EqualTo(("1,2", false)));
+
+    // Bodies that return a ValueTask, and a lambda that returns the task of an async method.
+    static async ValueTask Insert(ZoneTreeSqlSession tx, long id)
+    {
+      await Task.Yield();
+      await tx.ExecuteAsync("INSERT INTO t VALUES (?1, ?1)", id);
+    }
+    static async ValueTask<long> Sum(ZoneTreeSqlSession tx)
+    {
+      await Task.Yield();
+      return (long)tx.ExecuteScalar("SELECT sum(v) FROM t");
+    }
+    await Session.ExecuteAsync(tx => Insert(tx, 5));
+    Assert.That(await Session.ExecuteAsync(Sum), Is.EqualTo(8));
+    await Session.ExecuteAsync(tx => Insert(tx, 6).AsTask());
+    Assert.That(await Session.ExecuteAsync(tx => Sum(tx).AsTask()), Is.EqualTo(14));
+
+    // A conflict runs the whole body again.
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");
+    Exec("INSERT INTO c VALUES (1, 0)");
+    using var other = Database.OpenSession();
+    var attempts = 0;
+    var result = await Session.ExecuteAsync(async tx =>
+    {
+      ++attempts;
+      var n = (long)tx.ExecuteScalar("SELECT n FROM c WHERE id = 1");
+      await Task.Yield();
+      if (attempts == 1)
+        other.Execute("UPDATE c SET n = n + 100 WHERE id = 1");
+      await tx.ExecuteAsync("UPDATE c SET n = ?1 WHERE id = 1", n + 1);
+      return n + 1;
+    });
+    Assert.That((attempts, result, Query("SELECT n FROM c")), Is.EqualTo((2, 101L, "101")));
+
+    // Synchronous lambdas still bind to the overloads that run them without an await: nothing waits here.
+    var sync = Session.ExecuteAsync(tx => tx.Execute("INSERT INTO t VALUES (7, 7)"));
+    Assert.That((sync.IsCompletedSuccessfully, sync.Result), Is.EqualTo((true, 1L)));
+    var action = Session.ExecuteAsync(tx =>
+    {
+      tx.Execute("INSERT INTO t VALUES (8, 8)");
+    });
+    Assert.That(action.IsCompletedSuccessfully, Is.True);
+    Assert.That(Ids(), Is.EqualTo("1,2,5,6,7,8"));
+    // A body typed to return a task, whose awaits would run after the commit, is refused before it runs.
+    Assert.Throws<ArgumentException>(() => Session.ExecuteAsync<Task>(tx => tx.ExecuteAsync("INSERT INTO t VALUES (9, 9)").AsTask()));
+    Assert.Throws<ArgumentException>(() => Session.ExecuteAsync<ValueTask<long>>(tx => tx.ExecuteAsync("INSERT INTO t VALUES (9, 9)")));
+    Assert.That((Ids(), Session.InTransaction), Is.EqualTo(("1,2,5,6,7,8", false)));
+  }
+
+  [Test]
+  public async Task AnAutocommitStatementAwaitsTheWaitsBetweenItsRetries()
+  {
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");
+    Exec("INSERT INTO c VALUES (1, 0)");
+    using var other = Database.OpenSession();
+    // Each attempt reads the row before another session commits a change to it, while conflicts last.
+    var conflicts = 0;
+    Database.CreateFunction("interfere", 1, Types.SqlType.Integer, args =>
+    {
+      if (conflicts > 0)
+      {
+        --conflicts;
+        other.Execute("UPDATE c SET n = n + 100 WHERE id = 1");
+      }
+      return args[0];
+    }, deterministic: false);
+    using var update = Session.Prepare("UPDATE c SET n = interfere(n) + 1 WHERE id = 1 RETURNING n");
+
+    // From the third attempt the retries wait between attempts: the call returns while it waits, where the
+    // synchronous Execute blocks its thread.
+    conflicts = 12;
+    var run = update.ExecuteAsync();
+    Assert.That(run.IsCompleted, Is.False, "the call returns while it waits");
+    Assert.That(await run, Is.EqualTo(1));
+    Assert.That((conflicts, Query("SELECT n FROM c")), Is.EqualTo((0, "1201")));
+    conflicts = 12;
+    var step = update.StepAsync();
+    Assert.That(step.IsCompleted, Is.False);
+    Assert.That(await step, Is.True);
+    Assert.That((update.GetInt64(0), await update.StepAsync()), Is.EqualTo((2402L, false)));
+    conflicts = 12;
+    Assert.That(await Session.ExecuteAsync("UPDATE c SET n = interfere(n) + 1 WHERE id = 1"), Is.EqualTo(1));
+    conflicts = 12;
+    Assert.That(update.Execute(), Is.EqualTo(1));
+    Assert.That((conflicts, Query("SELECT n FROM c")), Is.EqualTo((0, "4804")));
+
+    // The retries keep their deadline across the waits: they give up when the busy timeout passes.
+    Session.BusyTimeout = TimeSpan.FromMilliseconds(300);
+    conflicts = int.MaxValue;
+    var endless = update.ExecuteAsync().AsTask();
+    Assert.That(await Task.WhenAny(endless, Task.Delay(TimeSpan.FromSeconds(30))), Is.SameAs(endless), "the retries end");
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await endless);
+    Assert.That((e.Code, e.IsTransient), Is.EqualTo((ZoneTreeSqlErrorCode.Busy, true)));
+    // A token cancelled while they wait interrupts the statement.
+    Session.BusyTimeout = TimeSpan.FromSeconds(30);
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+    {
+      e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await update.ExecuteAsync(cancel.Token));
+      Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    }
+    conflicts = 0;
+    Assert.That(await update.ExecuteAsync(), Is.EqualTo(1), "the statement runs again");
+  }
+
+  [Test]
   public async Task ATokenCancelledWhileTheStatementWorksInterruptsIt()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER)");
@@ -352,6 +495,39 @@ public sealed class AsyncDurableTests
     using (var db = ZoneTreeSqlDatabase.Open(root))
     using (var s = db.OpenSession())
       Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(40L));
+  }
+
+  [Test]
+  public async Task OverlappingCallsOnASessionEndAPendingSyncOnce()
+  {
+    using var db = Open();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    s.Execute("CREATE TABLE big (id INTEGER PRIMARY KEY)");
+    s.Execute("INSERT INTO big SELECT value FROM generate_series(1, 2000)");
+    using var insert = s.Prepare("INSERT INTO t (v) VALUES (1)");
+    using var query = s.Prepare("SELECT 1");
+    query.Execute();
+    var overlapped = 0;
+    for (var i = 0; i < 2000 && overlapped < 20; ++i)
+    {
+      var first = insert.ExecuteAsync();
+      if (!first.IsCompleted)
+      {
+        // Misuse: another call on the session while the first awaits its commit's sync. The first ends
+        // the sync; the second has none of its own to await.
+        ++overlapped;
+        Assert.That(await query.ExecuteAsync(), Is.Zero);
+      }
+      Assert.That(await first, Is.EqualTo(1));
+      Assert.That(db.DeferredSyncs, Is.Zero, "each pending sync ended once");
+    }
+    Assert.That(overlapped, Is.GreaterThan(0), "a commit awaited its sync");
+    // A whole-table DELETE runs as a truncate, which waits for every commit that left the schema lock
+    // before its sync to be visible: none is left.
+    var delete = Task.Run(() => s.Execute("DELETE FROM big"));
+    Assert.That(delete.Wait(TimeSpan.FromSeconds(30)), Is.True, "the truncate returns");
+    Assert.That(await delete, Is.EqualTo(2000));
   }
 
   [Test]
@@ -493,7 +669,7 @@ public sealed class AsyncDurableTests
     Assert.That((e.Constraint, attempts), Is.EqualTo((ZoneTreeSqlConstraint.PrimaryKey, 1)));
     Assert.That(s.InTransaction, Is.False);
     Assert.That(s.ExecuteScalar("SELECT n FROM c"), Is.EqualTo(301L));
-    Assert.Throws<ArgumentNullException>(() => s.ExecuteAsync<long>(null));
+    Assert.Throws<ArgumentNullException>(() => s.ExecuteAsync((Func<ZoneTreeSqlSession, long>)null));
 
     // Concurrent transfers: every one commits once, after any number of conflicts.
     s.Execute("CREATE TABLE account (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL)");

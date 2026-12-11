@@ -8,7 +8,7 @@ public sealed class ErrorCodeTests
   [TestCase(ZoneTreeSqlErrorCode.Perm, 3, false)]
   [TestCase(ZoneTreeSqlErrorCode.Protocol, 15, false)]
   [TestCase(ZoneTreeSqlErrorCode.Auth, 23, false)]
-  [TestCase(ZoneTreeSqlErrorCode.Connection, 100, true)]
+  [TestCase(ZoneTreeSqlErrorCode.Connection, 1000, true)]
   [TestCase(ZoneTreeSqlErrorCode.Busy, 5, true)]
   [TestCase(ZoneTreeSqlErrorCode.Locked, 6, true)]
   [TestCase(ZoneTreeSqlErrorCode.Schema, 17, true)]
@@ -20,6 +20,20 @@ public sealed class ErrorCodeTests
     Assert.That((int)code, Is.EqualTo(number));
     Assert.That(e.ErrorCode, Is.EqualTo(number));
     Assert.That(e.IsTransient, Is.EqualTo(transient));
+  }
+
+  [Test]
+  public void ACodeThatIsNotSQLitesCollidesWithNoneOfIts()
+  {
+    // SQLite's primary result codes, and the primary code in the low byte of its extended codes.
+    static bool SQLites(int code) => code is >= 0 and <= 28 or 100 or 101;
+    foreach (var code in Enum.GetValues<ZoneTreeSqlErrorCode>())
+    {
+      if (code == ZoneTreeSqlErrorCode.Connection)
+        Assert.That(SQLites((int)code) || SQLites((int)code & 0xFF), Is.False, $"{code}");
+      else
+        Assert.That(SQLites((int)code), Is.True, $"{code}");
+    }
   }
 
   [TestCase("SELEC 1")]

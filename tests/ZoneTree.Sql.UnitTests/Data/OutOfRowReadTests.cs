@@ -151,6 +151,50 @@ public sealed class OutOfRowReadTests
   }
 
   [Test]
+  public void GetCharsCountsAndCopiesCharactersThatStraddleChunks()
+  {
+    using var c = Open(out _);
+    Exec(c, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)");
+    // Characters of 2, 3 and 4 bytes that the boundary of chunks 0 and 1 splits after each of their bytes: a
+    // padding of 1-byte characters puts each at a byte offset just before the boundary.
+    var texts = new List<string>();
+    foreach (var character in new[] { "\u00E9", "\u20AC", "\U0001F600" })
+    {
+      for (var before = 1; before < Encoding.UTF8.GetByteCount(character); ++before)
+        texts.Add(new string('a', Chunk - before) + character + new string('b', Chunk) + character);
+    }
+    // A text of mixed 1- to 4-byte characters, 1,048,576 UTF-16 units: chunk boundaries fall all over them.
+    var random = new Random(7);
+    var mixed = new StringBuilder();
+    string[] characters = ["a", "\u00E9", "\u20AC", "\U0001F600"];
+    while (mixed.Length < 1 << 20)
+      mixed.Append(characters[random.Next(mixed.Length < (1 << 20) - 1 ? 4 : 3)]);
+    texts.Add(mixed.ToString());
+    for (var i = 0; i < texts.Count; ++i)
+      Exec(c, "INSERT INTO t VALUES (?, ?)", i, texts[i]);
+
+    // In rowid order, which is the order of id: the scan leaves the values out of row.
+    using var cmd = new ZoneTreeSqlCommand("SELECT s FROM t", c);
+    using var r = cmd.ExecuteReader();
+    var buffer = new char[4099];
+    foreach (var text in texts)
+    {
+      Assert.That(r.Read(), Is.True);
+      Assert.That(r.GetChars(0, 0, null, 0, 0), Is.EqualTo(text.Length));
+      var read = new StringBuilder();
+      long n;
+      while ((n = r.GetChars(0, read.Length, buffer, 0, buffer.Length)) > 0)
+        read.Append(buffer, 0, (int)n);
+      Assert.That(read.ToString(), Is.EqualTo(text));
+      // A read that starts at the straddling character.
+      var at = text.Length - Chunk - 3;
+      Assert.That(r.GetChars(0, at, buffer, 0, 10), Is.EqualTo(10));
+      Assert.That(new string(buffer, 0, 10), Is.EqualTo(text.Substring(at, 10)));
+    }
+    Assert.That(texts[^1].Length, Is.EqualTo(1 << 20));
+  }
+
+  [Test]
   public void ReadsInAReadWriteTransactionTakeTheWholeValue()
   {
     using var c = Open(out var db);

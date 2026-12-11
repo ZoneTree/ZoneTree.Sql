@@ -311,7 +311,10 @@ public sealed class ZoneTreeSqlBatch : DbBatch
   /// <summary>Does nothing; returns a completed task.</summary>
   public override Task PrepareAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-  /// <summary>Interrupts the statement running on the connection, from any thread.</summary>
+  /// <summary>
+  /// Interrupts the statements running on the connection, from any thread, as <see cref="ZoneTreeSqlCommand.Cancel"/>
+  /// does. The async methods do not call it: their cancellation token stops the statement they run.
+  /// </summary>
   public override void Cancel() => Connection?.Session?.Interrupt();
 
   /// <inheritdoc/>

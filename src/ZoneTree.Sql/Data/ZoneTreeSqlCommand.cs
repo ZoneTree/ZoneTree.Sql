@@ -377,9 +377,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   protected override DbParameter CreateDbParameter() => CreateParameter();
 
   /// <summary>
-  /// Interrupts the statement running on the connection, from any thread; it fails with
-  /// <see cref="ZoneTreeSqlErrorCode.Interrupt"/>. The base class's async methods call it when
-  /// their cancellation token is cancelled.
+  /// Interrupts the statements running on the connection, from any thread, as
+  /// <see cref="ZoneTreeSqlSession.Interrupt"/> does: each fails with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>
+  /// at its next check. The async methods do not call it: their cancellation token stops the statement they
+  /// run at the same checks.
   /// </summary>
   public override void Cancel() => connection?.Session?.Interrupt();
 

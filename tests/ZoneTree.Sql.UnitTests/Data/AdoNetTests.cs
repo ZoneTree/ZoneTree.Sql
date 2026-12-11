@@ -64,6 +64,68 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public async Task AFailedStatementEndsTheCommand([Values] bool inTransaction)
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    var tx = inTransaction ? c.BeginTransaction() : null;
+    string Ids() => string.Join(",", c.Query<long>("SELECT id FROM t ORDER BY id", transaction: tx));
+    using var command = c.CreateCommand();
+
+    // On the way to the first result set: ExecuteReader fails, and the reader it closes runs nothing more.
+    command.CommandText = "INSERT INTO t VALUES (1); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); SELECT 1";
+    Assert.Throws<ZoneTreeSqlException>(() => command.ExecuteReader());
+    Assert.That(Ids(), Is.EqualTo("1"));
+    Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await command.ExecuteReaderAsync());
+    Assert.That(Ids(), Is.EqualTo("1"));
+
+    // On the way to the next result set, then on close.
+    command.CommandText = "SELECT 1; INSERT INTO t VALUES (1); INSERT INTO t VALUES (3); SELECT 2";
+    using (var reader = command.ExecuteReader())
+    {
+      Assert.Throws<ZoneTreeSqlException>(() => reader.NextResult());
+      Assert.That(reader.NextResult(), Is.False);
+    }
+    Assert.That(Ids(), Is.EqualTo("1"));
+    await using (var reader = await command.ExecuteReaderAsync())
+      Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await reader.NextResultAsync());
+    Assert.That(Ids(), Is.EqualTo("1"));
+
+    // While reading rows: the statements after it do not run when the reader closes.
+    command.CommandText = "SELECT json(CASE WHEN value < 5000 THEN '1' ELSE 'x' END) FROM generate_series(1, 10000); INSERT INTO t VALUES (4)";
+    using (var reader = command.ExecuteReader())
+    {
+      Assert.That(reader.Read(), Is.True);
+      Assert.Throws<ZoneTreeSqlException>(() =>
+      {
+        while (reader.Read())
+        {
+        }
+      });
+    }
+    Assert.That(Ids(), Is.EqualTo("1"));
+
+    // A statement that the reader runs when it closes fails the close: the statements after it do not run.
+    command.CommandText = "SELECT 1; INSERT INTO t VALUES (1); INSERT INTO t VALUES (5)";
+    Assert.Throws<ZoneTreeSqlException>(command.ExecuteReader().Dispose);
+    Assert.That(Ids(), Is.EqualTo("1"));
+    var closing = await command.ExecuteReaderAsync();
+    Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await closing.DisposeAsync());
+    Assert.That(Ids(), Is.EqualTo("1"));
+
+    // The statements before the failed one stand.
+    command.CommandText = "INSERT INTO t VALUES (6); INSERT INTO t VALUES (6); INSERT INTO t VALUES (7); SELECT 1";
+    Assert.Throws<ZoneTreeSqlException>(() => command.ExecuteReader());
+    Assert.That(Ids(), Is.EqualTo("1,6"));
+    if (tx != null)
+    {
+      Assert.That(c.Query<long>("SELECT count(*) FROM t"), Is.EqualTo(new[] { 2L }));
+      tx.Commit();
+    }
+    Assert.That(Ids(), Is.EqualTo("1,6"));
+  }
+
+  [Test]
   public void CommandsAndParameters()
   {
     using var c = Memory();

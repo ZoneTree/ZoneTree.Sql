@@ -86,9 +86,11 @@ public enum ZoneTreeSqlErrorCode
   Range = 25,
   /// <summary>
   /// The connection to a server could not be made or was lost. A statement in flight when it was lost
-  /// may or may not have taken effect. Raised by ZoneTree.Sql.Client.
+  /// may or may not have taken effect. Raised by ZoneTree.Sql.Client. Not a SQLite code, and none can
+  /// be it: SQLite's primary result codes are 0 to 28, 100 (SQLITE_ROW) and 101 (SQLITE_DONE), and its
+  /// extended codes keep a primary code in their low byte, which for 1000 is 232.
   /// </summary>
-  Connection = 100,
+  Connection = 1000,
 }
 
 /// <summary>

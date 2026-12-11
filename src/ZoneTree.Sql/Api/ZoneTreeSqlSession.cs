@@ -266,10 +266,18 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   internal CancellationToken AsyncCancellation => asyncCancellation;
 
-  /// <summary>The sync of the durable commit the async method's statement left, and its transaction; null when none.</summary>
-  Task<bool> pendingSync;
+  /// <summary>
+  /// The sync of the durable commit the async method's statement left, and its transaction; null when none.
+  /// <see cref="AwaitSync"/> takes it, so the sync ends once.
+  /// </summary>
+  DeferredSync pendingSync;
 
-  Transaction syncTransaction;
+  sealed class DeferredSync(Transaction transaction, Task<bool> sync)
+  {
+    public readonly Transaction Transaction = transaction;
+
+    public readonly Task<bool> Sync = sync;
+  }
 
   /// <summary>The gate the pending commit's transaction held, released once the commit is visible.</summary>
   bool releaseWriterGateAfterSync;
@@ -325,20 +333,21 @@ public sealed class ZoneTreeSqlSession : IDisposable
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
   internal async ValueTask AwaitSync()
   {
-    var tx = syncTransaction;
-    var sync = pendingSync;
+    // Taken before the await: a call that overlaps this one on the session, which is misuse, finds no
+    // sync to end again.
+    var pending = Interlocked.Exchange(ref pendingSync, null);
+    if (pending == null)
+      return;
     var committed = false;
     try
     {
-      committed = await sync.ConfigureAwait(false);
+      committed = await pending.Sync.ConfigureAwait(false);
     }
     finally
     {
-      syncTransaction = null;
-      pendingSync = null;
       try
       {
-        tx.EndSync(committed);
+        pending.Transaction.EndSync(committed);
       }
       finally
       {
@@ -916,7 +925,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>
   /// Runs a body in a transaction and commits it, retrying it on a conflict, as <see cref="Execute{T}"/>
   /// does, without holding the thread while the commit's sync runs (<see cref="CommitAsync"/>) or between
-  /// attempts. The body runs synchronously: an async lambda would commit before its awaits. In
+  /// attempts. The body runs synchronously; an async lambda binds to the overload that awaits it
+  /// (<see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, Task{T}}, int)"/>), and a body typed to return a
+  /// task, whose awaits would run after the commit, throws <see cref="ArgumentException"/>. In
   /// serialized-writer mode each attempt awaits the writer gate first and begins as BEGIN IMMEDIATE does,
   /// where <see cref="Execute{T}"/> takes the gate at the body's first write; the attempt then cannot
   /// conflict. When nothing waits, it completes synchronously and allocates no task.
@@ -924,37 +935,120 @@ public sealed class ZoneTreeSqlSession : IDisposable
   public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
   {
     ArgumentNullException.ThrowIfNull(body);
+    if (Asynchronous<T>.Is)
+      throw new ArgumentException("The body returns a task, which would complete after the commit; an overload for a body that "
+          + "returns a task awaits it.", nameof(body));
+    CheckExecute(maxAttempts);
+    return RunTransactionAsync(body, null, maxAttempts);
+  }
+
+  /// <summary>
+  /// Runs a body in a transaction and commits it, retrying it on a conflict (see
+  /// <see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, T}, int)"/>).
+  /// </summary>
+  public ValueTask ExecuteAsync(Action<ZoneTreeSqlSession> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    CheckExecute(maxAttempts);
+    var run = RunTransactionAsync<object>(s =>
+    {
+      body(s);
+      return null;
+    }, null, maxAttempts);
+    return run.IsCompletedSuccessfully ? default : AwaitTransactionAsync(run);
+  }
+
+  /// <summary>
+  /// Runs an asynchronous body in a transaction and commits it once the body's task completes, retrying it
+  /// on a conflict, as <see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, T}, int)"/> does: the body's awaits
+  /// run in the transaction, and on a conflict, from a statement or from the commit, the whole body runs
+  /// again. An async lambda that returns a value binds to it. The body must not use the session for
+  /// anything else while it runs, as for any call on the session.
+  /// </summary>
+  /// <remarks>An async lambda converts to Task and ValueTask alike: this overload wins.</remarks>
+  [OverloadResolutionPriority(1)]
+  public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, Task<T>> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    CheckExecute(maxAttempts);
+    return RunTransactionAsync<T>(null, s => new ValueTask<T>(body(s)), maxAttempts);
+  }
+
+  /// <summary>
+  /// Runs an asynchronous body in a transaction and commits it (see
+  /// <see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, Task{T}}, int)"/>).
+  /// </summary>
+  public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, ValueTask<T>> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    CheckExecute(maxAttempts);
+    return RunTransactionAsync(null, body, maxAttempts);
+  }
+
+  /// <summary>
+  /// Runs an asynchronous body in a transaction and commits it (see
+  /// <see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, Task{T}}, int)"/>). An async lambda that returns no
+  /// value binds to it.
+  /// </summary>
+  /// <remarks>An async lambda converts to Task and ValueTask alike: this overload wins.</remarks>
+  [OverloadResolutionPriority(1)]
+  public ValueTask ExecuteAsync(Func<ZoneTreeSqlSession, Task> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    return ExecuteAsync((Func<ZoneTreeSqlSession, ValueTask>)(s => new ValueTask(body(s))), maxAttempts);
+  }
+
+  /// <summary>
+  /// Runs an asynchronous body in a transaction and commits it (see
+  /// <see cref="ExecuteAsync{T}(Func{ZoneTreeSqlSession, Task{T}}, int)"/>).
+  /// </summary>
+  public ValueTask ExecuteAsync(Func<ZoneTreeSqlSession, ValueTask> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    CheckExecute(maxAttempts);
+    var run = RunTransactionAsync<object>(null, s => NoResult(body(s)), maxAttempts);
+    return run.IsCompletedSuccessfully ? default : AwaitTransactionAsync(run);
+  }
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  static async ValueTask<object> NoResult(ValueTask body)
+  {
+    await body.ConfigureAwait(false);
+    return null;
+  }
+
+  /// <summary>Whether a type is a task: a body that returns one is asynchronous.</summary>
+  static class Asynchronous<T>
+  {
+    public static readonly bool Is = typeof(Task).IsAssignableFrom(typeof(T)) || typeof(T) == typeof(ValueTask)
+        || (typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(ValueTask<>));
+  }
+
+  void CheckExecute(int maxAttempts)
+  {
     ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
     ObjectDisposedException.ThrowIf(disposed, this);
     if (InTransaction)
       throw new InvalidOperationException("A transaction is already active.");
-    return RunTransactionAsync(body, maxAttempts);
-  }
-
-  /// <summary>Runs a body in a transaction and commits it, retrying it on a conflict (see <see cref="ExecuteAsync{T}"/>).</summary>
-  public ValueTask ExecuteAsync(Action<ZoneTreeSqlSession> body, int maxAttempts = 10)
-  {
-    ArgumentNullException.ThrowIfNull(body);
-    var run = ExecuteAsync<object>(s =>
-    {
-      body(s);
-      return null;
-    }, maxAttempts);
-    return run.IsCompletedSuccessfully ? default : AwaitTransactionAsync(run);
   }
 
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
   static async ValueTask AwaitTransactionAsync(ValueTask<object> run) => await run.ConfigureAwait(false);
 
+  /// <summary>
+  /// The attempts of the retrying ExecuteAsync: of a synchronous body, or else of an asynchronous one, which
+  /// each attempt awaits before it commits.
+  /// </summary>
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-  async ValueTask<T> RunTransactionAsync<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts)
+  async ValueTask<T> RunTransactionAsync<T>(Func<ZoneTreeSqlSession, T> body, Func<ZoneTreeSqlSession, ValueTask<T>> asynchronousBody,
+      int maxAttempts)
   {
     for (var attempt = 1; ; ++attempt)
     {
       try
       {
         await BeginAttemptAsync().ConfigureAwait(false);
-        var result = body(this);
+        var result = body != null ? body(this) : await asynchronousBody(this).ConfigureAwait(false);
         await CommitAsync().ConfigureAwait(false);
         return result;
       }
@@ -975,8 +1069,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>
-  /// Begins an attempt of <see cref="ExecuteAsync{T}"/>: as <see cref="BeginTransaction"/> does, or in
-  /// serialized-writer mode, where the synchronous body would block at its first write, as BEGIN
+  /// Begins an attempt of the retrying ExecuteAsync: as <see cref="BeginTransaction"/> does, or in
+  /// serialized-writer mode, where a synchronous body would block at its first write, as BEGIN
   /// IMMEDIATE does after the gate was awaited. A gate that stays taken fails with
   /// <see cref="ZoneTreeSqlErrorCode.Busy"/>, which retries the attempt, as at a first write.
   /// </summary>
@@ -1128,8 +1222,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       return false;
     if (sync != null)
     {
-      syncTransaction = tx;
-      pendingSync = sync;
+      pendingSync = new DeferredSync(tx, sync);
       // Counted before the commit leaves the lock: a truncate waits until it is visible (TryTruncate).
       Database.BeginDeferredSync();
     }
@@ -1557,13 +1650,35 @@ public sealed class ZoneTreeSqlSession : IDisposable
   // ───────────────────────────── Autocommit ─────────────────────────────
 
   /// <summary>
-  /// Runs a writing statement in its own transaction, retrying conflicts with a new
-  /// snapshot until the busy timeout passes.
+  /// Where an autocommit statement's conflict retries stopped in an async method (<see cref="RunAutocommit"/>):
+  /// the attempts so far, when they give up, and the wait before the next, in milliseconds. The method awaits
+  /// the wait and runs the statement again with <see cref="Resume"/> set, which goes on with them.
   /// </summary>
-  internal DmlResult RunAutocommit(Func<Transaction, DmlResult> run)
+  internal struct AutocommitRetries
   {
-    var deadline = DateTime.UtcNow + BusyTimeout;
-    var attempt = 0;
+    public int Attempts;
+
+    public DateTime Deadline;
+
+    public int Wait;
+
+    public bool Resume;
+
+    /// <summary>The retries stopped at a wait, which the async method awaits.</summary>
+    public readonly bool Stopped => Deadline != default && !Resume;
+  }
+
+  /// <summary>
+  /// Runs a writing statement in its own transaction, retrying conflicts with a new
+  /// snapshot until the busy timeout passes, with a jittered wait from the third attempt. An
+  /// async method does not block its thread in the wait: the retries stop there, leaving
+  /// <paramref name="retries"/> for the method to await the wait and run the statement again.
+  /// </summary>
+  internal DmlResult RunAutocommit(Func<Transaction, DmlResult> run, ref AutocommitRetries retries)
+  {
+    var deadline = retries.Resume ? retries.Deadline : DateTime.UtcNow + BusyTimeout;
+    var attempt = retries.Resume ? retries.Attempts : 0;
+    retries = default;
     while (true)
     {
       var serialized = Database.Options.WriteConcurrency == WriteConcurrency.Serialized;
@@ -1599,7 +1714,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (DateTime.UtcNow > deadline)
         throw ZoneTreeSqlException.Conflict();
       if (++attempt >= 3)
-        Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt, 10)));
+      {
+        var wait = Random.Shared.Next(0, Math.Min(attempt, 10));
+        if (!deferSync)
+          Thread.Sleep(wait);
+        else if (wait > 0)
+        {
+          // An async method's statement: the method awaits the wait, then runs the statement again.
+          retries = new AutocommitRetries { Attempts = attempt, Deadline = deadline, Wait = wait };
+          throw ZoneTreeSqlException.Conflict();
+        }
+      }
     }
   }
 
@@ -1699,9 +1824,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
     // Kept: Database and restrictions, the host's; the statement and plan caches, which hold
     // prepared work and no state of a user; the interrupt source, which a statement replaces when it
     // starts after an interrupt no statement took, so a stale interrupt stops nothing; and the state
-    // of a running async method (deferSync, asyncCancellation, pendingSync, syncTransaction,
-    // releaseWriterGateAfterSync, writerGateAhead), which belongs to a call in progress and is clear
-    // between calls.
+    // of a running async method (deferSync, asyncCancellation, pendingSync, releaseWriterGateAfterSync,
+    // writerGateAhead), which belongs to a call in progress and is clear between calls.
   }
 
   /// <summary>

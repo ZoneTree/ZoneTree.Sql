@@ -108,8 +108,24 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// <summary>Counts a commit that leaves the schema lock before its sync; called under the lock.</summary>
   internal void BeginDeferredSync() => Interlocked.Increment(ref deferredSyncs);
 
-  /// <summary>Uncounts it once its commit is visible.</summary>
-  internal void EndDeferredSync() => Interlocked.Decrement(ref deferredSyncs);
+  /// <summary>
+  /// Uncounts it once its commit is visible. The count never goes below zero, so an end without a
+  /// begin cannot make <see cref="WaitForDeferredSyncs"/> wait for good.
+  /// </summary>
+  internal void EndDeferredSync()
+  {
+    var count = Volatile.Read(ref deferredSyncs);
+    while (count > 0)
+    {
+      var seen = Interlocked.CompareExchange(ref deferredSyncs, count - 1, count);
+      if (seen == count)
+        return;
+      count = seen;
+    }
+  }
+
+  /// <summary>Tests: the commits counted by <see cref="BeginDeferredSync"/> and not yet ended.</summary>
+  internal int DeferredSyncs => Volatile.Read(ref deferredSyncs);
 
   /// <summary>
   /// Waits, under the schema lock held exclusive, until the commits that left the lock before their
@@ -118,7 +134,7 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   internal void WaitForDeferredSyncs()
   {
     var spin = new SpinWait();
-    while (Volatile.Read(ref deferredSyncs) != 0)
+    while (Volatile.Read(ref deferredSyncs) > 0)
       spin.SpinOnce();
   }
 

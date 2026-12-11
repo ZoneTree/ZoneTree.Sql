@@ -448,7 +448,9 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   `DbException.IsTransient` set to true.
 - **Autocommit retry:** an autocommit statement retries with a new snapshot until `busy_timeout` passes
   (default 5 seconds), with jittered backoff from the third attempt. The retry is invisible: DML with
-  `RETURNING` buffers its rows until the commit succeeds, and `SELECT` never conflicts.
+  `RETURNING` buffers its rows until the commit succeeds, and `SELECT` never conflicts. The async methods
+  (§10.1) await the backoff's waits instead of blocking a thread: the retries stop at a wait, and the method
+  runs the statement again after it, with their count and deadline.
 - **Explicit transactions** do not retry by themselves, because the application owns their side effects. The
   native API offers `session.Execute(tx => ..., maxAttempts)`, shaped like ZoneTree's `Execute`.
 - **Serialized-writer mode** (`PRAGMA write_concurrency = serialized`, or the connection string) uses one
@@ -458,11 +460,12 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   - Waiting honors `busy_timeout`.
   - A transaction keeps the gate until its commit is visible, also while an async method awaits the
     commit's sync (§5.5), so the next writer's snapshot holds the commit.
-  - The async methods (§10.1) await the gate before the statement that takes it, which then finds it held.
-    They take it synchronously, as the synchronous methods do, in three cases: DDL, which takes the DDL
-    gate first, so taking the writer gate ahead could deadlock; an autocommit `DELETE` without `WHERE`, which
-    may run as a truncate (§5.8) and take no gate; and the retry of an autocommit statement after a
-    conflict, which in this mode only a schema change causes.
+  - The async methods (§10.1) await the gate before the statement that takes it, which then finds it held,
+    and again before an autocommit statement's attempt that follows a wait of its retries. They take it
+    synchronously, as the synchronous methods do, in three cases: DDL, which takes the DDL gate first, so
+    taking the writer gate ahead could deadlock; an autocommit `DELETE` without `WHERE`, which may run as a
+    truncate (§5.8) and take no gate; and an autocommit statement's attempt that follows a failed one at
+    once, which in this mode only a schema change causes.
 
   Immediate transactions and autocommit DML then never conflict. A deferred transaction can still get `Busy`
   if a commit after its snapshot touched what it read or writes, as SQLite reports `SQLITE_BUSY_SNAPSHOT`.
@@ -487,14 +490,18 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   to the async method. The method awaits it, then finishes the commit: the row cache learns it, and in
   serialized-writer mode the writer gate is released. It returns once the commit is durable and visible,
   as the synchronous method does, so the next statement reads it.
-  - This covers every DML commit: autocommit statements, `COMMIT` and `END`, `Commit`, and the `RELEASE`
-    that ends a transaction. DDL commits under the schema lock held exclusive, which a thread owns, and
-    keeps blocking until its sync: it is rare. So do TEMP DDL and `VACUUM INTO`'s copy.
+  - This covers every DML commit: autocommit statements, `COMMIT` and `END`, `CommitAsync` and the retrying
+    `ExecuteAsync`'s commit, and the `RELEASE` that ends a transaction. DDL commits under the schema lock held
+    exclusive, which a thread owns, and keeps blocking until its sync: it is rare. So do TEMP DDL and `VACUUM
+    INTO`'s copy.
+  - The method that awaits a sync takes it from the session first, so the sync ends once even when another
+    call overlaps the method on the session, which is misuse.
   - A truncate (§5.8) counts rows under the schema lock held exclusive. It first waits until the commits
     that left the lock before their sync are visible, as if they had held the lock until then.
-  - Under `NORMAL` and `OFF` nothing waits for a sync, and the async methods complete synchronously. ZoneTree
-    publishes commits in order, so a commit that follows a durable one still waits, synchronously, until
-    that one is visible, as it does in the synchronous methods.
+  - Under `NORMAL` and `OFF` nothing waits for a sync, and the async methods complete synchronously unless
+    they wait for the writer gate or between conflict retries (§5.4). ZoneTree publishes commits in order, so
+    a commit that follows a durable one still waits, synchronously, until that one is visible, as it does in
+    the synchronous methods.
   - A sync that fails fails the async method. The commit is then in doubt, and the database refuses
     commits until it reopens, as after a blocking commit's failed sync.
 - **Benchmark pairs:** SQLite WAL with `NORMAL` against `NORMAL`, and SQLite WAL with `FULL` against `FULL`.
@@ -655,6 +662,11 @@ standard, with PostgreSQL as the reference.
   conversion must be lossless or it fails, as a `STRICT` table raises `SQLITE_CONSTRAINT_DATATYPE`. A
   parameter that no context types, such as `SELECT ?1`, takes the type of the value bound to it, as in
   SQLite; an unbound one is NULL.
+- **A parameter has one type in a statement.** An occurrence without a context, a result column or a `VALUES`
+  column, takes the type a context gives another occurrence: in `SELECT ?1 ... HAVING sum(total) >= ?1` the
+  result column is `REAL`, as `sum(total)` is. When occurrences would take different types, one bound before a
+  context gave the parameter another, the statement binds again with the parameter's type fixed to that
+  context's, and an occurrence whose context needs another type converts the value as it would convert alone.
 - **Typed values of different types do not compare silently.** `text_column = integer_column` is an error
   that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
 - **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`
@@ -1003,14 +1015,16 @@ clock read per step and per check, and nothing without a timeout, the native API
 - **An interrupted statement** fails with `Interrupt` (`interrupted`) and is undone as any failed statement
   is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
 - **Async methods** (§10.1): a token cancelled before a statement starts fails it with `Interrupt` and runs
-  nothing; cancelled while the statement waits for the writer gate or works, it interrupts the statement as
-  `Interrupt()` does. The checks read the token of the async method running the statement at each check,
-  next to the session's interrupt and the deadline, so a later `StepAsync` with its own token stops the fetch
-  it runs, and nothing is registered on the token: a cancellable token, such as a server's new one per
-  request, allocates nothing. The wait for the writer gate takes the token itself. A commit that started is
-  not abandoned: its sync is awaited to the end. `CommitAsync` takes the token only before it starts.
-- **ADO.NET:** `ZoneTreeSqlCommand.Cancel` and `ZoneTreeSqlBatch.Cancel` interrupt the connection's session, and the
-  async methods' cancellation tokens call them while the command runs, as `DbCommand`'s do. A token cancelled
+  nothing; cancelled while the statement waits for the writer gate, waits between its conflict retries (§5.4)
+  or works, it interrupts the statement as `Interrupt()` does. The checks read the token of the async method
+  running the statement at each check, next to the session's interrupt and the deadline, so a later
+  `StepAsync` with its own token stops the fetch it runs, and nothing is registered on the token: a
+  cancellable token, such as a server's new one per request, allocates nothing. The waits for the writer gate
+  and between retries take the token themselves. A commit that started is not abandoned: its sync is awaited
+  to the end. `CommitAsync` takes the token only before it starts.
+- **ADO.NET:** `ZoneTreeSqlCommand.Cancel` and `ZoneTreeSqlBatch.Cancel` interrupt the connection's session, from
+  any thread. Unlike `DbCommand`'s, the async methods do not call them: they hand their token to the native
+  async methods, so a token cancelled while the command runs fails it with `Interrupt`. A token cancelled
   before the call cancels the task; the reader's `ReadAsync` and `NextResultAsync` and the transaction's
   `CommitAsync` take it only then, as `DbDataReader`'s and `DbTransaction`'s do.
   `CommandTimeout` and `DbBatch.Timeout` set the statements' timeout: 30 seconds by default, as other
@@ -1046,8 +1060,9 @@ query.Reset();
 
 - **Binding and reading:** typed `Bind` overloads and typed getters, so execution does not box. `SqlValue`'s
   `ToInt64`, `ToDouble` and `ToDecimal` convert a value as `GetInt64`, `GetDouble` and `GetDecimal` do. A
-  statement's `Syntax` is its syntax tree (the public types of `ZoneTree.Sql.Parsing`), which tells an
-  `INSERT`, `UPDATE` or `DELETE` from other statements.
+  statement's `Kind` (`ZoneTreeSqlStatementKind`) tells what it is: a query, an `INSERT`, `UPDATE` or `DELETE`,
+  which change rows, DDL, transaction control, `PRAGMA`, `EXPLAIN`, `ANALYZE`, `VACUUM` or `REINDEX`. Its
+  syntax tree stays internal: the parse cache shares it among sessions.
 - **Retrying transactions:** `session.Execute(tx => ..., maxAttempts)` runs a transaction body and retries it
   on conflict.
 - **Parts of large values:** `GetLength(column)` and `ReadBytes(column, offset, destination)` read a value's
@@ -1059,11 +1074,18 @@ query.Reset();
   degree of parallelism (§9.6).
 - **Async methods:** a statement's `StepAsync` and `ExecuteAsync`, and the session's `ExecuteAsync(sql, ...)`,
   `CommitAsync` and `ExecuteAsync(tx => ..., maxAttempts)`, run as the synchronous methods do and await only
-  what would block a thread: a durable commit's sync (§5.5) and the writer gate (§5.4). They return once the
-  commit is durable and visible. When nothing waits, always under `synchronous=NORMAL` and `OFF` and for
-  queries, the `ValueTask` they return is already complete and no task is allocated. The retrying
-  `ExecuteAsync` runs its body synchronously; in serialized-writer mode each attempt awaits the gate and
-  begins as `BEGIN IMMEDIATE` does, where `Execute` takes the gate at the body's first write.
+  what would block a thread: a durable commit's sync (§5.5), the writer gate (§5.4) and the waits between an
+  autocommit statement's conflict retries (§5.4). They return once the commit is durable and visible. When
+  nothing waits, as for queries, and under `synchronous=NORMAL` and `OFF` unless the gate or a retry waits,
+  the `ValueTask` they return is already complete and no task is allocated. They still block a thread in DDL
+  and its commit, in TEMP DDL, `VACUUM INTO` and the truncate (§5.8), and where §5.4 lists that they take the
+  writer gate synchronously.
+  - The retrying `ExecuteAsync` runs a synchronous body as `Execute` does, and awaits an asynchronous one, an
+    async lambda or any body that returns a `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>`, in the
+    transaction: it commits once the body's task completes, and runs the whole body again on a conflict. A
+    body typed to return a task through the synchronous overload is refused, as its awaits would run after
+    the commit. In serialized-writer mode each attempt awaits the gate and begins as `BEGIN IMMEDIATE` does,
+    where `Execute` takes the gate at the body's first write.
 - **User code:** scalar and aggregate functions are registered on the database
   (`CreateFunction`, `CreateAggregate`); an aggregate also serves as a window function, and runs in
   parallel when it can merge states. Collations are registered for the process
@@ -1100,10 +1122,13 @@ query.Reset();
   same transaction, as SQLite allows.
 - **Async methods** run through the native async methods (§10.1): `ExecuteNonQueryAsync`,
   `ExecuteScalarAsync` and `ExecuteReaderAsync`, the reader's `NextResultAsync`, `CloseAsync` and
-  `DisposeAsync`, `DbTransaction.CommitAsync`, and `DbBatch`'s. They await a durable commit's sync and the
-  writer gate instead of blocking a thread, and return completed tasks when nothing waits, as under
-  `synchronous=NORMAL`. `ReadAsync` never waits: a statement commits before its first row, which the reader
-  steps to when it reaches the statement.
+  `DisposeAsync`, `DbTransaction.CommitAsync`, and `DbBatch`'s. They await a durable commit's sync, the
+  writer gate and the waits between conflict retries instead of blocking a thread, and return completed tasks
+  when nothing waits, as under `synchronous=NORMAL` without contention. `ReadAsync` never waits: a statement
+  commits before its first row, which the reader steps to when it reaches the statement.
+- **A failed statement ends the command,** as SQLite stops at an error: the statements after it in the
+  command's text do not run, neither on the way to the next result set nor when the reader closes. The
+  statements before it stand, committed in autocommit mode, or in the open transaction.
 - **Parameters:** names with the `@`, `:` and `$` prefixes, and positional `?`. The SQL type is inferred from
   the .NET value, or taken from `DbType` when it is set.
 
@@ -1136,10 +1161,10 @@ handling ports easily:
 - `Constraint`, with `PrimaryKey`, `Unique`, `NotNull`, `Check`, `ForeignKey` and `DataType`;
 - for a database served over the network: `Perm` (the server refused the credentials, or the user has no
   access to the database), `Protocol` (an unsupported protocol version or a malformed message) and
-  `Connection` (100, not a SQLite code: the connection could not be made or was lost, and a statement in
-  flight may or may not have taken effect), which ZoneTree.Sql.Client raises, and `Auth` (the user's role or
-  the session's restrictions do not allow the statement), which ZoneTree.Sql.Server raises, and a session
-  raises under the restrictions its host set (§5.11).
+  `Connection` (1000, which no SQLite code, primary or extended, can be: the connection could not be made or
+  was lost, and a statement in flight may or may not have taken effect), which ZoneTree.Sql.Client raises,
+  and `Auth` (the user's role or the session's restrictions do not allow the statement), which
+  ZoneTree.Sql.Server raises, and a session raises under the restrictions its host set (§5.11).
 
 A syntax error is a `SqlSyntaxException`, a `ZoneTreeSqlException` with the code `Error` that also carries the
 error's position, line and column, and its message without them (`Reason`): a client that receives the four

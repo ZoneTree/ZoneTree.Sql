@@ -82,17 +82,25 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     while (++index < statements.Count)
     {
       var s = statements[index];
-      s.Reset();
-      (owners?[index] ?? command).Bind(s);
-      if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+      try
       {
-        var changes = s.Execute();
-        if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
-          recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
-        continue;
+        s.Reset();
+        (owners?[index] ?? command).Bind(s);
+        if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+        {
+          var changes = s.Execute();
+          if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+            recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
+          continue;
+        }
+        current = s;
+        hasRows = s.Step();
       }
-      current = s;
-      hasRows = s.Step();
+      catch
+      {
+        Stop();
+        throw;
+      }
       if (ReachedResultSet(s))
         return true;
     }
@@ -107,22 +115,36 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     while (++index < statements.Count)
     {
       var s = statements[index];
-      s.Reset();
-      (owners?[index] ?? command).Bind(s);
-      if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+      try
       {
-        var changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-        if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
-          recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
-        continue;
+        s.Reset();
+        (owners?[index] ?? command).Bind(s);
+        if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+        {
+          var changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+          if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+            recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
+          continue;
+        }
+        current = s;
+        hasRows = await s.StepAsync(cancellationToken).ConfigureAwait(false);
       }
-      current = s;
-      hasRows = await s.StepAsync(cancellationToken).ConfigureAwait(false);
+      catch
+      {
+        Stop();
+        throw;
+      }
       if (ReachedResultSet(s))
         return true;
     }
     return false;
   }
+
+  /// <summary>
+  /// A statement failed: the statements after it do not run, as SQLite stops at an error, neither on the
+  /// way to the next result set nor when the reader closes.
+  /// </summary>
+  void Stop() => index = statements.Count;
 
   /// <summary>After the first step of a statement that may return rows: whether it is a result set.</summary>
   bool ReachedResultSet(ZoneTreeSqlStatement s)
@@ -151,7 +173,15 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       firstRowPending = false;
       return hasRows;
     }
-    return current.Step();
+    try
+    {
+      return current.Step();
+    }
+    catch
+    {
+      Stop();
+      throw;
+    }
   }
 
   /// <summary>
@@ -625,7 +655,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   /// <summary>
   /// Closes the reader. The statements it has not reached still run, as other ADO.NET providers
-  /// run them; with <see cref="CommandBehavior.CloseConnection"/> the connection closes too.
+  /// run them, unless a statement failed: the statements after a failed one never run, as SQLite stops
+  /// at an error. With <see cref="CommandBehavior.CloseConnection"/> the connection closes too.
   /// </summary>
   public override void Close()
   {

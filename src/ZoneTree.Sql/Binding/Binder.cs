@@ -110,6 +110,15 @@ internal sealed class Binder
 
   int parameterCount;
 
+  /// <summary>
+  /// By parameter slot: the type a binding again fixed for a parameter whose occurrences took different
+  /// types (<see cref="Bind"/>), or NULL; null while none is fixed.
+  /// </summary>
+  SqlType[] fixedTypes;
+
+  /// <summary>The parameters a context gave a type after an occurrence took another, and that type (<see cref="SetType"/>); or null.</summary>
+  List<(int Slot, SqlType Type)> retyped;
+
   readonly HashSet<TableDef> tables = [];
 
   readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
@@ -133,19 +142,42 @@ internal sealed class Binder
     this.caseSensitiveLike = caseSensitiveLike;
   }
 
+  /// <summary>
+  /// Binds a statement. A parameter has one type in it: when an occurrence took a type before a context gave
+  /// the parameter another (a result column that took its value's type, or a context of another type), the
+  /// statement binds again with the parameter's type fixed to the context's (<see cref="SetType"/>). Each
+  /// binding again fixes another parameter, and a fixed one keeps its type, so it ends.
+  /// </summary>
   public BoundStatement Bind(Statement statement)
   {
-    BoundStatement result = statement switch
+    while (true)
     {
-      SelectStatement s => BindSelect(s.Query),
-      InsertStatement i => BindInsert(i),
-      UpdateStatement u => BindUpdate(u),
-      DeleteStatement d => BindDelete(d),
-      _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
-    };
-    result.ParameterTypes = parameterTypes[..parameterCount];
-    result.Tables = [.. tables];
-    return result;
+      BoundStatement result = statement switch
+      {
+        SelectStatement s => BindSelect(s.Query),
+        InsertStatement i => BindInsert(i),
+        UpdateStatement u => BindUpdate(u),
+        DeleteStatement d => BindDelete(d),
+        _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
+      };
+      if (retyped != null)
+      {
+        if (fixedTypes == null || fixedTypes.Length < parameterTypes.Length)
+          Array.Resize(ref fixedTypes, parameterTypes.Length);
+        foreach (var (slot, type) in retyped)
+        {
+          if (fixedTypes[slot] == SqlType.Null)
+            fixedTypes[slot] = type;
+        }
+        retyped = null;
+        parameterTypes = (SqlType[])fixedTypes.Clone();
+        parameterCount = 0;
+        continue;
+      }
+      result.ParameterTypes = parameterTypes[..parameterCount];
+      result.Tables = [.. tables];
+      return result;
+    }
   }
 
   /// <summary>Binds an expression with no columns in scope: DEFAULT, LIMIT, PRAGMA values.</summary>
@@ -1450,21 +1482,61 @@ internal sealed class Binder
 
   /// <summary>
   /// A parameter whose type no context fixed takes the type of its first value. It counts as hinted even
-  /// without a value, which leaves it NULL: a statement planned so plans again when a value comes.
+  /// without a value, which leaves it NULL: a statement planned so plans again when a value comes. An
+  /// occurrence bound before another took a type takes that one.
   /// </summary>
-  BoundExpr Settle(BoundExpr e)
+  /// <param name="e">The expression.</param>
+  /// <param name="context">
+  /// The caller types the expression right after (<see cref="Coerce"/>): the value's type only guides the
+  /// type it picks, and the parameter takes the picked one as its first.
+  /// </param>
+  BoundExpr Settle(BoundExpr e, bool context = false)
   {
     if (e is BoundParameter p && p.Type == SqlType.Null)
     {
+      var taken = parameterTypes[p.Index];
+      if (taken != SqlType.Null)
+        return new BoundParameter { Index = p.Index, Type = taken };
       hinted.Add(p.Index);
       var hint = p.Index < parameterHints.Length ? parameterHints[p.Index] : SqlType.Null;
       if (hint != SqlType.Null)
       {
-        parameterTypes[p.Index] = hint;
+        if (!context)
+          SetType(p.Index, hint);
         return new BoundParameter { Index = p.Index, Type = hint };
       }
     }
     return e;
+  }
+
+  /// <summary>
+  /// Gives a parameter's occurrence the type its context needs, which the parameter takes. A parameter
+  /// whose type a binding again fixed (<see cref="Bind"/>) keeps it: the occurrence converts it, as its value
+  /// converts to the context's type when the parameter takes that type.
+  /// </summary>
+  BoundExpr TypeParameter(BoundParameter p, SqlType target)
+  {
+    var slot = p.Index;
+    var fixedType = fixedTypes != null && slot < fixedTypes.Length ? fixedTypes[slot] : SqlType.Null;
+    if (fixedType != SqlType.Null)
+    {
+      BoundExpr typed = p.Type == fixedType ? p : new BoundParameter { Index = slot, Type = fixedType };
+      return fixedType == target ? typed : new BoundCast { Operand = typed, Type = target, Implicit = true };
+    }
+    SetType(slot, target);
+    return p.Type == target ? p : new BoundParameter { Index = slot, Type = target };
+  }
+
+  /// <summary>
+  /// Sets a parameter's type. When it had another, an occurrence bound with that one may keep it while the
+  /// value is converted to this one: the statement binds again (<see cref="Bind"/>).
+  /// </summary>
+  void SetType(int slot, SqlType type)
+  {
+    var taken = parameterTypes[slot];
+    if (taken != SqlType.Null && taken != type)
+      (retyped ??= []).Add((slot, type));
+    parameterTypes[slot] = type;
   }
 
   BoundExpr BindUnary(UnaryExpr u, Scope scope, ExprMode mode)
@@ -1559,8 +1631,8 @@ internal sealed class Binder
 
   BoundExpr Arithmetic(BinaryOp op, BoundExpr left, BoundExpr right)
   {
-    left = Settle(left);
-    right = Settle(right);
+    left = Settle(left, context: true);
+    right = Settle(right, context: true);
     // A text literal in arithmetic adapts to a number, as an untyped literal.
     left = NumericLiteral(left, right);
     right = NumericLiteral(right, left);
@@ -1598,8 +1670,8 @@ internal sealed class Binder
   /// <summary>Binds a comparison: both operands take a common type, and the result is BOOLEAN.</summary>
   BoundExpr Compare(BinaryOp op, BoundExpr left, BoundExpr right)
   {
-    left = Settle(left);
-    right = Settle(right);
+    left = Settle(left, context: true);
+    right = Settle(right, context: true);
     if (Unmatchable(left, right) is { } outcome)
       return MismatchedComparison(op, left, right, outcome);
     if (Unmatchable(right, left) is { } flipped)
@@ -2120,10 +2192,7 @@ internal sealed class Binder
     if (e.Type == SqlType.Boolean)
       return e;
     if (e is BoundParameter { Type: SqlType.Null } p)
-    {
-      parameterTypes[p.Index] = SqlType.Boolean;
-      return new BoundParameter { Index = p.Index, Type = SqlType.Boolean };
-    }
+      return TypeParameter(p, SqlType.Boolean);
     if (e.Type == SqlType.Null)
       return BoundExprs.Constant(SqlValue.NullOf(SqlType.Boolean));
     return Fold(new BoundCast { Operand = e, Type = SqlType.Boolean, Collation = Collation.Binary, Truth = true });
@@ -2135,10 +2204,7 @@ internal sealed class Binder
     if (e.Type == SqlType.Text)
       return e;
     if (e is BoundParameter { Type: SqlType.Null } p)
-    {
-      parameterTypes[p.Index] = SqlType.Text;
-      return new BoundParameter { Index = p.Index, Type = SqlType.Text };
-    }
+      return TypeParameter(p, SqlType.Text);
     if (e.Type == SqlType.Null)
       return BoundExprs.Constant(SqlValue.NullOf(SqlType.Text));
     return Fold(new BoundCast { Operand = e, Type = SqlType.Text });
@@ -2150,17 +2216,15 @@ internal sealed class Binder
   /// </summary>
   public BoundExpr Coerce(BoundExpr e, SqlType target)
   {
-    if (target == SqlType.Null || e.Type == target)
+    if (target == SqlType.Null)
+      return e;
+    // A parameter takes the type even when the occurrence has it: Settle may have only guided the choice.
+    if (e is BoundParameter p)
+      return TypeParameter(p, target);
+    if (e.Type == target)
       return e;
     switch (e)
     {
-      case BoundParameter p:
-        if (p.Type == SqlType.Null || IsUntyped(p))
-        {
-          parameterTypes[p.Index] = target;
-          return new BoundParameter { Index = p.Index, Type = target };
-        }
-        break;
       case BoundConstant c:
         {
           if (c.Value.IsNull)

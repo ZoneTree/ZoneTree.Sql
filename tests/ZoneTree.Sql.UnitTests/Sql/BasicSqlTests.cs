@@ -11,6 +11,40 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void AStatementTellsItsKind()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    var kinds = new (string Sql, ZoneTreeSqlStatementKind Kind)[]
+    {
+      ("SELECT 1", ZoneTreeSqlStatementKind.Query),
+      ("VALUES (1)", ZoneTreeSqlStatementKind.Query),
+      ("WITH x AS (SELECT 1) SELECT * FROM x", ZoneTreeSqlStatementKind.Query),
+      ("INSERT INTO t VALUES (1)", ZoneTreeSqlStatementKind.Insert),
+      ("REPLACE INTO t VALUES (1)", ZoneTreeSqlStatementKind.Insert),
+      ("UPDATE t SET id = 2 RETURNING id", ZoneTreeSqlStatementKind.Update),
+      ("DELETE FROM t", ZoneTreeSqlStatementKind.Delete),
+      ("CREATE INDEX i ON t (id)", ZoneTreeSqlStatementKind.Ddl),
+      ("DROP TABLE t", ZoneTreeSqlStatementKind.Ddl),
+      ("ALTER TABLE t ADD COLUMN v INTEGER", ZoneTreeSqlStatementKind.Ddl),
+      ("BEGIN", ZoneTreeSqlStatementKind.Begin),
+      ("END", ZoneTreeSqlStatementKind.Commit),
+      ("ROLLBACK TO s", ZoneTreeSqlStatementKind.Rollback),
+      ("SAVEPOINT s", ZoneTreeSqlStatementKind.Savepoint),
+      ("RELEASE s", ZoneTreeSqlStatementKind.Release),
+      ("PRAGMA foreign_keys", ZoneTreeSqlStatementKind.Pragma),
+      ("EXPLAIN SELECT 1", ZoneTreeSqlStatementKind.Explain),
+      ("REINDEX", ZoneTreeSqlStatementKind.Reindex),
+      ("ANALYZE", ZoneTreeSqlStatementKind.Analyze),
+      ("VACUUM", ZoneTreeSqlStatementKind.Vacuum),
+    };
+    foreach (var (sql, kind) in kinds)
+    {
+      using var s = Session.Prepare(sql);
+      Assert.That(s.Kind, Is.EqualTo(kind), sql);
+    }
+  }
+
+  [Test]
   public void SelectWithoutFrom()
   {
     Assert.That(Query("SELECT 1, 'a', 2.5, NULL"), Is.EqualTo("1|a|2.5|NULL"));
