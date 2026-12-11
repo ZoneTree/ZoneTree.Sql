@@ -127,10 +127,10 @@ internal sealed class Binder
   List<int> conflicts;
 
   /// <summary>
-  /// Set when an occurrence of a parameter took another type than a context gave it in this binding: the
-  /// statement binds again (<see cref="Bind"/>).
+  /// The parameters with an occurrence that took another type than a context gave them in this binding, or
+  /// null: the statement binds again with their types fixed (<see cref="FixTypes"/>).
   /// </summary>
-  bool retype;
+  List<int> retyped;
 
   /// <summary>
   /// The occurrences that took their value's type (<see cref="Settle"/>) and that no context typed since: each
@@ -181,7 +181,7 @@ internal sealed class Binder
         _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
       };
       EndOccurrences();
-      if (retype)
+      if (retyped != null)
       {
         FixTypes();
         continue;
@@ -1531,8 +1531,13 @@ internal sealed class Binder
     var hint = Hint(slot);
     if (hint == SqlType.Null)
       return e;
-    var typed = new BoundParameter { Index = slot, Type = hint, Collation = p.Collation };
-    if (!context && Fixed(slot) == SqlType.Null)
+    if (context)
+      return new BoundParameter { Index = slot, Type = hint, Collation = p.Collation };
+    // Binding again, the occurrence has the parameter's fixed type, so no occurrence reads the value as another:
+    // its value's type, or the type its contexts agreed on, this occurrence's own context included.
+    var fixedType = Fixed(slot);
+    var typed = new BoundParameter { Index = slot, Type = fixedType != SqlType.Null ? fixedType : hint, Collation = p.Collation };
+    if (fixedType == SqlType.Null)
       (valueTyped ??= []).Add(typed);
     return typed;
   }
@@ -1588,13 +1593,10 @@ internal sealed class Binder
     if (first == SqlType.Null)
       contextTypes[slot] = type;
     else if (first != type)
-    {
       (conflicts ??= []).Add(slot);
-      retype = true;
-    }
     var taken = parameterTypes[slot];
     if (taken != SqlType.Null && taken != type)
-      retype = true;
+      (retyped ??= []).Add(slot);
     parameterTypes[slot] = type;
   }
 
@@ -1609,21 +1611,19 @@ internal sealed class Binder
   }
 
   /// <summary>
-  /// Fixes the type of each parameter a context typed, for the binding again. Where its contexts agree, the
-  /// parameter has their type, and a result column takes it too. Where they disagree, the parameter keeps its
-  /// value's type and each occurrence converts the value to its context's, as it would convert alone; a
-  /// statement planned so plans again for a value of another type. Without a value, which is NULL then, the
-  /// parameter has the first context's type.
+  /// Fixes the types of the parameters whose occurrences took different types, for the binding again; the
+  /// others bind again as before. Where a parameter's contexts agree, it has their type, and a result column
+  /// takes it too. Where they disagree, it keeps its value's type and each occurrence converts the value to
+  /// its context's, as it would convert alone; a statement planned so plans again for a value of another
+  /// type. Without a value, which is NULL then, it has the first context's type.
   /// </summary>
   void FixTypes()
   {
     if (fixedTypes == null || fixedTypes.Length < parameterTypes.Length)
       Array.Resize(ref fixedTypes, parameterTypes.Length);
-    for (var slot = 0; slot < parameterCount; ++slot)
+    foreach (var slot in retyped)
     {
       var type = contextTypes[slot];
-      if (type == SqlType.Null || fixedTypes[slot] != SqlType.Null)
-        continue;
       if (conflicts != null && conflicts.Contains(slot))
       {
         hinted.Add(slot);
@@ -1636,7 +1636,7 @@ internal sealed class Binder
     fixedTypes.CopyTo(parameterTypes, 0);
     Array.Clear(contextTypes);
     conflicts = null;
-    retype = false;
+    retyped = null;
     parameterCount = 0;
   }
 

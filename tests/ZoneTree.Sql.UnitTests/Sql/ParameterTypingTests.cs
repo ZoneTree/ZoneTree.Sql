@@ -197,6 +197,13 @@ public sealed class ParameterTypingTests : SqlTestBase
     s.BindNull(1);
     Assert.That(Rows(s), Is.EqualTo(""));
 
+    // A result column that takes a context's type when the statement binds again changes what its neighbours
+    // pick: they bind again too, and every occurrence reads the value as the parameter's type.
+    const string cascade = "SELECT CASE WHEN t.id = 1 THEN ?1 ELSE d.x END FROM (SELECT ?2 AS x) AS d, t WHERE t.n = ?2";
+    Assert.That(Typed(cascade, 7L, "50"), Is.EqualTo("Integer 7"));
+    Assert.That(Typed(cascade, 7.5, "50"), Is.EqualTo("Real 7.5"));
+    Assert.That(Typed(cascade, 7.5, "7"), Is.EqualTo("Real 7.0"));
+
     // INSERT ... VALUES stores '007' as the TEXT and the INTEGER column each store it, in either order.
     Exec("CREATE TABLE u (id INTEGER PRIMARY KEY, a TEXT, b INTEGER)");
     Exec("INSERT INTO u VALUES (1, '007', '007')");
