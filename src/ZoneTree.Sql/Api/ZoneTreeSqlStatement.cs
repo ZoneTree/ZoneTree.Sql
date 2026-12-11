@@ -724,10 +724,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     context.Profiling = analyzing;
     // A budget per execution, only under a limit: without one nothing is counted.
     EndMemory();
-    var limit = session.QueryMemoryLimit;
-    var forced = session.Database.Options.ForceQueryMemoryLimit;
-    if (limit > 0 || forced > 0)
-      memory = new QueryMemory(limit, forced, session.Database.TempDirectory, session.Database);
+    memory = session.NewQueryMemory();
     context.Memory = memory;
     return context;
   }

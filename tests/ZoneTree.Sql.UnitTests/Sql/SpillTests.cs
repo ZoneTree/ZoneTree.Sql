@@ -269,6 +269,68 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void CreateTableAsAndCreateIndexSpill([Values] bool parallel)
+  {
+    using var referenceDb = Open(0, parallel);
+    using var spillDb = Open(Tiny, parallel);
+    using var reference = referenceDb.OpenSession();
+    using var spilled = spillDb.OpenSession();
+    Fill(reference);
+    Fill(spilled);
+    string[] statements =
+    [
+      "CREATE TABLE sorted AS SELECT g, count(*) AS c, max(big) AS m FROM t GROUP BY g ORDER BY m DESC",
+      "CREATE INDEX t_big ON t (big)",
+      "CREATE UNIQUE INDEX t_s_id ON t (s, id)",
+      "CREATE INDEX t_g ON t (g DESC, v) WHERE v > 0",
+    ];
+    foreach (var sql in statements)
+    {
+      reference.Execute(sql);
+      var before = spillDb.SpillFiles;
+      spilled.Execute(sql);
+      Assert.That(spillDb.SpillFiles, Is.GreaterThan(before), "no spill: " + sql);
+      Assert.That(Directory.EnumerateFiles(temp), Is.Empty, "spill files left: " + sql);
+    }
+    foreach (var sql in new[]
+    {
+      "SELECT * FROM sorted ORDER BY rowid",
+      "SELECT big, id FROM t INDEXED BY t_big ORDER BY big",
+      "SELECT s, id FROM t INDEXED BY t_s_id ORDER BY s, id",
+      "SELECT g, v, id FROM t INDEXED BY t_g WHERE v > 0 ORDER BY g DESC, v",
+      "PRAGMA integrity_check",
+    })
+      Assert.That(Rows(spilled, sql, sort: false), Is.EqualTo(Rows(reference, sql, sort: false)), sql);
+    // Two equal values that land in different runs still fail a unique index, and its runs go.
+    foreach (var s in new[] { reference, spilled })
+      s.Execute("UPDATE t SET s = 'twin' WHERE id IN (5, 2995)");
+    var expected = Assert.Throws<ZoneTreeSqlException>(() => reference.Execute("CREATE UNIQUE INDEX t_s ON t (s)"));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => spilled.Execute("CREATE UNIQUE INDEX t_s ON t (s)"));
+    Assert.That((e.Code, e.Message), Is.EqualTo((expected.Code, expected.Message)));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
+  public void CreateIndexSpillsUnderTheSessionsLimit()
+  {
+    using var db = Open(0);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE big (id INTEGER PRIMARY KEY, s TEXT)");
+    s.Execute("INSERT INTO big SELECT value, 'key-' || ((value * 7919) % 45000) FROM generate_series(1, 40000)");
+    s.QueryMemoryLimit = 256 * 1024;
+    var before = db.SpillFiles;
+    s.Execute("CREATE INDEX big_s ON big (s)");
+    s.Execute("CREATE TABLE copy AS SELECT s, count(*) AS n FROM big GROUP BY s ORDER BY s");
+    Assert.That(db.SpillFiles, Is.GreaterThan(before));
+    s.QueryMemoryLimit = 0;
+    Assert.That(Rows(s, "PRAGMA integrity_check", sort: false), Is.EqualTo(new[] { "ok" }));
+    Assert.That(Rows(s, "SELECT count(*), count(DISTINCT s), min(s), max(s) FROM big INDEXED BY big_s WHERE s > ''", sort: false),
+        Is.EqualTo(Rows(s, "SELECT count(*), count(DISTINCT s), min(s), max(s) FROM big NOT INDEXED", sort: false)));
+    Assert.That(Rows(s, "SELECT count(*), sum(n) FROM copy", sort: false), Is.EqualTo(new[] { "40000|40000" }));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
   public void APreparedStatementSpillsOnEveryExecution()
   {
     using var db = Open(Tiny);

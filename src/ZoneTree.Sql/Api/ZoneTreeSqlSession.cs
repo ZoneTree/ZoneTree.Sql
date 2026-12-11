@@ -53,8 +53,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>
   /// The memory each statement execution of this session may use for the rows it holds, in
   /// bytes; PRAGMA query_memory_limit sets it too. Past it, sorts, hash aggregates, hash joins,
-  /// DISTINCT and set operations spill to disk with the same results, and anything else that
-  /// holds rows fails with <see cref="ZoneTreeSqlErrorCode.NoMem"/>. 0 sets no limit. Starts at
+  /// DISTINCT and set operations spill to disk with the same results, as do the query of CREATE
+  /// TABLE ... AS SELECT and the sort of a new index's entries, and anything else that holds rows
+  /// fails with <see cref="ZoneTreeSqlErrorCode.NoMem"/>. 0 sets no limit. Starts at
   /// <see cref="ZoneTreeSqlOptions.QueryMemoryLimit"/>.
   /// </summary>
   /// <remarks>
@@ -74,6 +75,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
       restrictions?.AuthorizeQueryMemoryLimit(value, "a query memory limit of");
       queryMemoryLimit = value;
     }
+  }
+
+  /// <summary>
+  /// A memory budget for one statement execution under <see cref="QueryMemoryLimit"/>, which the caller
+  /// disposes, deleting its spill files; null without a limit, so nothing is counted.
+  /// </summary>
+  internal QueryMemory NewQueryMemory()
+  {
+    var limit = QueryMemoryLimit;
+    var forced = Database.Options.ForceQueryMemoryLimit;
+    return limit > 0 || forced > 0 ? new QueryMemory(limit, forced, Database.TempDirectory, Database) : null;
   }
 
   /// <summary>Set by the property or PRAGMA threads; 0 follows the database's option.</summary>

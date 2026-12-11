@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
@@ -412,7 +414,9 @@ internal sealed class DdlExecutor
     var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
     var planner = new Planner(database, snapshot);
     var plan = (QueryPlan)planner.Build(bound);
-    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption };
+    // The query runs under the session's memory budget, as a query does: its sorts and hash tables spill.
+    using var memory = Session?.NewQueryMemory();
+    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption, Memory = memory };
     var writer = new TableWriter(database, table);
     var row = new SqlValue[writer.Codec.RowWidth];
     plan.Root.Open(context);
@@ -533,22 +537,107 @@ internal sealed class DdlExecutor
   /// <summary>The most entries of a new index one batched write hands the transaction.</summary>
   const int BackfillBatchSize = 16_384;
 
+  /// <summary>The columns of an index entry in a spilled run: its key's bytes and its value.</summary>
+  static readonly SqlType[] EntryTypes = [SqlType.Blob, SqlType.Blob];
+
   /// <summary>
-  /// The entries of a new index, gathered from a part of the table's rows.
+  /// The entries of a new index, gathered from a part of the table's rows. Under a memory budget they
+  /// are charged to it, a step of entries at a time; when it refuses a step, the entries are sorted and
+  /// written to disk as a run, and gathering goes on (<see cref="Spill"/>).
   /// </summary>
   sealed class IndexEntries
   {
+    /// <summary>The bytes of entries charged to the budget at once.</summary>
+    const long ChargeStep = 32 * 1024;
+
     public readonly TableCodec Codec;
     public readonly SqlValue[] Row;
     public readonly List<StoreKey> Keys = [];
     public readonly List<byte[]> Values = [];
 
-    public IndexEntries(TableDef table)
+    readonly QueryMemory memory;
+
+    /// <summary>The runs the entries were written to; null while they fit the budget.</summary>
+    public SpillWriter Writer;
+
+    public List<SpillStream> Runs;
+
+    /// <summary>The bytes the entries held are charged with, and the bytes of entries added since.</summary>
+    long reserved;
+
+    long pending;
+
+    public IndexEntries(TableDef table, QueryMemory memory)
     {
       Codec = new TableCodec(table);
       Row = new SqlValue[Codec.RowWidth];
+      this.memory = memory;
+    }
+
+    public void Add(StoreKey key, byte[] value)
+    {
+      Keys.Add(key);
+      Values.Add(value);
+      if (memory == null)
+        return;
+      // An entry in the lists, then in the arrays it is copied to with its slot in the sort's order.
+      pending += 2 * (Unsafe.SizeOf<StoreKey>() + 8) + 4 + (key.Long == null ? 0 : key.Long.Length + 24) + value.Length + 24;
+      if (pending < ChargeStep)
+        return;
+      if (memory.TryReserve(pending))
+      {
+        reserved += pending;
+        pending = 0;
+      }
+      else
+        Spill();
+    }
+
+    /// <summary>Sorts the entries held, writes them as the next run and lets go of them.</summary>
+    public void Spill()
+    {
+      var count = Keys.Count;
+      if (count == 0)
+        return;
+      var keys = CollectionsMarshal.AsSpan(Keys);
+      var values = CollectionsMarshal.AsSpan(Values);
+      keys.Sort(values, static (x, y) => StoreKey.Compare(in x, in y));
+      Writer ??= new SpillWriter(memory, EntryTypes);
+      var stream = Writer.NewStream();
+      var block = new DataChunk(EntryTypes, Writer.BlockRows);
+      var keyBytes = new byte[256];
+      for (var start = 0; start < count; start += Writer.BlockRows)
+      {
+        var n = Math.Min(Writer.BlockRows, count - start);
+        var length = 0;
+        for (var i = 0; i < n; ++i)
+          length += keys[start + i].Length;
+        if (keyBytes.Length < length)
+          keyBytes = new byte[Math.Max(length, keyBytes.Length * 2)];
+        var offset = 0;
+        for (var i = 0; i < n; ++i)
+        {
+          var written = keys[start + i].CopyTo(keyBytes.AsSpan(offset));
+          block.Columns[0].Bytes[i] = new BytesRef(keyBytes, offset, written);
+          block.Columns[1].Bytes[i] = new BytesRef(values[start + i]);
+          offset += written;
+        }
+        Writer.Write(stream, block.Columns, null, 0, n);
+      }
+      (Runs ??= []).Add(stream);
+      Keys.Clear();
+      Values.Clear();
+      memory.Release(reserved);
+      reserved = 0;
+      pending = 0;
     }
   }
+
+  /// <summary>The error of a unique index that two rows' entries collide in.</summary>
+  static ZoneTreeSqlException UniqueFailed(TableDef table, IndexDef index) =>
+      new(ZoneTreeSqlConstraint.Unique, index.HasExpressions
+          ? $"UNIQUE constraint failed: index '{index.Name}'"
+          : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
 
   /// <summary>
   /// Writes the entries of a new index for every row, checking uniqueness.
@@ -559,7 +648,8 @@ internal sealed class DdlExecutor
   /// written in large ascending batches. The index's key range is new and empty, so a batch
   /// fills whole B+tree leaves, and the written keys of the transaction stay in order. The
   /// writes are the transaction's like any other: invisible until the commit, and undone with
-  /// a statement that fails.
+  /// a statement that fails. Under the session's memory budget, entries that do not fit it are
+  /// sorted in runs on disk, which merge as a spilled sort's do (<see cref="WriteRuns"/>).
   /// </remarks>
   void Backfill(TableDef table, IndexDef index, bool ownWrites)
   {
@@ -569,13 +659,19 @@ internal sealed class DdlExecutor
     var prefixLength = prefix.Length;
     prefix.AppendPrefixEnd();
     var upper = prefix.ToKey();
-    var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength);
+    using var memory = Session?.NewQueryMemory();
+    var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength, memory);
     if (parts == null)
     {
-      var entries = new IndexEntries(table);
+      var entries = new IndexEntries(table, memory);
       using (var it = tx.CreateIterator(false, 64, false))
         Gather(it, tx, index, lower, upper, prefixLength, entries);
       parts = [entries];
+    }
+    if (parts.Any(p => p.Runs != null))
+    {
+      WriteRuns(table, index, parts, memory);
+      return;
     }
     var count = 0;
     foreach (var part in parts)
@@ -600,9 +696,7 @@ internal sealed class DdlExecutor
       for (var i = 1; i < count; ++i)
       {
         if (StoreKey.Compare(in keys[order[i - 1]], in keys[order[i]]) == 0)
-          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Unique, index.HasExpressions
-              ? $"UNIQUE constraint failed: index '{index.Name}'"
-              : $"UNIQUE constraint failed: {string.Join(", ", index.Columns.Select(c => table.Name + "." + (c.Ordinal < table.Columns.Length ? table.Columns[c.Ordinal].Name : "rowid")))}");
+          throw UniqueFailed(table, index);
       }
     }
     // The entries of a new index have new keys: a large backfill merges them into the disk segment.
@@ -620,6 +714,69 @@ internal sealed class DdlExecutor
         batchValues[i] = values[entry];
       }
       tx.PutMany(batchKeys.AsSpan(0, length), batchValues.AsSpan(0, length));
+    }
+  }
+
+  /// <summary>
+  /// Writes the entries of a backfill that spilled: every part's entries still in memory go to a run
+  /// too, and the runs merge k ways in key order into the ascending batches the in-memory sort writes.
+  /// </summary>
+  void WriteRuns(TableDef table, IndexDef index, IndexEntries[] parts, QueryMemory memory)
+  {
+    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, Interruption = Interruption, Memory = memory };
+    var owned = new Disposables();
+    try
+    {
+      var sources = new List<MergeSource>();
+      long count = 0;
+      foreach (var part in parts)
+      {
+        part.Spill();
+        owned.Add(part.Writer);
+        foreach (var run in part.Runs ?? [])
+        {
+          sources.Add(new StreamSource(part.Writer, run));
+          count += run.Rows;
+        }
+      }
+      var order = new KeyOrder(0, [false], [false], [Collation.Binary]);
+      var writer = new SpillWriter(memory, EntryTypes);
+      owned.Add(writer);
+      sources = RunMerger.Reduce(sources, order, writer, RunMerger.FanIn(memory, writer), context);
+      var merger = new RunMerger(sources, order);
+      if (count >= tx.IngestMinimumKeys)
+        tx.EnableIngest();
+      var batchKeys = new StoreKey[(int)Math.Min(count, BackfillBatchSize)];
+      var batchValues = new byte[batchKeys.Length][];
+      var chunk = new DataChunk(EntryTypes);
+      var filled = 0;
+      var previous = default(StoreKey);
+      var first = true;
+      while (merger.Fill(chunk, EntryTypes.Length, chunk.Columns[0].Capacity) > 0)
+      {
+        context.CheckCancellation();
+        for (var r = 0; r < chunk.Count; ++r)
+        {
+          var key = StoreKey.From(chunk.Columns[0].Bytes[r].Span);
+          if (index.Unique && !first && StoreKey.Compare(in previous, in key) == 0)
+            throw UniqueFailed(table, index);
+          previous = key;
+          first = false;
+          batchKeys[filled] = key;
+          batchValues[filled] = chunk.Columns[1].Bytes[r].Span.ToArray();
+          if (++filled == batchKeys.Length)
+          {
+            tx.PutMany(batchKeys.AsSpan(), batchValues.AsSpan());
+            filled = 0;
+          }
+        }
+      }
+      if (filled > 0)
+        tx.PutMany(batchKeys.AsSpan(0, filled), batchValues.AsSpan(0, filled));
+    }
+    finally
+    {
+      owned.Dispose();
     }
   }
 
@@ -645,8 +802,7 @@ internal sealed class DdlExecutor
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
       codec.IndexEntry(index, row, bytes.AsSpan(prefixLength, length - prefixLength), out var entryKey, out var entryValue);
-      entries.Keys.Add(entryKey);
-      entries.Values.Add(entryValue);
+      entries.Add(entryKey, entryValue);
     }
   }
 
@@ -655,7 +811,7 @@ internal sealed class DdlExecutor
   /// transaction at this transaction's snapshot, which protects the range as its own scan would.
   /// Null when the table is small, parallelism is off, or a commit came after the snapshot.
   /// </summary>
-  IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength)
+  IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength, QueryMemory memory)
   {
     var degree = Degree;
     if (degree <= 1 || ParallelScan.InWorker)
@@ -676,7 +832,7 @@ internal sealed class DdlExecutor
     bounds[^1] = upper;
     var parts = new IndexEntries[workers];
     for (var w = 0; w < workers; ++w)
-      parts[w] = new IndexEntries(table);
+      parts[w] = new IndexEntries(table, memory);
     ParallelScan.Run(context, transactions, splits.Count + 1, (w, p, worker) =>
     {
       using var it = worker.Transaction.CreateIterator(false, 64, false);

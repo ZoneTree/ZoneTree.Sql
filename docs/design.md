@@ -931,14 +931,19 @@ applications that must bound a statement's memory.
     fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
     (`LIMIT` up to 100,000 rows) keeps its heap in memory and reserves it.
   - A statement that fails this way fails as any failed statement does (§5.2).
-  - The statement's own execution takes the limit. Queries the engine runs for itself (foreign-key
-    checks, `CREATE TABLE ... AS SELECT`, `ANALYZE`) run without it.
+  - The statement's own execution takes the limit, and so do the query of `CREATE TABLE ... AS SELECT`,
+    which spills as a query does, and the entries `CREATE INDEX` sorts (below). Queries the engine runs for
+    itself (foreign-key checks, `ANALYZE`) run without it.
 - **Sort:** rows go into the sort buffer while the budget allows. Past it, the buffer is sorted stably (ties
   by input position) and written as a run, and filling goes on. The runs, the last one still in memory,
   merge k ways through a heap whose ties go to the earlier run, so the output is the in-memory sort's, ties
   included. With more runs than one merge reads at once (a block buffer each, within a quarter of the
   budget), consecutive runs merge into longer ones first. A parallel sort merges every partition's runs the
   same way, partitions in key order. `OFFSET` and `LIMIT` apply to the merged rows.
+- **Index build:** `CREATE INDEX` gathers the new index's entries, on several threads for a large table,
+  and charges them to the budget. Past it, a thread's entries are sorted and written as a run, and gathering
+  goes on; then the runs merge k ways in key order into the batches the in-memory build writes, equal
+  neighbours of a unique index failing it as in memory.
 - **Hash aggregate, DISTINCT and UNION:** the groups that fit stay in the table and keep taking their rows.
   The rows of any other group go to 16 partitions by a 64-bit hash of the key, with their aggregate
   arguments and filters evaluated and their sequence number in the input. After the input, the table's
