@@ -218,6 +218,18 @@ public sealed class SessionResetTests : SqlTestBase
   }
 
   [Test]
+  public void CreateTableAsFollowsCaseSensitiveLike()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("INSERT INTO t VALUES (1, 'ABC'), (2, 'abc')");
+    Exec("CREATE TABLE loose AS SELECT id FROM t WHERE name LIKE 'abc'");
+    Exec("PRAGMA case_sensitive_like = 1");
+    Exec("CREATE TABLE strict AS SELECT id FROM t WHERE name LIKE 'abc'");
+    Assert.That(Query("SELECT count(*) FROM loose"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT group_concat(id) FROM strict"), Is.EqualTo("2"));
+  }
+
+  [Test]
   public void CachedPlansFollowCaseSensitiveLike()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");

@@ -410,7 +410,9 @@ internal sealed class DdlExecutor
   void PopulateFromSelect(TableDef table, SelectQuery query)
   {
     var snapshot = catalog.Build();
-    var binder = new Binder(snapshot, sql, null, false);
+    // The query runs as the session's queries do: its LIKE follows PRAGMA case_sensitive_like. Definitions bind
+    // with the default, as what they store must not depend on a session's setting.
+    var binder = new Binder(snapshot, sql, null, Session?.CaseSensitiveLike ?? false);
     var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
     var planner = new Planner(database, snapshot);
     var plan = (QueryPlan)planner.Build(bound);
