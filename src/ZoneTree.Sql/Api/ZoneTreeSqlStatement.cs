@@ -123,8 +123,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   bool analyzing;
 
   /// <summary>
-  /// Limits each step of the statement's work: its start, which runs DML and DDL and opens a
-  /// query, and each fetch of a chunk of rows. Work that runs longer fails with
+  /// Limits each step of the statement's work: its start, which runs DML, an autocommit statement's
+  /// conflict retries and their waits included, and DDL and opens a query, and each fetch of a chunk
+  /// of rows. Work that runs longer fails with
   /// <see cref="ZoneTreeSqlErrorCode.Interrupt"/>; time the caller spends between rows does not
   /// count. <see cref="TimeSpan.Zero"/>, the default, sets no limit.
   /// </summary>
@@ -751,15 +752,21 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (!started)
     {
       started = true;
-      StatementDeadline limit = null;
-      if (timeout > TimeSpan.Zero)
+      // An async method's attempt after a wait to retry goes on with the execution it retries: an interrupt
+      // that came in the wait stops it, and its timeout runs on. The statement EXPLAIN ANALYZE runs goes on
+      // with the EXPLAIN's (ExplainAnalyze).
+      if (!retries.Resume && !analyzing)
       {
-        if (deadline == null || deadline.Limit != timeout)
-          deadline = new StatementDeadline(timeout);
-        limit = deadline;
-        limit.Restart();
+        StatementDeadline limit = null;
+        if (timeout > TimeSpan.Zero)
+        {
+          if (deadline == null || deadline.Limit != timeout)
+            deadline = new StatementDeadline(timeout);
+          limit = deadline;
+          limit.Restart();
+        }
+        interruption = new Interruption(session.StartExecution(), limit, session);
       }
-      interruption = new Interruption(session.StartExecution(), limit, session);
       try
       {
         Start();
@@ -913,22 +920,35 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   /// <summary>
   /// Awaits the wait at which an autocommit statement's conflict retries stopped, where a synchronous method
-  /// blocks its thread, and ends the failed execution; returns the retries for the next, which goes on with
-  /// them. A token cancelled meanwhile fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>.
+  /// blocks its thread, and ends the failed attempt; returns the retries for the next, which goes on with
+  /// them in the same execution. The wait belongs to the execution, as the synchronous one does: the
+  /// session's <see cref="ZoneTreeSqlSession.Interrupt"/> and a token cancelled meanwhile end it at once
+  /// and fail the statement with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>, and so does a timeout that
+  /// ran out.
   /// </summary>
   async ValueTask<ZoneTreeSqlSession.AutocommitRetries> WaitToRetryAsync(CancellationToken cancellationToken)
   {
     var resume = retries;
     resume.Resume = true;
     Reset();
+    var interrupt = interruption.Token;
     try
     {
-      await Task.Delay(resume.Wait, cancellationToken).ConfigureAwait(false);
+      if (cancellationToken.CanBeCanceled)
+      {
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, interrupt);
+        await Task.Delay(resume.Wait, either.Token).ConfigureAwait(false);
+      }
+      else
+        await Task.Delay(resume.Wait, interrupt).ConfigureAwait(false);
     }
-    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || interrupt.IsCancellationRequested)
     {
       throw ZoneTreeSqlException.Interrupted();
     }
+    if (cancellationToken.IsCancellationRequested)
+      throw ZoneTreeSqlException.Interrupted();
+    interruption.Check();
     return resume;
   }
 
@@ -1208,6 +1228,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   DmlResult RunPlan(Transaction tx, ExecContext ctx)
   {
+    // Each attempt of an autocommit statement's conflict retries: an interrupt or the timeout stops them.
+    ctx.CheckCancellation();
     ctx.Transaction = tx;
     if (!SchemaCurrent(tx))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
@@ -1237,15 +1259,25 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// </summary>
   (List<OutputColumn>, ColumnStore) ExplainAnalyze(ExplainStatement explain)
   {
-    using var inner = new ZoneTreeSqlStatement(session, Sql, explain.Statement) { analyzing = true, timeout = timeout };
+    // The statement runs in this execution: its interrupt and timeout, and an async method's retries of its DML.
+    using var inner = new ZoneTreeSqlStatement(session, Sql, explain.Statement) { analyzing = true, interruption = interruption, retries = retries };
     inner.parameters = (SqlValue[])parameters.Clone();
     var watch = Stopwatch.StartNew();
     inner.EnsurePlan();
     var planning = watch.Elapsed.TotalMilliseconds;
     watch.Restart();
     long rows = 0;
-    while (inner.Step())
-      ++rows;
+    try
+    {
+      while (inner.Step())
+        ++rows;
+    }
+    catch (ZoneTreeSqlException) when (inner.retries.Stopped)
+    {
+      // Its retries stopped at a wait: the async method awaits it, and runs EXPLAIN ANALYZE again to go on.
+      retries = inner.retries;
+      throw;
+    }
     var execution = watch.Elapsed.TotalMilliseconds;
     var dmlStatement = inner.kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
     var count = dmlStatement ? session.Changes : rows;

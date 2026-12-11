@@ -411,6 +411,97 @@ public sealed class AsyncExecutionTests : SqlTestBase
   }
 
   [Test]
+  public async Task ExplainAnalyzeOfAnAutocommitStatementRetriesUntilTheBusyTimeout()
+  {
+    using var other = Database.OpenSession();
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");
+    Exec("INSERT INTO c VALUES (1, 0)");
+    var conflicts = 0;
+    Database.CreateFunction("interfere", 1, Types.SqlType.Integer, args =>
+    {
+      if (conflicts > 0)
+      {
+        --conflicts;
+        other.Execute("UPDATE c SET n = n + 100 WHERE id = 1");
+      }
+      return args[0];
+    }, deterministic: false);
+    Session.BusyTimeout = TimeSpan.FromSeconds(30);
+    using var explain = Session.Prepare("EXPLAIN ANALYZE UPDATE c SET n = interfere(n) + 1 WHERE id = 1");
+    // The statement goes on retrying past the third attempt, whose wait the async methods await.
+    conflicts = 12;
+    Assert.That(await explain.ExecuteAsync(), Is.Zero);
+    Assert.That((conflicts, Query("SELECT n FROM c")), Is.EqualTo((0, "1201")));
+    conflicts = 12;
+    Assert.That(await explain.StepAsync(), Is.True);
+    while (await explain.StepAsync())
+    {
+    }
+    Assert.That((conflicts, Query("SELECT n FROM c")), Is.EqualTo((0, "2402")));
+    conflicts = 12;
+    await Session.ExecuteAsync("EXPLAIN ANALYZE UPDATE c SET n = interfere(n) + 1 WHERE id = 1");
+    Assert.That((conflicts, Query("SELECT n FROM c")), Is.EqualTo((0, "3603")));
+  }
+
+  [Test]
+  public async Task AnInterruptOrATimeoutEndsTheWaitsBetweenRetries()
+  {
+    using var other = Database.OpenSession();
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");
+    Exec("INSERT INTO c VALUES (1, 0)");
+    var conflicts = 0;
+    Database.CreateFunction("interfere", 1, Types.SqlType.Integer, args =>
+    {
+      if (conflicts > 0)
+      {
+        --conflicts;
+        other.Execute("UPDATE c SET n = n + 100 WHERE id = 1");
+      }
+      return args[0];
+    }, deterministic: false);
+    Session.BusyTimeout = TimeSpan.FromSeconds(3);
+    using var update = Session.Prepare("UPDATE c SET n = interfere(n) + 1 WHERE id = 1");
+
+    // An interrupt that comes while the statement waits to retry stops it, as it stops the synchronous Execute.
+    conflicts = 100;
+    var run = update.ExecuteAsync();
+    Assert.That(run.IsCompleted, Is.False, "the call returns while it waits");
+    Session.Interrupt();
+    var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await run);
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    Assert.That(conflicts, Is.GreaterThan(80), "no attempt after the interrupt");
+    // The synchronous Execute's retries stop at it too.
+    conflicts = int.MaxValue;
+    var interrupter = Task.Run(async () =>
+    {
+      await Task.Delay(100);
+      Session.Interrupt();
+    });
+    var watch = Stopwatch.StartNew();
+    e = Assert.Throws<ZoneTreeSqlException>(() => update.Execute());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)));
+    await interrupter;
+
+    // The timeout limits the start of the statement, its retries and their waits included, in both.
+    update.Timeout = TimeSpan.FromMilliseconds(200);
+    conflicts = int.MaxValue;
+    watch.Restart();
+    e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await update.ExecuteAsync());
+    Assert.That((e.Code, e.Message.StartsWith("timed out", StringComparison.Ordinal)), Is.EqualTo((ZoneTreeSqlErrorCode.Interrupt, true)), e.Message);
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)));
+    watch.Restart();
+    e = Assert.Throws<ZoneTreeSqlException>(() => update.Execute());
+    Assert.That((e.Code, e.Message.StartsWith("timed out", StringComparison.Ordinal)), Is.EqualTo((ZoneTreeSqlErrorCode.Interrupt, true)), e.Message);
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)));
+
+    // Then the statement runs again.
+    conflicts = 0;
+    update.Timeout = TimeSpan.Zero;
+    Assert.That(await update.ExecuteAsync(), Is.EqualTo(1));
+  }
+
+  [Test]
   public async Task ATokenCancelledWhileTheStatementWorksInterruptsIt()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER)");

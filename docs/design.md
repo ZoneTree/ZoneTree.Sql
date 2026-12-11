@@ -450,7 +450,8 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   (default 5 seconds), with jittered backoff from the third attempt. The retry is invisible: DML with
   `RETURNING` buffers its rows until the commit succeeds, and `SELECT` never conflicts. The async methods
   (§10.1) await the backoff's waits instead of blocking a thread: the retries stop at a wait, and the method
-  runs the statement again after it, with their count and deadline.
+  runs the statement again after it, with their count and deadline, in the same execution (§9.7). So does
+  `EXPLAIN ANALYZE` of an autocommit statement.
 - **Explicit transactions** do not retry by themselves, because the application owns their side effects. The
   native API offers `session.Execute(tx => ..., maxAttempts)`, shaped like ZoneTree's `Execute`.
 - **Serialized-writer mode** (`PRAGMA write_concurrency = serialized`, or the connection string) uses one
@@ -1005,10 +1006,12 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
 
 `ZoneTreeSqlSession.Interrupt()`, SQLite's `sqlite3_interrupt`, may be called from any thread. Each statement
 execution takes the session's cancellation token when it starts; an interrupt cancels it, and a statement
-that starts after an interrupt no statement took gets a new one, so an interrupt while idle stops nothing.
+that starts after an interrupt no statement took gets a new one, so an interrupt while idle stops nothing. The
+waits between an autocommit statement's conflict retries (§5.4) belong to its execution: an interrupt in one
+stops the statement, and an async method's wait ends at once.
 
-`ZoneTreeSqlStatement.Timeout` limits each step of a statement's work: its start, which runs DML and DDL and opens
-a query, and each fetch of a chunk of rows. The deadline restarts at each step, so time the caller spends
+`ZoneTreeSqlStatement.Timeout` limits each step of a statement's work: its start, which runs DML, its conflict
+retries and their waits included, and DDL and opens a query, and each fetch of a chunk of rows. The deadline restarts at each step, so time the caller spends
 between rows does not count, and a result read slowly is never cut off; it is checked at the same places as
 the interrupt, parallel workers sharing it. Work past it fails with `Interrupt` (`timed out: ...`). It costs a
 clock read per step and per check, and nothing without a timeout, the native API's default.
@@ -1016,8 +1019,8 @@ clock read per step and per check, and nothing without a timeout, the native API
 - **Checks** come between chunks of rows, where a loop could otherwise run unbounded: table and index scans
   (after full chunks), the pairs of nested-loop and hash joins (a chunk of the left side can make millions),
   CTE and working-table scans, each step of a recursive CTE, `generate_series`, and every 4,096 rows of
-  `CREATE INDEX`'s backfill, `CREATE TABLE ... AS`, `ANALYZE` and `VACUUM INTO`. Parallel workers check the
-  same token.
+  `CREATE INDEX`'s backfill, `CREATE TABLE ... AS`, `ANALYZE` and `VACUUM INTO`; and before each attempt of a
+  DML statement, so an autocommit statement's conflict retries stop. Parallel workers check the same token.
 - **An interrupted statement** fails with `Interrupt` (`interrupted`) and is undone as any failed statement
   is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
 - **Async methods** (§10.1): a token cancelled before a statement starts fails it with `Interrupt` and runs
@@ -1026,7 +1029,7 @@ clock read per step and per check, and nothing without a timeout, the native API
   running the statement at each check, next to the session's interrupt and the deadline, so a later
   `StepAsync` with its own token stops the fetch it runs, and nothing is registered on the token: a
   cancellable token, such as a server's new one per request, allocates nothing. The waits for the writer gate
-  and between retries take the token themselves. A commit that started is not abandoned: its sync is awaited
+  and between retries take the token themselves, and a wait between retries takes the session's interrupt. A commit that started is not abandoned: its sync is awaited
   to the end. `CommitAsync` takes the token only before it starts.
 - **ADO.NET:** `ZoneTreeSqlCommand.Cancel` and `ZoneTreeSqlBatch.Cancel` interrupt the connection's session, from
   any thread. Unlike `DbCommand`'s, the async methods do not call them: they hand their token to the native

@@ -93,6 +93,9 @@ internal readonly struct Interruption(CancellationToken token, StatementDeadline
 {
   public StatementDeadline Deadline => deadline;
 
+  /// <summary>The session's interrupt for the execution.</summary>
+  public CancellationToken Token => token;
+
   public void Check()
   {
     if (token.IsCancellationRequested || session != null && session.AsyncCancellation.IsCancellationRequested)
@@ -103,8 +106,9 @@ internal readonly struct Interruption(CancellationToken token, StatementDeadline
 }
 
 /// <summary>
-/// A statement's timeout. Each step of its work restarts it: the start, which runs DML and
-/// DDL, and each fetch of a chunk of rows; time the caller spends between rows does not count.
+/// A statement's timeout. Each step of its work restarts it: the start, which runs DML, its
+/// conflict retries included, and DDL, and each fetch of a chunk of rows; time the caller spends
+/// between rows does not count.
 /// </summary>
 internal sealed class StatementDeadline(TimeSpan limit)
 {
