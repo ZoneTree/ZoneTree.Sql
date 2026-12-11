@@ -490,6 +490,33 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   }
 
   /// <summary>
+  /// Runs every statement of the text as <see cref="ExecuteNonQuery"/> does, without holding the thread
+  /// while a statement waits for the writer gate or for the sync of a durable commit
+  /// (<see cref="ZoneTreeSqlStatement.ExecuteAsync"/>). When nothing waits, it completes synchronously. A
+  /// token cancelled before the call cancels the task; cancelled while it runs, it interrupts the
+  /// statement, as <see cref="Cancel"/> does.
+  /// </summary>
+  public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<int>(cancellationToken) : RunNonQueryAsync(cancellationToken);
+
+  /// <summary>The body of <see cref="ExecuteNonQueryAsync"/>, which a batch runs for each command.</summary>
+  internal async Task<int> RunNonQueryAsync(CancellationToken cancellationToken)
+  {
+    var list = Statements();
+    long changes = -1;
+    for (var i = 0; i < list.Count; ++i)
+    {
+      var s = list[i];
+      s.Reset();
+      Bind(s);
+      var c = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+      if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+        changes = (changes < 0 ? 0 : changes) + c;
+    }
+    return (int)Math.Min(changes, int.MaxValue);
+  }
+
+  /// <summary>
   /// Runs every statement of the text. Returns the first column of the first row a statement
   /// returns, <see cref="DBNull"/> for a NULL, or null when none returns a row.
   /// </summary>
@@ -518,6 +545,40 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     return result;
   }
 
+  /// <summary>
+  /// Runs every statement of the text as <see cref="ExecuteScalar"/> does, without holding the thread
+  /// while a statement waits (see <see cref="ExecuteNonQueryAsync"/>).
+  /// </summary>
+  public override Task<object> ExecuteScalarAsync(CancellationToken cancellationToken) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<object>(cancellationToken) : RunScalarAsync(cancellationToken);
+
+  /// <summary>The body of <see cref="ExecuteScalarAsync"/>, which a batch runs for its first command.</summary>
+  internal async Task<object> RunScalarAsync(CancellationToken cancellationToken)
+  {
+    var list = Statements();
+    object result = null;
+    var found = false;
+    for (var i = 0; i < list.Count; ++i)
+    {
+      var s = list[i];
+      s.Reset();
+      Bind(s);
+      if (!found)
+      {
+        // PRAGMA and EXPLAIN know their columns only once they run: step first.
+        if (await s.StepAsync(cancellationToken).ConfigureAwait(false) && s.ColumnCount > 0)
+        {
+          result = s.GetValue(0).ToObject();
+          found = true;
+        }
+        s.Reset();
+      }
+      else
+        await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return result;
+  }
+
   /// <summary>Runs the text and returns a reader over its result sets.</summary>
   public new ZoneTreeSqlDataReader ExecuteReader() => ExecuteReader(CommandBehavior.Default);
 
@@ -530,12 +591,30 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     if (ActiveReader != null)
       ActiveReader.Close();
     var reader = new ZoneTreeSqlDataReader(this, Statements(), behavior);
+    reader.Start();
     ActiveReader = reader;
     return reader;
   }
 
   /// <inheritdoc/>
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
+
+  /// <summary>
+  /// Runs the text as <see cref="ExecuteReader(CommandBehavior)"/> does, up to the first result set, without
+  /// holding the thread while a statement waits (see <see cref="ExecuteNonQueryAsync"/>).
+  /// </summary>
+  protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<DbDataReader>(cancellationToken) : RunReaderAsync(behavior, cancellationToken);
+
+  async Task<DbDataReader> RunReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
+  {
+    if (ActiveReader != null)
+      await ActiveReader.CloseAsync().ConfigureAwait(false);
+    var reader = new ZoneTreeSqlDataReader(this, Statements(), behavior);
+    await reader.StartAsync(cancellationToken).ConfigureAwait(false);
+    ActiveReader = reader;
+    return reader;
+  }
 
   /// <inheritdoc/>
   protected override void Dispose(bool disposing)

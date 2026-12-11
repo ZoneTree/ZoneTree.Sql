@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
@@ -153,7 +154,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>The SQL text the statement was prepared from: for a statement of a script, the whole script.</summary>
   public string Sql { get; }
 
-  internal Statement Syntax { get; }
+  /// <summary>
+  /// The statement's syntax tree, of the public types of ZoneTree.Sql.Parsing. Its type tells a statement
+  /// that changes rows (<see cref="InsertStatement"/>, <see cref="UpdateStatement"/>, <see cref="DeleteStatement"/>)
+  /// from others, as the ADO.NET provider does when it sums the rows changed.
+  /// </summary>
+  public Statement Syntax { get; }
 
   internal bool IsBroken { get; private set; }
 
@@ -403,7 +409,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       case PhysicalType.Decimal:
         return (long)v.Dec[r];
       default:
-        return Conversions.TextToInteger(Value(column).Get(row).ToString());
+        return Value(column).Get(row).ToInt64();
     }
   }
 
@@ -429,7 +435,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       PhysicalType.Double => v.F64[r],
       PhysicalType.Int64 => v.I64[r],
       PhysicalType.Decimal => (double)v.Dec[r],
-      _ => Conversions.TextToReal(Value(column).Get(row).ToString()),
+      _ => Value(column).Get(row).ToDouble(),
     };
   }
 
@@ -437,11 +443,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// The current row's value at a column as a decimal, converted as CAST(x AS DECIMAL) converts it.
   /// NULL reads as 0.
   /// </summary>
-  public decimal GetDecimal(int column)
-  {
-    var value = GetValue(column);
-    return value.IsNull ? 0 : Comparison.ToDecimal(Conversions.Cast(value, SqlType.Decimal));
-  }
+  public decimal GetDecimal(int column) => GetValue(column).ToDecimal();
 
   /// <summary>True when <see cref="GetInt64"/> is not 0.</summary>
   public bool GetBoolean(int column) => GetInt64(column) != 0;
@@ -692,6 +694,119 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     Reset();
     _ = before;
     return changes;
+  }
+
+  /// <summary>
+  /// Advances to the next row as <see cref="Step"/> does, without holding the thread while the statement
+  /// waits: for the sync of its durable commit (<see cref="ZoneTreeSqlSession.Synchronous"/> FULL), and in
+  /// serialized-writer mode for the writer gate. It returns once the commit is durable and visible, as
+  /// Step does. When nothing waits, as under NORMAL and for queries, it completes synchronously and
+  /// allocates no task.
+  /// </summary>
+  /// <remarks>
+  /// A token cancelled before the statement starts fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>
+  /// and runs nothing; cancelled while the statement waits for the writer gate or works, it interrupts the
+  /// statement as <see cref="ZoneTreeSqlSession.Interrupt"/> does. A commit, once started, is not abandoned:
+  /// its sync is awaited to the end.
+  /// </remarks>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  public async ValueTask<bool> StepAsync(CancellationToken cancellationToken = default)
+  {
+    if (!started)
+      await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
+    bool row;
+    try
+    {
+      using (session.EnterAsync(cancellationToken))
+        row = Step();
+    }
+    finally
+    {
+      // A commit that stands is awaited even when the work failed after it.
+      if (session.HasPendingSync)
+        await session.AwaitSync().ConfigureAwait(false);
+    }
+    return row;
+  }
+
+  /// <summary>
+  /// Runs the statement to the end as <see cref="Execute"/> does, and returns the number of rows a DML
+  /// statement changed, without holding the thread while it waits (see <see cref="StepAsync"/>).
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  public async ValueTask<long> ExecuteAsync(CancellationToken cancellationToken = default)
+  {
+    if (started)
+      Reset();
+    await BeforeStartAsync(cancellationToken).ConfigureAwait(false);
+    long changes;
+    try
+    {
+      using (session.EnterAsync(cancellationToken))
+        changes = Execute();
+    }
+    finally
+    {
+      if (session.HasPendingSync)
+        await session.AwaitSync().ConfigureAwait(false);
+    }
+    return changes;
+  }
+
+  /// <summary>
+  /// Before an async method starts the statement: a token cancelled already fails it, and in
+  /// serialized-writer mode the writer gate the statement takes is awaited, so that Step finds it
+  /// held. A failure ends the execution as a Step whose start failed.
+  /// </summary>
+  ValueTask BeforeStartAsync(CancellationToken cancellationToken)
+  {
+    if (cancellationToken.IsCancellationRequested)
+    {
+      FailStart();
+      return ValueTask.FromException(ZoneTreeSqlException.Interrupted());
+    }
+    if (!session.NeedsWriterGate(Syntax))
+      return default;
+    // Step binds DML before it takes the gate: a statement that fails to bind fails without waiting.
+    if (kind is Kind.Insert or Kind.Update or Kind.Delete && !TryPlan())
+      return default;
+    return TakeWriterGateAsync(cancellationToken);
+  }
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  async ValueTask TakeWriterGateAsync(CancellationToken cancellationToken)
+  {
+    try
+    {
+      await session.TakeWriterGateAheadAsync(cancellationToken).ConfigureAwait(false);
+    }
+    catch
+    {
+      FailStart();
+      throw;
+    }
+  }
+
+  /// <summary>Binds and plans ahead of the start; false when that fails, which the start then reports.</summary>
+  bool TryPlan()
+  {
+    try
+    {
+      EnsurePlan();
+      ConvertParameters();
+      return true;
+    }
+    catch (Exception)
+    {
+      return false;
+    }
+  }
+
+  /// <summary>Ends an execution that failed before it started, as Step ends one whose start failed.</summary>
+  void FailStart()
+  {
+    started = true;
+    Finish(failed: true);
   }
 
   void Start()

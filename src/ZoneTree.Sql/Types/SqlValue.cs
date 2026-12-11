@@ -242,6 +242,50 @@ public readonly struct SqlValue
   public string TextValue => isNull ? null : Encoding.UTF8.GetString(bytes, offset, length);
 
   /// <summary>
+  /// The value as an integer, as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads a column. A REAL is
+  /// truncated toward zero and saturates at the range of <see cref="long"/>; a DECIMAL is truncated;
+  /// BOOLEAN, DATE, TIME and TIMESTAMP give their 64-bit form (0 or 1, day number, ticks); other types
+  /// convert their text's leading number, as SQLite does. NULL reads as 0.
+  /// </summary>
+  public long ToInt64()
+  {
+    if (isNull)
+      return 0;
+    return type.Physical() switch
+    {
+      PhysicalType.Int64 => i64,
+      PhysicalType.Double => Expressions.Conversions.RealToInteger(f64),
+      PhysicalType.Decimal => (long)dec,
+      _ => Expressions.Conversions.TextToInteger(ToString()),
+    };
+  }
+
+  /// <summary>
+  /// The value as a double, as <see cref="ZoneTreeSqlStatement.GetDouble"/> reads a column. INTEGER and
+  /// DECIMAL convert, BOOLEAN, DATE, TIME and TIMESTAMP give their 64-bit form, other types convert their
+  /// text's leading number. NULL reads as 0.
+  /// </summary>
+  public double ToDouble()
+  {
+    if (isNull)
+      return 0;
+    return type.Physical() switch
+    {
+      PhysicalType.Double => f64,
+      PhysicalType.Int64 => i64,
+      PhysicalType.Decimal => (double)dec,
+      _ => Expressions.Conversions.TextToReal(ToString()),
+    };
+  }
+
+  /// <summary>
+  /// The value as a decimal, converted as CAST(x AS DECIMAL) converts it, as
+  /// <see cref="ZoneTreeSqlStatement.GetDecimal"/> reads a column. NULL reads as 0.
+  /// </summary>
+  public decimal ToDecimal() =>
+      isNull ? 0 : Expressions.Comparison.ToDecimal(Expressions.Conversions.Cast(this, SqlType.Decimal));
+
+  /// <summary>
   /// Converts to the .NET object that ADO.NET returns for this type.
   /// </summary>
   public object ToObject()

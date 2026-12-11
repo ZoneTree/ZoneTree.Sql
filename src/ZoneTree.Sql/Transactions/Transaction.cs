@@ -467,8 +467,18 @@ internal sealed class Transaction : IDisposable
   /// <summary>
   /// Commits. Returns false on a conflict; the transaction is then rolled back.
   /// </summary>
-  public bool TryCommit(bool durable)
+  public bool TryCommit(bool durable) => TryCommit(durable, deferSync: false, out _);
+
+  /// <summary>
+  /// Commits as <see cref="TryCommit(bool)"/> does. With <paramref name="deferSync"/>, a durable commit
+  /// whose sync has not ended returns true at once and hands the sync back in <paramref name="sync"/>:
+  /// ZoneTree decides a commit before it starts the sync ("a commit that did not end at once never
+  /// reports a conflict"), so it stands, and becomes visible when the sync ends. The caller awaits the
+  /// sync and then calls <see cref="EndSync"/>. Otherwise <paramref name="sync"/> is null.
+  /// </summary>
+  public bool TryCommit(bool durable, bool deferSync, out Task<bool> sync)
   {
+    sync = null;
     if (IsEnded)
       return true;
     IsEnded = true;
@@ -497,6 +507,8 @@ internal sealed class Transaction : IDisposable
       writer.Dispose();
       return false;
     }
+    // A deferred sync leaves the row cache's commit and the ZoneTree transaction open for EndSync.
+    var deferred = false;
     try
     {
       if (!HasWrites)
@@ -508,43 +520,47 @@ internal sealed class Transaction : IDisposable
       var committed = false;
       try
       {
-        committed = durable
-            ? writer.TryCommitDurableAsync().GetAwaiter().GetResult()
-            : writer.TryCommit();
+        if (!durable)
+          committed = writer.TryCommit();
+        else
+        {
+          var commit = writer.TryCommitDurableAsync();
+          if (deferSync && !commit.IsCompleted)
+          {
+            sync = commit;
+            deferred = true;
+            return true;
+          }
+          committed = commit.GetAwaiter().GetResult();
+        }
       }
       finally
       {
-        EndCacheCommit(committed);
+        if (!deferred)
+          EndCacheCommit(committed);
       }
       return committed;
     }
     finally
     {
-      writer.Dispose();
+      if (!deferred)
+        writer.Dispose();
     }
   }
 
-  public Task<bool> TryCommitAsync(bool durable)
+  /// <summary>
+  /// Finishes a commit whose sync <see cref="TryCommit(bool, bool, out Task{bool})"/> deferred, once the
+  /// sync ended: committed is its result, false when it failed.
+  /// </summary>
+  public void EndSync(bool committed)
   {
-    if (!durable || writer == null || !HasWrites || Failed || behind != null)
-      return Task.FromResult(TryCommit(durable));
-    IsEnded = true;
-    return CommitDurable();
-
-    async Task<bool> CommitDurable()
+    try
     {
-      BeginCacheCommit();
-      var committed = false;
-      try
-      {
-        committed = await writer.TryCommitDurableAsync().ConfigureAwait(false);
-        return committed;
-      }
-      finally
-      {
-        EndCacheCommit(committed);
-        writer.Dispose();
-      }
+      EndCacheCommit(committed);
+    }
+    finally
+    {
+      writer.Dispose();
     }
   }
 

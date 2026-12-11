@@ -1,0 +1,67 @@
+using System.Globalization;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+/// <summary>SqlValue.ToInt64, ToDouble and ToDecimal convert as the statement's GetInt64, GetDouble and GetDecimal.</summary>
+public sealed class SqlValueConversionTests : SqlTestBase
+{
+  /// <summary>A read's result, or the type and message of its error.</summary>
+  static string Outcome<T>(Func<T> read)
+  {
+    try
+    {
+      return Convert.ToString(read(), CultureInfo.InvariantCulture);
+    }
+    catch (Exception e)
+    {
+      return e.GetType().Name + ": " + e.Message;
+    }
+  }
+
+  [Test]
+  public void AgreeWithTheStatementGettersOverEveryType()
+  {
+    Exec("""
+        CREATE TABLE v (
+          i INTEGER, r REAL, t TEXT, b BLOB, bo BOOLEAN, d DECIMAL(20, 4), da DATE, ti TIME, ts TIMESTAMP, u UUID, j JSON)
+        """);
+    Exec("""
+        INSERT INTO v VALUES
+          (42, -2.75, '12abc', X'3132', TRUE, 12.9999, '2024-02-29', '13:45:10.5', '2024-02-29 13:45:10', '0f8fad5b-d9cb-469f-a165-70867728950e', '{"a": 1}'),
+          (-7, 1e30, '  3.5e2xyz', X'', FALSE, -12.5, '1970-01-01', '00:00:00', '1970-01-01 00:00:00', '00000000-0000-0000-0000-000000000000', '[1, 2]'),
+          (9223372036854775807, -1e30, 'abc', X'FF00', TRUE, 0.0001, '0001-01-01', '23:59:59.999', '9999-12-31 23:59:59', 'ffffffff-ffff-ffff-ffff-ffffffffffff', '"7.5"'),
+          (0, 0.5, '', X'2D3132', FALSE, 1234567890123456.7891, '2000-06-15', '12:00:00', '2000-06-15 12:00:00', '12345678-1234-1234-1234-123456789012', '-3'),
+          (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+        """);
+    var texts = new[] { "-9223372036854775809", "9223372036854775808", "1e400", "-0.5", "0x10", " 42 ", "NaN", "12.99" };
+    foreach (var text in texts)
+      Exec("INSERT INTO v (t) VALUES (?1)", text);
+
+    var checkedValues = 0;
+    foreach (var sql in new[] { "SELECT * FROM v", "SELECT 1, 2.5, 'x', NULL, CAST(3 AS DECIMAL(5, 1)), TRUE, X'41'" })
+    {
+      using var s = Session.Prepare(sql);
+      while (s.Step())
+      {
+        for (var c = 0; c < s.ColumnCount; ++c)
+        {
+          var value = s.GetValue(c);
+          var where = $"{sql} column {c}: {value}";
+          Assert.That(Outcome(value.ToInt64), Is.EqualTo(Outcome(() => s.GetInt64(c))), where);
+          Assert.That(Outcome(value.ToDouble), Is.EqualTo(Outcome(() => s.GetDouble(c))), where);
+          Assert.That(Outcome(value.ToDecimal), Is.EqualTo(Outcome(() => s.GetDecimal(c))), where);
+          ++checkedValues;
+        }
+      }
+    }
+    Assert.That(checkedValues, Is.GreaterThan(100));
+
+    // NULL of any type reads as 0.
+    foreach (var type in Enum.GetValues<SqlType>())
+    {
+      var value = SqlValue.NullOf(type);
+      Assert.That((value.ToInt64(), value.ToDouble(), value.ToDecimal()), Is.EqualTo((0L, 0d, 0m)), type.ToString());
+    }
+  }
+}

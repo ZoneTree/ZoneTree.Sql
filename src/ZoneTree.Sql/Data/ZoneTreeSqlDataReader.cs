@@ -2,6 +2,7 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ZoneTree.Sql.Types;
 
@@ -34,12 +35,18 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   int recordsAffected = -1;
 
+  /// <summary>Creates a reader; <see cref="Start"/> or <see cref="StartAsync"/> runs it to its first result set.</summary>
   internal ZoneTreeSqlDataReader(ZoneTreeSqlCommand command, List<ZoneTreeSqlStatement> statements, CommandBehavior behavior, List<ZoneTreeSqlCommand> owners = null)
   {
     this.command = command;
     this.statements = statements;
     this.owners = owners;
     this.behavior = behavior;
+  }
+
+  /// <summary>Runs the statements up to the first that returns rows; a failure closes the reader.</summary>
+  internal void Start()
+  {
     try
     {
       Advance();
@@ -47,6 +54,23 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     catch
     {
       Close();
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Runs the statements up to the first that returns rows as <see cref="Start"/> does, awaiting what
+  /// they wait for (<see cref="ZoneTreeSqlStatement.StepAsync"/>); a failure closes the reader.
+  /// </summary>
+  internal async Task StartAsync(CancellationToken cancellationToken)
+  {
+    try
+    {
+      await AdvanceAsync(cancellationToken).ConfigureAwait(false);
+    }
+    catch
+    {
+      await CloseAsync().ConfigureAwait(false);
       throw;
     }
   }
@@ -69,19 +93,51 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       }
       current = s;
       hasRows = s.Step();
-      firstRowPending = true;
-      if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
-        recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)s.Session.Changes;
-      if (s.ColumnCount == 0)
-      {
-        // A PRAGMA that sets a value returns no columns: not a result set.
-        s.Reset();
-        current = null;
-        continue;
-      }
-      return true;
+      if (ReachedResultSet(s))
+        return true;
     }
     return false;
+  }
+
+  /// <summary>As <see cref="Advance"/>, through the statements' async methods.</summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<bool> AdvanceAsync(CancellationToken cancellationToken)
+  {
+    current = null;
+    while (++index < statements.Count)
+    {
+      var s = statements[index];
+      s.Reset();
+      (owners?[index] ?? command).Bind(s);
+      if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
+      {
+        var changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+          recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
+        continue;
+      }
+      current = s;
+      hasRows = await s.StepAsync(cancellationToken).ConfigureAwait(false);
+      if (ReachedResultSet(s))
+        return true;
+    }
+    return false;
+  }
+
+  /// <summary>After the first step of a statement that may return rows: whether it is a result set.</summary>
+  bool ReachedResultSet(ZoneTreeSqlStatement s)
+  {
+    firstRowPending = true;
+    if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
+      recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)s.Session.Changes;
+    if (s.ColumnCount == 0)
+    {
+      // A PRAGMA that sets a value returns no columns: not a result set.
+      s.Reset();
+      current = null;
+      return false;
+    }
+    return true;
   }
 
   /// <inheritdoc/>
@@ -98,6 +154,29 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return current.Step();
   }
 
+  /// <summary>
+  /// Reads the next row as <see cref="Read"/> does and returns a completed task: a statement waits only
+  /// before its first row, which the reader stepped to when it reached the statement. A token cancelled
+  /// before the call cancels the task.
+  /// </summary>
+  public override Task<bool> ReadAsync(CancellationToken cancellationToken)
+  {
+    if (cancellationToken.IsCancellationRequested)
+      return Task.FromCanceled<bool>(cancellationToken);
+    try
+    {
+      return Read() ? TrueTask : FalseTask;
+    }
+    catch (Exception e)
+    {
+      return Task.FromException<bool>(e);
+    }
+  }
+
+  static readonly Task<bool> TrueTask = Task.FromResult(true);
+
+  static readonly Task<bool> FalseTask = Task.FromResult(false);
+
   /// <summary>Moves to the next statement that returns rows; the statements before it run on the way.</summary>
   public override bool NextResult()
   {
@@ -106,6 +185,33 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       return false;
     current?.Reset();
     return Advance();
+  }
+
+  /// <summary>
+  /// Moves to the next statement that returns rows as <see cref="NextResult"/> does, without holding the
+  /// thread while a statement waits for the writer gate or for the sync of a durable commit. When nothing
+  /// waits, it completes synchronously. A token cancelled before the call cancels the task.
+  /// </summary>
+  public override Task<bool> NextResultAsync(CancellationToken cancellationToken)
+  {
+    if (cancellationToken.IsCancellationRequested)
+      return Task.FromCanceled<bool>(cancellationToken);
+    LeaveRow();
+    if (closed)
+      return FalseTask;
+    try
+    {
+      current?.Reset();
+      // As NextResult, which the token does not interrupt once it runs.
+      var next = AdvanceAsync(CancellationToken.None);
+      if (next.IsCompletedSuccessfully)
+        return next.Result ? TrueTask : FalseTask;
+      return next.AsTask();
+    }
+    catch (Exception e)
+    {
+      return Task.FromException<bool>(e);
+    }
   }
 
   /// <inheritdoc/>
@@ -536,6 +642,32 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       (owners?[index] ?? command).Bind(s);
       s.Execute();
     }
+    EndClose();
+  }
+
+  /// <summary>
+  /// Closes the reader as <see cref="Close"/> does, without holding the thread while the statements it
+  /// has not reached wait for the writer gate or for the sync of a durable commit.
+  /// </summary>
+  public override async Task CloseAsync()
+  {
+    if (closed)
+      return;
+    LeaveRow();
+    closed = true;
+    current?.Reset();
+    while (++index < statements.Count)
+    {
+      var s = statements[index];
+      s.Reset();
+      (owners?[index] ?? command).Bind(s);
+      await s.ExecuteAsync().ConfigureAwait(false);
+    }
+    EndClose();
+  }
+
+  void EndClose()
+  {
     current = null;
     if (command.ActiveReader == this)
       command.ActiveReader = null;
@@ -549,5 +681,12 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     if (disposing)
       Close();
     base.Dispose(disposing);
+  }
+
+  /// <summary>Closes the reader as <see cref="CloseAsync"/> does, then disposes it.</summary>
+  public override async ValueTask DisposeAsync()
+  {
+    await CloseAsync().ConfigureAwait(false);
+    Dispose();
   }
 }

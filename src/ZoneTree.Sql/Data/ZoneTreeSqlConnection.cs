@@ -323,6 +323,35 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
     }
   }
 
+  /// <summary>
+  /// Commits the transaction as <see cref="Commit"/> does, without holding the thread while a durable
+  /// commit's sync runs (<see cref="ZoneTreeSqlSession.CommitAsync"/>). When nothing waits, it completes
+  /// synchronously. A token cancelled before the call cancels the task.
+  /// </summary>
+  public override Task CommitAsync(CancellationToken cancellationToken = default) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : RunCommitAsync();
+
+  async Task RunCommitAsync()
+  {
+    if (connection == null)
+      throw new InvalidOperationException("The transaction has completed.");
+    var c = connection;
+    try
+    {
+      if (c.Session.InTransaction)
+        await c.Session.CommitAsync().ConfigureAwait(false);
+    }
+    finally
+    {
+      // A transaction a failed commit leaves open stays this object's, for Rollback or Dispose to end.
+      if (!c.Session.InTransaction)
+      {
+        connection = null;
+        c.Transaction = null;
+      }
+    }
+  }
+
   /// <inheritdoc/>
   public override void Rollback()
   {

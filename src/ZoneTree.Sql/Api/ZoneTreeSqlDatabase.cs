@@ -99,6 +99,29 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// <summary>DML commits hold it shared, DDL commit and publication exclusive.</summary>
   internal ReaderWriterLockSlim SchemaLock { get; } = new(LockRecursionPolicy.NoRecursion);
 
+  /// <summary>
+  /// Durable DML commits whose sync an async method awaits. A blocking commit holds the schema lock
+  /// until its commit is visible; such a commit leaves it once ZoneTree decided it, before the sync.
+  /// </summary>
+  int deferredSyncs;
+
+  /// <summary>Counts a commit that leaves the schema lock before its sync; called under the lock.</summary>
+  internal void BeginDeferredSync() => Interlocked.Increment(ref deferredSyncs);
+
+  /// <summary>Uncounts it once its commit is visible.</summary>
+  internal void EndDeferredSync() => Interlocked.Decrement(ref deferredSyncs);
+
+  /// <summary>
+  /// Waits, under the schema lock held exclusive, until the commits that left the lock before their
+  /// sync are visible, as if they had held it until then. None can start while the lock is held.
+  /// </summary>
+  internal void WaitForDeferredSyncs()
+  {
+    var spin = new SpinWait();
+    while (Volatile.Read(ref deferredSyncs) != 0)
+      spin.SpinOnce();
+  }
+
   ZoneTreeSqlDatabase(ZoneTreeSqlOptions options)
   {
     Options = options;

@@ -26,7 +26,7 @@ public sealed class ZoneTreeSqlBatchCommand : DbBatchCommand
 
   /// <summary>
   /// The rows the command's INSERT, UPDATE and DELETE statements changed, or -1 when it has none.
-  /// Set by <see cref="ZoneTreeSqlBatch.ExecuteNonQuery"/> only.
+  /// Set by <see cref="ZoneTreeSqlBatch.ExecuteNonQuery"/> and <see cref="ZoneTreeSqlBatch.ExecuteNonQueryAsync"/> only.
   /// </summary>
   public override int RecordsAffected => recordsAffected;
 
@@ -205,8 +205,11 @@ public sealed class ZoneTreeSqlBatch : DbBatch
   /// <inheritdoc/>
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
 
-  /// <summary>One reader over every command's result sets, each bound by its own parameters.</summary>
-  public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
+  /// <summary>
+  /// The statements of every command for one reader, with the command that binds each, and the first
+  /// command, which owns the reader.
+  /// </summary>
+  (ZoneTreeSqlCommand First, List<ZoneTreeSqlStatement> Statements, List<ZoneTreeSqlCommand> Owners) Prepared()
   {
     if (commands.Count == 0)
       throw new InvalidOperationException("The batch has no commands.");
@@ -223,35 +226,81 @@ public sealed class ZoneTreeSqlBatch : DbBatch
         owners.Add(command);
       }
     }
+    return (first, statements, owners);
+  }
+
+  /// <summary>One reader over every command's result sets, each bound by its own parameters.</summary>
+  public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
+  {
+    var (first, statements, owners) = Prepared();
     var reader = new ZoneTreeSqlDataReader(first, statements, behavior, owners);
+    reader.Start();
     first.ActiveReader = reader;
     return reader;
   }
 
-  /// <summary>Runs synchronously and returns a completed task; a cancelled token interrupts the batch.</summary>
+  /// <summary>
+  /// Runs the commands as <see cref="ExecuteReader"/> does, up to the first result set, without holding
+  /// the thread while a statement waits (see <see cref="ExecuteNonQueryAsync"/>).
+  /// </summary>
   protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
-      RunAsync(() => ExecuteDbDataReader(behavior), cancellationToken);
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<DbDataReader>(cancellationToken) : RunReaderAsync(behavior, cancellationToken);
 
-  /// <summary>Runs synchronously and returns a completed task; a cancelled token interrupts the batch.</summary>
-  public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken = default) => RunAsync(ExecuteNonQuery, cancellationToken);
-
-  /// <summary>Runs synchronously and returns a completed task; a cancelled token interrupts the batch.</summary>
-  public override Task<object> ExecuteScalarAsync(CancellationToken cancellationToken = default) => RunAsync(ExecuteScalar, cancellationToken);
-
-  /// <summary>Runs synchronously, as DbCommand's async methods do: a cancelled token interrupts the batch.</summary>
-  Task<T> RunAsync<T>(Func<T> run, CancellationToken cancellationToken)
+  async Task<DbDataReader> RunReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
   {
-    if (cancellationToken.IsCancellationRequested)
-      return Task.FromCanceled<T>(cancellationToken);
-    using var registration = cancellationToken.CanBeCanceled ? cancellationToken.Register(Cancel) : default;
-    try
+    var (first, statements, owners) = Prepared();
+    var reader = new ZoneTreeSqlDataReader(first, statements, behavior, owners);
+    await reader.StartAsync(cancellationToken).ConfigureAwait(false);
+    first.ActiveReader = reader;
+    return reader;
+  }
+
+  /// <summary>
+  /// Runs the commands as <see cref="ExecuteNonQuery"/> does, without holding the thread while a statement
+  /// waits for the writer gate or for the sync of a durable commit. When nothing waits, it completes
+  /// synchronously. A token cancelled before the call cancels the task; cancelled while the batch runs, it
+  /// interrupts the statement, as <see cref="Cancel"/> does.
+  /// </summary>
+  public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken = default) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<int>(cancellationToken) : RunNonQueryAsync(cancellationToken);
+
+  async Task<int> RunNonQueryAsync(CancellationToken cancellationToken)
+  {
+    var total = 0;
+    foreach (var c in commands.Items)
     {
-      return Task.FromResult(run());
+      using var command = Command(c);
+      var n = await command.RunNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      c.recordsAffected = n;
+      if (n > 0)
+        total += n;
     }
-    catch (Exception e)
+    return total;
+  }
+
+  /// <summary>
+  /// Runs the commands as <see cref="ExecuteScalar"/> does, without holding the thread while a statement
+  /// waits (see <see cref="ExecuteNonQueryAsync"/>).
+  /// </summary>
+  public override Task<object> ExecuteScalarAsync(CancellationToken cancellationToken = default) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled<object>(cancellationToken) : RunScalarAsync(cancellationToken);
+
+  async Task<object> RunScalarAsync(CancellationToken cancellationToken)
+  {
+    object result = null;
+    var first = true;
+    foreach (var c in commands.Items)
     {
-      return Task.FromException<T>(e);
+      using var command = Command(c);
+      if (first)
+      {
+        result = await command.RunScalarAsync(cancellationToken).ConfigureAwait(false);
+        first = false;
+      }
+      else
+        await command.RunNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+    return result;
   }
 
   /// <summary>Does nothing: each command's statements are prepared when it runs.</summary>

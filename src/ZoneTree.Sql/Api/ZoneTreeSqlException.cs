@@ -15,6 +15,11 @@ public enum ZoneTreeSqlErrorCode
   /// <summary>An internal error, as SQLite's SQLITE_INTERNAL. This version does not raise it.</summary>
   Internal = 2,
   /// <summary>
+  /// Access denied, as SQLite's SQLITE_PERM: a server refused the user's credentials, or the user has no
+  /// access to the database. Raised by ZoneTree.Sql.Client.
+  /// </summary>
+  Perm = 3,
+  /// <summary>
   /// A conflicting transaction committed first, or in serialized-writer mode the writer lock stayed
   /// taken past the busy timeout. Retry the transaction.
   /// </summary>
@@ -50,6 +55,11 @@ public enum ZoneTreeSqlErrorCode
   /// path is a directory where a file is expected, or another process has it open.
   /// </summary>
   CantOpen = 14,
+  /// <summary>
+  /// The client and the server do not understand each other, as SQLite's SQLITE_PROTOCOL number: an
+  /// unsupported protocol version, or a malformed message. Raised by ZoneTree.Sql.Client.
+  /// </summary>
+  Protocol = 15,
   /// <summary>The schema changed after the transaction began. Retry the transaction.</summary>
   Schema = 17,
   /// <summary>A TEXT or BLOB value is longer than the largest a value may be, 1,000,000,000 bytes.</summary>
@@ -64,10 +74,20 @@ public enum ZoneTreeSqlErrorCode
   /// <summary>The API was used out of order, such as reading a column with no current row.</summary>
   Misuse = 21,
   /// <summary>
+  /// A statement or operation was not authorized, as SQLite's SQLITE_AUTH: the user's role or the
+  /// session's restrictions do not allow it. Raised by ZoneTree.Sql.Server.
+  /// </summary>
+  Auth = 23,
+  /// <summary>
   /// A value out of range: a parameter index or name the statement does not have, or an
   /// integer or decimal overflow in arithmetic.
   /// </summary>
   Range = 25,
+  /// <summary>
+  /// The connection to a server could not be made or was lost. A statement in flight when it was lost
+  /// may or may not have taken effect. Raised by ZoneTree.Sql.Client.
+  /// </summary>
+  Connection = 100,
 }
 
 /// <summary>
@@ -112,10 +132,12 @@ public class ZoneTreeSqlException : DbException
   public override int ErrorCode => (int)Code;
 
   /// <summary>
-  /// True for <see cref="ZoneTreeSqlErrorCode.Busy"/>, <see cref="ZoneTreeSqlErrorCode.Locked"/> and
-  /// <see cref="ZoneTreeSqlErrorCode.Schema"/>: the transaction may succeed when it runs again.
+  /// True for <see cref="ZoneTreeSqlErrorCode.Busy"/>, <see cref="ZoneTreeSqlErrorCode.Locked"/>,
+  /// <see cref="ZoneTreeSqlErrorCode.Schema"/> and <see cref="ZoneTreeSqlErrorCode.Connection"/>: the
+  /// transaction may succeed when it runs again. After <see cref="ZoneTreeSqlErrorCode.Connection"/> it runs
+  /// on a new connection, and the statement that was in flight may have taken effect.
   /// </summary>
-  public override bool IsTransient => Code is ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema or ZoneTreeSqlErrorCode.Locked;
+  public override bool IsTransient => Code is ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema or ZoneTreeSqlErrorCode.Locked or ZoneTreeSqlErrorCode.Connection;
 
   /// <summary>Creates an error with a code and a message.</summary>
   public ZoneTreeSqlException(ZoneTreeSqlErrorCode code, string message)

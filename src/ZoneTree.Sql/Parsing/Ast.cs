@@ -777,9 +777,25 @@ public sealed class SqlSyntaxException : ZoneTreeSqlException
   /// <summary>The error's column in its line, from 1.</summary>
   public int Column { get; }
 
+  /// <summary>
+  /// What is wrong, without the location: <see cref="Exception.Message"/> is it followed by
+  /// " (line L, column C)". Given to the constructor with <see cref="Position"/>, <see cref="Line"/> and
+  /// <see cref="Column"/>, it makes an exception with the same message, as a client does with an error a
+  /// server sent.
+  /// </summary>
+  public string Reason { get; }
+
+  /// <summary>
+  /// Creates a syntax error. Its message is <paramref name="message"/> followed by the line and column.
+  /// </summary>
+  /// <param name="message">What is wrong, without the location (<see cref="Reason"/>).</param>
+  /// <param name="position">The error's offset in the SQL text, from 0.</param>
+  /// <param name="line">The error's line, from 1.</param>
+  /// <param name="column">The error's column in its line, from 1.</param>
   public SqlSyntaxException(string message, int position, int line, int column)
       : base(ZoneTreeSqlErrorCode.Error, $"{message} (line {line}, column {column})")
   {
+    Reason = message;
     Position = position;
     Line = line;
     Column = column;

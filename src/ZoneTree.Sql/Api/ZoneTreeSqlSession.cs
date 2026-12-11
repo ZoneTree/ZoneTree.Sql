@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Parsing;
@@ -178,8 +179,173 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       source = new CancellationTokenSource();
       Volatile.Write(ref interrupt, source);
+      // The interrupt may have come from the running async method's token, which still counts.
+      if (asyncCancellation.IsCancellationRequested)
+        source.Cancel();
     }
     return source.Token;
+  }
+
+  // ───────────────────────────── Async execution ─────────────────────────────
+  //
+  // The async methods run a statement's work synchronously, as the synchronous methods do, and
+  // await only what would block the thread: the writer gate in serialized-writer mode, taken
+  // before the work, and the sync of a durable commit. ZoneTree decides a durable commit before
+  // its sync, so the work finishes its bookkeeping as for a commit that returned, and leaves the
+  // sync for the method to await before it returns (docs/design.md §5.5). DDL commits under the
+  // schema lock held exclusive, which a thread owns, and keeps blocking: it is rare.
+
+  /// <summary>Set while an async method runs its synchronous part: a durable DML commit then defers its sync.</summary>
+  bool deferSync;
+
+  /// <summary>The running async method's token; a statement that starts after it was cancelled stops.</summary>
+  CancellationToken asyncCancellation;
+
+  /// <summary>The sync of the durable commit the async method's statement left, and its transaction; null when none.</summary>
+  Task<bool> pendingSync;
+
+  Transaction syncTransaction;
+
+  /// <summary>The gate the pending commit's transaction held, released once the commit is visible.</summary>
+  bool releaseWriterGateAfterSync;
+
+  /// <summary>Taken by an async method for the statement it runs, which claims it in <see cref="AcquireWriterGate"/>.</summary>
+  bool writerGateAhead;
+
+  internal bool HasPendingSync => pendingSync != null;
+
+  /// <summary>
+  /// Starts an async method's synchronous part, which the returned scope ends: durable DML commits
+  /// defer their sync (<see cref="AwaitSync"/>), the token interrupts the work as <see cref="Interrupt"/>
+  /// does, and at the end a writer gate taken ahead that no statement claimed is released.
+  /// </summary>
+  internal AsyncScope EnterAsync(CancellationToken cancellationToken) => new(this, cancellationToken);
+
+  internal readonly struct AsyncScope : IDisposable
+  {
+    readonly ZoneTreeSqlSession session;
+
+    readonly bool outerDeferSync;
+
+    readonly CancellationToken outerCancellation;
+
+    readonly CancellationTokenRegistration registration;
+
+    public AsyncScope(ZoneTreeSqlSession session, CancellationToken cancellationToken)
+    {
+      this.session = session;
+      outerDeferSync = session.deferSync;
+      outerCancellation = session.asyncCancellation;
+      session.deferSync = true;
+      session.asyncCancellation = cancellationToken;
+      if (cancellationToken.CanBeCanceled)
+        registration = cancellationToken.UnsafeRegister(static s => ((ZoneTreeSqlSession)s).Interrupt(), session);
+    }
+
+    public void Dispose()
+    {
+      registration.Dispose();
+      session.deferSync = outerDeferSync;
+      session.asyncCancellation = outerCancellation;
+      session.ReleaseWriterGateAhead();
+    }
+  }
+
+  /// <summary>
+  /// Awaits the sync of the durable commit the async method's statement left, then finishes the commit
+  /// as a blocking one finishes after its sync: the row cache learns it, the ZoneTree transaction ends,
+  /// and the writer gate the transaction held is released.
+  /// </summary>
+  /// <remarks>
+  /// The session's bookkeeping ran as for a commit that returned. A failed sync throws here, and leaves
+  /// the commit in doubt and the database refusing commits until it reopens, as a blocking commit does.
+  /// </remarks>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  internal async ValueTask AwaitSync()
+  {
+    var tx = syncTransaction;
+    var sync = pendingSync;
+    var committed = false;
+    try
+    {
+      committed = await sync.ConfigureAwait(false);
+    }
+    finally
+    {
+      syncTransaction = null;
+      pendingSync = null;
+      try
+      {
+        tx.EndSync(committed);
+      }
+      finally
+      {
+        Database.EndDeferredSync();
+        if (releaseWriterGateAfterSync)
+        {
+          releaseWriterGateAfterSync = false;
+          ReleaseWriterGate();
+        }
+      }
+    }
+    // ZoneTree reports a conflict before the sync, so a deferred commit ends committed or failed.
+    if (!committed)
+      throw ZoneTreeSqlException.Conflict();
+  }
+
+  /// <summary>
+  /// Whether a statement takes the writer gate in serialized-writer mode, so an async method can await
+  /// it first: autocommit DML, BEGIN IMMEDIATE and EXCLUSIVE, SAVEPOINT, and the first write of a
+  /// transaction. DDL is left out: it takes the DDL gate before the writer gate, and taking them the
+  /// other way round could deadlock. So is an autocommit DELETE without WHERE, which may run as a
+  /// truncate, which takes no writer gate (<see cref="TryTruncate"/>).
+  /// </summary>
+  internal bool NeedsWriterGate(Statement syntax)
+  {
+    if (holdsWriterGate || ReadOnly || Database.Options.WriteConcurrency != WriteConcurrency.Serialized)
+      return false;
+    // A read-only transaction refuses the write before the gate.
+    var writable = !explicitActive || !(explicitReadOnly || explicitTx is { IsReadOnly: true });
+    return syntax switch
+    {
+      InsertStatement or UpdateStatement or SavepointStatement => writable,
+      DeleteStatement d => writable && (explicitActive || d.Where != null || d.Returning != null || d.OrderBy != null || d.Limit != null),
+      BeginStatement b => !explicitActive && b.Mode != TransactionMode.Deferred && !b.ReadOnly,
+      _ => false,
+    };
+  }
+
+  /// <summary>
+  /// Takes the writer gate ahead of the statement an async method runs, without holding the thread:
+  /// the statement's <see cref="AcquireWriterGate"/> finds it held and claims it. The wait honors the
+  /// busy timeout and fails as the synchronous one does, with <see cref="ZoneTreeSqlErrorCode.Busy"/>;
+  /// a cancelled token stops it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  internal async ValueTask TakeWriterGateAheadAsync(CancellationToken cancellationToken)
+  {
+    bool taken;
+    try
+    {
+      taken = await Database.WriterGate.WaitAsync(BusyTimeout, cancellationToken).ConfigureAwait(false);
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      throw ZoneTreeSqlException.Interrupted();
+    }
+    if (!taken)
+      throw WriterGateBusy();
+    holdsWriterGate = true;
+    writerGateAhead = true;
+  }
+
+  /// <summary>Releases a writer gate taken ahead that no statement claimed.</summary>
+  internal void ReleaseWriterGateAhead()
+  {
+    if (!writerGateAhead)
+      return;
+    writerGateAhead = false;
+    ReleaseWriterGate();
   }
 
   /// <summary>The session's TEMP tables, indexes, views and triggers.</summary>
@@ -402,6 +568,41 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return changes;
   }
 
+  /// <summary>
+  /// Runs every statement of the text as <see cref="Execute(string, object[])"/> does, without holding the
+  /// thread while a statement waits for the writer gate or for the sync of a durable commit
+  /// (<see cref="ZoneTreeSqlStatement.ExecuteAsync"/>). Each statement's commit is durable and visible
+  /// before the next one runs. When nothing waits, it completes synchronously and allocates no task.
+  /// </summary>
+  public ValueTask<long> ExecuteAsync(string sql, params object[] parameters) => ExecuteAsync(sql, CancellationToken.None, parameters);
+
+  /// <summary>
+  /// Runs every statement of the text as <see cref="ExecuteAsync(string, object[])"/> does. A token
+  /// cancelled before a statement starts fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>, and one
+  /// cancelled while a statement works interrupts it as <see cref="Interrupt"/> does.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  public async ValueTask<long> ExecuteAsync(string sql, CancellationToken cancellationToken, params object[] parameters)
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    long changes = 0;
+    var statements = Database.Parse(sql);
+    for (var i = 0; i < statements.Count; ++i)
+    {
+      var s = RentStatement(sql, statements[i]);
+      try
+      {
+        s.BindAll(parameters);
+        changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+      }
+      finally
+      {
+        ReturnStatement(s);
+      }
+    }
+    return changes;
+  }
+
   /// <summary>Runs a query and returns the first column of the first row, or null.</summary>
   public object ExecuteScalar(string sql, params object[] parameters)
   {
@@ -512,7 +713,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       if (explicitTx.IsReadOnly)
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
-      if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized && !holdsWriterGate)
+      // Returns at once when the gate is held: it claims a gate an async method took ahead.
+      if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
         AcquireWriterGate();
     }
     return explicitTx;
@@ -521,16 +723,29 @@ public sealed class ZoneTreeSqlSession : IDisposable
   void AcquireWriterGate()
   {
     if (holdsWriterGate)
+    {
+      // Held by the transaction, or taken ahead by an async method for this statement, which claims it.
+      writerGateAhead = false;
       return;
+    }
     if (!Database.WriterGate.Wait(BusyTimeout))
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, "database is locked");
+      throw WriterGateBusy();
     holdsWriterGate = true;
   }
+
+  static ZoneTreeSqlException WriterGateBusy() => new(ZoneTreeSqlErrorCode.Busy, "database is locked");
 
   void ReleaseWriterGate()
   {
     if (!holdsWriterGate)
       return;
+    // A commit whose sync an async method awaits keeps the gate until the commit is visible, as a
+    // blocking commit does: a writer that took it earlier would begin before the commit and conflict.
+    if (pendingSync != null)
+    {
+      releaseWriterGateAfterSync = true;
+      return;
+    }
     holdsWriterGate = false;
     Database.WriterGate.Release();
   }
@@ -636,6 +851,98 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>
+  /// Runs a body in a transaction and commits it, retrying it on a conflict, as <see cref="Execute{T}"/>
+  /// does, without holding the thread while the commit's sync runs (<see cref="CommitAsync"/>) or between
+  /// attempts. The body runs synchronously: an async lambda would commit before its awaits. In
+  /// serialized-writer mode each attempt awaits the writer gate first and begins as BEGIN IMMEDIATE does,
+  /// where <see cref="Execute{T}"/> takes the gate at the body's first write; the attempt then cannot
+  /// conflict. When nothing waits, it completes synchronously and allocates no task.
+  /// </summary>
+  public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+    ObjectDisposedException.ThrowIf(disposed, this);
+    if (InTransaction)
+      throw new InvalidOperationException("A transaction is already active.");
+    return RunTransactionAsync(body, maxAttempts);
+  }
+
+  /// <summary>Runs a body in a transaction and commits it, retrying it on a conflict (see <see cref="ExecuteAsync{T}"/>).</summary>
+  public ValueTask ExecuteAsync(Action<ZoneTreeSqlSession> body, int maxAttempts = 10)
+  {
+    ArgumentNullException.ThrowIfNull(body);
+    var run = ExecuteAsync<object>(s =>
+    {
+      body(s);
+      return null;
+    }, maxAttempts);
+    return run.IsCompletedSuccessfully ? default : AwaitTransactionAsync(run);
+  }
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  static async ValueTask AwaitTransactionAsync(ValueTask<object> run) => await run.ConfigureAwait(false);
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+  async ValueTask<T> RunTransactionAsync<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts)
+  {
+    for (var attempt = 1; ; ++attempt)
+    {
+      try
+      {
+        await BeginAttemptAsync().ConfigureAwait(false);
+        var result = body(this);
+        await CommitAsync().ConfigureAwait(false);
+        return result;
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy && attempt < maxAttempts)
+      {
+        if (InTransaction)
+          Rollback();
+        if (attempt >= 2)
+          await Task.Delay(Random.Shared.Next(0, Math.Min(attempt * 2, 20))).ConfigureAwait(false);
+      }
+      catch
+      {
+        if (InTransaction)
+          Rollback();
+        throw;
+      }
+    }
+  }
+
+  /// <summary>
+  /// Begins an attempt of <see cref="ExecuteAsync{T}"/>: as <see cref="BeginTransaction"/> does, or in
+  /// serialized-writer mode, where the synchronous body would block at its first write, as BEGIN
+  /// IMMEDIATE does after the gate was awaited. A gate that stays taken fails with
+  /// <see cref="ZoneTreeSqlErrorCode.Busy"/>, which retries the attempt, as at a first write.
+  /// </summary>
+  ValueTask BeginAttemptAsync()
+  {
+    if (ReadOnly || Database.Options.WriteConcurrency != WriteConcurrency.Serialized)
+    {
+      BeginTransaction();
+      return default;
+    }
+    return BeginImmediateAsync();
+  }
+
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  async ValueTask BeginImmediateAsync()
+  {
+    await TakeWriterGateAheadAsync(CancellationToken.None).ConfigureAwait(false);
+    try
+    {
+      Begin(new BeginStatement { Mode = TransactionMode.Immediate });
+    }
+    finally
+    {
+      // Begin claimed it, unless it failed.
+      ReleaseWriterGateAhead();
+    }
+  }
+
+  /// <summary>
   /// Commits the explicit transaction, as COMMIT does. A conflict fails it with
   /// <see cref="ZoneTreeSqlErrorCode.Busy"/> and rolls it back; a violated deferred foreign key fails
   /// it and leaves it open. Fails with <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open.
@@ -659,6 +966,32 @@ public sealed class ZoneTreeSqlSession : IDisposable
     finally
     {
       EndExplicit();
+    }
+  }
+
+  /// <summary>
+  /// Commits the explicit transaction as <see cref="Commit"/> does, without holding the thread while a
+  /// durable commit's sync runs (<see cref="Synchronous"/> FULL): it returns once the commit is durable
+  /// and visible. When nothing waits, it completes synchronously and allocates no task. A transaction
+  /// with DDL commits under the schema lock, and blocks as <see cref="Commit"/> does. A token cancelled
+  /// before the call fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/> and leaves the transaction
+  /// open; a commit, once started, is not abandoned.
+  /// </summary>
+  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+  public async ValueTask CommitAsync(CancellationToken cancellationToken = default)
+  {
+    if (cancellationToken.IsCancellationRequested)
+      throw ZoneTreeSqlException.Interrupted();
+    try
+    {
+      // A commit has no work to interrupt: the token counts only before it.
+      using (EnterAsync(CancellationToken.None))
+        Commit();
+    }
+    finally
+    {
+      if (pendingSync != null)
+        await AwaitSync().ConfigureAwait(false);
     }
   }
 
@@ -712,12 +1045,32 @@ public sealed class ZoneTreeSqlSession : IDisposable
           }
         }
       }
-      return tx.TryCommit(Durable);
+      if (!deferSync || pendingSync != null)
+        return tx.TryCommit(Durable);
+      return TryCommitDeferringSync(tx);
     }
     finally
     {
       Database.SchemaLock.ExitReadLock();
     }
+  }
+
+  /// <summary>
+  /// Commits for an async method, under the schema lock: a durable commit whose sync has not ended
+  /// returns true at once, decided, and leaves the sync for the method to await (<see cref="AwaitSync"/>).
+  /// </summary>
+  bool TryCommitDeferringSync(Transaction tx)
+  {
+    if (!tx.TryCommit(Durable, deferSync: true, out var sync))
+      return false;
+    if (sync != null)
+    {
+      syncTransaction = tx;
+      pendingSync = sync;
+      // Counted before the commit leaves the lock: a truncate waits until it is visible (TryTruncate).
+      Database.BeginDeferredSync();
+    }
+    return true;
   }
 
   /// <summary>
@@ -822,8 +1175,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   {
     removed = 0;
     var table = plan.Table;
+    // A commit of this session awaiting its sync would hold up the count (WaitForDeferredSyncs).
     if (statement.Where != null || statement.Returning != null || statement.OrderBy != null || statement.Limit != null
-        || plan.Returning != null || table.View != null || table.Temporary || !table.IsCurrent)
+        || plan.Returning != null || table.View != null || table.Temporary || !table.IsCurrent || pendingSync != null)
       return false;
     var catalog = Catalog;
     if (catalog.TriggersOf(table.Name).Any(t => t.Event == TriggerEvent.Delete))
@@ -860,6 +1214,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
           Database.SchemaLock.EnterWriteLock();
           try
           {
+            // The count's snapshot holds every commit that left the lock before its sync, as it would if
+            // those commits had blocked under the lock until visible.
+            Database.WaitForDeferredSyncs();
             rows = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
             // The count's workers begin here too: no commit lands while the lock is held, so
             // they read at the snapshot of rows (null if one did, and the count runs serially).
