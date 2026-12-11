@@ -3,17 +3,31 @@ using System.Globalization;
 
 namespace ZoneTree.Sql;
 
+/// <summary>How a connection opens its database: the Mode key of the connection string.</summary>
 public enum ZoneTreeSqlOpenMode
 {
+  /// <summary>Reads and writes, and creates the database when it is missing. The default.</summary>
   ReadWriteCreate,
+  /// <summary>Reads and writes an existing database; a missing one fails with <see cref="ZoneTreeSqlErrorCode.CantOpen"/>.</summary>
   ReadWrite,
+  /// <summary>
+  /// Reads an existing database through a read-only session (<see cref="ZoneTreeSqlSession.ReadOnly"/>); a
+  /// missing one fails with <see cref="ZoneTreeSqlErrorCode.CantOpen"/>. Other connections to it may still write.
+  /// </summary>
   ReadOnly,
+  /// <summary>An in-memory database, private or shared by name as <see cref="ZoneTreeSqlCacheMode"/> says.</summary>
   Memory,
 }
 
+/// <summary>Whether connections share an in-memory database: the Cache key of the connection string.</summary>
 public enum ZoneTreeSqlCacheMode
 {
+  /// <summary>Each connection opens its own in-memory database. The default.</summary>
   Private,
+  /// <summary>
+  /// Connections with <see cref="ZoneTreeSqlOpenMode.Memory"/> and the same Data Source share one in-memory
+  /// database, which lives while one of them is open.
+  /// </summary>
   Shared,
 }
 
@@ -23,10 +37,12 @@ public enum ZoneTreeSqlCacheMode
 /// </summary>
 public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuilder
 {
+  /// <summary>Creates a builder with an empty connection string.</summary>
   public ZoneTreeSqlConnectionStringBuilder()
   {
   }
 
+  /// <summary>Creates a builder from a connection string.</summary>
   public ZoneTreeSqlConnectionStringBuilder(string connectionString)
   {
     ConnectionString = connectionString;
@@ -42,6 +58,10 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
     return null;
   }
 
+  /// <summary>
+  /// Data Source (also DataSource or Filename): the database's directory, or its file with Single File,
+  /// or ":memory:" for a private in-memory database, or a name for <see cref="ZoneTreeSqlOpenMode.Memory"/>.
+  /// </summary>
   public string DataSource
   {
     get => Get("Data Source", "DataSource", "Filename");
@@ -58,24 +78,34 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
     set => this["Single File"] = value;
   }
 
+  /// <summary>Mode: how the connection opens the database, <see cref="ZoneTreeSqlOpenMode.ReadWriteCreate"/> by default.</summary>
   public ZoneTreeSqlOpenMode Mode
   {
     get => Enum.TryParse<ZoneTreeSqlOpenMode>(Get("Mode"), true, out var m) ? m : ZoneTreeSqlOpenMode.ReadWriteCreate;
     set => this["Mode"] = value.ToString();
   }
 
+  /// <summary>Cache: whether connections share an in-memory database, <see cref="ZoneTreeSqlCacheMode.Private"/> by default.</summary>
   public ZoneTreeSqlCacheMode Cache
   {
     get => Enum.TryParse<ZoneTreeSqlCacheMode>(Get("Cache"), true, out var m) ? m : ZoneTreeSqlCacheMode.Private;
     set => this["Cache"] = value.ToString();
   }
 
+  /// <summary>
+  /// Synchronous: how the connection's commits wait for the disk, <see cref="SynchronousMode.Normal"/> by
+  /// default (<see cref="ZoneTreeSqlOptions.Synchronous"/>).
+  /// </summary>
   public SynchronousMode Synchronous
   {
     get => Enum.TryParse<SynchronousMode>(Get("Synchronous"), true, out var m) ? m : SynchronousMode.Normal;
     set => this["Synchronous"] = value.ToString();
   }
 
+  /// <summary>
+  /// Write Concurrency: how writing transactions run concurrently, <see cref="Sql.WriteConcurrency.Optimistic"/>
+  /// by default. Set when the database opens: connections that share it get the setting of the first.
+  /// </summary>
   public WriteConcurrency WriteConcurrency
   {
     get => Enum.TryParse<WriteConcurrency>(Get("Write Concurrency", "WriteConcurrency"), true, out var m) ? m : WriteConcurrency.Optimistic;
@@ -89,6 +119,7 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
     set => this["Busy Timeout"] = value.ToString(CultureInfo.InvariantCulture);
   }
 
+  /// <summary>Foreign Keys: enforces foreign key constraints. True by default.</summary>
   public bool ForeignKeys
   {
     get => !bool.TryParse(Get("Foreign Keys", "ForeignKeys"), out var b) || b;

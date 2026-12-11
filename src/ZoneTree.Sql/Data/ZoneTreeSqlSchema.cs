@@ -30,10 +30,17 @@ public sealed partial class ZoneTreeSqlConnection
     ("Triggers", ["Catalog", "Schema", "Table", "Trigger"]),
   ];
 
+  /// <summary>The MetaDataCollections collection: the schema collections this connection has.</summary>
   public override DataTable GetSchema() => GetSchema(DbMetaDataCollectionNames.MetaDataCollections);
 
+  /// <summary>A schema collection, unfiltered. The name is matched without regard to case.</summary>
   public override DataTable GetSchema(string collectionName) => GetSchema(collectionName, null);
 
+  /// <summary>
+  /// A schema collection, filtered by restriction values in the order <c>GetSchema("Restrictions")</c>
+  /// lists them; a null value matches anything. An unknown collection or too many restrictions
+  /// throw <see cref="ArgumentException"/>.
+  /// </summary>
   public override DataTable GetSchema(string collectionName, string[] restrictionValues)
   {
     ArgumentNullException.ThrowIfNull(collectionName);

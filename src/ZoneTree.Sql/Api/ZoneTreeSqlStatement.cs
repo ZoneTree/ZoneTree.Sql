@@ -150,12 +150,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       parameters[i] = SqlValue.Null;
   }
 
+  /// <summary>The SQL text the statement was prepared from: for a statement of a script, the whole script.</summary>
   public string Sql { get; }
 
   internal Statement Syntax { get; }
 
   internal bool IsBroken { get; private set; }
 
+  /// <summary>The session the statement runs in.</summary>
   public ZoneTreeSqlSession Session => session;
 
   /// <summary>The largest parameter number.</summary>
@@ -165,6 +167,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   public int ParameterIndex(string name) =>
       names != null && names.TryGetValue(name, out var index) ? index : 0;
 
+  /// <summary>The names of the named parameters, as the SQL writes them: ":a", "@a" or "$a".</summary>
   public IEnumerable<string> ParameterNames => names?.Keys.Where(k => k.Length > 0 && k[0] is ':' or '@' or '$') ?? [];
 
   // ───────────────────────────── Binding ─────────────────────────────
@@ -177,41 +180,63 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       Reset();
   }
 
+  /// <summary>
+  /// Binds a value to a parameter, numbered from 1. A number outside 1 to <see cref="ParameterCount"/>
+  /// fails with <see cref="ZoneTreeSqlErrorCode.Range"/>. Binding during an execution resets the
+  /// statement first; other bindings stay.
+  /// </summary>
   public void Bind(int index, in SqlValue value)
   {
     CheckIndex(index);
     parameters[index - 1] = value;
   }
 
+  /// <summary>Binds an INTEGER.</summary>
   public void Bind(int index, long value) => Bind(index, SqlValue.Integer(value));
 
+  /// <summary>Binds an INTEGER.</summary>
   public void Bind(int index, int value) => Bind(index, SqlValue.Integer(value));
 
+  /// <summary>Binds a REAL; NaN binds NULL.</summary>
   public void Bind(int index, double value) => Bind(index, SqlValue.Real(value));
 
+  /// <summary>Binds a BOOLEAN.</summary>
   public void Bind(int index, bool value) => Bind(index, SqlValue.Boolean(value));
 
+  /// <summary>Binds a DECIMAL.</summary>
   public void Bind(int index, decimal value) => Bind(index, SqlValue.Decimal(value));
 
+  /// <summary>Binds a UUID.</summary>
   public void Bind(int index, Guid value) => Bind(index, SqlValue.Uuid(value));
 
+  /// <summary>Binds a TIMESTAMP: the ticks of the value; its <see cref="DateTime.Kind"/> is not kept.</summary>
   public void Bind(int index, DateTime value) => Bind(index, SqlValue.Timestamp(value));
 
+  /// <summary>Binds a DATE.</summary>
   public void Bind(int index, DateOnly value) => Bind(index, SqlValue.Date(value));
 
+  /// <summary>Binds a TIME.</summary>
   public void Bind(int index, TimeOnly value) => Bind(index, SqlValue.Time(value));
 
+  /// <summary>Binds TEXT; null binds NULL.</summary>
   public void Bind(int index, string value) => Bind(index, value == null ? SqlValue.Null : SqlValue.Text(value));
 
   /// <summary>Binds UTF-8 text without converting it.</summary>
   public void BindUtf8(int index, byte[] utf8) => Bind(index, utf8 == null ? SqlValue.Null : SqlValue.Text(utf8));
 
+  /// <summary>Binds a BLOB without copying the array; null binds NULL.</summary>
   public void Bind(int index, byte[] value) => Bind(index, value == null ? SqlValue.Null : SqlValue.Blob(value));
 
+  /// <summary>Binds NULL.</summary>
   public void BindNull(int index) => Bind(index, SqlValue.Null);
 
+  /// <summary>Binds a .NET value, converted as <see cref="SqlValue.FromObject"/> converts it.</summary>
   public void Bind(int index, object value) => Bind(index, SqlValue.FromObject(value));
 
+  /// <summary>
+  /// Binds a .NET value to a named parameter: ":a", "@a", "$a" or just "a". A name the
+  /// statement does not have fails with <see cref="ZoneTreeSqlErrorCode.Range"/>.
+  /// </summary>
   public void Bind(string name, object value)
   {
     var index = ParameterIndex(name);
@@ -229,6 +254,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       Bind(i + 1, values[i]);
   }
 
+  /// <summary>Binds NULL to every parameter, after resetting the statement when it is running.</summary>
   public void ClearBindings()
   {
     if (started)
@@ -239,6 +265,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // ───────────────────────────── Columns ─────────────────────────────
 
+  /// <summary>
+  /// The number of result columns: a query's, or the RETURNING columns of an INSERT, UPDATE or
+  /// DELETE; 0 for other statements. PRAGMA and EXPLAIN have theirs once they run.
+  /// </summary>
   public int ColumnCount
   {
     get
@@ -266,12 +296,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
   }
 
+  /// <summary>The name of a result column, numbered from 0.</summary>
   public string GetName(int column)
   {
     EnsureColumns();
     return columns[column].Name;
   }
 
+  /// <summary>The type of a result column, numbered from 0.</summary>
   public SqlType GetColumnType(int column)
   {
     EnsureColumns();
@@ -341,10 +373,21 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>Counts the rows stepped to, so a part read of a value can tell that the row moved on.</summary>
   internal long RowNumber { get; private set; }
 
+  /// <summary>
+  /// True when the current row's value at a column, numbered from 0, is NULL. Reading a column
+  /// with no current row fails with <see cref="ZoneTreeSqlErrorCode.Misuse"/>.
+  /// </summary>
   public bool IsNull(int column) => Current(column).IsNull(row);
 
+  /// <summary>The current row's value at a column. TEXT and BLOB values point into the stored row: no copy.</summary>
   public SqlValue GetValue(int column) => Value(column).Get(row);
 
+  /// <summary>
+  /// The current row's value at a column as an integer. A REAL is truncated toward zero and
+  /// saturates at the range of <see cref="long"/>; a DECIMAL is truncated; BOOLEAN, DATE, TIME and
+  /// TIMESTAMP give their 64-bit form (0 or 1, day number, ticks); other types convert their text's
+  /// leading number, as SQLite does. NULL reads as 0.
+  /// </summary>
   public long GetInt64(int column)
   {
     var v = Current(column);
@@ -364,8 +407,17 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
   }
 
+  /// <summary>
+  /// <see cref="GetInt64"/> as an <see cref="int"/>; a value out of its range throws
+  /// <see cref="OverflowException"/>.
+  /// </summary>
   public int GetInt32(int column) => checked((int)GetInt64(column));
 
+  /// <summary>
+  /// The current row's value at a column as a double. INTEGER and DECIMAL convert, BOOLEAN, DATE,
+  /// TIME and TIMESTAMP give their 64-bit form, other types convert their text's leading number.
+  /// NULL reads as 0.
+  /// </summary>
   public double GetDouble(int column)
   {
     var v = Current(column);
@@ -381,12 +433,17 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     };
   }
 
+  /// <summary>
+  /// The current row's value at a column as a decimal, converted as CAST(x AS DECIMAL) converts it.
+  /// NULL reads as 0.
+  /// </summary>
   public decimal GetDecimal(int column)
   {
     var value = GetValue(column);
     return value.IsNull ? 0 : Comparison.ToDecimal(Conversions.Cast(value, SqlType.Decimal));
   }
 
+  /// <summary>True when <see cref="GetInt64"/> is not 0.</summary>
   public bool GetBoolean(int column) => GetInt64(column) != 0;
 
   /// <summary>The text of a column as UTF-8, pointing into the stored row: no copy.</summary>
@@ -401,6 +458,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     return Encoding.UTF8.GetBytes(v.Get(row).ToString());
   }
 
+  /// <summary>
+  /// The current row's value at a column as a string: TEXT decoded from UTF-8, other types as
+  /// <see cref="SqlValue.ToString"/> writes them. Null for NULL.
+  /// </summary>
   public string GetString(int column)
   {
     var v = Value(column);
@@ -415,6 +476,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     return v.Get(row).ToString();
   }
 
+  /// <summary>
+  /// The current row's value at a column copied to a new array: the bytes of a BLOB, the UTF-8 of
+  /// TEXT, or the UTF-8 of another type's text. Null for NULL.
+  /// </summary>
   public byte[] GetBlob(int column)
   {
     var v = Value(column);
@@ -995,6 +1060,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   bool disposed;
 
+  /// <summary>
+  /// Ends the statement. Its plan goes back to the session, and the next statement of the same SQL
+  /// in the session takes it instead of planning again.
+  /// </summary>
   public void Dispose()
   {
     if (disposed)

@@ -6,6 +6,7 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql;
 
+/// <summary>A parameter of a <see cref="ZoneTreeSqlCommand"/>, bound by name or, without one, by position.</summary>
 public sealed class ZoneTreeSqlParameter : DbParameter
 {
   string parameterName = "";
@@ -14,16 +15,23 @@ public sealed class ZoneTreeSqlParameter : DbParameter
 
   DbType? dbType;
 
+  /// <summary>Creates a parameter with no name and a null value.</summary>
   public ZoneTreeSqlParameter()
   {
   }
 
+  /// <summary>Creates a parameter with a name and a value.</summary>
   public ZoneTreeSqlParameter(string name, object value)
   {
     ParameterName = name;
     Value = value;
   }
 
+  /// <summary>
+  /// The parameter's type. Unset, it follows <see cref="Value"/>. Set, it changes how the value binds
+  /// in three cases: a <see cref="DateTime"/> as <see cref="DbType.Date"/> binds a DATE, as
+  /// <see cref="DbType.Time"/> a TIME, and a string as <see cref="DbType.Guid"/> binds a UUID.
+  /// </summary>
   public override DbType DbType
   {
     get => dbType ?? InferDbType(value);
@@ -52,6 +60,7 @@ public sealed class ZoneTreeSqlParameter : DbParameter
     _ => DbType.Object,
   };
 
+  /// <summary>Always <see cref="ParameterDirection.Input"/>: setting another direction throws <see cref="NotSupportedException"/>.</summary>
   public override ParameterDirection Direction
   {
     get => ParameterDirection.Input;
@@ -62,8 +71,14 @@ public sealed class ZoneTreeSqlParameter : DbParameter
     }
   }
 
+  /// <inheritdoc/>
   public override bool IsNullable { get; set; }
 
+  /// <summary>
+  /// The name, with or without its prefix ("@a", ":a", "$a" or "a"), matched without regard to
+  /// case. An empty name binds by position: the n-th unnamed parameter binds parameter number n.
+  /// Null sets the empty name.
+  /// </summary>
   [AllowNull]
   public override string ParameterName
   {
@@ -71,19 +86,24 @@ public sealed class ZoneTreeSqlParameter : DbParameter
     set => parameterName = value ?? "";
   }
 
+  /// <summary>Not used: values bind whole.</summary>
   public override int Size { get; set; }
 
+  /// <inheritdoc/>
   [AllowNull]
   public override string SourceColumn { get; set; } = "";
 
+  /// <inheritdoc/>
   public override bool SourceColumnNullMapping { get; set; }
 
+  /// <summary>The value to bind: null or <see cref="DBNull"/> for NULL, or a type <see cref="SqlValue.FromObject"/> converts.</summary>
   public override object Value
   {
     get => value;
     set => this.value = value;
   }
 
+  /// <summary>Clears a set <see cref="DbType"/>, so it follows <see cref="Value"/> again.</summary>
   public override void ResetDbType() => dbType = null;
 
   /// <summary>The value as a SQL value, honoring DbType where it changes the meaning.</summary>
@@ -106,20 +126,28 @@ public sealed class ZoneTreeSqlParameter : DbParameter
   }
 }
 
+/// <summary>
+/// The parameters of a <see cref="ZoneTreeSqlCommand"/>. Names match with or without their prefix,
+/// without regard to case.
+/// </summary>
 public sealed class ZoneTreeSqlParameterCollection : DbParameterCollection
 {
   readonly List<ZoneTreeSqlParameter> parameters = [];
 
+  /// <inheritdoc/>
   public override int Count => parameters.Count;
 
+  /// <inheritdoc/>
   public override object SyncRoot => ((ICollection)parameters).SyncRoot;
 
+  /// <summary>The parameter at an index.</summary>
   public new ZoneTreeSqlParameter this[int index]
   {
     get => parameters[index];
     set => parameters[index] = value;
   }
 
+  /// <summary>The parameter with a name; <see cref="IndexOutOfRangeException"/> when there is none.</summary>
   public new ZoneTreeSqlParameter this[string name]
   {
     get => parameters[IndexOfChecked(name)];
@@ -134,38 +162,49 @@ public sealed class ZoneTreeSqlParameterCollection : DbParameterCollection
     return i;
   }
 
+  /// <summary>Adds a parameter and returns it.</summary>
   public ZoneTreeSqlParameter Add(ZoneTreeSqlParameter parameter)
   {
     parameters.Add(parameter);
     return parameter;
   }
 
+  /// <summary>Adds a parameter with a name and a value and returns it.</summary>
   public ZoneTreeSqlParameter AddWithValue(string name, object value) => Add(new ZoneTreeSqlParameter(name, value));
 
+  /// <inheritdoc/>
   public override int Add(object value)
   {
     parameters.Add((ZoneTreeSqlParameter)value);
     return parameters.Count - 1;
   }
 
+  /// <inheritdoc/>
   public override void AddRange(Array values)
   {
     foreach (var v in values)
       Add(v);
   }
 
+  /// <inheritdoc/>
   public override void Clear() => parameters.Clear();
 
+  /// <inheritdoc/>
   public override bool Contains(object value) => parameters.Contains((ZoneTreeSqlParameter)value);
 
+  /// <inheritdoc/>
   public override bool Contains(string value) => IndexOf(value) >= 0;
 
+  /// <inheritdoc/>
   public override void CopyTo(Array array, int index) => ((ICollection)parameters).CopyTo(array, index);
 
+  /// <inheritdoc/>
   public override IEnumerator GetEnumerator() => parameters.GetEnumerator();
 
+  /// <inheritdoc/>
   public override int IndexOf(object value) => parameters.IndexOf((ZoneTreeSqlParameter)value);
 
+  /// <inheritdoc/>
   public override int IndexOf(string parameterName)
   {
     for (var i = 0; i < parameters.Count; ++i)
@@ -186,20 +225,28 @@ public sealed class ZoneTreeSqlParameterCollection : DbParameterCollection
   internal static string Strip(string name) =>
       name.Length > 0 && name[0] is '@' or ':' or '$' ? name[1..] : name;
 
+  /// <inheritdoc/>
   public override void Insert(int index, object value) => parameters.Insert(index, (ZoneTreeSqlParameter)value);
 
+  /// <inheritdoc/>
   public override void Remove(object value) => parameters.Remove((ZoneTreeSqlParameter)value);
 
+  /// <inheritdoc/>
   public override void RemoveAt(int index) => parameters.RemoveAt(index);
 
+  /// <inheritdoc/>
   public override void RemoveAt(string parameterName) => parameters.RemoveAt(IndexOfChecked(parameterName));
 
+  /// <inheritdoc/>
   protected override DbParameter GetParameter(int index) => parameters[index];
 
+  /// <inheritdoc/>
   protected override DbParameter GetParameter(string parameterName) => parameters[IndexOfChecked(parameterName)];
 
+  /// <inheritdoc/>
   protected override void SetParameter(int index, DbParameter value) => parameters[index] = (ZoneTreeSqlParameter)value;
 
+  /// <inheritdoc/>
   protected override void SetParameter(string parameterName, DbParameter value) =>
       parameters[IndexOfChecked(parameterName)] = (ZoneTreeSqlParameter)value;
 
@@ -226,16 +273,19 @@ public sealed class ZoneTreeSqlCommand : DbCommand
 
   internal ZoneTreeSqlDataReader ActiveReader { get; set; }
 
+  /// <summary>Creates a command with no text and no connection.</summary>
   public ZoneTreeSqlCommand()
   {
   }
 
+  /// <summary>Creates a command with its SQL text and, optionally, its connection.</summary>
   public ZoneTreeSqlCommand(string commandText, ZoneTreeSqlConnection connection = null)
   {
     CommandText = commandText;
     Connection = connection;
   }
 
+  /// <summary>The SQL text: one statement, or several separated by semicolons. Null sets the empty text.</summary>
   [AllowNull]
   public override string CommandText
   {
@@ -265,6 +315,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     }
   }
 
+  /// <summary>Always <see cref="CommandType.Text"/>: setting another type throws <see cref="NotSupportedException"/>.</summary>
   public override CommandType CommandType
   {
     get => CommandType.Text;
@@ -275,10 +326,13 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     }
   }
 
+  /// <inheritdoc/>
   public override bool DesignTimeVisible { get; set; }
 
+  /// <inheritdoc/>
   public override UpdateRowSource UpdatedRowSource { get; set; }
 
+  /// <summary>The connection the command runs on.</summary>
   public new ZoneTreeSqlConnection Connection
   {
     get => connection;
@@ -290,26 +344,36 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     }
   }
 
+  /// <inheritdoc/>
   protected override DbConnection DbConnection
   {
     get => connection;
     set => Connection = (ZoneTreeSqlConnection)value;
   }
 
+  /// <summary>The parameters, bound by name or, without one, by position.</summary>
   public new ZoneTreeSqlParameterCollection Parameters => parameters;
 
+  /// <inheritdoc/>
   protected override DbParameterCollection DbParameterCollection => parameters;
 
+  /// <summary>
+  /// The transaction the command belongs to, for code that sets it. Statements run in the
+  /// connection's open transaction whether it is set or not.
+  /// </summary>
   public new ZoneTreeSqlTransaction Transaction { get; set; }
 
+  /// <inheritdoc/>
   protected override DbTransaction DbTransaction
   {
     get => Transaction;
     set => Transaction = (ZoneTreeSqlTransaction)value;
   }
 
+  /// <summary>Creates a parameter.</summary>
   public new ZoneTreeSqlParameter CreateParameter() => new();
 
+  /// <inheritdoc/>
   protected override DbParameter CreateDbParameter() => CreateParameter();
 
   /// <summary>
@@ -319,6 +383,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   /// </summary>
   public override void Cancel() => connection?.Session?.Interrupt();
 
+  /// <summary>
+  /// Parses the text and takes its statements from the connection's statement cache. Binding and
+  /// planning happen at the first execution. The connection must be open.
+  /// </summary>
   public override void Prepare() => Statements();
 
   ZoneTreeSqlSession Session
@@ -402,6 +470,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     _ = bound;
   }
 
+  /// <summary>
+  /// Runs every statement of the text. Returns the rows its INSERT, UPDATE and DELETE statements
+  /// changed, summed, or -1 when it has none.
+  /// </summary>
   public override int ExecuteNonQuery()
   {
     var list = Statements();
@@ -417,6 +489,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     return (int)Math.Min(changes, int.MaxValue);
   }
 
+  /// <summary>
+  /// Runs every statement of the text. Returns the first column of the first row a statement
+  /// returns, <see cref="DBNull"/> for a NULL, or null when none returns a row.
+  /// </summary>
   public override object ExecuteScalar()
   {
     var list = Statements();
@@ -442,8 +518,13 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     return result;
   }
 
+  /// <summary>Runs the text and returns a reader over its result sets.</summary>
   public new ZoneTreeSqlDataReader ExecuteReader() => ExecuteReader(CommandBehavior.Default);
 
+  /// <summary>
+  /// Runs the text and returns a reader over its result sets. A reader of this command that is
+  /// still open closes first.
+  /// </summary>
   public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior)
   {
     if (ActiveReader != null)
@@ -453,8 +534,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     return reader;
   }
 
+  /// <inheritdoc/>
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => ExecuteReader(behavior);
 
+  /// <inheritdoc/>
   protected override void Dispose(bool disposing)
   {
     if (disposing)

@@ -7,9 +7,17 @@ namespace ZoneTree.Sql;
 /// </summary>
 public enum ZoneTreeSqlErrorCode
 {
+  /// <summary>
+  /// An SQL error with no more specific code: a syntax error, an unknown table, column or
+  /// function, or a statement that cannot run in the current state.
+  /// </summary>
   Error = 1,
+  /// <summary>An internal error, as SQLite's SQLITE_INTERNAL. This version does not raise it.</summary>
   Internal = 2,
-  /// <summary>A conflicting transaction committed first. Retry the transaction.</summary>
+  /// <summary>
+  /// A conflicting transaction committed first, or in serialized-writer mode the writer lock stayed
+  /// taken past the busy timeout. Retry the transaction.
+  /// </summary>
   Busy = 5,
   /// <summary>A lock could not be taken in time.</summary>
   Locked = 6,
@@ -18,18 +26,47 @@ public enum ZoneTreeSqlErrorCode
   /// for rows that cannot spill to disk.
   /// </summary>
   NoMem = 7,
+  /// <summary>
+  /// A write was refused: the database was opened read-only, the session is read-only
+  /// (<see cref="ZoneTreeSqlSession.ReadOnly"/>), or the transaction began READ ONLY.
+  /// </summary>
   ReadOnly = 8,
+  /// <summary>
+  /// The statement was stopped: by <see cref="ZoneTreeSqlSession.Interrupt"/>, by a command's
+  /// cancellation, or by its timeout (<see cref="ZoneTreeSqlStatement.Timeout"/>).
+  /// </summary>
   Interrupt = 9,
+  /// <summary>A disk read or write failed, such as one of a statement spilling to disk.</summary>
   IoErr = 10,
+  /// <summary>
+  /// The stored data is malformed: an unknown catalog or row format, or a missing or misfit
+  /// chunk of an out-of-row value.
+  /// </summary>
   Corrupt = 11,
+  /// <summary>The disk is full, such as when a statement spills to disk.</summary>
   Full = 13,
+  /// <summary>
+  /// The database could not be opened: it is missing in a mode that does not create it, the
+  /// path is a directory where a file is expected, or another process has it open.
+  /// </summary>
   CantOpen = 14,
   /// <summary>The schema changed after the transaction began. Retry the transaction.</summary>
   Schema = 17,
+  /// <summary>A TEXT or BLOB value is longer than the largest a value may be, 1,000,000,000 bytes.</summary>
   TooBig = 18,
+  /// <summary>
+  /// A constraint was violated, or a trigger's RAISE stopped the statement.
+  /// <see cref="ZoneTreeSqlException.Constraint"/> tells which kind of constraint.
+  /// </summary>
   Constraint = 19,
+  /// <summary>A CAST between types that have no conversion.</summary>
   Mismatch = 20,
+  /// <summary>The API was used out of order, such as reading a column with no current row.</summary>
   Misuse = 21,
+  /// <summary>
+  /// A value out of range: a parameter index or name the statement does not have, or an
+  /// integer or decimal overflow in arithmetic.
+  /// </summary>
   Range = 25,
 }
 
@@ -38,12 +75,22 @@ public enum ZoneTreeSqlErrorCode
 /// </summary>
 public enum ZoneTreeSqlConstraint
 {
+  /// <summary>Not a constraint violation.</summary>
   None,
+  /// <summary>A PRIMARY KEY or rowid that the table already holds.</summary>
   PrimaryKey,
+  /// <summary>A UNIQUE constraint or a unique index failed.</summary>
   Unique,
+  /// <summary>A NOT NULL column got NULL.</summary>
   NotNull,
+  /// <summary>A CHECK constraint failed.</summary>
   Check,
+  /// <summary>A FOREIGN KEY constraint failed.</summary>
   ForeignKey,
+  /// <summary>
+  /// A value cannot be stored as its column's type: it does not convert without loss, it does
+  /// not fit a DECIMAL's precision, or a rowid is NULL.
+  /// </summary>
   DataType,
 }
 
@@ -52,26 +99,39 @@ public enum ZoneTreeSqlConstraint
 /// </summary>
 public class ZoneTreeSqlException : DbException
 {
+  /// <summary>What went wrong.</summary>
   public ZoneTreeSqlErrorCode Code { get; }
 
+  /// <summary>
+  /// The kind of constraint that failed, for <see cref="ZoneTreeSqlErrorCode.Constraint"/>;
+  /// <see cref="ZoneTreeSqlConstraint.None"/> for other errors and for a trigger's RAISE.
+  /// </summary>
   public ZoneTreeSqlConstraint Constraint { get; }
 
+  /// <summary>The <see cref="Code"/> as a number, SQLite's result code for the same error.</summary>
   public override int ErrorCode => (int)Code;
 
+  /// <summary>
+  /// True for <see cref="ZoneTreeSqlErrorCode.Busy"/>, <see cref="ZoneTreeSqlErrorCode.Locked"/> and
+  /// <see cref="ZoneTreeSqlErrorCode.Schema"/>: the transaction may succeed when it runs again.
+  /// </summary>
   public override bool IsTransient => Code is ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema or ZoneTreeSqlErrorCode.Locked;
 
+  /// <summary>Creates an error with a code and a message.</summary>
   public ZoneTreeSqlException(ZoneTreeSqlErrorCode code, string message)
       : base(message)
   {
     Code = code;
   }
 
+  /// <summary>Creates an error with a code, a message and the exception that caused it.</summary>
   public ZoneTreeSqlException(ZoneTreeSqlErrorCode code, string message, Exception inner)
       : base(message, inner)
   {
     Code = code;
   }
 
+  /// <summary>Creates a constraint violation: its code is <see cref="ZoneTreeSqlErrorCode.Constraint"/>.</summary>
   public ZoneTreeSqlException(ZoneTreeSqlConstraint constraint, string message)
       : base(message)
   {

@@ -60,6 +60,9 @@ internal sealed class IndexJoinOp : Operator
 
   DataChunk returned;
 
+  /// <param name="outer">The operator whose rows drive the lookups.</param>
+  /// <param name="table">The inner table.</param>
+  /// <param name="index">The index to look up through, or null for the table's primary key.</param>
   /// <param name="keys">Values over outer rows for the access's leading key columns.</param>
   /// <param name="unique">The keys cover a unique key: a lookup finds at most one row.</param>
   /// <param name="filter">The inner table's own conditions, over its rows, or null.</param>

@@ -84,6 +84,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return false;
   }
 
+  /// <inheritdoc/>
   public override bool Read()
   {
     LeaveRow();
@@ -97,6 +98,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return current.Step();
   }
 
+  /// <summary>Moves to the next statement that returns rows; the statements before it run on the way.</summary>
   public override bool NextResult()
   {
     LeaveRow();
@@ -106,24 +108,39 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return Advance();
   }
 
+  /// <inheritdoc/>
   public override int Depth => 0;
 
+  /// <inheritdoc/>
   public override bool IsClosed => closed;
 
+  /// <summary>
+  /// The rows the INSERT, UPDATE and DELETE statements the reader has run so far changed, or -1 when
+  /// it has run none. Statements that <see cref="Close"/> runs are not counted.
+  /// </summary>
   public override int RecordsAffected => recordsAffected;
 
+  /// <inheritdoc/>
   public override bool HasRows => hasRows;
 
+  /// <inheritdoc/>
   public override int FieldCount => current?.ColumnCount ?? 0;
 
+  /// <inheritdoc/>
   public override object this[int ordinal] => GetValue(ordinal);
 
+  /// <inheritdoc/>
   public override object this[string name] => GetValue(GetOrdinal(name));
 
   ZoneTreeSqlStatement Current => current ?? throw new InvalidOperationException("No result set is open.");
 
+  /// <inheritdoc/>
   public override string GetName(int ordinal) => Current.GetName(ordinal);
 
+  /// <summary>
+  /// The ordinal of a column by name: an exact match first, then one without regard to case.
+  /// Throws <see cref="IndexOutOfRangeException"/> when none matches.
+  /// </summary>
   public override int GetOrdinal(string name)
   {
     var s = Current;
@@ -140,8 +157,16 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     throw new IndexOutOfRangeException($"no column named {name}");
   }
 
+  /// <summary>
+  /// The declared type of a column read from a table, as its CREATE TABLE wrote it; otherwise the
+  /// name of the column's type.
+  /// </summary>
   public override string GetDataTypeName(int ordinal) => Current.GetDeclaredType(ordinal);
 
+  /// <summary>
+  /// The .NET type <see cref="GetValue"/> returns for a column: long, double, string, byte[], bool,
+  /// decimal, DateOnly, TimeOnly, DateTime or Guid, by its SQL type.
+  /// </summary>
   [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties)]
   public override Type GetFieldType(int ordinal) => Current.GetColumnType(ordinal) switch
   {
@@ -158,10 +183,13 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     _ => typeof(object),
   };
 
+  /// <inheritdoc/>
   public override bool IsDBNull(int ordinal) => Current.IsNull(ordinal);
 
+  /// <summary>A column's value as the type <see cref="GetFieldType"/> gives, or <see cref="DBNull"/>.</summary>
   public override object GetValue(int ordinal) => Current.GetValue(ordinal).ToObject();
 
+  /// <inheritdoc/>
   public override int GetValues(object[] values)
   {
     var n = Math.Min(values.Length, FieldCount);
@@ -170,30 +198,53 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return n;
   }
 
+  /// <summary>True when a column's value is not 0, as <see cref="ZoneTreeSqlStatement.GetBoolean"/> reads it.</summary>
   public override bool GetBoolean(int ordinal) => Current.GetBoolean(ordinal);
 
+  /// <summary>
+  /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as a byte; a value out of range
+  /// throws <see cref="OverflowException"/>.
+  /// </summary>
   public override byte GetByte(int ordinal) => checked((byte)Current.GetInt64(ordinal));
 
+  /// <summary>
+  /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as a short; a value out of range
+  /// throws <see cref="OverflowException"/>.
+  /// </summary>
   public override short GetInt16(int ordinal) => checked((short)Current.GetInt64(ordinal));
 
+  /// <summary>
+  /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as an int; a value out of range
+  /// throws <see cref="OverflowException"/>.
+  /// </summary>
   public override int GetInt32(int ordinal) => checked((int)Current.GetInt64(ordinal));
 
+  /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it.</summary>
   public override long GetInt64(int ordinal) => Current.GetInt64(ordinal);
 
+  /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDouble"/> reads it, narrowed to a float.</summary>
   public override float GetFloat(int ordinal) => (float)Current.GetDouble(ordinal);
 
+  /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDouble"/> reads it.</summary>
   public override double GetDouble(int ordinal) => Current.GetDouble(ordinal);
 
+  /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDecimal"/> reads it.</summary>
   public override decimal GetDecimal(int ordinal) => Current.GetDecimal(ordinal);
 
+  /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetString"/> reads it: any type reads as text.</summary>
   public override string GetString(int ordinal) => Current.GetString(ordinal);
 
+  /// <summary>The first character of a column's text; '\0' for empty text or NULL.</summary>
   public override char GetChar(int ordinal)
   {
     var s = Current.GetString(ordinal);
     return string.IsNullOrEmpty(s) ? '\0' : s[0];
   }
 
+  /// <summary>
+  /// A column's value as a GUID: a UUID, TEXT parsed, or a 16-byte BLOB as its bytes. Other types
+  /// throw <see cref="InvalidCastException"/>.
+  /// </summary>
   public override Guid GetGuid(int ordinal)
   {
     var v = Current.GetValue(ordinal);
@@ -206,6 +257,10 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     };
   }
 
+  /// <summary>
+  /// A column's value as a DateTime: a TIMESTAMP; a DATE at midnight; TEXT parsed as a date and
+  /// time; an INTEGER as Unix seconds. Other types throw <see cref="InvalidCastException"/>.
+  /// </summary>
   public override DateTime GetDateTime(int ordinal)
   {
     var v = Current.GetValue(ordinal);
@@ -277,6 +332,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return text;
   }
 
+  /// <summary>
+  /// Copies bytes of a column's value from <paramref name="dataOffset"/>: a BLOB's bytes, or the UTF-8 of text.
+  /// Returns the number copied, or the whole length when <paramref name="buffer"/> is null. A value
+  /// stored out of row is read only in the chunks the call needs.
+  /// </summary>
   public override long GetBytes(int ordinal, long dataOffset, byte[] buffer, int bufferOffset, int length)
   {
     if (Part(ordinal) is { } value)
@@ -295,6 +355,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return n;
   }
 
+  /// <summary>
+  /// Copies characters of a column's text from <paramref name="dataOffset"/>. Returns the number
+  /// copied, or the whole length when <paramref name="buffer"/> is null. Sequential reads of a value
+  /// stored out of row decode it once.
+  /// </summary>
   public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
   {
     if (Current.GetColumnType(ordinal) == SqlType.Text && Part(ordinal) is { } value)
@@ -312,6 +377,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return n;
   }
 
+  /// <summary>
+  /// A read-only stream over a column's bytes: a BLOB's, or the UTF-8 of text. A value stored out of
+  /// row is read chunk by chunk; when the reader leaves the row, an open stream reads the rest of the
+  /// value into memory first, so it stays usable.
+  /// </summary>
   public override Stream GetStream(int ordinal)
   {
     if (Current.TryGetOutOfRow(ordinal, out var value))
@@ -331,11 +401,18 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return new MemoryStream(Current.GetBlob(ordinal) ?? [], writable: false);
   }
 
+  /// <summary>A reader over a column's text; a value stored out of row is decoded as it is read.</summary>
   public override TextReader GetTextReader(int ordinal) =>
       Current.TryGetOutOfRow(ordinal, out _)
           ? new StreamReader(GetStream(ordinal), Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
           : new StringReader(Current.GetString(ordinal) ?? "");
 
+  /// <summary>
+  /// A column's value as <typeparamref name="T"/>. <see cref="ReadOnlyMemory{T}"/> of bytes reads TEXT (UTF-8)
+  /// or a BLOB in place, without a copy; DateTimeOffset reads a timestamp as UTC; an enum reads the
+  /// integer value; Stream and TextReader read as <see cref="GetStream"/> and <see cref="GetTextReader"/>.
+  /// Other types convert <see cref="GetValue"/>'s result with <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/>.
+  /// </summary>
   public override T GetFieldValue<T>(int ordinal)
   {
     var s = Current;
@@ -402,8 +479,13 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return (T)Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
   }
 
+  /// <inheritdoc/>
   public override IEnumerator GetEnumerator() => new DbEnumerator(this, closeReader: false);
 
+  /// <summary>
+  /// Describes the current result set's columns: ColumnName, ColumnOrdinal, ColumnSize (always -1),
+  /// DataType, DataTypeName, AllowDBNull, BaseColumnName, BaseTableName and IsKey.
+  /// </summary>
   [UnconditionalSuppressMessage("Trimming", "IL2111", Justification = "The DataType column holds System.Type values of primitive types, which are always kept.")]
   public override DataTable GetSchemaTable()
   {
@@ -435,6 +517,10 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     return table;
   }
 
+  /// <summary>
+  /// Closes the reader. The statements it has not reached still run, as other ADO.NET providers
+  /// run them; with <see cref="CommandBehavior.CloseConnection"/> the connection closes too.
+  /// </summary>
   public override void Close()
   {
     if (closed)
@@ -457,6 +543,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       command.Connection?.Close();
   }
 
+  /// <inheritdoc/>
   protected override void Dispose(bool disposing)
   {
     if (disposing)

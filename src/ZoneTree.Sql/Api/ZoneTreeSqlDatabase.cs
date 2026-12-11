@@ -42,7 +42,11 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// A deterministic function may be folded over constants; it may not appear in an
   /// index expression, which must bind without the application.
   /// </summary>
+  /// <param name="name">The function's name, matched without regard to case.</param>
   /// <param name="arguments">The number of arguments, or -1 for any.</param>
+  /// <param name="returnType">The type of the function's result.</param>
+  /// <param name="function">Computes the result from the argument values.</param>
+  /// <param name="deterministic">True when the same arguments always give the same result.</param>
   public void CreateFunction(string name, int arguments, SqlType returnType, ZoneTreeSqlFunction function, bool deterministic = true) =>
       functions.AddScalar(name, arguments, returnType, function, deterministic);
 
@@ -71,6 +75,7 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
       Func<TState, SqlValue> result, Func<TState, TState, TState> merge = null) =>
       functions.AddAggregate(name, arguments, returnType, seed, step, result, merge);
 
+  /// <summary>The options the database opened with.</summary>
   public ZoneTreeSqlOptions Options { get; }
 
   /// <summary>
@@ -124,6 +129,10 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// <summary>Opens or creates the database in a directory.</summary>
   public static ZoneTreeSqlDatabase Open(string directory) => Open(new ZoneTreeSqlOptions { DataDirectory = directory });
 
+  /// <summary>
+  /// Opens or creates a database with options. A database that is not in memory needs
+  /// <see cref="ZoneTreeSqlOptions.DataDirectory"/>.
+  /// </summary>
   public static ZoneTreeSqlDatabase Open(ZoneTreeSqlOptions options)
   {
     ArgumentNullException.ThrowIfNull(options);
@@ -137,6 +146,7 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// <summary>Creates a database that lives in memory only.</summary>
   public static ZoneTreeSqlDatabase OpenInMemory() => Open(new ZoneTreeSqlOptions { InMemory = true });
 
+  /// <summary>Opens a session: a connection to this database, for one thread at a time.</summary>
   public ZoneTreeSqlSession OpenSession()
   {
     ObjectDisposedException.ThrowIf(disposed != 0, this);

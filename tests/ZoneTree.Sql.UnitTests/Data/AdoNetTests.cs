@@ -35,6 +35,35 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public void ACommitThatADeferredKeyFailsLeavesTheTransactionToFixOrRollBack()
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+    c.Execute("CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)");
+
+    // Fixed and committed again.
+    var tx = c.BeginTransaction();
+    c.Execute("INSERT INTO child VALUES (1, 7)", transaction: tx);
+    var e = Assert.Throws<ZoneTreeSqlException>(tx.Commit);
+    Assert.That(e.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(tx.Connection, Is.SameAs(c));
+    c.Execute("INSERT INTO parent VALUES (7)", transaction: tx);
+    tx.Commit();
+    Assert.That(tx.Connection, Is.Null);
+    Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM child"), Is.EqualTo(1));
+
+    // Disposed after the failed commit: rolled back, and the connection takes a new transaction.
+    using (var failed = c.BeginTransaction())
+    {
+      c.Execute("INSERT INTO child VALUES (2, 8)", transaction: failed);
+      Assert.Throws<ZoneTreeSqlException>(failed.Commit);
+    }
+    Assert.That(c.ExecuteScalar<long>("SELECT count(*) FROM child"), Is.EqualTo(1));
+    using var next = c.BeginTransaction();
+    next.Commit();
+  }
+
+  [Test]
   public void CommandsAndParameters()
   {
     using var c = Memory();

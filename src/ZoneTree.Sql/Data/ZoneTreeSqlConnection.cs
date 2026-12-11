@@ -84,10 +84,12 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
 
   internal ZoneTreeSqlTransaction Transaction { get; set; }
 
+  /// <summary>Creates a closed connection with no connection string.</summary>
   public ZoneTreeSqlConnection()
   {
   }
 
+  /// <summary>Creates a closed connection with a connection string (<see cref="ZoneTreeSqlConnectionStringBuilder"/> lists its keys).</summary>
   public ZoneTreeSqlConnection(string connectionString)
   {
     ConnectionString = connectionString;
@@ -96,6 +98,10 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   /// <summary>Disposes the pooled databases that no connection uses.</summary>
   public static void ClearAllPools() => DatabaseRegistry.ClearAll(force: false);
 
+  /// <summary>
+  /// The connection string (<see cref="ZoneTreeSqlConnectionStringBuilder"/> lists its keys). It cannot
+  /// change while the connection is open.
+  /// </summary>
   public override string ConnectionString
   {
     get => connectionString;
@@ -107,17 +113,26 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     }
   }
 
+  /// <summary>Always "main": a connection has one database.</summary>
   public override string Database => "main";
 
+  /// <summary>The Data Source of the connection string: a directory, a file or a memory name.</summary>
   public override string DataSource => new ZoneTreeSqlConnectionStringBuilder(connectionString).DataSource;
 
+  /// <summary>The version of the ZoneTree.Sql assembly.</summary>
   public override string ServerVersion => typeof(ZoneTreeSqlConnection).Assembly.GetName().Version?.ToString() ?? "0";
 
+  /// <inheritdoc/>
   public override ConnectionState State => state;
 
   /// <summary>The session behind this connection, for the native API.</summary>
   public ZoneTreeSqlSession NativeSession => Session ?? throw new InvalidOperationException("The connection is not open.");
 
+  /// <summary>
+  /// Opens a session on the database the connection string names. Connections in the process
+  /// share one open database per path; it closes with the last of them unless Pooling keeps it
+  /// open. ":memory:" opens a new in-memory database for this connection alone.
+  /// </summary>
   public override void Open()
   {
     if (state == ConnectionState.Open)
@@ -177,6 +192,10 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     OnStateChange(new StateChangeEventArgs(ConnectionState.Closed, ConnectionState.Open));
   }
 
+  /// <summary>
+  /// Rolls back the connection's open transaction, ends its session, and releases its database:
+  /// a database no other connection uses closes, unless Pooling keeps it open.
+  /// </summary>
   public override void Close()
   {
     if (state == ConnectionState.Closed)
@@ -199,13 +218,21 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     OnStateChange(new StateChangeEventArgs(ConnectionState.Open, ConnectionState.Closed));
   }
 
+  /// <summary>Not supported: a connection has one database. Throws <see cref="NotSupportedException"/>.</summary>
   public override void ChangeDatabase(string databaseName) =>
       throw new NotSupportedException("A ZoneTree.Sql connection has one database.");
 
+  /// <inheritdoc/>
   protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => BeginTransaction(isolationLevel);
 
+  /// <summary>Begins a serializable transaction.</summary>
   public new ZoneTreeSqlTransaction BeginTransaction() => BeginTransaction(IsolationLevel.Unspecified);
 
+  /// <summary>
+  /// Begins a transaction. <see cref="IsolationLevel.Snapshot"/> runs it under snapshot isolation;
+  /// every other level runs it serializable, at least as strict as asked. A connection has one
+  /// transaction at a time.
+  /// </summary>
   public new ZoneTreeSqlTransaction BeginTransaction(IsolationLevel isolationLevel)
   {
     if (state != ConnectionState.Open)
@@ -218,18 +245,25 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     return Transaction;
   }
 
+  /// <summary>Creates a command on this connection, in its open transaction.</summary>
   public new ZoneTreeSqlCommand CreateCommand() => new() { Connection = this, Transaction = Transaction };
 
+  /// <inheritdoc/>
   protected override DbCommand CreateDbCommand() => CreateCommand();
 
+  /// <inheritdoc/>
   protected override DbProviderFactory DbProviderFactory => ZoneTreeSqlFactory.Instance;
 
+  /// <inheritdoc/>
   public override bool CanCreateBatch => true;
 
+  /// <inheritdoc/>
   protected override DbBatch CreateDbBatch() => new ZoneTreeSqlBatch(this);
 
+  /// <summary>Creates a batch on this connection.</summary>
   public new ZoneTreeSqlBatch CreateBatch() => new(this);
 
+  /// <inheritdoc/>
   protected override void Dispose(bool disposing)
   {
     if (disposing)
@@ -238,6 +272,7 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   }
 }
 
+/// <summary>A transaction of a <see cref="ZoneTreeSqlConnection"/>. Disposing it before it commits rolls it back.</summary>
 public sealed class ZoneTreeSqlTransaction : DbTransaction
 {
   ZoneTreeSqlConnection connection;
@@ -250,23 +285,45 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
     this.isolationLevel = isolationLevel;
   }
 
+  /// <summary>
+  /// The level asked for; <see cref="IsolationLevel.Serializable"/> for Unspecified. Only
+  /// <see cref="IsolationLevel.Snapshot"/> changes how the transaction runs: every other level runs serializable.
+  /// </summary>
   public override IsolationLevel IsolationLevel => isolationLevel;
 
+  /// <inheritdoc/>
   protected override DbConnection DbConnection => connection;
 
+  /// <summary>The connection; null once the transaction has committed or rolled back.</summary>
   public new ZoneTreeSqlConnection Connection => connection;
 
+  /// <summary>
+  /// Commits the transaction. A conflict with a transaction that committed first fails it with
+  /// <see cref="ZoneTreeSqlErrorCode.Busy"/> and rolls it back. A violated deferred foreign key fails
+  /// it and leaves it open, as SQLite does, to fix the rows and commit again, or to roll back.
+  /// </summary>
   public override void Commit()
   {
     if (connection == null)
       throw new InvalidOperationException("The transaction has completed.");
     var c = connection;
-    connection = null;
-    c.Transaction = null;
-    if (c.Session.InTransaction)
-      c.Session.Commit();
+    try
+    {
+      if (c.Session.InTransaction)
+        c.Session.Commit();
+    }
+    finally
+    {
+      // A transaction a failed commit leaves open stays this object's, for Rollback or Dispose to end.
+      if (!c.Session.InTransaction)
+      {
+        connection = null;
+        c.Transaction = null;
+      }
+    }
   }
 
+  /// <inheritdoc/>
   public override void Rollback()
   {
     if (connection == null)
@@ -278,14 +335,19 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
       c.Session.Rollback();
   }
 
+  /// <inheritdoc/>
   public override bool SupportsSavepoints => true;
 
+  /// <inheritdoc/>
   public override void Save(string savepointName) => connection.Session.Savepoint(savepointName);
 
+  /// <inheritdoc/>
   public override void Rollback(string savepointName) => connection.Session.RollbackTo(savepointName);
 
+  /// <inheritdoc/>
   public override void Release(string savepointName) => connection.Session.Release(savepointName);
 
+  /// <inheritdoc/>
   protected override void Dispose(bool disposing)
   {
     if (disposing && connection != null)
@@ -294,23 +356,33 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
   }
 }
 
+/// <summary>Creates the provider's ADO.NET objects, for code that works through <see cref="DbProviderFactory"/>.</summary>
 public sealed class ZoneTreeSqlFactory : DbProviderFactory
 {
+  /// <summary>The factory's one instance, as <see cref="DbProviderFactories"/> registration expects.</summary>
   public static readonly ZoneTreeSqlFactory Instance = new();
 
+  /// <inheritdoc/>
   public override DbCommand CreateCommand() => new ZoneTreeSqlCommand();
 
+  /// <inheritdoc/>
   public override DbConnection CreateConnection() => new ZoneTreeSqlConnection();
 
+  /// <inheritdoc/>
   public override DbConnectionStringBuilder CreateConnectionStringBuilder() => new ZoneTreeSqlConnectionStringBuilder();
 
+  /// <inheritdoc/>
   public override DbParameter CreateParameter() => new ZoneTreeSqlParameter();
 
+  /// <inheritdoc/>
   public override bool CanCreateBatch => true;
 
+  /// <inheritdoc/>
   public override DbBatch CreateBatch() => new ZoneTreeSqlBatch();
 
+  /// <inheritdoc/>
   public override DbBatchCommand CreateBatchCommand() => new ZoneTreeSqlBatchCommand();
 
+  /// <inheritdoc/>
   public override DbDataSource CreateDataSource(string connectionString) => new ZoneTreeSqlDataSource(connectionString);
 }

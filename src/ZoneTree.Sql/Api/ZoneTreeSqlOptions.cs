@@ -59,8 +59,14 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   public bool ReadOnly { get; set; }
 
+  /// <summary>
+  /// How commits wait for the disk, <see cref="SynchronousMode.Normal"/> by default. Each session
+  /// starts with it (<see cref="ZoneTreeSqlSession.Synchronous"/>); Off takes effect only here,
+  /// when the database opens.
+  /// </summary>
   public SynchronousMode Synchronous { get; set; } = SynchronousMode.Normal;
 
+  /// <summary>How writing transactions run concurrently, <see cref="WriteConcurrency.Optimistic"/> by default.</summary>
   public WriteConcurrency WriteConcurrency { get; set; } = WriteConcurrency.Optimistic;
 
   /// <summary>How long a statement retries conflicts or waits for locks before it fails.</summary>
@@ -75,6 +81,7 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Enforce foreign keys.</summary>
   public bool ForeignKeys { get; set; } = true;
 
+  /// <summary>Receives ZoneTree's log messages. Null keeps ZoneTree's default logger.</summary>
   public IZoneTreeLogger Logger { get; set; }
 
   /// <summary>Statements kept in the database-wide plan cache.</summary>
@@ -99,6 +106,7 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Circular key and value cache slots per disk segment part.</summary>
   public int KeyCacheSize { get; set; } = 1024;
 
+  /// <summary>Circular value cache slots per disk segment part.</summary>
   public int ValueCacheSize { get; set; } = 1024;
 
   /// <summary>

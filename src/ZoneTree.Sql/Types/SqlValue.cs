@@ -11,10 +11,14 @@ namespace ZoneTree.Sql.Types;
 /// </summary>
 public readonly struct BytesRef
 {
+  /// <summary>The array that holds the bytes.</summary>
   public readonly byte[] Array;
+  /// <summary>Where the bytes start in <see cref="Array"/>.</summary>
   public readonly int Offset;
+  /// <summary>The number of bytes.</summary>
   public readonly int Length;
 
+  /// <summary>References <paramref name="length"/> bytes of an array from <paramref name="offset"/>, without a copy.</summary>
   public BytesRef(byte[] array, int offset, int length)
   {
     Array = array;
@@ -22,6 +26,7 @@ public readonly struct BytesRef
     Length = length;
   }
 
+  /// <summary>References a whole array, without a copy.</summary>
   public BytesRef(byte[] array)
   {
     Array = array;
@@ -29,18 +34,23 @@ public readonly struct BytesRef
     Length = array.Length;
   }
 
+  /// <summary>The bytes as a span.</summary>
   public ReadOnlySpan<byte> Span
   {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get => new(Array, Offset, Length);
   }
 
+  /// <summary>Copies the bytes to a new array.</summary>
   public byte[] ToArray() => Span.ToArray();
 
+  /// <summary>Decodes the bytes as UTF-8 text.</summary>
   public string ToUtf16() => Encoding.UTF8.GetString(Array, Offset, Length);
 
+  /// <summary>Encodes a string as UTF-8 into a new array and references it.</summary>
   public static BytesRef FromString(string value) => new(Encoding.UTF8.GetBytes(value));
 
+  /// <summary>No bytes.</summary>
   public static readonly BytesRef Empty = new([], 0, 0);
 }
 
@@ -118,52 +128,72 @@ public readonly struct SqlValue
   /// <summary>The untyped NULL.</summary>
   public static readonly SqlValue Null = new(SqlType.Null, true);
 
+  /// <summary>A NULL of a type.</summary>
   public static SqlValue NullOf(SqlType type) => new(type, true);
 
+  /// <summary>An INTEGER.</summary>
   public static SqlValue Integer(long value) => new(SqlType.Integer, value);
 
+  /// <summary>A BOOLEAN.</summary>
   public static SqlValue Boolean(bool value) => new(SqlType.Boolean, value ? 1 : 0);
 
+  /// <summary>A REAL. NaN gives a NULL of type REAL.</summary>
   public static SqlValue Real(double value) =>
       double.IsNaN(value) ? NullOf(SqlType.Real) : new(value);
 
+  /// <summary>A DECIMAL.</summary>
   public static SqlValue Decimal(decimal value) => new(value);
 
+  /// <summary>A UUID.</summary>
   public static SqlValue Uuid(Guid value) => new(value);
 
+  /// <summary>A DATE, stored as its day number.</summary>
   public static SqlValue Date(DateOnly value) => new(SqlType.Date, value.DayNumber);
 
+  /// <summary>A DATE from its day number, as <see cref="DateOnly.DayNumber"/> counts days.</summary>
   public static SqlValue DateFromDayNumber(long dayNumber) => new(SqlType.Date, dayNumber);
 
+  /// <summary>A TIME, stored as its ticks.</summary>
   public static SqlValue Time(TimeOnly value) => new(SqlType.Time, value.Ticks);
 
+  /// <summary>A TIMESTAMP, stored as its ticks; the <see cref="DateTime.Kind"/> is not kept.</summary>
   public static SqlValue Timestamp(DateTime value) => new(SqlType.Timestamp, value.Ticks);
 
+  /// <summary>A TIME or TIMESTAMP from its ticks.</summary>
   public static SqlValue FromTicks(SqlType type, long ticks) => new(type, ticks);
 
+  /// <summary>TEXT: the string encoded as UTF-8.</summary>
   public static SqlValue Text(string value) => Text(Encoding.UTF8.GetBytes(value));
 
+  /// <summary>TEXT over UTF-8 bytes, without a copy: the array must not change while the value is in use.</summary>
   public static SqlValue Text(byte[] utf8) => new(SqlType.Text, utf8, 0, utf8.Length);
 
+  /// <summary>TEXT over a range of UTF-8 bytes, without a copy: the array must not change while the value is in use.</summary>
   public static SqlValue Text(byte[] utf8, int offset, int length) => new(SqlType.Text, utf8, offset, length);
 
+  /// <summary>TEXT over referenced UTF-8 bytes, without a copy.</summary>
   public static SqlValue Text(in BytesRef utf8) => new(SqlType.Text, utf8.Array, utf8.Offset, utf8.Length);
 
+  /// <summary>A BLOB over an array, without a copy: the array must not change while the value is in use.</summary>
   public static SqlValue Blob(byte[] value) => new(SqlType.Blob, value, 0, value.Length);
 
+  /// <summary>A BLOB over a range of an array, without a copy: the array must not change while the value is in use.</summary>
   public static SqlValue Blob(byte[] value, int offset, int length) => new(SqlType.Blob, value, offset, length);
 
+  /// <summary>A BLOB over referenced bytes, without a copy.</summary>
   public static SqlValue Blob(in BytesRef value) => new(SqlType.Blob, value.Array, value.Offset, value.Length);
 
   /// <summary>Makes a value of a type from its 64-bit physical form.</summary>
   public static SqlValue FromInt64(SqlType type, long value) => new(type, value);
 
+  /// <summary>The type of the value; a NULL keeps a type too, <see cref="SqlType.Null"/> for the untyped NULL.</summary>
   public SqlType Type
   {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get => type;
   }
 
+  /// <summary>True for a NULL of any type.</summary>
   public bool IsNull
   {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -177,28 +207,38 @@ public readonly struct SqlValue
     get => i64;
   }
 
+  /// <summary>The value of a REAL.</summary>
   public double Double
   {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get => f64;
   }
 
+  /// <summary>The value of a DECIMAL.</summary>
   public decimal DecimalValue => dec;
 
+  /// <summary>The value of a UUID.</summary>
   public Guid Guid => guid;
 
+  /// <summary>The value of a BOOLEAN: true when <see cref="Int64"/> is not 0.</summary>
   public bool BooleanValue => i64 != 0;
 
+  /// <summary>The bytes of TEXT (UTF-8) or a BLOB, without a copy.</summary>
   public BytesRef Bytes => new(bytes, offset, length);
 
+  /// <summary>The bytes of TEXT (UTF-8) or a BLOB as a span.</summary>
   public ReadOnlySpan<byte> Span => new(bytes, offset, length);
 
+  /// <summary>The value of a DATE.</summary>
   public DateOnly DateValue => DateOnly.FromDayNumber((int)i64);
 
+  /// <summary>The value of a TIME.</summary>
   public TimeOnly TimeValue => new(i64);
 
+  /// <summary>The value of a TIMESTAMP, with <see cref="DateTimeKind.Unspecified"/>.</summary>
   public DateTime TimestampValue => new(i64);
 
+  /// <summary>The value of TEXT as a string; null for NULL.</summary>
   public string TextValue => isNull ? null : Encoding.UTF8.GetString(bytes, offset, length);
 
   /// <summary>
@@ -289,6 +329,11 @@ public readonly struct SqlValue
     }
   }
 
+  /// <summary>
+  /// The value as SQL text, as SQLite prints it: NULL, numbers in the invariant culture, a REAL with
+  /// 15 significant digits, a BLOB as X'..' hex, a DATE as yyyy-MM-dd, a TIME or TIMESTAMP with
+  /// milliseconds only when it has a fraction of a second.
+  /// </summary>
   public override string ToString()
   {
     if (isNull)

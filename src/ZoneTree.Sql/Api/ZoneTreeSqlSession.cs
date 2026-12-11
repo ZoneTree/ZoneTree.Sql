@@ -66,13 +66,22 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  /// <summary>The database the session belongs to.</summary>
   public ZoneTreeSqlDatabase Database { get; }
 
   /// <summary>NORMAL or FULL. OFF is chosen when the database opens.</summary>
   public SynchronousMode Synchronous { get; set; }
 
+  /// <summary>
+  /// PRAGMA case_sensitive_like: LIKE is case-sensitive. False by default: LIKE ignores the case
+  /// of ASCII letters, as in SQLite.
+  /// </summary>
   public bool CaseSensitiveLike { get; set; }
 
+  /// <summary>
+  /// PRAGMA foreign_keys: enforces foreign key constraints. Starts at
+  /// <see cref="ZoneTreeSqlOptions.ForeignKeys"/>.
+  /// </summary>
   public bool ForeignKeys { get; set; }
 
   /// <summary>
@@ -104,14 +113,25 @@ public sealed class ZoneTreeSqlSession : IDisposable
     deferredKeys = null;
   }
 
+  /// <summary>
+  /// How long a statement retries conflicts or waits for a lock before it fails. Starts at
+  /// <see cref="ZoneTreeSqlOptions.BusyTimeout"/>; PRAGMA busy_timeout sets it in milliseconds.
+  /// </summary>
   public TimeSpan BusyTimeout { get; set; }
 
+  /// <summary>
+  /// The rowid of the last row an INSERT of this session added to a rowid table, as
+  /// last_insert_rowid() returns it; 0 before the first.
+  /// </summary>
   public long LastInsertRowid { get; internal set; }
 
+  /// <summary>The rows the last INSERT, UPDATE or DELETE of this session changed, as changes() returns them.</summary>
   public long Changes { get; internal set; }
 
+  /// <summary>The rows every INSERT, UPDATE and DELETE of this session changed, as total_changes() returns them.</summary>
   public long TotalChanges { get; internal set; }
 
+  /// <summary>True while an explicit transaction is open: from BEGIN to COMMIT or ROLLBACK.</summary>
   public bool InTransaction => explicitActive;
 
   bool readOnly;
@@ -558,6 +578,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  /// <summary>
+  /// Begins an explicit transaction, as BEGIN does: serializable, and deferred, so it starts at its
+  /// first statement. Fails with <see cref="ZoneTreeSqlErrorCode.Error"/> when one is already open.
+  /// </summary>
   public void BeginTransaction() => Begin(new BeginStatement());
 
   /// <summary>
@@ -611,6 +635,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }, maxAttempts);
   }
 
+  /// <summary>
+  /// Commits the explicit transaction, as COMMIT does. A conflict fails it with
+  /// <see cref="ZoneTreeSqlErrorCode.Busy"/> and rolls it back; a violated deferred foreign key fails
+  /// it and leaves it open. Fails with <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open.
+  /// </summary>
   public void Commit()
   {
     if (!explicitActive)
@@ -691,6 +720,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  /// <summary>
+  /// Rolls back the explicit transaction, its TEMP DDL included, as ROLLBACK does. Fails with
+  /// <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open.
+  /// </summary>
   public void Rollback()
   {
     if (!explicitActive)
@@ -1150,6 +1183,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  /// <summary>
+  /// Closes the session: rolls back its open transaction, drops its TEMP objects and disposes
+  /// its cached statements.
+  /// </summary>
   public void Dispose()
   {
     if (disposed)
