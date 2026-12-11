@@ -12,7 +12,7 @@ Please also familiarize yourself with our [Code of Conduct](CODE_OF_CONDUCT.md) 
 
 ## Building
 
-`dotnet build -c Release` and `dotnet test -c Release` run from the repository root, against the ZoneTree package. To change ZoneTree and ZoneTree.Sql together, clone [ZoneTree](https://github.com/ZoneTree/ZoneTree) next to this repository: the build then takes its source instead.
+`dotnet build -c Release` and `dotnet test -c Release` run from the repository root.
 
 ## Contribution Guidelines
 

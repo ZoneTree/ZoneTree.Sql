@@ -16,16 +16,6 @@
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <Version>1.0.0</Version>
-    <!-- Selects the ZoneTree reference: ZoneTree's source when it is cloned next to this repository
-         (../ZoneTree), to develop both together; the NuGet package in Directory.Packages.props
-         otherwise, as on CI. -p:ZoneTreeSource=local or =package chooses explicitly. -->
-    <ZoneTreeLocalPath Condition="'$(ZoneTreeLocalPath)' == ''">$(MSBuildThisFileDirectory)../ZoneTree</ZoneTreeLocalPath>
-    <ZoneTreeSource Condition="'$(ZoneTreeSource)' == '' And Exists('$(ZoneTreeLocalPath)/src/ZoneTree/ZoneTree.csproj')">local</ZoneTreeSource>
-    <ZoneTreeSource Condition="'$(ZoneTreeSource)' == ''">package</ZoneTreeSource>
-    <!-- ZoneTree is not in the solution, and a solution build drops the configuration of projects outside
-         it, so `dotnet build -c Release` built ZoneTree in Debug and copied that unoptimized engine into
-         every Release output. Keep the configuration for them. -->
-    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
     <!-- Packages carry their symbols (.snupkg) and source links to the repository. -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>

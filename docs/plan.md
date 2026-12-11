@@ -101,9 +101,7 @@ surface is small.
   `IsAotCompatible`, `AnalysisMode` All and deterministic builds; central package management; ZoneTree's
   `.editorconfig` (two-space indent, LF); and the layout in [design.md §12](design.md#12-code-layout).
 - **CI:** GitHub Actions build and test on Linux and Windows, plus a nightly long-test job.
-- **The ZoneTree reference:** a `PackageReference` to ZoneTree 2.2.x. With ZoneTree's source cloned next to
-  the repository, a `ProjectReference` to `../ZoneTree/src/ZoneTree` replaces it, to develop engine asks
-  without blocking anything; `-p:ZoneTreeSource=local` or `=package` chooses explicitly.
+- **The ZoneTree reference:** a `PackageReference` to ZoneTree 2.2.x.
 - **The engine floor:** BenchmarkDotNet and scenario measurements of ZoneTree 2.2 MVCC with `byte[]` keys and
   values:
   - read-only transaction begin and end, and `TryGet` in memory and on disk;
@@ -387,7 +385,7 @@ works without it.
 | Large statements in explicit transactions hold large undo logs | The undo log keeps references, not copies; spilling in phase 7; E5 |
 | SQL surface creep | Tiers decide; the SLT corpus and the feature matrix arbitrate |
 | Benchmarks comparing different durability | A fixed like-for-like matrix in the harness, recorded in every report |
-| A dependency on an unreleased engine change | Every ask has a working fallback; the local ZoneTree switch allows parallel development |
+| A dependency on an unreleased engine change | Every ask has a working fallback |
 
 ## How we work
 

@@ -324,9 +324,6 @@ dotnet build -c Release
 dotnet test -c Release
 ```
 
-The build uses the ZoneTree NuGet package. To work on ZoneTree and ZoneTree.Sql together, clone
-[ZoneTree](https://github.com/ZoneTree/ZoneTree) next to this repository, and the build uses its source instead.
-
 A native `ztsql` for the machine you are on (Native AOT needs
 [its prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites): clang and
 zlib on Linux, Xcode's command line tools on macOS, Visual Studio's C++ tools on Windows):

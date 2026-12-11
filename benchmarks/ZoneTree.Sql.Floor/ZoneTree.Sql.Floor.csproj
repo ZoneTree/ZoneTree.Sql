@@ -8,16 +8,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
-  <!-- The same ZoneTree as ZoneTree.Sql: its source when it is cloned next to the repository (Directory.Build.props). -->
-  <ItemGroup Condition="'$(ZoneTreeSource)' != 'local'">
-    <PackageReference Include="ZoneTree" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(ZoneTreeSource)' == 'local'">
-    <ProjectReference Include="$(ZoneTreeLocalPath)/src/ZoneTree/ZoneTree.csproj" />
-  </ItemGroup>
-
   <ItemGroup>
+    <PackageReference Include="ZoneTree" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>

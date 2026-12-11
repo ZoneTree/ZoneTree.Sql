@@ -9,7 +9,7 @@ Intel Core Ultra 7 265KF (20 cores), 62 GB RAM, NVMe SSD, Linux, .NET 11, server
 `DOTNET_TieredCompilation=0`.
 
 The OLTP, workload, analytics and TPC-H scale factor 1 tables below come from one pass on an
-idle machine on 2026-12-03, against ZoneTree's perf-backlog branch (dea6b9a) and
+idle machine on 2026-12-03, against ZoneTree dea6b9a, a commit of the work ZoneTree 2.2.1 released, and
 ZoneTree.Sql aa64b28, on .NET 11, with benchmark data on the NVMe disk; the previous pass
 (2026-11-30, ZoneTree e722215, ZoneTree.Sql 069d135, .NET 10) is quoted where they differ.
 Earlier sections (floor, breakdown) keep the numbers they were measured with. The CPU
@@ -65,22 +65,21 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Floor.dll 100
 
 ## ZoneTree changes
 
-These began as proposals for the engine; the user, who maintains ZoneTree, opened its
-perf-backlog branch for them, and ZoneTree.Sql builds against that branch (the sibling source
-tree, which the build takes when it is there; ZoneTree 2.2.1 releases them as a package).
+These began as proposals for the engine. ZoneTree's author took them on, and ZoneTree 2.2.1, which
+ZoneTree.Sql 1.0 depends on, releases them.
 
 | Change | What it did | Status |
 | --- | --- | --- |
-| Batched reads on transaction iterators (`ITransactionIterator.Read`), and runs read straight from a single disk segment's prefetch buffer | One call flag and stop check per batch instead of per row; table and index scans fill a chunk per call | On perf-backlog |
-| Bounded transaction iterators; per-iterator call flags instead of a per-row operation counter; read ranges published per seek | Exact read ranges with no read past the bound; no contended counter and no bookkeeping lock per row | On perf-backlog |
-| Key prefixes for disk-segment searches (`IKeyPrefixProvider`), and one record read per point read | O1 point select 0.86x to 1.43x SQLite, O2 0.65x to 1.13x | On perf-backlog |
-| Batched transaction writes (`UpsertMany`, `DeleteMany`): one WAL lock per batch, one leaf lock per run of keys | O7 bulk insert 0.51x to 0.98x SQLite (1.27x through ADO.NET) | On perf-backlog |
-| Large commit key lists sorted on several threads, before the commit lock | Commit cost per bulk-loaded row 730 to 160 ns | On perf-backlog |
-| Insert-if-absent (`TryAdd`), range protection, batched rollback | The last unique check of an insert is one call and no read-set entry; CREATE INDEX 0.47x to 1.29x SQLite with sorted batched writes | On perf-backlog |
-| Bottom segments merged size-tiered by the maintainer; disk record counts and split keys over every disk segment; a crash-safe order for a bottom merge's meta records | The policy this repository ran itself; a power loss during a bottom merge no longer revives deleted keys | On perf-backlog |
-| Open and close without durable work when nothing changed | L1 open of an empty database 15 ms to 0.7 ms | On perf-backlog |
-| A recovered mutable segment's B+tree built bottom-up, and WAL blocks hashed once on recovery | L1 open after a kill with 1M rows loaded: 521 to 410 ms | On perf-backlog |
-| Ingest: a large transaction's writes skip the WAL and the memory segments, and merge into the disk segment at its commit, reusing the parts they do not overlap, with no new segment layer | TPC-H SF 10 load 275 to 217 s (SQLite 270 s). It loses on a 1M-row load with three indexes, so ZoneTree.Sql switches a transaction only after it wrote 16 memory segments of keys | On perf-backlog |
+| Batched reads on transaction iterators (`ITransactionIterator.Read`), and runs read straight from a single disk segment's prefetch buffer | One call flag and stop check per batch instead of per row; table and index scans fill a chunk per call | In ZoneTree 2.2.1 |
+| Bounded transaction iterators; per-iterator call flags instead of a per-row operation counter; read ranges published per seek | Exact read ranges with no read past the bound; no contended counter and no bookkeeping lock per row | In ZoneTree 2.2.1 |
+| Key prefixes for disk-segment searches (`IKeyPrefixProvider`), and one record read per point read | O1 point select 0.86x to 1.43x SQLite, O2 0.65x to 1.13x | In ZoneTree 2.2.1 |
+| Batched transaction writes (`UpsertMany`, `DeleteMany`): one WAL lock per batch, one leaf lock per run of keys | O7 bulk insert 0.51x to 0.98x SQLite (1.27x through ADO.NET) | In ZoneTree 2.2.1 |
+| Large commit key lists sorted on several threads, before the commit lock | Commit cost per bulk-loaded row 730 to 160 ns | In ZoneTree 2.2.1 |
+| Insert-if-absent (`TryAdd`), range protection, batched rollback | The last unique check of an insert is one call and no read-set entry; CREATE INDEX 0.47x to 1.29x SQLite with sorted batched writes | In ZoneTree 2.2.1 |
+| Bottom segments merged size-tiered by the maintainer; disk record counts and split keys over every disk segment; a crash-safe order for a bottom merge's meta records | The policy this repository ran itself; a power loss during a bottom merge no longer revives deleted keys | In ZoneTree 2.2.1 |
+| Open and close without durable work when nothing changed | L1 open of an empty database 15 ms to 0.7 ms | In ZoneTree 2.2.1 |
+| A recovered mutable segment's B+tree built bottom-up, and WAL blocks hashed once on recovery | L1 open after a kill with 1M rows loaded: 521 to 410 ms | In ZoneTree 2.2.1 |
+| Ingest: a large transaction's writes skip the WAL and the memory segments, and merge into the disk segment at its commit, reusing the parts they do not overlap, with no new segment layer | TPC-H SF 10 load 275 to 217 s (SQLite 270 s). It loses on a 1M-row load with three indexes, so ZoneTree.Sql switches a transaction only after it wrote 16 memory segments of keys | In ZoneTree 2.2.1 |
 | Prefix drop in MVCC merges | Constant-time space reclaim for `DROP TABLE` | Proposal; `DROP` returns at once and a background reaper deletes the keys (`Storage/StoragePurger.cs`) |
 | Savepoints in MVCC transactions | No undo log | Proposal; a before-image undo log |
 | Value spans instead of a new `byte[]` per row | Fewer allocations in scans | Proposal; single-record reads take values from the cache |
