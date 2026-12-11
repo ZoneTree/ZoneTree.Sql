@@ -761,16 +761,22 @@ public sealed class RaiseExpr : Expr
 }
 
 /// <summary>
-/// A syntax error, with its position.
+/// A syntax error, with its position: a <see cref="ZoneTreeSqlException"/> with the code
+/// <see cref="ZoneTreeSqlErrorCode.Error"/>, as SQLite reports one.
 /// </summary>
-public sealed class SqlSyntaxException : Exception
+public sealed class SqlSyntaxException : ZoneTreeSqlException
 {
+  /// <summary>The error's offset in the SQL text, from 0.</summary>
   public int Position { get; }
+
+  /// <summary>The error's line, from 1.</summary>
   public int Line { get; }
+
+  /// <summary>The error's column in its line, from 1.</summary>
   public int Column { get; }
 
   public SqlSyntaxException(string message, int position, int line, int column)
-      : base($"{message} (line {line}, column {column})")
+      : base(ZoneTreeSqlErrorCode.Error, $"{message} (line {line}, column {column})")
   {
     Position = position;
     Line = line;

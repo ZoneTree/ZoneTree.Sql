@@ -44,7 +44,7 @@ sealed class SchemaCache
       foreach (var o in list)
         o.Columns.AddRange(ReadColumns(s, o));
     }
-    catch (Exception e) when (e is ZoneTreeSqlException or Parsing.SqlSyntaxException or InvalidOperationException)
+    catch (Exception e) when (e is ZoneTreeSqlException or InvalidOperationException)
     {
       // Completion and suggestions work with what could be read.
     }

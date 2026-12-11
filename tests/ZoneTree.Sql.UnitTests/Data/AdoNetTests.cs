@@ -21,6 +21,20 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public void ASyntaxErrorIsADbExceptionWithItsPosition()
+  {
+    using var c = Memory();
+    using var command = c.CreateCommand();
+    command.CommandText = "SELECT 1;\nSELEC 2";
+    var e = Assert.Throws<ZoneTree.Sql.Parsing.SqlSyntaxException>(() => command.ExecuteNonQuery());
+    Assert.That(e, Is.InstanceOf<System.Data.Common.DbException>());
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error));
+    Assert.That(e.IsTransient, Is.False);
+    Assert.That((e.Line, e.Column), Is.EqualTo((2, 1)));
+    Assert.That(() => c.Query<long>("SELECT FROM"), Throws.InstanceOf<ZoneTreeSqlException>());
+  }
+
+  [Test]
   public void CommandsAndParameters()
   {
     using var c = Memory();

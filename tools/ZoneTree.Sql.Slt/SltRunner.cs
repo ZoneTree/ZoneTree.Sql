@@ -148,7 +148,7 @@ public sealed class SltRunner
         {
           session.Execute(text);
         }
-        catch (Exception e) when (e is ZoneTreeSqlException or Parsing.SqlSyntaxException)
+        catch (ZoneTreeSqlException e)
         {
           error = e.Message;
         }

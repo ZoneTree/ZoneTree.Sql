@@ -946,7 +946,8 @@ handling ports easily:
   limit, §9.5);
 - `Constraint`, with `PrimaryKey`, `Unique`, `NotNull`, `Check`, `ForeignKey` and `DataType`.
 
-`IsTransient` is true for `Busy` and `Schema`. Messages name the object and the constraint, for example
+A syntax error is a `SqlSyntaxException`, a `ZoneTreeSqlException` with the code `Error` that also carries the
+error's line and column. `IsTransient` is true for `Busy` and `Schema`. Messages name the object and the constraint, for example
 `UNIQUE constraint failed: users.email`, as SQLite's do.
 
 ### 10.4 CLI shell

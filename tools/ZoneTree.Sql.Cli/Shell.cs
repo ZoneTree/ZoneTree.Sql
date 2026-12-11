@@ -484,7 +484,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   }
 
   static bool IsReportable(Exception e) =>
-      e is ZoneTreeSqlException or SqlSyntaxException or ShellException or IOException or UnauthorizedAccessException or FormatException or
+      e is ZoneTreeSqlException or ShellException or IOException or UnauthorizedAccessException or FormatException or
           NotSupportedException or InvalidOperationException or ArgumentException or OverflowException;
 
   (TextWriter Writer, bool Terminal, Theme Theme) ResultTarget() =>
