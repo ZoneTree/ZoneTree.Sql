@@ -1,11 +1,9 @@
 name: Publish NuGet Packages
 
 # Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql and the ztsql tool
-# (ZoneTree.Sql.Cli) at the Version in Directory.Build.props, then tags the commit v<version> and creates a
-# GitHub release. The packages build against the ZoneTree package named in Directory.Packages.props, so the
-# dependency they ship resolves on nuget.org: a ZoneTree version without the engine APIs ZoneTree.Sql uses
-# fails the build. Any failure stops the run: nothing is tagged, released or uploaded unless nuget.org
-# accepted both packages.
+# (ZoneTree.Sql.Cli) at the Version in Directory.Build.props, built against the ZoneTree package in
+# Directory.Packages.props, then tags the commit v<version> and creates a GitHub release.
+# Any failure stops the run: nothing is tagged, released or uploaded unless nuget.org accepted both packages.
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +17,6 @@ permissions:
   id-token: write
 
 env:
-  ZoneTreeSource: package
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 

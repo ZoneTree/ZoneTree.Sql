@@ -10,13 +10,7 @@ on:
     paths-ignore:
       - '**.md'
 
-# ZoneTree.Sql uses engine APIs that no ZoneTree release has yet, so it builds against ZoneTree's source,
-# checked out next to it as on a developer machine (Directory.Build.props: ZoneTreeSource=local). Once a
-# ZoneTree release has them, set its version in Directory.Packages.props and build against the package
-# instead: set ZoneTreeSource to package below and drop the ZoneTree checkouts.
 env:
-  ZONETREE_REF: perf-backlog
-  ZoneTreeSource: local
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -34,13 +28,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: ZoneTree.Sql
-      - uses: actions/checkout@v7
-        with:
-          repository: ZoneTree/ZoneTree
-          ref: ${{ env.ZONETREE_REF }}
-          path: ZoneTree
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -50,14 +37,11 @@ jobs:
       - name: Display dotnet version
         run: dotnet --info
       - name: Restore dependencies
-        working-directory: ./ZoneTree.Sql
         run: dotnet restore
       - name: Build
-        working-directory: ./ZoneTree.Sql
         run: dotnet build --configuration Release --no-restore
       # A test that hangs fails the run with the hanging test's name instead of waiting for the job timeout.
       - name: Test
-        working-directory: ./ZoneTree.Sql
         run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
 
   # SQLite's sqllogictest corpus: the select and evidence files, as they are, then with every forced mode
@@ -69,13 +53,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: ZoneTree.Sql
-      - uses: actions/checkout@v7
-        with:
-          repository: ZoneTree/ZoneTree
-          ref: ${{ env.ZONETREE_REF }}
-          path: ZoneTree
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -83,18 +60,14 @@ jobs:
             11.0.x
             10.0.x
       - name: Fetch the corpus
-        working-directory: ./ZoneTree.Sql
         run: |
           python3 scripts/fetch-slt-corpus.py select
           python3 scripts/fetch-slt-corpus.py evidence
       - name: Build the runner
-        working-directory: ./ZoneTree.Sql
         run: dotnet build tools/ZoneTree.Sql.Slt --configuration Release
       - name: Run
-        working-directory: ./ZoneTree.Sql
         run: dotnet tools/ZoneTree.Sql.Slt/bin/Release/net11.0/ZoneTree.Sql.Slt.dll tests/corpus/select1.test tests/corpus/select2.test tests/corpus/select3.test tests/corpus/select4.test tests/corpus/select5.test tests/corpus/evidence --quiet
       - name: Run with every forced mode
-        working-directory: ./ZoneTree.Sql
         env:
           ZTSQL_FORCE_PARALLEL: 3
           ZTSQL_QUERY_MEMORY_LIMIT: 1000

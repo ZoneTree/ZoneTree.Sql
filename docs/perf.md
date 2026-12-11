@@ -67,7 +67,7 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net11.0/ZoneTree.Sql.Floor.dll 100
 
 These began as proposals for the engine; the user, who maintains ZoneTree, opened its
 perf-backlog branch for them, and ZoneTree.Sql builds against that branch (the sibling source
-tree; `-p:ZoneTreeSource=package` once a ZoneTree release has them).
+tree, which the build takes when it is there; ZoneTree 2.2.1 releases them as a package).
 
 | Change | What it did | Status |
 | --- | --- | --- |

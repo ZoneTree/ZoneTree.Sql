@@ -12,7 +12,7 @@ Please also familiarize yourself with our [Code of Conduct](CODE_OF_CONDUCT.md) 
 
 ## Building
 
-ZoneTree.Sql uses ZoneTree engine APIs that no ZoneTree release has yet, so it builds against ZoneTree's source: clone [ZoneTree](https://github.com/ZoneTree/ZoneTree) next to this repository, on the branch the [CI workflow](workflows/dotnet.yml) names in `ZONETREE_REF`. Then `dotnet build -c Release` and `dotnet test -c Release` run from the repository root.
+`dotnet build -c Release` and `dotnet test -c Release` run from the repository root, against the ZoneTree package. To change ZoneTree and ZoneTree.Sql together, clone [ZoneTree](https://github.com/ZoneTree/ZoneTree) next to this repository: the build then takes its source instead.
 
 ## Contribution Guidelines
 
