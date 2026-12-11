@@ -32,6 +32,7 @@ static class CommandTable
     new("open", "DIRECTORY|ADDRESS", "Close this database and open another (:memory: for none), or connect to a server", "Database"),
     new("info", "", "Show where the database is and what it holds", "Database"),
     new("checkpoint", "", "Move memory segments to disk", "Database"),
+    new("backup", "[TARGET] [--single-file | --directory]", "Back up the database while it is used: to a new database at the path TARGET, or on a server, as the backup TARGET", "Database"),
 
     new("databases", "", "List the server's databases and their sessions", "Server"),
     new("use", "[DATABASE]", "Open a session on a database of the server; alone, on this one again", "Server"),

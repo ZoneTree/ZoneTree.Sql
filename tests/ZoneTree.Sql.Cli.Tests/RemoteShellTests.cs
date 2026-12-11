@@ -544,6 +544,35 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void BackupCopiesTheShellsDatabaseOnline()
+  {
+    // A database of the shell's own goes to a new path, and opens as any database.
+    var data = Path.Combine(directory, "shop");
+    var copy = Path.Combine(directory, "shop-copy");
+    var result = Run(null, null, data, "-c", "CREATE TABLE t (x INTEGER)", "-c", "INSERT INTO t VALUES (1), (2)", "-c", $".backup {copy}",
+        "-c", $".backup {copy}");
+    Assert.That(result.Error, Does.Contain("exists"), "A backup goes where nothing is.");
+    using (var opened = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = copy }))
+    using (var session = opened.OpenSession())
+      Assert.That(session.ExecuteScalar("SELECT sum(x) FROM t"), Is.EqualTo(3L));
+    Assert.That(Run(null, null, "--memory", "-c", ".backup").Error, Does.Contain("usage: .backup PATH"));
+
+    // On a server, the server places the backup; the shell names its own database.
+    RunAsAdmin("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (5);\n");
+    var refused = RunAsAdmin(".backup nightly\n");
+    Assert.That(refused.Error, Does.Contain("keeps no backups"));
+    host.BackupDirectory = Path.Combine(directory, "backups");
+    Directory.CreateDirectory(host.BackupDirectory);
+    var remote = RunAsAdmin(".backup nightly --directory\n");
+    Assert.That(remote.Error, Is.Empty);
+    using (var opened = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = Path.Combine(host.BackupDirectory, "nightly") }))
+    using (var session = opened.OpenSession())
+      Assert.That(session.ExecuteScalar("SELECT x FROM t"), Is.EqualTo(5L));
+    Assert.That(Run(".backup\n", new Answers(AdminPassword), Address(database: null)).Error, Does.Contain(".use NAME first"));
+    Assert.That(RunAsAdmin(".backup a b\n").Error, Does.Contain("usage: .backup"));
+  }
+
+  [Test]
   public void OnlyAnAdministratorAdministers()
   {
     string[] commands =
@@ -749,6 +778,19 @@ public class RemoteShellTests
     }
 
     public ValueTask<bool> RemoveUserAsync(string name, CancellationToken cancellationToken) => ValueTask.FromResult(Users.TryRemove(name, out _));
+
+    /// <summary>Where backups go; none refuses them.</summary>
+    public string BackupDirectory { get; set; }
+
+    public async ValueTask<string> BackupDatabaseAsync(string name, ZoneTreeSqlDatabase database, string backup, bool? singleFile,
+        CancellationToken cancellationToken)
+    {
+      if (BackupDirectory == null)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Error, "The server's host keeps no backups.");
+      var path = Path.Combine(BackupDirectory, backup ?? name + "-backup");
+      await database.BackupAsync(path, singleFile, cancellationToken);
+      return path;
+    }
 
     public ValueTask<ZoneTreeSqlServerUser> FindAsync(string name, CancellationToken cancellationToken) =>
         ValueTask.FromResult(name != null && Users.TryGetValue(name, out var user) ? user : null);

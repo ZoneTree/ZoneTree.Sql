@@ -1185,7 +1185,10 @@ modes, the schema commands (which are SQL: `sqlite_schema` and the `PRAGMA`s), t
 work on both. Remotely, statements run and rows stream through the client's async API, which ztsql waits on;
 Ctrl+C cancels the request, and the server interrupts the statement. `.import` sends its rows in batches of
 inserts, a round trip each, in one transaction; a batch that fails names its lines. `.checkpoint` is the
-server's own business, and works only on a database ztsql opened.
+server's own business, and works only on a database ztsql opened. `.backup TARGET` copies a database ztsql
+opened online, into a new database at the path TARGET; on a server, an administrator's `.backup [NAME]` asks the
+server for a backup of the shell's database, which the server places and names (ztsqld: `backups/` under its
+data root).
 
 Administrators get the server's administration as dot commands, listed under "Server" by `.help` on a server:
 `.databases`, `.create-database NAME [--single-file]`, `.drop-database NAME`, `.users`,

@@ -181,6 +181,7 @@ ztsql ./shop -f schema.sql                      Run a script
 ztsql ./shop --csv "SELECT * FROM orders" > orders.csv
 ztsql ./shop -c ".import orders.csv"            Load a CSV file into a new table
 ztsql ./shop -c .dump > shop.sql                Back up as SQL
+ztsql ./shop -c ".backup ../shop-copy"          Back up online: a copy that opens as a database
 ztsql                                           An in-memory database
 ```
 
@@ -198,8 +199,8 @@ ztsql --server "Server=db.example.com;Database=shop;User=ada;Tls=VerifyFull;Tls 
 A user's password comes from `ZTSQL_PASSWORD`, or ztsql asks for it without echoing it; an address takes none.
 An address's query sets the client's connection string keys, such as `?tls=VerifyCA&tlsrootcertificate=ca.pem`.
 Statements, scripts, every output mode, `.tables`, `.schema`, `.describe`, `EXPLAIN`, transactions, `.import`
-(batches of inserts in one transaction) and `.dump` work as they do on a file, and Ctrl+C cancels the statement
-on the server. On a server, `.help` lists its commands, which an administrator runs:
+(batches of inserts in one transaction), `.dump` and `.backup` work as they do on a file (a server places its
+backups and names them, `.backup [NAME]`), and Ctrl+C cancels the statement on the server. On a server, `.help` lists its commands, which an administrator runs:
 
 ```text
 .databases                                      The databases, and the sessions open on each

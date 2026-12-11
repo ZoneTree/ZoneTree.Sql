@@ -194,6 +194,9 @@ sealed partial class Shell
         case "checkpoint":
           Checkpoint();
           break;
+        case "backup":
+          BackupCommand(args);
+          break;
         case "history":
           HistoryCommand(args.FirstOrDefault());
           break;
@@ -797,6 +800,40 @@ sealed partial class Shell
     using (LiveStatus.Start(stdout, theme, glyphs, decorate, e => theme.Paint(theme.Muted, $"Checkpoint {glyphs.Dot} {Terminal.FormatElapsed(e)}")))
       database.Checkpoint();
     Success("Memory segments are on disk" + theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}"));
+  }
+
+  /// <summary>
+  /// Backs the database up while sessions go on: the copy holds it at one commit, and opens as any database. A
+  /// database of the shell's own goes to a new path; a server's, to a backup the server places and names.
+  /// </summary>
+  void BackupCommand(List<string> args)
+  {
+    var (targets, flags) = Split(args, "--single-file", "--directory");
+    if (targets.Count > 1 || flags.Count > 1)
+      throw new ShellException("usage: .backup [TARGET] [--single-file | --directory]");
+    bool? singleFile = flags.Contains("--single-file") ? true : flags.Contains("--directory") ? false : null;
+    ResetStop();
+    var watch = Stopwatch.StartNew();
+    string where;
+    using (LiveStatus.Start(stdout, theme, glyphs, decorate,
+        e => theme.Paint(theme.Muted, $"Backing up {glyphs.Dot} {Terminal.FormatElapsed(e)} {glyphs.Dot} Ctrl+C stops it")))
+    {
+      if (server != null)
+      {
+        if (session is not RemoteSession { Database: { } name })
+          throw new ShellException(".backup backs up the database the shell opened by name: .use NAME first");
+        where = Remote.Wait(server.Client.Admin.BackupDatabaseAsync(name, targets.FirstOrDefault(), singleFile, stop.Token));
+      }
+      else
+      {
+        if (targets.Count == 0)
+          throw new ShellException("usage: .backup PATH [--single-file | --directory], where nothing is yet");
+        where = Path.GetFullPath(ExpandHome(targets[0]));
+        Remote.Wait(database.BackupAsync(where, singleFile, stop.Token));
+      }
+    }
+    Success($"Backed up to {theme.Paint(theme.Accent, server != null ? where : DisplayPath(where))}" +
+        theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.FormatElapsed(watch.Elapsed)}"));
   }
 
   void HistoryCommand(string count)
