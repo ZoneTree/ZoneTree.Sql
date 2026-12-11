@@ -307,11 +307,6 @@ The peak memory is ZoneTree's memory segment, which holds up to 1M records by de
 [perf.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md) has every benchmark, how it runs, and
 how to rerun it with `benchmarks/ZoneTree.Sql.Benchmarks`.
 
-## Not in 1.0
-
-An EF Core provider, access to one database from several processes (a lock file allows one), `ATTACH`, virtual
-tables, full-text search, and the SQLite file format.
-
 ## Documentation
 
 - [design.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/design.md): storage layout, transactions,
