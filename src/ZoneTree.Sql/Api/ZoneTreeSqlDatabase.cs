@@ -388,6 +388,43 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   }
 
   /// <summary>
+  /// Backs the database up into a new database while sessions go on reading and writing: ZoneTree's live backup
+  /// copies its disk segments as files and writes out its memory segments, so no row is rewritten. The copy
+  /// opens with <see cref="Open(ZoneTreeSqlOptions)"/> as any database, and holds the database at one commit:
+  /// every commit that returned before the call, no commit that began after the call returned, and each
+  /// transaction whole or not at all. See docs/design.md §1.1.
+  /// </summary>
+  /// <param name="destination">
+  /// A path where nothing is, or an empty directory for a directory copy. The copy appears there only when it is
+  /// complete. Until then it is built in a work directory beside the destination, which needs up to twice the
+  /// database's size.
+  /// </param>
+  /// <param name="singleFile">
+  /// True for a single-file copy (§2.7), false for a directory; null, the default, takes the database's layout.
+  /// An in-memory database backs up to either.
+  /// </param>
+  /// <param name="cancellationToken">
+  /// Stops the backup, which then leaves nothing behind. It is checked throughout the copying of the database's
+  /// files, and between the restores that turn them into the copy's two trees.
+  /// </param>
+  /// <exception cref="ZoneTreeSqlException">The destination already exists (<see cref="ZoneTreeSqlErrorCode.Error"/>).</exception>
+  public ValueTask BackupAsync(string destination, bool? singleFile = null, CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+    ObjectDisposedException.ThrowIf(disposed != 0, this);
+    return new ValueTask(OnlineBackup.RunAsync(this, destination, singleFile, cancellationToken));
+  }
+
+  /// <summary>Backs the database up into a new database, as <see cref="BackupAsync"/> does, and blocks until it is done.</summary>
+  public void Backup(string destination, bool? singleFile = null)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+    ObjectDisposedException.ThrowIf(disposed != 0, this);
+    // Off the caller's synchronization context, which ZoneTree's restore would otherwise resume on.
+    Task.Run(() => OnlineBackup.RunAsync(this, destination, singleFile, CancellationToken.None)).GetAwaiter().GetResult();
+  }
+
+  /// <summary>
   /// True while the database merges segments in the background. <see cref="Dispose"/> waits for a running merge
   /// to finish, which on a large database can take a while; <see cref="CancelMerges"/> stops it instead.
   /// </summary>

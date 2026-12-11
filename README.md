@@ -159,6 +159,19 @@ Other connection string keys (`ZoneTreeSqlOptions` has the same settings, and mo
 at any time. `Checkpoint()` writes the memory segments to disk, and `VACUUM`
 merges the disk segments into one; without either, both happen in the background.
 
+## Backup
+
+```csharp
+await db.BackupAsync("backups/shop");                        // the database's layout
+await db.BackupAsync("backups/shop.ztdb", singleFile: true); // or one file
+```
+
+`BackupAsync` (and `Backup`, which blocks) copies the database while sessions go on reading and writing. It
+copies ZoneTree's files instead of rewriting rows, and the copy holds the database at one commit: every
+commit that returned before the call, none that began after it returned, and each transaction whole. The
+copy is a database that `Open` opens, and appears at the destination only when it is complete. An in-memory
+database backs up to disk too. `VACUUM INTO` writes a compacted copy instead, by rewriting every row.
+
 ## The ztsql shell
 
 ```text

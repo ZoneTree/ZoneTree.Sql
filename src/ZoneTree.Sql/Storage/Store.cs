@@ -152,52 +152,13 @@ internal sealed class Store : IDisposable
     ITransactionalZoneTree<StoreKey, byte[]> tree = null;
     try
     {
-      var walMode = inMemory
-          ? WriteAheadLogMode.None
-          : options.Synchronous == SynchronousMode.Off ? WriteAheadLogMode.AsyncShared : WriteAheadLogMode.Shared;
-      var factory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
-          .SetDataDirectory(Path.Combine(root, "data"))
-          .SetComparer(StoreKeyComparer.Instance)
-          .SetKeyPrefixProvider(StoreKeyPrefixProvider.Instance)
-          .SetKeySerializer(new StoreKeySerializer())
-          .SetValueSerializer(new BytesSerializer())
-          .SetKeyHasher(new StoreKeyHasher())
-          .SetMutableSegmentMaxItemCount(options.MutableSegmentMaxItemCount)
-          .ConfigureWriteAheadLogOptions(x =>
-          {
-            x.Mode = walMode;
-            x.CompressionMethod = CompressionMethod.None;
-          })
-          .ConfigureDiskSegmentOptions(x =>
-          {
-            x.DefaultSparseArrayStepSize = options.SparseArrayStepSize;
-            x.CompressionMethod = options.CompressDiskSegments ? CompressionMethod.Zstd : CompressionMethod.None;
-            x.CompressionBlockSize = options.CompressionBlockSize;
-            x.KeyCacheSize = options.KeyCacheSize;
-            x.ValueCacheSize = options.ValueCacheSize;
-            options.TuneDiskSegments?.Invoke(x);
-          });
-      if (options.DiskSegmentMaxItemCount > 0)
-        factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
-      if (options.Logger != null)
-        factory.SetLogger(options.Logger);
+      var factory = DataTreeFactory(provider, root, options);
       // An in-memory database opened read-only is a new, empty one.
       tree = options.ReadOnly && !inMemory ? factory.OpenTransactional() : factory.OpenOrCreateTransactional();
       if (options.AutoSyncInterval > TimeSpan.Zero)
         tree.AutoSyncInterval = options.AutoSyncInterval;
 
-      var systemFactory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
-          .SetDataDirectory(Path.Combine(root, "system"))
-          .SetComparer(StoreKeyComparer.Instance)
-          .SetKeySerializer(new StoreKeySerializer())
-          .SetValueSerializer(new BytesSerializer())
-          .SetKeyHasher(new StoreKeyHasher())
-          .SetMutableSegmentMaxItemCount(100_000)
-          .ConfigureWriteAheadLogOptions(x =>
-          {
-            x.Mode = inMemory ? WriteAheadLogMode.None : WriteAheadLogMode.Private;
-            x.CompressionMethod = CompressionMethod.None;
-          });
+      var systemFactory = SystemTreeFactory(provider, root, options);
       var system = options.ReadOnly && !inMemory ? systemFactory.Open() : systemFactory.OpenOrCreate();
       if (options.ReadOnly)
       {
@@ -228,6 +189,59 @@ internal sealed class Store : IDisposable
       throw;
     }
   }
+
+  /// <summary>
+  /// The factory of the transactional tree of the database at <paramref name="root"/> on <paramref name="provider"/>:
+  /// opening uses it, and a backup restores its copy with it (<see cref="OnlineBackup"/>).
+  /// </summary>
+  internal static ZoneTreeFactory<StoreKey, byte[]> DataTreeFactory(IFileStreamProvider provider, string root, ZoneTreeSqlOptions options)
+  {
+    var walMode = options.InMemory
+        ? WriteAheadLogMode.None
+        : options.Synchronous == SynchronousMode.Off ? WriteAheadLogMode.AsyncShared : WriteAheadLogMode.Shared;
+    var factory = new ZoneTreeFactory<StoreKey, byte[]>(provider)
+        .SetDataDirectory(Path.Combine(root, "data"))
+        .SetComparer(StoreKeyComparer.Instance)
+        .SetKeyPrefixProvider(StoreKeyPrefixProvider.Instance)
+        .SetKeySerializer(new StoreKeySerializer())
+        .SetValueSerializer(new BytesSerializer())
+        .SetKeyHasher(new StoreKeyHasher())
+        .SetMutableSegmentMaxItemCount(options.MutableSegmentMaxItemCount)
+        .ConfigureWriteAheadLogOptions(x =>
+        {
+          x.Mode = walMode;
+          x.CompressionMethod = CompressionMethod.None;
+        })
+        .ConfigureDiskSegmentOptions(x =>
+        {
+          x.DefaultSparseArrayStepSize = options.SparseArrayStepSize;
+          x.CompressionMethod = options.CompressDiskSegments ? CompressionMethod.Zstd : CompressionMethod.None;
+          x.CompressionBlockSize = options.CompressionBlockSize;
+          x.KeyCacheSize = options.KeyCacheSize;
+          x.ValueCacheSize = options.ValueCacheSize;
+          options.TuneDiskSegments?.Invoke(x);
+        });
+    if (options.DiskSegmentMaxItemCount > 0)
+      factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
+    if (options.Logger != null)
+      factory.SetLogger(options.Logger);
+    return factory;
+  }
+
+  /// <summary>The factory of the system tree of the database at <paramref name="root"/> on <paramref name="provider"/>.</summary>
+  internal static ZoneTreeFactory<StoreKey, byte[]> SystemTreeFactory(IFileStreamProvider provider, string root, ZoneTreeSqlOptions options) =>
+      new ZoneTreeFactory<StoreKey, byte[]>(provider)
+          .SetDataDirectory(Path.Combine(root, "system"))
+          .SetComparer(StoreKeyComparer.Instance)
+          .SetKeySerializer(new StoreKeySerializer())
+          .SetValueSerializer(new BytesSerializer())
+          .SetKeyHasher(new StoreKeyHasher())
+          .SetMutableSegmentMaxItemCount(100_000)
+          .ConfigureWriteAheadLogOptions(x =>
+          {
+            x.Mode = options.InMemory ? WriteAheadLogMode.None : WriteAheadLogMode.Private;
+            x.CompressionMethod = CompressionMethod.None;
+          });
 
   public void Dispose()
   {

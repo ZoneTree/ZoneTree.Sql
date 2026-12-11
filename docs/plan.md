@@ -369,6 +369,9 @@ works without it.
 | E6 | Key-range split points and approximate counts, from disk segment parts and sparse indexes | Parallel scans, sampling for `ANALYZE`, cost estimates | Statistics from full scans; no parallel scans |
 | E7 | Span lookups (`TryGet` and `Seek` with `ReadOnlySpan<byte>`) for byte-keyed trees | Point reads without an array per lookup key | An exact-size array per lookup, or `Memory<byte>` keys if the phase 0 spike favors them |
 | E8 | Documented, tested concurrent iteration inside one transaction | Parallel scans inside a transaction | Parallel scans only in read-only transactions, if those prove safe |
+| E9 | A live copy: a live backup written straight into a new tree, or a restore that moves the files of a local generation instead of copying them | An online backup ([design.md §1.1](design.md#11-online-backup)) writes the database's files twice, into a generation and then into the copy, and needs twice its size meanwhile | A generation in a work directory beside the destination, then a restore |
+| E10 | A cancellation token on the restores | A cancelled backup stops only between the restores of its two trees | The token is checked between them |
+| E11 | A documented capture point: `CreateGenerationAsync` captures the tree and calls its store before it returns | A backup captures its two trees under one lock, so no DDL commits between them | ZoneTree 2.2's behavior, pinned by OnlineBackupTests |
 
 ## Risks
 

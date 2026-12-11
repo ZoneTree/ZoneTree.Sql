@@ -40,6 +40,68 @@ database's container syncs once and records a clean close as it releases its loc
 measurements, for SQL-shaped rows rather than ZoneTree's generic defaults. Server GC is the documented
 recommendation.
 
+### 1.1 Online backup
+
+`ZoneTreeSqlDatabase.BackupAsync(destination, singleFile, cancellationToken)`, and `Backup`, which blocks,
+copy the database into a new database while sessions go on reading and writing. They are built on ZoneTree's
+live backup, so no row is rewritten: the disk segments are copied as files, and only the records of the
+memory segments are written out. `VACUUM INTO` stays the way to a compacted copy, by rewriting every row.
+
+**What the copy holds:** the database at one commit. ZoneTree captures the transactional tree at its published
+commit snapshot, under its commit lock, when the call is made: every commit that returned before the call is
+in the copy, no commit that began after the call returned is, and each transaction is in it whole, DDL
+included. A durable commit whose sync has not ended is not yet visible (§5.5), and stays out.
+
+**The system tree** (§2.1) is not transactional, so it is captured on its own, right after the transactional
+tree:
+
+- A rowid high-water mark only grows, and is written before the ids it reserves are used (§5.7). Captured
+  after the commit, it covers every id its table handed out by then, so the copy never hands one out again.
+- A purge deletes a dropped table's mark and statistics once its DROP or TRUNCATE has committed (§5.8). A
+  drop that committed after the transactional capture must not take them out of the copy, which still has the
+  table. And the copy's id counters are those of the captured commit, so it may give a later table the storage
+  id of a table that the source created after the capture, whose mark and statistics must not be in the copy.
+  Both need one rule: **no DDL commits between the two captures.** The backup holds the schema lock shared
+  across them (§5.6): DDL commits take it exclusive and wait, DML commits take it shared and go on. ZoneTree
+  captures a generation when `CreateGenerationAsync` is called, and calls its store before the call returns
+  (engine ask E11 would document it); the backup's store goes on asynchronously from that call, so the lock
+  covers the two captures and none of the copying.
+- Statistics can be recomputed; ones captured a moment later only describe the data a moment later.
+- A writable system tree moves its memory segment forward to be captured (ZoneTree's `Snapshot` mode), so
+  later writes stay out of the copy. A read-only one cannot change, and moves nothing.
+
+**What the copy leaves behind:**
+
+- **TEMP objects:** the catalog never holds them, so the copy has none. The rows of TEMP tables that the
+  copied segments hold are deleted when the copy first opens writable, as after a crash.
+- **Dropped tables waiting for the purger:** their keys come along with their pending-drop records, and the
+  copy's purger deletes them when it opens (§5.8). `VACUUM INTO` leaves them out.
+
+**Steps:**
+
+1. In a work directory beside the destination (`<destination>.<id>.tmp`), so on its file system, ZoneTree's
+   live backup writes a generation of each tree through its local store: the disk segments' files as they are,
+   held by the capture until they are copied, and the memory segments' records in a compressed batch.
+2. ZoneTree's restore turns each generation into a tree, configured as the source's, in a new directory or a
+   new single-file container. A restore opens the tree it made, which replays the batch, and closes it.
+3. The copy moves to the destination in one rename, and the directory that holds it is synced: the destination
+   holds a whole database or nothing. The work directory is deleted, after a failure or a cancellation too.
+
+**Layouts:** the copy takes the source's layout, or the one `singleFile` names: ZoneTree's restore writes
+through any file provider, so a single-file database backs up to a directory and a directory to one file
+(§2.7). An in-memory database backs up to disk in either layout, which saves it as SQLite's backup API
+does. A read-only database backs up too, and its files do not change (§5.9). The destination must not exist,
+or be an empty directory for a directory copy.
+
+**Cost:** the backup reads the database's files once and writes them twice, into the generations and then into
+the copy, so the work directory needs up to twice the database's size until the copy moves into place. Engine
+ask E9 ([plan.md](plan.md#zonetree-engine-asks)) would write them once. The restore also writes the batch to a
+WAL, and replays it when it opens the tree.
+
+**Cancellation:** the token stops the copying into the generations at its next file or block. ZoneTree's
+restore takes no token (E10), so the backup checks it between the trees' restores. A cancelled backup leaves
+nothing behind.
+
 ## 2. Storage layout
 
 ### 2.1 Two trees
@@ -195,7 +257,7 @@ on Windows), which takes the place of the `LOCK` file.
   memory and are dropped at close. A directory's read-only open writes them to its files.
 
 `VACUUM INTO` writes a copy in the source's layout. A target of SQLite's URI form `file:path?single_file=1` (or
-`0`) chooses the layout.
+`0`) chooses the layout. An online backup (§1.1) does the same, with its `singleFile` argument.
 
 ## 3. Row format
 
@@ -507,8 +569,9 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   lock file or tree is created. Both ZoneTree trees are set read-only, and the transaction wrapper refuses
   a writing transaction first, with SQLite's `attempt to write a readonly database` (`ReadOnly`). Dropped
   storage is not purged and TEMP rows a crash left are not deleted; a later writable open does both.
-  `Checkpoint` and `VACUUM` fail; `VACUUM INTO` writes its copy. A single-file database opens its container
-  read-only, which other read-only processes may share (§2.7); a directory's `LOCK` file is exclusive.
+  `Checkpoint` and `VACUUM` fail; `VACUUM INTO` and an online backup (§1.1) write their copies. A single-file
+  database opens its container read-only, which other read-only processes may share (§2.7); a directory's
+  `LOCK` file is exclusive.
 - **A read-only session** (`ZoneTreeSqlSession.ReadOnly`, `PRAGMA query_only`) is SQLite's per-connection
   switch: DML, DDL (TEMP objects too, which are stored in the database's tree), `ANALYZE` and `VACUUM`
   fail with `ReadOnly`, while other sessions of the database write. Queries, `EXPLAIN`, pragmas that read,
@@ -989,6 +1052,8 @@ query.Reset();
   on conflict.
 - **Parts of large values:** `GetLength(column)` and `ReadBytes(column, offset, destination)` read a value's
   length and its bytes from an offset, an out-of-row value only in the chunks a call needs (§3.1).
+- **Backups:** `db.BackupAsync(destination)` and `db.Backup(destination)` copy the database at one commit
+  while sessions read and write, without rewriting rows (§1.1).
 - **Pools and hosts:** `session.Reset()` returns a session to a new one's state (§5.10);
   `session.Restrictions` limits what its SQL may do (§5.11); `session.MaxDegreeOfParallelism` sets its
   degree of parallelism (§9.6).
