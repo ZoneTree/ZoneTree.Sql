@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Types;
@@ -33,6 +34,12 @@ internal sealed class ScalarFunction
   /// <summary>Returns JSON text: as an argument of a JSON function it is JSON, not a string.</summary>
   public bool ProducesJson { get; init; }
 
+  /// <summary>
+  /// For date(), time() and datetime(): the type their TEXT result spells, DATE, TIME or TIMESTAMP. Beside a
+  /// value of a date or time type, the result takes the type it spells, as a literal adapts.
+  /// </summary>
+  public SqlType Spells { get; init; }
+
   /// <summary>For JSON functions: the invoke for arguments of which some are JSON values.</summary>
   public Func<bool[], ScalarInvoke> WithJsonArguments { get; init; }
 }
@@ -44,6 +51,21 @@ internal delegate ScalarFunction ScalarResolver(SqlType[] argumentTypes);
 
 internal static class Functions
 {
+  /// <summary>
+  /// ZoneTree.Sql's version as its package states it, such as 1.0.0: the informational version without
+  /// the source revision that follows a '+'.
+  /// </summary>
+  public static readonly string EngineVersion = ReadEngineVersion();
+
+  static string ReadEngineVersion()
+  {
+    var assembly = typeof(Functions).Assembly;
+    var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    var plus = version.IndexOf('+');
+    return plus >= 0 ? version[..plus] : version;
+  }
+
   static readonly Dictionary<string, ScalarResolver> Scalars = new(StringComparer.OrdinalIgnoreCase);
 
   static readonly Dictionary<string, (int Min, int Max)> Arity = new(StringComparer.OrdinalIgnoreCase);
@@ -114,6 +136,8 @@ internal static class Functions
       if (result == t)
         continue;
       var common = Conversions.CommonNumericType(result, t);
+      if (common == SqlType.Null && result is SqlType.Date or SqlType.Timestamp && t is SqlType.Date or SqlType.Timestamp)
+        common = SqlType.Timestamp;
       if (common == SqlType.Null)
       {
         // Mixed non-numeric types: SQLite would compare across storage classes; strict typing
@@ -387,7 +411,7 @@ internal static class Functions
     Register("changes", 0, 0, t => Make("changes", SqlType.Integer, [], static (_, c) => SqlValue.Integer(c.Session.Changes), deterministic: false));
     Register("total_changes", 0, 0, t => Make("total_changes", SqlType.Integer, [], static (_, c) => SqlValue.Integer(c.Session.TotalChanges), deterministic: false));
     Register("sqlite_version", 0, 0, t => Make("sqlite_version", SqlType.Text, [], static (_, _) => SqlValue.Text("3.46.0")));
-    Register("zonetree_sql_version", 0, 0, t => Make("zonetree_sql_version", SqlType.Text, [], static (_, _) => SqlValue.Text(typeof(Functions).Assembly.GetName().Version?.ToString() ?? "0")));
+    Register("zonetree_sql_version", 0, 0, t => Make("zonetree_sql_version", SqlType.Text, [], static (_, _) => SqlValue.Text(EngineVersion)));
 
     Register("printf", 1, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));
     Register("format", 1, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));

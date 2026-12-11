@@ -16,6 +16,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `text_column = integer_column` | Compares by affinity | A type error that suggests a `CAST` |
 | A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
+| `date()`, `time()`, `datetime()`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP` | TEXT | TEXT, as in SQLite. Beside a `DATE`, `TIME` or `TIMESTAMP` value (a column default, an `INSERT`, a comparison, `BETWEEN`, `IN`, `CASE`, `COALESCE`) the text takes the type it spells, as a literal adapts: `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP` and `WHERE day >= date('now', '-7 days')` need no `CAST` |
 | `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
 | `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | TEXT: `'1'`, `'1.5'`, `'x'`, as PostgreSQL's `->>`; JSON `true` and `false` read `'1'` and `'0'`, so `CAST(j ->> 'n' AS INTEGER)` gives SQLite's number |
 | `DECIMAL(p, s)` | NUMERIC affinity: precision and scale are ignored | As PostgreSQL's `numeric(p, s)`: a stored value rounds half away from zero to `s` places, keeping `p - s` or more integer digits is a `numeric field overflow`, and it reads back with `s` places (`2.50`, not `2.5`); `DECIMAL(p)` is `DECIMAL(p, 0)` |

@@ -1167,6 +1167,8 @@ internal sealed class Binder
     return f.Arguments.Select(a => convert(BindExpr(a, new Scope(scope.Parent), ExprMode.Plain))).ToList();
   }
 
+  /// <param name="f">The table-valued function.</param>
+  /// <param name="scope">The scope the function's FROM item belongs to.</param>
   /// <param name="lateralSource">The scope of the FROM items before the function, whose columns its arguments may read.</param>
   LogicalNode BindTableFunction(TableFunctionReference f, Scope scope, Scope lateralSource = null)
   {
@@ -1648,6 +1650,13 @@ internal sealed class Binder
       return rt;
     if (rt == SqlType.Null)
       return lt;
+    // Beside a date or time type, the text of date(), time() and datetime() compares as the type it spells.
+    if (IsTemporal(lt) && Spelled(right) is var rightSpells && rightSpells != SqlType.Null)
+      rt = rightSpells;
+    else if (IsTemporal(rt) && Spelled(left) is var leftSpells && leftSpells != SqlType.Null)
+      lt = leftSpells;
+    if (lt == rt)
+      return lt;
     var leftAdapts = IsUntyped(left);
     var rightAdapts = IsUntyped(right);
     var numeric = Conversions.CommonNumericType(lt, rt);
@@ -1665,6 +1674,40 @@ internal sealed class Binder
   }
 
   static bool IsUntyped(BoundExpr e) => e is BoundConstant { IsLiteral: true } || e is BoundParameter;
+
+  static bool IsTemporal(SqlType t) => t is SqlType.Date or SqlType.Time or SqlType.Timestamp;
+
+  /// <summary>
+  /// The type the TEXT of date(), time() and datetime() spells (CURRENT_DATE, CURRENT_TIME and
+  /// CURRENT_TIMESTAMP included): DATE, TIME or TIMESTAMP; Null for any other expression.
+  /// </summary>
+  static SqlType Spelled(BoundExpr e) => e is BoundFunction { Type: SqlType.Text } f ? f.Function.Spells : SqlType.Null;
+
+  /// <summary>
+  /// The types of expressions that take one type together, such as CASE results or COALESCE
+  /// arguments: beside a date or time type, the text of date(), time() and datetime() counts as the
+  /// type it spells.
+  /// </summary>
+  static SqlType[] TogetherTypes(IReadOnlyList<BoundExpr> e)
+  {
+    var types = new SqlType[e.Count];
+    var temporal = false;
+    for (var i = 0; i < e.Count; ++i)
+    {
+      types[i] = e[i].Type;
+      temporal |= IsTemporal(types[i]);
+    }
+    if (temporal)
+    {
+      for (var i = 0; i < e.Count; ++i)
+      {
+        var spelled = Spelled(e[i]);
+        if (spelled != SqlType.Null)
+          types[i] = spelled;
+      }
+    }
+    return types;
+  }
 
   BoundExpr BindIn(InExpr i, Scope scope, ExprMode mode)
   {
@@ -1716,12 +1759,16 @@ internal sealed class Binder
     }
     values = values.Where(v => Unmatchable(v, operand) == null && Unmatchable(operand, v) == null).ToList();
     var common = operand.Type;
+    var typed = operand;
     foreach (var v in values)
     {
       if (common == SqlType.Null)
-        common = v.Type;
+        (common, typed) = (v.Type, v);
       else if (v.Type != SqlType.Null && v.Type != common)
-        common = ComparisonType(new BoundColumn { Type = common }, v);
+      {
+        common = ComparisonType(typed, v);
+        typed = new BoundColumn { Type = common };
+      }
     }
     if (common == SqlType.Null)
       common = SqlType.Integer;
@@ -1742,19 +1789,21 @@ internal sealed class Binder
       thens.Add(Settle(BindExpr(then, scope, mode)));
     }
     var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));
-    var resultTypes = thens.Select(t => t.Type).ToList();
-    if (otherwise != null)
-      resultTypes.Add(otherwise.Type);
-    var type = Functions.CommonType(resultTypes.ToArray());
+    var results = otherwise == null ? thens : [.. thens, otherwise];
+    var type = Functions.CommonType(TogetherTypes(results));
     if (operand != null)
     {
       var compareType = operand.Type;
+      var typed = operand;
       foreach (var w in whens)
       {
         if (compareType == SqlType.Null)
-          compareType = w.Type;
+          (compareType, typed) = (w.Type, w);
         else if (w.Type != SqlType.Null && w.Type != compareType)
-          compareType = ComparisonType(new BoundColumn { Type = compareType }, w);
+        {
+          compareType = ComparisonType(typed, w);
+          typed = new BoundColumn { Type = compareType };
+        }
       }
       operand = Coerce(operand, compareType);
       for (var i = 0; i < whens.Count; ++i)
@@ -1830,7 +1879,7 @@ internal sealed class Binder
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
     var arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, mode))).ToList();
-    var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, arguments.Select(a => a.Type).ToArray())
+    var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, TogetherTypes(arguments))
         ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
     for (var i = 0; i < arguments.Count; ++i)
     {
@@ -2104,6 +2153,9 @@ internal sealed class Binder
     var source = e.Type;
     if (source == SqlType.Null)
       return new BoundCast { Operand = e, Type = target };
+    // The text of date(), time() and datetime() becomes the type it spells, then converts as that type does.
+    if (IsTemporal(target) && Spelled(e) is var spelled && spelled != SqlType.Null)
+      return Coerce(new BoundCast { Operand = e, Type = spelled, Implicit = true, Collation = e.Collation }, target);
     var widening =
         (source == SqlType.Boolean && target is SqlType.Integer or SqlType.Real or SqlType.Decimal) ||
         (source == SqlType.Integer && target is SqlType.Real or SqlType.Decimal or SqlType.Boolean) ||

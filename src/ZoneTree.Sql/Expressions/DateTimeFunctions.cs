@@ -18,9 +18,9 @@ internal static class DateTimeFunctions
 
   public static void Register()
   {
-    Functions.Register("date", 0, int.MaxValue, t => Make("date", t, static (d, _) => SqlValue.Text(d.ToString("yyyy-MM-dd", Invariant))));
-    Functions.Register("time", 0, int.MaxValue, t => Make("time", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "HH:mm:ss.fff" : "HH:mm:ss", Invariant))));
-    Functions.Register("datetime", 0, int.MaxValue, t => Make("datetime", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss", Invariant))));
+    Functions.Register("date", 0, int.MaxValue, t => Make("date", t, static (d, _) => SqlValue.Text(d.ToString("yyyy-MM-dd", Invariant)), spells: SqlType.Date));
+    Functions.Register("time", 0, int.MaxValue, t => Make("time", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "HH:mm:ss.fff" : "HH:mm:ss", Invariant)), spells: SqlType.Time));
+    Functions.Register("datetime", 0, int.MaxValue, t => Make("datetime", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss", Invariant)), spells: SqlType.Timestamp));
     Functions.Register("julianday", 0, int.MaxValue, t => Make("julianday", t, static (d, _) => SqlValue.Real(ToJulian(d)), SqlType.Real));
     Functions.Register("unixepoch", 0, int.MaxValue, t => Make("unixepoch", t, static (d, subsec) =>
         subsec ? SqlValue.Real((d - DateTime.UnixEpoch).TotalSeconds) : SqlValue.Integer((long)Math.Floor((d - DateTime.UnixEpoch).TotalSeconds)),
@@ -73,10 +73,12 @@ internal static class DateTimeFunctions
     });
   }
 
-  static ScalarFunction Make(string name, SqlType[] types, Func<DateTime, bool, SqlValue> format, SqlType returnType = SqlType.Text) => new()
+  static ScalarFunction Make(string name, SqlType[] types, Func<DateTime, bool, SqlValue> format, SqlType returnType = SqlType.Text,
+      SqlType spells = SqlType.Null) => new()
   {
     Name = name,
     ReturnType = returnType,
+    Spells = spells,
     ArgumentTypes = [.. types],
     PropagatesNull = false,
     // 'now' makes the result depend on the time of the statement.
