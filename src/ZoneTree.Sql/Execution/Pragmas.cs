@@ -340,8 +340,14 @@ internal static class Pragmas
         return Boolean(session, argument, v => session.CaseSensitiveLike = v, () => session.CaseSensitiveLike, "case_sensitive_like");
       case "busy_timeout":
         {
+          // Milliseconds, as SQLite's: an int, and a negative value is 0.
           if (argument != null)
-            session.BusyTimeout = TimeSpan.FromMilliseconds(long.Parse(argument, System.Globalization.CultureInfo.InvariantCulture));
+          {
+            if (!long.TryParse(argument, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var milliseconds)
+                || milliseconds > int.MaxValue)
+              throw ZoneTreeSqlException.Error($"invalid busy_timeout: {argument}");
+            session.BusyTimeout = TimeSpan.FromMilliseconds(Math.Max(0, milliseconds));
+          }
           var r = new Result(("timeout", SqlType.Integer));
           r.Add(SqlValue.Integer((long)session.BusyTimeout.TotalMilliseconds));
           return (r.Columns, r.Rows);

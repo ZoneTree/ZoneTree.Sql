@@ -64,4 +64,41 @@ public sealed class TimeoutTests : SqlTestBase
     using var s = Session.Prepare("SELECT 1");
     Assert.Throws<ArgumentOutOfRangeException>(() => s.Timeout = TimeSpan.FromSeconds(-1));
   }
+
+  /// <summary>
+  /// PRAGMA busy_timeout takes milliseconds as SQLite does: a negative value is 0, and an int's range bounds it.
+  /// The waits it sets run as they should.
+  /// </summary>
+  [Test]
+  public void BusyTimeoutTakesSQLitesMilliseconds()
+  {
+    Assert.That(Query("PRAGMA busy_timeout = 250"), Is.EqualTo("250"));
+    Assert.That(Session.BusyTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(250)));
+    Assert.That(Query("PRAGMA busy_timeout = -20"), Is.EqualTo("0"));
+    Assert.That(Session.BusyTimeout, Is.EqualTo(TimeSpan.Zero));
+    Assert.That(Query("PRAGMA busy_timeout = 2147483647"), Is.EqualTo("2147483647"));
+    foreach (var argument in new[] { "w20", "'20 ms'", "2147483648", "99999999999999999" })
+    {
+      var e = Assert.Throws<ZoneTreeSqlException>(() => Exec($"PRAGMA busy_timeout = {argument}"), argument);
+      Assert.That(e.Message, Does.StartWith("invalid busy_timeout"), argument);
+    }
+    Assert.That(Query("PRAGMA busy_timeout"), Is.EqualTo("2147483647"));
+    Assert.Throws<ArgumentOutOfRangeException>(() => Session.BusyTimeout = TimeSpan.FromMilliseconds(-1));
+    Assert.Throws<ArgumentOutOfRangeException>(() => Session.BusyTimeout = TimeSpan.FromDays(25));
+    // The option is brought within the range.
+    using (var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, BusyTimeout = TimeSpan.FromSeconds(-1) }))
+    using (var s = db.OpenSession())
+      Assert.That(s.BusyTimeout, Is.EqualTo(TimeSpan.Zero));
+
+    // A timeout of 0 fails a wait for the writer gate at once.
+    Exec("PRAGMA busy_timeout = -20");
+    Exec("PRAGMA write_concurrency = serialized");
+    using var other = Database.OpenSession();
+    other.Execute("BEGIN");
+    other.Execute("CREATE TABLE a (x INTEGER)");
+    var busy = Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE b (x INTEGER)"));
+    Assert.That(busy.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy).Or.EqualTo(ZoneTreeSqlErrorCode.Locked));
+    other.Execute("COMMIT");
+    Exec("CREATE TABLE b (x INTEGER)");
+  }
 }

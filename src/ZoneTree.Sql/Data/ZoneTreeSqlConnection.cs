@@ -184,7 +184,7 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     Session = database.OpenSession();
     Session.ReadOnly = readOnly;
     Session.Synchronous = builder.Synchronous;
-    Session.BusyTimeout = options.BusyTimeout;
+    Session.BusyTimeout = ZoneTreeSqlSession.WithinBusyTimeoutRange(options.BusyTimeout);
     Session.ForeignKeys = options.ForeignKeys;
     if (builder.ContainsKey("Query Memory Limit") || builder.ContainsKey("QueryMemoryLimit"))
       Session.QueryMemoryLimit = options.QueryMemoryLimit;

@@ -69,7 +69,10 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>How writing transactions run concurrently, <see cref="WriteConcurrency.Optimistic"/> by default.</summary>
   public WriteConcurrency WriteConcurrency { get; set; } = WriteConcurrency.Optimistic;
 
-  /// <summary>How long a statement retries conflicts or waits for locks before it fails.</summary>
+  /// <summary>
+  /// How long a statement retries conflicts or waits for locks before it fails. Sessions start with it, brought
+  /// within zero to <see cref="int.MaxValue"/> milliseconds (<see cref="ZoneTreeSqlSession.BusyTimeout"/>).
+  /// </summary>
   public TimeSpan BusyTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
   /// <summary>Records in the active memory segment before it moves toward disk.</summary>

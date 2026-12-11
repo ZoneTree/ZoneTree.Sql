@@ -44,7 +44,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     Database = database;
     Synchronous = database.Options.Synchronous;
     ForeignKeys = database.Options.ForeignKeys;
-    BusyTimeout = database.Options.BusyTimeout;
+    busyTimeout = WithinBusyTimeoutRange(database.Options.BusyTimeout);
     queryMemoryLimit = Math.Max(0, database.Options.QueryMemoryLimit);
   }
 
@@ -186,11 +186,31 @@ public sealed class ZoneTreeSqlSession : IDisposable
     deferredKeys = null;
   }
 
+  TimeSpan busyTimeout;
+
   /// <summary>
-  /// How long a statement retries conflicts or waits for a lock before it fails. Starts at
-  /// <see cref="ZoneTreeSqlOptions.BusyTimeout"/>; PRAGMA busy_timeout sets it in milliseconds.
+  /// How long a statement retries conflicts or waits for a lock before it fails: from zero to
+  /// <see cref="int.MaxValue"/> milliseconds, about 24.8 days, the range of SQLite's busy timeout. Starts at
+  /// <see cref="ZoneTreeSqlOptions.BusyTimeout"/>, brought within the range; PRAGMA busy_timeout sets it in
+  /// milliseconds. A value outside the range throws <see cref="ArgumentOutOfRangeException"/>.
   /// </summary>
-  public TimeSpan BusyTimeout { get; set; }
+  public TimeSpan BusyTimeout
+  {
+    get => busyTimeout;
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+      ArgumentOutOfRangeException.ThrowIfGreaterThan(value, MaxBusyTimeout);
+      busyTimeout = value;
+    }
+  }
+
+  /// <summary>The longest <see cref="BusyTimeout"/>: SQLite's, an int of milliseconds, which the waits take.</summary>
+  internal static readonly TimeSpan MaxBusyTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+
+  /// <summary>A busy timeout option brought within the range of <see cref="BusyTimeout"/>.</summary>
+  internal static TimeSpan WithinBusyTimeoutRange(TimeSpan timeout) =>
+      timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout > MaxBusyTimeout ? MaxBusyTimeout : timeout;
 
   /// <summary>
   /// The rowid of the last row an INSERT of this session added to a rowid table, as
@@ -1841,7 +1861,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     CaseSensitiveLike = false;
     ForeignKeys = Database.Options.ForeignKeys;
     DeferForeignKeys = false;
-    BusyTimeout = Database.Options.BusyTimeout;
+    busyTimeout = WithinBusyTimeoutRange(Database.Options.BusyTimeout);
     queryMemoryLimit = Math.Max(0, Database.Options.QueryMemoryLimit);
     readOnly = false;
     maxDegreeOfParallelism = 0;
