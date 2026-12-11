@@ -18,8 +18,9 @@ internal static class CatalogStore
 {
   /// <summary>
   /// The format of a descriptor. 2: a table's record holds its overflow storage id (docs/design.md
-  /// §3.1). The format is unreleased and changes in place: a database of an older format fails to
-  /// open, with this number in the message, rather than misreading its records.
+  /// §3.1). 1.0 ships format 2, and a later format must read it or upgrade it (docs/plan.md, Formats).
+  /// A database of an unknown format fails to open, with this number in the message, rather than
+  /// misreading its records.
   /// </summary>
   const byte FormatVersion = 2;
 

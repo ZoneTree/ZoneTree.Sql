@@ -28,9 +28,6 @@ and let queries run vectorized on every core.
   typed getters and binders do not box.
 - **One dependency:** the ZoneTree package. The library is AOT-compatible and trimmable, for .NET 10 and 11.
 
-> **Status: 0.1, before 1.0.** The SQL and the APIs are in place and tested, but the on-disk format may still
-> change before 1.0. Keep a SQL dump of the data you care about (`ztsql ./db -c .dump > backup.sql`).
-
 ## Install
 
 ```bash

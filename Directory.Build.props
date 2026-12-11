@@ -15,7 +15,7 @@
     <PackageProjectUrl>https://zonetree.dev</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <Version>0.1.0</Version>
+    <Version>1.0.0</Version>
     <!-- Selects the ZoneTree reference: ZoneTree's source when it is cloned next to this repository
          (../ZoneTree), to develop both together; the NuGet package in Directory.Packages.props
          otherwise, as on CI. -p:ZoneTreeSource=local or =package chooses explicitly. -->
