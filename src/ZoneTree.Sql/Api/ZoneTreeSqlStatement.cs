@@ -133,6 +133,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       ReindexStatement => Kind.Reindex,
       _ => throw ZoneTreeSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
+    // The host's restrictions refuse a statement here, and again when it runs: they may change in between.
+    if (kind is Kind.Pragma or Kind.Vacuum)
+      session.Restrictions?.Authorize(syntax);
     var count = 0;
     foreach (var p in syntax.Parameters)
     {
@@ -378,6 +381,80 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   /// <summary>Counts the rows stepped to, so a part read of a value can tell that the row moved on.</summary>
   internal long RowNumber { get; private set; }
+
+  /// <summary>The out-of-row values of the current row that <see cref="ReadBytes"/> reads, by column, for the row <see cref="partsRow"/>.</summary>
+  Storage.OutOfRowValue[] parts;
+
+  long partsRow = -1;
+
+  /// <summary>
+  /// The length in bytes of the current row's value at a column, numbered from 0, as
+  /// <see cref="ReadBytes"/> reads it: a BLOB's bytes, the UTF-8 of TEXT and JSON, or the UTF-8 of
+  /// another type's text (<see cref="GetUtf8"/>); -1 for NULL, which tells it from an empty value.
+  /// A value stored out of row is not read: its row holds its length.
+  /// </summary>
+  public long GetLength(int column)
+  {
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return -1;
+    // A reference to an out-of-row value has the value's length.
+    if (v.Type.Physical() == PhysicalType.Bytes)
+      return v.Bytes[r].Length;
+    return GetUtf8(column).Length;
+  }
+
+  /// <summary>
+  /// Copies bytes of the current row's value at a column, numbered from 0, from a byte offset into
+  /// a destination: a BLOB's bytes, or the UTF-8 of text as <see cref="GetLength"/> counts it. Returns
+  /// how many it copied: as many as fit, fewer at the end of the value, and 0 past the end, for NULL
+  /// or for an empty destination. A value stored out of row (docs/design.md §3.1) is read only in
+  /// the 64 KiB chunks the call needs, so a large value can be streamed without reading it whole;
+  /// sequential calls read each chunk once.
+  /// </summary>
+  /// <remarks>
+  /// It reads as ADO.NET's GetBytes does: in the statement's transaction, while the row is current.
+  /// Once <see cref="Step"/> moves on or the statement is reset, the row is gone and reading fails
+  /// with <see cref="ZoneTreeSqlErrorCode.Misuse"/>. A negative offset throws
+  /// <see cref="ArgumentOutOfRangeException"/>.
+  /// </remarks>
+  public int ReadBytes(int column, long offset, Span<byte> destination)
+  {
+    ArgumentOutOfRangeException.ThrowIfNegative(offset);
+    var v = Current(column);
+    var r = v.IsConstant ? 0 : row;
+    if (v.HasNulls && v.Nulls[r] != 0)
+      return 0;
+    if (v.Type.Physical() != PhysicalType.Bytes)
+      return CopyPart(GetUtf8(column), offset, destination);
+    ref var bytes = ref v.Bytes[r];
+    if (!Storage.Overflow.IsReference(in bytes))
+      return CopyPart(bytes.Span, offset, destination);
+    if (offset >= bytes.Length)
+      return 0;
+    var n = (int)Math.Min(destination.Length, bytes.Length - offset);
+    if (partsRow != RowNumber || parts == null || parts.Length <= column)
+    {
+      if (parts == null || parts.Length <= column)
+        parts = new Storage.OutOfRowValue[Math.Max(column + 1, chunk.Columns.Length)];
+      else
+        Array.Clear(parts);
+      partsRow = RowNumber;
+    }
+    var value = parts[column] ??= new Storage.OutOfRowValue(context.Transaction, bytes);
+    value.Read(offset, destination[..n]);
+    return n;
+  }
+
+  static int CopyPart(ReadOnlySpan<byte> value, long offset, Span<byte> destination)
+  {
+    if (offset >= value.Length)
+      return 0;
+    var n = Math.Min(destination.Length, value.Length - (int)offset);
+    value.Slice((int)offset, n).CopyTo(destination);
+    return n;
+  }
 
   /// <summary>
   /// True when the current row's value at a column, numbered from 0, is NULL. Reading a column
@@ -639,7 +716,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         limit = deadline;
         limit.Restart();
       }
-      interruption = new Interruption(session.StartExecution(), limit);
+      interruption = new Interruption(session.StartExecution(), limit, session);
       try
       {
         Start();
@@ -649,6 +726,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         Finish(failed: true);
         throw;
       }
+      // An execution with rows to come holds them, and a query its snapshot, until it ends:
+      // the session ends it in Reset.
+      if (!done)
+        session.Track(this);
     }
     if (done)
       return false;
@@ -852,6 +933,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         Done();
         break;
       case Kind.Pragma:
+        session.Restrictions?.Authorize(Syntax);
         SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql));
         break;
       case Kind.Explain:
@@ -866,6 +948,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         break;
       case Kind.Vacuum:
         {
+          session.Restrictions?.Authorize(Syntax);
           if (session.InTransaction)
             throw ZoneTreeSqlException.Error("cannot VACUUM from within a transaction");
           var into = ((VacuumStatement)Syntax).Into;
@@ -1154,9 +1237,24 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     EndMemory();
     done = true;
     chunk = null;
+    // The part reads' last chunks go with the rows.
+    if (parts != null)
+      Array.Clear(parts);
+    if (Running)
+      session.Untrack(this);
     if (failed)
       IsBroken = IsBroken || false;
   }
+
+  /// <summary>
+  /// In the session's list of statements in the middle of an execution (<see cref="ZoneTreeSqlSession.Reset"/>),
+  /// from the start of an execution that has rows to come until it ends.
+  /// </summary>
+  internal bool Running;
+
+  internal ZoneTreeSqlStatement PreviousRunning;
+
+  internal ZoneTreeSqlStatement NextRunning;
 
   /// <summary>Ends the current execution so the statement can run again; bindings stay.</summary>
   public void Reset()

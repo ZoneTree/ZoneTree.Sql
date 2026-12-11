@@ -38,6 +38,14 @@ internal sealed class DdlExecutor
   /// <summary>The session's interrupt and the statement's timeout: CREATE INDEX and CREATE TABLE AS stop at them.</summary>
   public Interruption Interruption { get; init; }
 
+  /// <summary>
+  /// The session running the DDL: CREATE INDEX reads and sorts with its degree of parallelism, and
+  /// CREATE TABLE AS runs its query in it. Null for the truncate's swap.
+  /// </summary>
+  public ZoneTreeSqlSession Session { get; init; }
+
+  int Degree => Math.Max(1, Session?.MaxDegreeOfParallelism ?? database.Options.MaxDegreeOfParallelism);
+
   public DdlExecutor(ZoneTreeSqlDatabase database, Transaction tx, CatalogBuilder catalog, string sql, List<TableDef> changed, bool temp = false, CatalogSnapshot visible = null)
   {
     this.database = database;
@@ -404,7 +412,7 @@ internal sealed class DdlExecutor
     var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
     var planner = new Planner(database, snapshot);
     var plan = (QueryPlan)planner.Build(bound);
-    var context = new ExecContext { Database = database, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption };
+    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption };
     var writer = new TableWriter(database, table);
     var row = new SqlValue[writer.Codec.RowWidth];
     plan.Root.Open(context);
@@ -585,7 +593,7 @@ internal sealed class DdlExecutor
     var order = new int[count];
     for (var i = 0; i < count; ++i)
       order[i] = i;
-    ParallelSort.Sort(order, 0, count, (x, y) => StoreKey.Compare(in keys[x], in keys[y]), Math.Max(1, database.Options.MaxDegreeOfParallelism));
+    ParallelSort.Sort(order, 0, count, (x, y) => StoreKey.Compare(in keys[x], in keys[y]), Degree);
     // Entries with a NULL hold their row's key, so only two rows' equal values are equal entries.
     if (index.Unique)
     {
@@ -649,10 +657,10 @@ internal sealed class DdlExecutor
   /// </summary>
   IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength)
   {
-    var degree = database.Options.MaxDegreeOfParallelism;
+    var degree = Degree;
     if (degree <= 1 || ParallelScan.InWorker)
       return null;
-    var context = new ExecContext { Database = database, Transaction = tx, Interruption = Interruption };
+    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, Interruption = Interruption };
     var splits = RangeSplitter.Split(context, lower, upper, degree * 4);
     if (splits.Count == 0)
       return null;

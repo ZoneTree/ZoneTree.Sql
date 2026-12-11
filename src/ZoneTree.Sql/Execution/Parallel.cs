@@ -166,7 +166,7 @@ internal static class ParallelScan
   /// </summary>
   public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree)
   {
-    degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+    degree = Degree(context);
     // Inside a worker a query runs serially: its operators were planned for one thread.
     if (degree <= 1 || inWorker || context.Transaction is not { IsReadOnly: true })
       return null;
@@ -208,7 +208,13 @@ internal static class ParallelScan
 
   public static bool InWorker => inWorker;
 
-  public static int Degree(ExecContext context) => context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+  /// <summary>
+  /// The threads an execution may run on: its session's degree of parallelism, which follows the
+  /// database's option until set; the option for work outside a session. Read per execution, never
+  /// kept in a plan.
+  /// </summary>
+  public static int Degree(ExecContext context) =>
+      context.Session?.MaxDegreeOfParallelism ?? context.Database?.Options.MaxDegreeOfParallelism ?? 1;
 
   /// <summary>A context for a worker: its own transaction, the statement's parameters and time.</summary>
   public static ExecContext WorkerContext(ExecContext context, Transactions.Transaction transaction, System.Collections.Concurrent.ConcurrentDictionary<object, Lazy<object>> shared) => new()

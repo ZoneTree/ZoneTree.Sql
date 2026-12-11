@@ -33,24 +33,81 @@ internal static class Pragmas
     }
   }
 
-  static string Argument(PragmaStatement p) => p.Value switch
+  static string Argument(PragmaStatement p) =>
+      p.Value == null ? null : ArgumentText(p.Value) ?? throw ZoneTreeSqlException.Error("unsupported PRAGMA argument");
+
+  /// <summary>A pragma's argument as text, or null when it is not one a pragma takes.</summary>
+  static string ArgumentText(Expr value) => value switch
   {
-    null => null,
     LiteralExpr { Kind: LiteralKind.String } s => s.Text,
     LiteralExpr { Kind: LiteralKind.Integer } i => i.Integer.ToString(System.Globalization.CultureInfo.InvariantCulture),
     LiteralExpr { Kind: LiteralKind.True } => "1",
     LiteralExpr { Kind: LiteralKind.False } => "0",
     ColumnExpr c => c.Column,
     UnaryExpr { Operator: UnaryOperator.Negate, Operand: LiteralExpr { Kind: LiteralKind.Integer } i } => (-i.Integer).ToString(System.Globalization.CultureInfo.InvariantCulture),
-    _ => throw ZoneTreeSqlException.Error("unsupported PRAGMA argument"),
+    _ => null,
   };
 
-  static bool Flag(string value) => value.ToLowerInvariant() switch
+  static bool Flag(string value) =>
+      TryFlag(value, out var flag) ? flag : throw ZoneTreeSqlException.Error($"invalid boolean: {value}");
+
+  static bool TryFlag(string value, out bool flag)
   {
-    "1" or "on" or "true" or "yes" => true,
-    "0" or "off" or "false" or "no" => false,
-    _ => throw ZoneTreeSqlException.Error($"invalid boolean: {value}"),
-  };
+    switch (value.ToLowerInvariant())
+    {
+      case "1" or "on" or "true" or "yes":
+        flag = true;
+        return true;
+      case "0" or "off" or "false" or "no":
+        flag = false;
+        return true;
+      default:
+        flag = false;
+        return false;
+    }
+  }
+
+  static bool TryQueryMemoryLimit(string value, out long limit) =>
+      long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out limit) && limit >= 0;
+
+  /// <summary>PRAGMA threads: SQLite's auxiliary threads, from 0; the degree of parallelism is one more.</summary>
+  static bool TryThreads(string value, out int threads) =>
+      int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out threads) && threads >= 0 && threads < int.MaxValue;
+
+  /// <summary>
+  /// Refuses, under a session's restrictions, a pragma that sets what they do not allow: a setting
+  /// of the whole database (write_concurrency), leaving a restricted read-only session
+  /// (query_only = 0), and a memory limit or degree of parallelism past a cap (query_memory_limit,
+  /// threads). The other pragmas read, set only the session's own settings (synchronous,
+  /// foreign_keys, defer_foreign_keys, case_sensitive_like, busy_timeout), or are accepted for
+  /// compatibility and change nothing (user_version, application_id, cache_size, journal_mode and the
+  /// like); none reads or writes a file. An argument that does not parse is left to fail when the
+  /// pragma runs.
+  /// </summary>
+  public static void Authorize(ZoneTreeSqlRestrictions restrictions, PragmaStatement pragma)
+  {
+    if (pragma.Value == null || ArgumentText(pragma.Value) is not { } argument)
+      return;
+    switch (pragma.Name.Name.ToLowerInvariant())
+    {
+      case "write_concurrency":
+        if (restrictions.NoDatabaseSettings)
+          throw ZoneTreeSqlRestrictions.NotAuthorized("PRAGMA write_concurrency sets it for the whole database");
+        break;
+      case "query_only":
+        if (restrictions.ReadOnly && TryFlag(argument, out var on) && !on)
+          throw ZoneTreeSqlRestrictions.NotAuthorized("the session is read-only");
+        break;
+      case "query_memory_limit":
+        if (TryQueryMemoryLimit(argument, out var limit))
+          restrictions.AuthorizeQueryMemoryLimit(limit, "query_memory_limit");
+        break;
+      case "threads":
+        if (TryThreads(argument, out var threads))
+          restrictions.AuthorizeDegreeOfParallelism(threads + 1, "threads", 1);
+        break;
+    }
+  }
 
   static string ActionName(ForeignKeyAction action) => action switch
   {
@@ -182,13 +239,28 @@ internal static class Pragmas
           // An extension: the session's memory limit per statement, in bytes (0: none).
           if (argument != null)
           {
-            if (!long.TryParse(argument, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var limit) || limit < 0)
+            if (!TryQueryMemoryLimit(argument, out var limit))
               throw ZoneTreeSqlException.Error($"invalid query_memory_limit: {argument}");
             session.QueryMemoryLimit = limit;
             return ([], null);
           }
           var r = new Result(("query_memory_limit", SqlType.Integer));
           r.Add(SqlValue.Integer(session.QueryMemoryLimit));
+          return (r.Columns, r.Rows);
+        }
+      case "threads":
+        {
+          // SQLite's limit on the auxiliary threads of a statement: the session's degree of
+          // parallelism less the statement's own thread, so 0 runs every statement serially. As
+          // in SQLite, setting it returns the value.
+          if (argument != null)
+          {
+            if (!TryThreads(argument, out var threads))
+              throw ZoneTreeSqlException.Error($"invalid threads: {argument}");
+            session.MaxDegreeOfParallelism = threads + 1;
+          }
+          var r = new Result(("threads", SqlType.Integer));
+          r.Add(SqlValue.Integer(session.MaxDegreeOfParallelism - 1));
           return (r.Columns, r.Rows);
         }
       case "index_list":

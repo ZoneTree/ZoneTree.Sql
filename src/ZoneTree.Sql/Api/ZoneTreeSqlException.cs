@@ -75,7 +75,8 @@ public enum ZoneTreeSqlErrorCode
   Misuse = 21,
   /// <summary>
   /// A statement or operation was not authorized, as SQLite's SQLITE_AUTH: the user's role or the
-  /// session's restrictions do not allow it. Raised by ZoneTree.Sql.Server.
+  /// session's restrictions (<see cref="ZoneTreeSqlSession.Restrictions"/>) do not allow it. Raised by
+  /// ZoneTree.Sql.Server, and by a session under the restrictions its host set.
   /// </summary>
   Auth = 23,
   /// <summary>

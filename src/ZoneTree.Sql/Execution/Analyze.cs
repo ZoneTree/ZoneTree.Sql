@@ -51,18 +51,19 @@ internal static class Analyzer
     }
     using var transaction = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
     foreach (var table in tables)
-      database.SaveStatistics(table, Measure(database, transaction, table, interruption));
+      database.SaveStatistics(table, Measure(session, transaction, table, interruption));
   }
 
-  static TableStatistics Measure(ZoneTreeSqlDatabase database, Transaction transaction, TableDef table, Interruption interruption)
+  static TableStatistics Measure(ZoneTreeSqlSession session, Transaction transaction, TableDef table, Interruption interruption)
   {
+    var database = session.Database;
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
     var lower = b.ToKey();
     b.AppendPrefixEnd();
     var upper = b.ToKey();
-    var context = new ExecContext { Database = database, Transaction = transaction, Interruption = interruption };
-    var degree = Math.Max(1, database.Options.MaxDegreeOfParallelism);
+    var context = new ExecContext { Database = database, Session = session, Transaction = transaction, Interruption = interruption };
+    var degree = Math.Max(1, ParallelScan.Degree(context));
     var splits = degree > 1 ? RangeSplitter.Split(context, lower, upper, degree * 4) : [];
     var bounds = new List<(StoreKey Lower, StoreKey Upper)>();
     var previous = lower;

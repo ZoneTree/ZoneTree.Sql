@@ -80,16 +80,22 @@ internal sealed class ExecContext
 }
 
 /// <summary>
-/// What stops a statement: the session's interrupt, and its deadline when it has a timeout.
-/// Parallel workers copy it and share the deadline.
+/// What stops a statement: the session's interrupt, the token of the async method running it, and
+/// its deadline when it has a timeout. Parallel workers copy it and share the deadline.
 /// </summary>
-internal readonly struct Interruption(CancellationToken token, StatementDeadline deadline)
+/// <remarks>
+/// The async method's token is read from the session at each check, as it stands while the method
+/// runs: a method that steps a statement started by another reads its own token, and outside one
+/// there is none. Reading it costs nothing where registering a callback on a cancellable token
+/// would allocate per statement.
+/// </remarks>
+internal readonly struct Interruption(CancellationToken token, StatementDeadline deadline, ZoneTreeSqlSession session = null)
 {
   public StatementDeadline Deadline => deadline;
 
   public void Check()
   {
-    if (token.IsCancellationRequested)
+    if (token.IsCancellationRequested || session != null && session.AsyncCancellation.IsCancellationRequested)
       throw ZoneTreeSqlException.Interrupted();
     if (deadline != null && deadline.Expired)
       throw ZoneTreeSqlException.TimedOut(deadline.Limit);

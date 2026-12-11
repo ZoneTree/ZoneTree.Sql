@@ -266,12 +266,16 @@ would hold it, and every update of the row would write it again. A value longer 
   meets at run time.
 - **References in results:** a query whose columns reach the results through projections, filters, limits and
   the trim of hidden columns over one scan leaves those columns' values as references, in a read-only
-  transaction, which writes nothing while the rows are read. The native API reads such a value when asked for
-  it. ADO.NET's `GetBytes`, `GetChars` and `GetStream` read only the chunks a part needs, as
-  Microsoft.Data.Sqlite's blob streaming reads only the pages it needs: `GetChars` decodes the UTF-8 in blocks
-  and goes on from its last position, so sequential calls decode the text once. A stream still open when the
-  reader leaves the row reads the rest of the value first, since the statement's transaction may end. In a
-  read-write transaction the scan reads every value.
+  transaction, which writes nothing while the rows are read. The native API's getters read such a value
+  whole when asked for it; its `GetLength` gives the value's length in bytes (TEXT as UTF-8, -1 for NULL)
+  from the descriptor, and `ReadBytes(column, offset, destination)` copies bytes from an offset, reading only
+  the chunks the call needs and keeping the last one, so sequential calls read each chunk once: a server
+  streams a large value without holding it whole. ADO.NET's `GetBytes`, `GetChars` and `GetStream` read
+  only the chunks a part needs, as Microsoft.Data.Sqlite's blob streaming reads only the pages it needs:
+  `GetChars` decodes the UTF-8 in blocks and goes on from its last position, so sequential calls decode the
+  text once. These part reads use the statement's transaction and need the row to be current; a stream
+  still open when the reader leaves the row reads the rest of the value first, since the statement's
+  transaction may end. In a read-write transaction the scan reads every value.
 - **Writes:**
   - `INSERT`, `REPLACE` and upsert write the chunks after the row.
   - `UPDATE` keeps the chunks and descriptor of a value it leaves unchanged: a reference, or a value read and
@@ -513,6 +517,53 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 - **ADO.NET's `Mode=ReadOnly`** makes the connection's session read-only. Connections to a path share one
   database, which a read-only connection therefore does not open read-only: a writing connection may share
   it, as in SQLite. The database must exist.
+
+### 5.10 Resetting a session
+
+`ZoneTreeSqlSession.Reset()` returns a session to the state of one the database just opened, so a pool (such
+as ZoneTree.Sql.Server's) hands it to its next user without closing it:
+
+- **Statements:** each statement of the session in the middle of an execution is reset as its own `Reset`
+  does: its operators close, its read transaction ends, its spill files go. A statement joins the session's
+  list of running statements, an intrusive list through two links of its own, when an execution starts with
+  rows to come, and leaves it when the execution ends: a few field writes, no allocation. The statements
+  stay prepared, with their bindings, and their next `Step` runs them again.
+- **The transaction** rolls back, savepoints included, after the statements, whose iterators may read in it.
+  Then the cached read snapshot (§5.1) ends: nothing of the session pins a version.
+- **TEMP objects:** they belong to the session (the database's catalog never holds them), so it drops every
+  one, as when it closes: tables with their indexes and triggers, views, and TEMP triggers on main tables.
+  Other sessions' TEMP objects are not touched. Dropping a TEMP table deletes its rows, in time proportional
+  to them; this is the one part of a reset that is not cheap.
+- **Settings** go back to what a new session gets from the database's options: `Synchronous`,
+  `CaseSensitiveLike`, `ForeignKeys`, `DeferForeignKeys`, `BusyTimeout`, `QueryMemoryLimit`, the session's own
+  `ReadOnly` (`PRAGMA query_only`) and `MaxDegreeOfParallelism` (which follows the database's option again);
+  `LastInsertRowid`, `Changes` and `TotalChanges` go to 0.
+- **Kept:** the prepared statements, the session's statement and plan caches, and the host's restrictions
+  (§5.11). An interrupt that came while no statement ran stops nothing, before or after.
+
+### 5.11 Session restrictions
+
+A host that runs other users' SQL, such as ZoneTree.Sql.Server, sets `ZoneTreeSqlSession.Restrictions`: an
+immutable `ZoneTreeSqlRestrictions`, so one instance serves every session of a role, and the session's SQL
+cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
+
+| Restriction | Refuses |
+| --- | --- |
+| `NoFileAccess` | `VACUUM INTO`, which writes a file wherever the process may. No other statement or pragma reads or writes a file outside the database: spill files go to the database's temp directory, which only the options set, and SQLite's other ways to reach a file (`ATTACH`, `PRAGMA temp_store_directory`) do not exist here. `VACUUM` stays allowed. |
+| `NoDatabaseSettings` | `PRAGMA write_concurrency = ...`, the one pragma that sets an option of the whole database. Reading it runs. |
+| `ReadOnly` | Keeps the session read-only (§5.9): `ReadOnly` reads true and `PRAGMA query_only = 0` fails. |
+| `MaxQueryMemoryLimit` | A memory limit past the cap, by `PRAGMA query_memory_limit` or the property. 0, no limit, is past every cap, and a session without a limit runs under the cap. |
+| `MaxDegreeOfParallelism` | A degree past the cap, by `PRAGMA threads` or the property (§9.6). |
+
+- **Errors, not clamps:** a request past a cap fails, so a client learns that it did not get what it asked
+  for. The value the session reads is still capped, so a cap set later, or a database default above it,
+  applies at once.
+- **Every other pragma** reads, sets the session's own settings (`synchronous`, `foreign_keys`,
+  `defer_foreign_keys`, `case_sensitive_like`, `busy_timeout`, `query_only = 1`), or is accepted for
+  compatibility and changes nothing (`user_version`, `cache_size`, `journal_mode` and the like): allowed.
+- **When:** a refused statement fails at `Prepare`, and again when it runs, so a statement prepared before
+  the restrictions were set, or kept in the session's cache, is refused too. Only `PRAGMA` and `VACUUM` are
+  checked, so an unrestricted session, and every other statement, pays no more than a null check.
 
 ## 6. Types and semantics
 
@@ -778,8 +829,9 @@ applications that must bound a statement's memory.
 
 - **The limit:** `ZoneTreeSqlOptions.QueryMemoryLimit` (bytes; default 0, no limit), the connection string
   key `Query Memory Limit`, `ZoneTreeSqlSession.QueryMemoryLimit`, and `PRAGMA query_memory_limit` (an
-  extension, per session; reading it returns the current value). Without a limit nothing is counted: a
-  statement runs as it did before accounting existed, at the cost of a null check per chunk.
+  extension, per session; reading it returns the current value). A host may cap it (§5.11). Without a limit
+  nothing is counted: a statement runs as it did before accounting existed, at the cost of a null check per
+  chunk.
 - **The budget:** under a limit, each execution of a statement gets one budget, shared by all its operators
   and parallel workers, with thread-safe reservations. Operators charge it per chunk or per growth step,
   never per row, by estimates: fixed widths, the bytes of text and blobs, and a share of the hash table
@@ -854,6 +906,19 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
   their leaves without locks. A table just loaded, whose rows are not merged to disk yet, is estimated and
   scanned in parallel as one on disk would be. The counts are estimates: a row in several segments, and every
   version a snapshot still needs, counts once in each.
+- **Degree of parallelism:** `ZoneTreeSqlOptions.MaxDegreeOfParallelism` (default the processor count, up to
+  16) is the threads one statement execution may run on, the calling thread included; 1 runs everything
+  serially. Each session has its own, `ZoneTreeSqlSession.MaxDegreeOfParallelism`, which follows the option
+  until set, and which a host may cap (§5.11). `PRAGMA threads` reads and sets it with SQLite's meaning,
+  the auxiliary threads a statement may start: the degree less one, so `PRAGMA threads = 0` turns parallel
+  query off for the session, and, as in SQLite, it returns the value it sets.
+  - The session's degree is read when a statement runs, where the parallel operators split their scans
+    (`ParallelScan.Partitions`) and start their workers, and by the window functions, `CREATE INDEX`'s
+    backfill and sort, `ANALYZE` and the truncate's count (§5.8). A plan never holds it, so a prepared
+    statement follows a change at its next execution.
+  - Planning reads the database's option instead, for what a plan is built of: whether a hash join's build
+    side is gathered in parallel, and the join order's costs (§8.4). A session whose degree is 1 runs such a
+    plan serially; a session above a database option of 1 gets no parallel build sides.
 
 ### 9.7 Cancellation and timeouts
 
@@ -876,8 +941,11 @@ clock read per step and per check, and nothing without a timeout, the native API
   is (§5.2): in an explicit transaction its own writes are undone and the transaction stays open.
 - **Async methods** (§10.1): a token cancelled before a statement starts fails it with `Interrupt` and runs
   nothing; cancelled while the statement waits for the writer gate or works, it interrupts the statement as
-  `Interrupt()` does. A commit that started is not abandoned: its sync is awaited to the end. `CommitAsync`
-  takes the token only before it starts.
+  `Interrupt()` does. The checks read the token of the async method running the statement at each check,
+  next to the session's interrupt and the deadline, so a later `StepAsync` with its own token stops the fetch
+  it runs, and nothing is registered on the token: a cancellable token, such as a server's new one per
+  request, allocates nothing. The wait for the writer gate takes the token itself. A commit that started is
+  not abandoned: its sync is awaited to the end. `CommitAsync` takes the token only before it starts.
 - **ADO.NET:** `ZoneTreeSqlCommand.Cancel` and `ZoneTreeSqlBatch.Cancel` interrupt the connection's session, and the
   async methods' cancellation tokens call them while the command runs, as `DbCommand`'s do. A token cancelled
   before the call cancels the task; the reader's `ReadAsync` and `NextResultAsync` and the transaction's
@@ -919,6 +987,11 @@ query.Reset();
   `INSERT`, `UPDATE` or `DELETE` from other statements.
 - **Retrying transactions:** `session.Execute(tx => ..., maxAttempts)` runs a transaction body and retries it
   on conflict.
+- **Parts of large values:** `GetLength(column)` and `ReadBytes(column, offset, destination)` read a value's
+  length and its bytes from an offset, an out-of-row value only in the chunks a call needs (§3.1).
+- **Pools and hosts:** `session.Reset()` returns a session to a new one's state (§5.10);
+  `session.Restrictions` limits what its SQL may do (§5.11); `session.MaxDegreeOfParallelism` sets its
+  degree of parallelism (§9.6).
 - **Async methods:** a statement's `StepAsync` and `ExecuteAsync`, and the session's `ExecuteAsync(sql, ...)`,
   `CommitAsync` and `ExecuteAsync(tx => ..., maxAttempts)`, run as the synchronous methods do and await only
   what would block a thread: a durable commit's sync (§5.5) and the writer gate (§5.4). They return once the
@@ -1000,7 +1073,8 @@ handling ports easily:
   access to the database), `Protocol` (an unsupported protocol version or a malformed message) and
   `Connection` (100, not a SQLite code: the connection could not be made or was lost, and a statement in
   flight may or may not have taken effect), which ZoneTree.Sql.Client raises, and `Auth` (the user's role or
-  the session's restrictions do not allow the statement), which ZoneTree.Sql.Server raises.
+  the session's restrictions do not allow the statement), which ZoneTree.Sql.Server raises, and a session
+  raises under the restrictions its host set (§5.11).
 
 A syntax error is a `SqlSyntaxException`, a `ZoneTreeSqlException` with the code `Error` that also carries the
 error's position, line and column, and its message without them (`Reason`): a client that receives the four
@@ -1030,7 +1104,7 @@ name the object and the constraint, for example `UNIQUE constraint failed: users
 ZoneTree.Sql.slnx
 Directory.Build.props  Directory.Packages.props  .editorconfig
 src/ZoneTree.Sql/
-  Api/            Database, Session, Statement, options, function registration
+  Api/            Database, Session, Statement, options, restrictions, function registration
   Data/           the ADO.NET provider
   Parsing/        lexer, parser, syntax tree (public)
   Binding/        binder, scopes, type inference, function resolution

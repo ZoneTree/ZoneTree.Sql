@@ -57,14 +57,71 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// holds rows fails with <see cref="ZoneTreeSqlErrorCode.NoMem"/>. 0 sets no limit. Starts at
   /// <see cref="ZoneTreeSqlOptions.QueryMemoryLimit"/>.
   /// </summary>
+  /// <remarks>
+  /// Under <see cref="ZoneTreeSqlRestrictions.MaxQueryMemoryLimit"/> it reads as at most the cap, no
+  /// limit included, and a value past the cap, or 0, fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>.
+  /// </remarks>
   public long QueryMemoryLimit
   {
-    get => queryMemoryLimit;
+    get
+    {
+      var cap = restrictions?.MaxQueryMemoryLimit ?? 0;
+      return cap > 0 && (queryMemoryLimit == 0 || queryMemoryLimit > cap) ? cap : queryMemoryLimit;
+    }
     set
     {
       ArgumentOutOfRangeException.ThrowIfNegative(value);
+      restrictions?.AuthorizeQueryMemoryLimit(value, "a query memory limit of");
       queryMemoryLimit = value;
     }
+  }
+
+  /// <summary>Set by the property or PRAGMA threads; 0 follows the database's option.</summary>
+  int maxDegreeOfParallelism;
+
+  /// <summary>
+  /// The threads one statement execution of this session may run on: aggregates, sorts, joins'
+  /// build sides and window functions over large scans, and the scans of CREATE INDEX, ANALYZE
+  /// and the truncate's count, split into key ranges read in parallel. 1 runs them serially.
+  /// PRAGMA threads reads and sets it as SQLite's auxiliary threads, one less. Until set it
+  /// follows <see cref="ZoneTreeSqlOptions.MaxDegreeOfParallelism"/>. It is read when a statement
+  /// runs, so a prepared statement follows a change at its next execution.
+  /// </summary>
+  /// <remarks>
+  /// Under <see cref="ZoneTreeSqlRestrictions.MaxDegreeOfParallelism"/> it reads as at most the cap,
+  /// and a value past the cap fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>. A value below 1 throws
+  /// <see cref="ArgumentOutOfRangeException"/>.
+  /// </remarks>
+  public int MaxDegreeOfParallelism
+  {
+    get
+    {
+      var degree = maxDegreeOfParallelism > 0 ? maxDegreeOfParallelism : Math.Max(1, Database.Options.MaxDegreeOfParallelism);
+      var cap = restrictions?.MaxDegreeOfParallelism ?? 0;
+      return cap > 0 && degree > cap ? cap : degree;
+    }
+    set
+    {
+      ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+      restrictions?.AuthorizeDegreeOfParallelism(value, "a degree of parallelism of", 0);
+      maxDegreeOfParallelism = value;
+    }
+  }
+
+  ZoneTreeSqlRestrictions restrictions;
+
+  /// <summary>
+  /// What the host does not let this session's SQL do: reach files, change settings of the whole
+  /// database, leave read-only, or raise its memory limit or degree of parallelism past a cap. A
+  /// refused statement fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>. Null, the default,
+  /// restricts nothing. Only the host sets it: the session's SQL cannot change it, and
+  /// <see cref="Reset"/> keeps it. It applies from the next statement execution, to statements
+  /// already prepared too.
+  /// </summary>
+  public ZoneTreeSqlRestrictions Restrictions
+  {
+    get => restrictions;
+    set => restrictions = value;
   }
 
   /// <summary>The database the session belongs to.</summary>
@@ -141,12 +198,18 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// Refuses changes to the database, as SQLite's PRAGMA query_only: INSERT, UPDATE, DELETE,
   /// DDL (TEMP objects too), ANALYZE and VACUUM fail with <see cref="ZoneTreeSqlErrorCode.ReadOnly"/>,
   /// while queries, transactions, savepoints and VACUUM INTO run. Always true on a database
-  /// opened read-only.
+  /// opened read-only, and under <see cref="ZoneTreeSqlRestrictions.ReadOnly"/>, where setting it to
+  /// false fails with <see cref="ZoneTreeSqlErrorCode.Auth"/>.
   /// </summary>
   public bool ReadOnly
   {
-    get => readOnly || Database.IsReadOnly;
-    set => readOnly = value;
+    get => readOnly || Database.IsReadOnly || restrictions is { ReadOnly: true };
+    set
+    {
+      if (!value && restrictions is { ReadOnly: true })
+        throw ZoneTreeSqlRestrictions.NotAuthorized("the session is read-only");
+      readOnly = value;
+    }
   }
 
   internal void EnsureWritable()
@@ -179,9 +242,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       source = new CancellationTokenSource();
       Volatile.Write(ref interrupt, source);
-      // The interrupt may have come from the running async method's token, which still counts.
-      if (asyncCancellation.IsCancellationRequested)
-        source.Cancel();
     }
     return source.Token;
   }
@@ -198,8 +258,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>Set while an async method runs its synchronous part: a durable DML commit then defers its sync.</summary>
   bool deferSync;
 
-  /// <summary>The running async method's token; a statement that starts after it was cancelled stops.</summary>
+  /// <summary>
+  /// The running async method's token, which the interruption checks of its statements read
+  /// (<see cref="Interruption"/>): a cancelled one stops them as <see cref="Interrupt"/> does.
+  /// </summary>
   CancellationToken asyncCancellation;
+
+  internal CancellationToken AsyncCancellation => asyncCancellation;
 
   /// <summary>The sync of the durable commit the async method's statement left, and its transaction; null when none.</summary>
   Task<bool> pendingSync;
@@ -216,8 +281,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>
   /// Starts an async method's synchronous part, which the returned scope ends: durable DML commits
-  /// defer their sync (<see cref="AwaitSync"/>), the token interrupts the work as <see cref="Interrupt"/>
-  /// does, and at the end a writer gate taken ahead that no statement claimed is released.
+  /// defer their sync (<see cref="AwaitSync"/>), the interruption checks of the work read the token,
+  /// which stops it as <see cref="Interrupt"/> does, and at the end a writer gate taken ahead that no
+  /// statement claimed is released. Nothing is registered on the token, so a cancellable one costs
+  /// nothing.
   /// </summary>
   internal AsyncScope EnterAsync(CancellationToken cancellationToken) => new(this, cancellationToken);
 
@@ -229,8 +296,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
     readonly CancellationToken outerCancellation;
 
-    readonly CancellationTokenRegistration registration;
-
     public AsyncScope(ZoneTreeSqlSession session, CancellationToken cancellationToken)
     {
       this.session = session;
@@ -238,13 +303,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
       outerCancellation = session.asyncCancellation;
       session.deferSync = true;
       session.asyncCancellation = cancellationToken;
-      if (cancellationToken.CanBeCanceled)
-        registration = cancellationToken.UnsafeRegister(static s => ((ZoneTreeSqlSession)s).Interrupt(), session);
     }
 
     public void Dispose()
     {
-      registration.Dispose();
       session.deferSync = outerDeferSync;
       session.asyncCancellation = outerCancellation;
       session.ReleaseWriterGateAhead();
@@ -439,7 +501,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var mark = autocommit ? 0 : tx.UndoMark;
     try
     {
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption }.Execute(statement);
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption, Session = this }.Execute(statement);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneTreeSqlException.Conflict();
     }
@@ -482,6 +544,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
     }
     temporary = CatalogSnapshot.Empty;
+    mergedShared = mergedTemporary = merged = null;
   }
 
   internal bool Durable => Synchronous == SynchronousMode.Full;
@@ -1221,7 +1284,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
             // The count's workers begin here too: no commit lands while the lock is held, so
             // they read at the snapshot of rows (null if one did, and the count runs serially).
             if (splits.Count > 0)
-              workers = ParallelScan.Snapshots(new ExecContext { Database = Database, Transaction = rows }, Math.Min(Database.Options.MaxDegreeOfParallelism, splits.Count + 1));
+              workers = ParallelScan.Snapshots(new ExecContext { Database = Database, Transaction = rows }, Math.Min(MaxDegreeOfParallelism, splits.Count + 1));
             // AUTOINCREMENT ids stay above every id the old storage handed out; its mark is
             // reserved ahead of them.
             if (table.AutoIncrement)
@@ -1375,7 +1438,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </remarks>
   List<Storage.StoreKey> CountSplits(Storage.StoreKey lower, Storage.StoreKey upper)
   {
-    var degree = Database.Options.MaxDegreeOfParallelism;
+    var degree = MaxDegreeOfParallelism;
     if (degree <= 1 || ParallelScan.InWorker)
       return [];
     using var probe = new Transaction(Database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
@@ -1426,7 +1489,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       var mark = tx.UndoMark;
       try
       {
-        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption }.Execute(statement);
+        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption, Session = this }.Execute(statement);
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
       }
@@ -1455,7 +1518,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
         {
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
-          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption }.Execute(statement);
+          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement);
           var snapshot = builder.Build();
           Database.SchemaLock.EnterWriteLock();
           try
@@ -1538,6 +1601,107 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (++attempt >= 3)
         Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt, 10)));
     }
+  }
+
+  // ───────────────────────────── Reset ─────────────────────────────
+
+  /// <summary>
+  /// The statements of the session in the middle of an execution, a list through their links:
+  /// each joins it when an execution starts with rows to come and leaves when the execution ends.
+  /// </summary>
+  ZoneTreeSqlStatement running;
+
+  /// <summary>Tests: whether the session holds a snapshot, by a statement's execution, its cached read or its transaction.</summary>
+  internal bool PinsSnapshot => running != null || cachedRead != null || explicitTx != null;
+
+  internal void Track(ZoneTreeSqlStatement statement)
+  {
+    statement.Running = true;
+    statement.PreviousRunning = null;
+    statement.NextRunning = running;
+    if (running != null)
+      running.PreviousRunning = statement;
+    running = statement;
+  }
+
+  internal void Untrack(ZoneTreeSqlStatement statement)
+  {
+    if (!statement.Running)
+      return;
+    statement.Running = false;
+    var previous = statement.PreviousRunning;
+    var next = statement.NextRunning;
+    if (previous != null)
+      previous.NextRunning = next;
+    else
+      running = next;
+    if (next != null)
+      next.PreviousRunning = previous;
+    statement.PreviousRunning = null;
+    statement.NextRunning = null;
+  }
+
+  /// <summary>
+  /// Returns the session to the state of one the database just opened, for a pool that hands it
+  /// to its next user. It rolls back the open transaction, savepoints included; resets every
+  /// statement of the session in the middle of an execution, as its <see cref="ZoneTreeSqlStatement.Reset"/>
+  /// does, so none keeps a snapshot, iterators or spill files; ends the cached read snapshot; drops
+  /// the session's TEMP tables, indexes, views and triggers; restores the settings a new session
+  /// starts with (<see cref="Synchronous"/>, <see cref="CaseSensitiveLike"/>, <see cref="ForeignKeys"/>,
+  /// <see cref="DeferForeignKeys"/>, <see cref="BusyTimeout"/>, <see cref="QueryMemoryLimit"/>,
+  /// <see cref="ReadOnly"/> as PRAGMA query_only sets it, <see cref="MaxDegreeOfParallelism"/>); and
+  /// clears <see cref="LastInsertRowid"/>, <see cref="Changes"/> and <see cref="TotalChanges"/>.
+  /// </summary>
+  /// <remarks>
+  /// It keeps what a pool wants to keep: the prepared statements, which stay usable with their
+  /// bindings, and the session's cached statements and plans; and the host's
+  /// <see cref="Restrictions"/>. Its cost is a few field writes when the session holds nothing.
+  /// Dropping a TEMP table deletes its rows, as when the session closes, so it costs time in
+  /// proportion to them. An interrupt that came while no statement ran stops nothing, as before.
+  /// Call it while no statement of the session runs.
+  /// </remarks>
+  public void Reset()
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    // The statements first: their iterators may read in the transaction rolled back next.
+    while (running is { } statement)
+    {
+      statement.Reset();
+      Untrack(statement);
+    }
+    if (explicitActive)
+    {
+      explicitTx?.Rollback();
+      RestoreTemporary();
+      EndExplicit();
+    }
+    // The statements gave their read transactions back to this cache.
+    ReleaseCachedSnapshot();
+    DropTemporary();
+    deferredKeys = null;
+    Synchronous = Database.Options.Synchronous;
+    CaseSensitiveLike = false;
+    ForeignKeys = Database.Options.ForeignKeys;
+    DeferForeignKeys = false;
+    BusyTimeout = Database.Options.BusyTimeout;
+    queryMemoryLimit = Math.Max(0, Database.Options.QueryMemoryLimit);
+    readOnly = false;
+    maxDegreeOfParallelism = 0;
+    LastInsertRowid = 0;
+    Changes = 0;
+    TotalChanges = 0;
+    // Every field, decided. Cleared above: the running list; the transaction's state by the
+    // rollback and EndExplicit (explicitActive, explicitTx, pendingCatalog, pendingSnapshot,
+    // pendingChanged, savepoints, temporaryAtBegin, the DDL and writer gates; explicitReadOnly and
+    // explicitSnapshot are read only while a transaction is open, and BEGIN sets them); cachedRead,
+    // whose start time then counts for nothing; the TEMP catalog and its merged views by
+    // DropTemporary; deferredKeys, the settings and the counters here.
+    // Kept: Database and restrictions, the host's; the statement and plan caches, which hold
+    // prepared work and no state of a user; the interrupt source, which a statement replaces when it
+    // starts after an interrupt no statement took, so a stale interrupt stops nothing; and the state
+    // of a running async method (deferSync, asyncCancellation, pendingSync, syncTransaction,
+    // releaseWriterGateAfterSync, writerGateAhead), which belongs to a call in progress and is clear
+    // between calls.
   }
 
   /// <summary>

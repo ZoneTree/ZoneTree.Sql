@@ -180,6 +180,70 @@ public sealed class AsyncExecutionTests : SqlTestBase
   }
 
   [Test]
+  public void ACancellableTokenAllocatesNothing()
+  {
+    // A server passes each request's token, from a new CancellationTokenSource: the statement's checks read
+    // it, and nothing is registered on it.
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)");
+    Exec("INSERT INTO t VALUES (1, 'x')");
+    using var select = Session.Prepare("SELECT v FROM t WHERE id = ?1");
+    using var insert = Session.Prepare("INSERT INTO t (id, v) VALUES (?1, 'y')");
+    const int Times = 300;
+    // Each call takes a source no call used before.
+    var sources = new CancellationTokenSource[2 * Times + 40];
+    for (var i = 0; i < sources.Length; ++i)
+      sources[i] = new CancellationTokenSource();
+    var next = 0;
+    long id = 1;
+    Action Select(bool cancellable) => () =>
+    {
+      select.Bind(1, 1L);
+      var step = select.StepAsync(cancellable ? sources[next++].Token : default);
+      if (!step.IsCompletedSuccessfully || !step.Result)
+        throw new InvalidOperationException("StepAsync did not complete synchronously");
+      select.Reset();
+    };
+    Action Insert(bool cancellable) => () =>
+    {
+      insert.Bind(1, ++id);
+      var run = insert.ExecuteAsync(cancellable ? sources[next++].Token : default);
+      if (!run.IsCompletedSuccessfully || run.Result != 1)
+        throw new InvalidOperationException("ExecuteAsync did not complete synchronously");
+    };
+    LeastAllocations(Select(false), Select(true), 20);
+    LeastAllocations(Insert(false), Insert(true), 20);
+    var selects = LeastAllocations(Select(false), Select(true), Times);
+    Assert.That(selects.Async, Is.LessThanOrEqualTo(selects.Sync), "a point select with a fresh token");
+    var inserts = LeastAllocations(Insert(false), Insert(true), Times);
+    Assert.That(inserts.Async, Is.LessThanOrEqualTo(inserts.Sync), "an autocommit insert with a fresh token");
+    foreach (var source in sources)
+      source.Dispose();
+  }
+
+  [Test]
+  public async Task TheTokenOfTheCallThatFetchesRowsInterruptsIt()
+  {
+    // The first row comes at once, the next after a scan of nearly every value.
+    using var query = Session.Prepare("SELECT value FROM generate_series(1, 9223372036854775807) WHERE value % 3000000000000 = 1");
+    Assert.That(await query.StepAsync(), Is.True);
+    Assert.That(query.GetInt64(0), Is.EqualTo(1));
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
+    {
+      var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await query.StepAsync(cancel.Token));
+      Assert.That((e.Code, e.Message), Is.EqualTo((ZoneTreeSqlErrorCode.Interrupt, "interrupted")));
+    }
+    // A token cancelled after its call ended stops nothing.
+    var done = new CancellationTokenSource();
+    Assert.That(await Session.ExecuteAsync("CREATE TABLE t (x INTEGER)", done.Token), Is.Zero);
+    done.Cancel();
+    Assert.That(Exec("INSERT INTO t VALUES (1)"), Is.EqualTo(1));
+    query.Reset();
+    Assert.That(await query.StepAsync(), Is.True, "the statement runs again");
+    query.Reset();
+    done.Dispose();
+  }
+
+  [Test]
   public async Task ATokenCancelledBeforeTheStartInterruptsWithoutRunning()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");

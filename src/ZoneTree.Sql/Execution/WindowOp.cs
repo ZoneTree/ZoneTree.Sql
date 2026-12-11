@@ -168,7 +168,7 @@ internal sealed partial class WindowOp : Operator
     var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
     if (startOffset < 0 || endOffset < 0)
       throw ZoneTreeSqlException.Error("frame starting offset must be a non-negative integer");
-    var degree = context.Database?.Options.MaxDegreeOfParallelism ?? 1;
+    var degree = ParallelScan.Degree(context);
     if (degree > 1 && (n >= ParallelRows || context.Database.Options.ForceParallelPartitions > 1))
       return EvaluateInParallel(spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
     var order = new int[n];
