@@ -71,8 +71,8 @@ internal static class Pragmas
       long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out limit) && limit >= 0;
 
   /// <summary>
-  /// PRAGMA threads: SQLite's auxiliary threads, from 0 to 1,023; the degree of parallelism is one more, up to
-  /// the bound of the database's option.
+  /// PRAGMA threads: SQLite's auxiliary threads, from 0 to 1,023; the degree of parallelism is one more, within
+  /// <see cref="ZoneTreeSqlOptions.DegreeOfParallelismLimit"/>.
   /// </summary>
   static bool TryThreads(string value, out int threads) =>
       int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out threads)
