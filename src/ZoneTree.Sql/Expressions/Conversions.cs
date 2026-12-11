@@ -15,6 +15,14 @@ internal static class Conversions
 {
   static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
+  /// <summary>
+  /// A REAL as a DECIMAL: its 15 significant digits, the digits a REAL shows, as PostgreSQL converts
+  /// float8 to numeric. 1.005 becomes 1.005, not the double's binary value 1.00499999999999989...,
+  /// so it rounds as written, and 0.1 + 0.2 becomes 0.3.
+  /// </summary>
+  static decimal RealToDecimal(double d) =>
+      decimal.TryParse(d.ToString("G15", Invariant), NumberStyles.Float, Invariant, out var m) ? m : (decimal)d;
+
   static readonly string[] DateFormats = ["yyyy-MM-dd"];
 
   static readonly string[] TimeFormats = ["HH:mm", "HH:mm:ss", "HH:mm:ss.FFFFFFF"];
@@ -126,7 +134,7 @@ internal static class Conversions
               var d = value.Double;
               if (Math.Abs(d) < 7.9e28)
               {
-                result = SqlValue.Decimal((decimal)d);
+                result = SqlValue.Decimal(RealToDecimal(d));
                 return true;
               }
               break;
@@ -297,7 +305,7 @@ internal static class Conversions
             return SqlValue.Decimal(value.Double > 0 ? decimal.MaxValue : decimal.MinValue);
           case SqlType.Text:
           case SqlType.Blob:
-            return SqlValue.Decimal((decimal)TextToReal(Encoding.UTF8.GetString(value.Span)));
+            return SqlValue.Decimal(RealToDecimal(TextToReal(Encoding.UTF8.GetString(value.Span))));
         }
         break;
       case SqlType.Boolean:

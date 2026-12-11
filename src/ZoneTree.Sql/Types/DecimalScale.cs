@@ -50,11 +50,33 @@ internal static class DecimalScale
     var scale = Of(column);
     if (scale < 0 || value.IsNull || value.Type != SqlType.Decimal)
       return value;
-    var rounded = decimal.Round(value.DecimalValue, scale, MidpointRounding.AwayFromZero) + Zeros[scale];
-    var integerDigits = Math.Max(column.DecimalPrecision - scale, 0);
-    if (integerDigits < Powers.Length && Math.Abs(rounded) >= Powers[integerDigits])
+    if (!TryFit(value.DecimalValue, column.DecimalPrecision, scale, out var rounded, out var integerDigits))
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
           $"numeric field overflow: {column.Name} is DECIMAL({column.DecimalPrecision}, {scale}), which holds an absolute value below 10^{integerDigits}");
     return SqlValue.Decimal(rounded);
+  }
+
+  /// <summary>
+  /// CAST(x AS DECIMAL(p, s)): the value rounded to s places as a column rounds it. One that
+  /// keeps p - s or more integer digits fails with <see cref="ZoneTreeSqlErrorCode.Range"/>, as
+  /// PostgreSQL's numeric field overflow.
+  /// </summary>
+  public static SqlValue Cast(in SqlValue value, int precision, int scale)
+  {
+    if (value.IsNull || value.Type != SqlType.Decimal)
+      return value;
+    scale = Math.Clamp(scale, 0, 28);
+    if (!TryFit(value.DecimalValue, precision, scale, out var rounded, out var integerDigits))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range,
+          $"numeric field overflow: DECIMAL({precision}, {scale}) holds an absolute value below 10^{integerDigits}");
+    return SqlValue.Decimal(rounded);
+  }
+
+  /// <summary>Rounds half away from zero to the scale, with exactly that many places, and checks that the integer digits fit.</summary>
+  static bool TryFit(decimal value, int precision, int scale, out decimal rounded, out int integerDigits)
+  {
+    rounded = decimal.Round(value, scale, MidpointRounding.AwayFromZero) + Zeros[scale];
+    integerDigits = Math.Max(precision - scale, 0);
+    return integerDigits >= Powers.Length || Math.Abs(rounded) < Powers[integerDigits];
   }
 }

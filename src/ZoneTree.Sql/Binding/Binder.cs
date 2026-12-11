@@ -906,7 +906,7 @@ internal sealed class Binder
       case BoundIsNull n:
         return new BoundIsNull { Operand = map(n.Operand), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store };
+        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
       case BoundCase c:
         return new BoundCase
         {
@@ -958,7 +958,10 @@ internal sealed class Binder
       case BoundIsNull x:
         return x.Not == ((BoundIsNull)b).Not && ExprEquals(x.Operand, ((BoundIsNull)b).Operand);
       case BoundCast x:
-        return ExprEquals(x.Operand, ((BoundCast)b).Operand);
+        {
+          var y = (BoundCast)b;
+          return x.DecimalPrecision == y.DecimalPrecision && x.DecimalScale == y.DecimalScale && ExprEquals(x.Operand, y.Operand);
+        }
       case BoundFunction x:
         {
           var y = (BoundFunction)b;
@@ -1307,14 +1310,24 @@ internal sealed class Binder
       case CastExpr c:
         {
           var operand = BindExpr(c.Operand, scope, mode);
-          var target = ParseType(c.Type, out _, out _);
-          if (operand.Type == target)
+          var target = ParseType(c.Type, out var precision, out var scale);
+          // DECIMAL(p, s) rounds and checks every value, as a column of that type does.
+          var sized = target == SqlType.Decimal && precision >= 0;
+          // A numeric literal becomes an exact DECIMAL, as in PostgreSQL, rather than its nearest double.
+          if (target == SqlType.Decimal && operand is BoundConstant { NumericText: { } digits }
+              && decimal.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
+            operand = BoundExprs.Constant(SqlValue.Decimal(exact));
+          if (operand.Type == target && !sized)
             return operand;
           if (operand is BoundParameter p && p.Type == SqlType.Null)
-            return Coerce(operand, target);
+          {
+            operand = Coerce(operand, target);
+            if (!sized)
+              return operand;
+          }
           if (operand.Type == SqlType.Null && operand is BoundConstant)
             return BoundExprs.Constant(SqlValue.NullOf(target));
-          var cast = new BoundCast { Operand = operand, Type = target };
+          var cast = new BoundCast { Operand = operand, Type = target, DecimalPrecision = sized ? precision : -1, DecimalScale = sized ? scale : -1 };
           return Fold(cast);
         }
       case CollateExpr c:

@@ -203,6 +203,12 @@ internal sealed class BoundCast : BoundExpr
   /// <summary>A value stored into a column: a failed conversion is a datatype constraint error.</summary>
   public bool Store { get; set; }
 
+  /// <summary>CAST(x AS DECIMAL(p, s)): the precision p, or -1 for any other cast.</summary>
+  public int DecimalPrecision { get; set; } = -1;
+
+  /// <summary>CAST(x AS DECIMAL(p, s)): the scale s, or -1 for any other cast.</summary>
+  public int DecimalScale { get; set; } = -1;
+
   public override bool IsConstant => Operand.IsConstant;
 
   public override IEnumerable<BoundExpr> Children => [Operand];
@@ -490,7 +496,7 @@ internal static class BoundExprs
       case BoundIsNull n:
         return new BoundIsNull { Operand = MapColumns(n.Operand, map), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store };
+        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
       case BoundCase c:
         return new BoundCase
         {

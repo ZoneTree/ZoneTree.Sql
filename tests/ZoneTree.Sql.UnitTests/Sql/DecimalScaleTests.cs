@@ -76,4 +76,51 @@ public sealed class DecimalScaleTests
     Assert.That(Texts(s, "SELECT CAST(d AS TEXT) FROM t ORDER BY id"),
         Is.EqualTo(new[] { "123456789.123456789", "-98765432.987654321", "12345678901234567890123" }));
   }
+  [Test]
+  public void CastRoundsToTheScaleAndChecksThePrecision()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    string One(string sql) => Texts(s, sql)[0];
+    // A numeric literal is exact, as in PostgreSQL: 2.345 rounds up although its double is 2.34499...
+    Assert.That(One("SELECT CAST(CAST(2.345 AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("2.35"));
+    Assert.That(One("SELECT CAST(CAST(-2.345 AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("-2.35"));
+    Assert.That(One("SELECT CAST(CAST(1234.5678 AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("1234.57"));
+    Assert.That(One("SELECT CAST(CAST(2.5 AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("2.50"));
+    Assert.That(One("SELECT CAST(CAST(5 AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("5.00"));
+    Assert.That(One("SELECT CAST(CAST('1.005' AS DECIMAL(10, 2)) AS TEXT)"), Is.EqualTo("1.01"));
+    Assert.That(One("SELECT CAST(CAST(123.456 AS DECIMAL(5)) AS TEXT)"), Is.EqualTo("123"));
+    Assert.That(One("SELECT CAST(CAST(2.555 AS DECIMAL) AS TEXT)"), Is.EqualTo("2.555"));
+    Assert.That(s.ExecuteScalar("SELECT CAST(NULL AS DECIMAL(10, 2))"), Is.Null);
+    // A DECIMAL(p, s) value casts to another scale.
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, d DECIMAL(10, 4), r REAL)");
+    s.Execute("INSERT INTO t VALUES (1, 3.14159, 1.005), (2, -0.0049, 0.1 + 0.2)");
+    Assert.That(Texts(s, "SELECT CAST(CAST(d AS DECIMAL(4, 1)) AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "3.1", "0.0" }));
+    Assert.That(Texts(s, "SELECT CAST(CAST(d AS DECIMAL(10, 6)) AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "3.141600", "-0.004900" }));
+    // A REAL converts through the 15 digits it shows, as PostgreSQL converts float8 to numeric.
+    Assert.That(Texts(s, "SELECT CAST(CAST(r AS DECIMAL(10, 2)) AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "1.01", "0.30" }));
+    Assert.That(Texts(s, "SELECT CAST(CAST(r AS DECIMAL) AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "1.005", "0.3" }));
+    // A parameter binds, then rounds.
+    using (var st = s.Prepare("SELECT CAST(CAST(?1 AS DECIMAL(10, 2)) AS TEXT)"))
+    {
+      st.Bind(1, 7.125m);
+      Assert.That(st.Step(), Is.True);
+      Assert.That(st.GetString(0), Is.EqualTo("7.13"));
+    }
+    // Too many integer digits, after rounding too, is a numeric field overflow.
+    var e = Assert.Throws<ZoneTreeSqlException>(() => One("SELECT CAST(1234567.891 AS DECIMAL(5, 2))"));
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    Assert.That(e.Message, Does.Contain("numeric field overflow"));
+    Assert.That(() => One("SELECT CAST(999.995 AS DECIMAL(5, 2))"), Throws.InstanceOf<ZoneTreeSqlException>().With.Message.Contains("numeric field overflow"));
+  }
+
+  [Test]
+  public void ARealStoresThroughTheDigitsItShows()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, d DECIMAL(10, 2))");
+    s.Execute("INSERT INTO t VALUES (1, ?1), (2, ?2)", 1.005, 2.675);
+    Assert.That(Texts(s, "SELECT CAST(d AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "1.01", "2.68" }));
+  }
 }

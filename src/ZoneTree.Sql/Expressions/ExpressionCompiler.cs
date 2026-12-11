@@ -44,7 +44,7 @@ internal sealed class ExpressionCompiler
       case BoundCast c:
         if (c.Truth || (c.Type == SqlType.Boolean && c.Operand.Type != SqlType.Boolean && !c.Implicit))
           return new VTruth(Compile(c.Operand)) { Type = SqlType.Boolean };
-        return new VCast(Compile(c.Operand), c.Type, c.Implicit);
+        return new VCast(Compile(c.Operand), c.Type, c.Implicit, c.DecimalPrecision, c.DecimalScale);
       case BoundCase c:
         return new VCase(
             c.Operand == null ? null : Compile(c.Operand),

@@ -942,11 +942,18 @@ internal sealed class VCast : VExpr
 
   readonly bool implicitConversion;
 
-  public VCast(VExpr operand, SqlType target, bool implicitConversion)
+  /// <summary>CAST(x AS DECIMAL(p, s)): the precision and scale each value is fitted to, or -1.</summary>
+  readonly int decimalPrecision;
+
+  readonly int decimalScale;
+
+  public VCast(VExpr operand, SqlType target, bool implicitConversion, int decimalPrecision = -1, int decimalScale = -1)
   {
     this.operand = operand;
     Type = target;
     this.implicitConversion = implicitConversion;
+    this.decimalPrecision = decimalPrecision;
+    this.decimalScale = decimalScale;
   }
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
@@ -998,6 +1005,8 @@ internal sealed class VCast : VExpr
     {
       var value = v.Get(i);
       var converted = implicitConversion ? Conversions.ConvertImplicit(in value, Type) : Conversions.Cast(in value, Type);
+      if (decimalPrecision >= 0)
+        converted = DecimalScale.Cast(in converted, decimalPrecision, decimalScale);
       o.Set(i, in converted);
     }
     return o;
