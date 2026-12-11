@@ -824,6 +824,8 @@ internal sealed class VTruth(VExpr operand) : VExpr
         PhysicalType.Double => v.F64[i] != 0 ? 1 : 0,
         PhysicalType.Decimal => v.Dec[i] != 0 ? 1 : 0,
         PhysicalType.Bytes => Conversions.TextToReal(v.Bytes[i].ToUtf16()) != 0 ? 1 : 0,
+        // A UUID has no truth value, as it has no CAST to BOOLEAN.
+        PhysicalType.Guid => throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch, $"cannot cast {v.Type.DeclaredName()} to BOOLEAN"),
         _ => v.I64[i] != 0 ? 1 : 0,
       };
     }

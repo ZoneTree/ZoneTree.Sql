@@ -690,6 +690,9 @@ standard, with PostgreSQL as the reference.
   override it.
 - **Booleans:** comparisons produce `BOOLEAN`. A boolean reads as `1` or `0` through integer accessors and in
   the SLT runner, and as `bool` through `GetBoolean` and `GetValue`.
+- **Truth values:** a condition, `NOT`, `AND`, `OR` and `CAST(x AS BOOLEAN)` take a number, or the 64-bit form
+  of a `BOOLEAN`, `DATE`, `TIME` or `TIMESTAMP`, as true when it is not zero, and `TEXT` and `BLOB` by their
+  leading number, as SQLite does. A `UUID` has no truth value: it fails with `Mismatch`.
 - **Date and time functions:** `date`, `time`, `datetime`, `julianday`, `unixepoch`, `strftime` and
   `timediff`, with SQLite's modifiers. They accept SQLite's text, integer and real forms as well as native
   `DATE`, `TIME` and `TIMESTAMP` values, and return text as SQLite does. `CAST` converts ISO-8601 text to the

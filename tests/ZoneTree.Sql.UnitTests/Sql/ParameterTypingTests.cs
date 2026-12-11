@@ -299,6 +299,59 @@ public sealed class ParameterTypingTests : SqlTestBase
     Assert.That(Rows(second), Is.EqualTo("Integer 2"));
   }
 
+  /// <summary>
+  /// Each type as a truth value, bound, stored and as a literal: a number, and the 64-bit form of a BOOLEAN,
+  /// DATE, TIME or TIMESTAMP, is true when it is not zero, TEXT and BLOB by their leading number as in SQLite,
+  /// and NULL is NULL. A UUID has none: it fails as its CAST to BOOLEAN does.
+  /// </summary>
+  [Test]
+  public void EachTypeAsATruthValue()
+  {
+    var uuid = SqlValue.Uuid(Guid.Parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"));
+    var cases = new (SqlValue Value, string Truth)[]
+    {
+      (SqlValue.Integer(5), "1"), (SqlValue.Integer(0), "0"), (SqlValue.Real(2.5), "1"), (SqlValue.Real(0), "0"),
+      (SqlValue.Text("5"), "1"), (SqlValue.Text("abc"), "0"), (SqlValue.Blob("1"u8.ToArray()), "1"), (SqlValue.Blob([1]), "0"),
+      (SqlValue.Boolean(true), "1"), (SqlValue.Boolean(false), "0"), (SqlValue.Decimal(1.5m), "1"), (SqlValue.Decimal(0m), "0"),
+      (SqlValue.Date(new DateOnly(2024, 2, 29)), "1"), (SqlValue.Time(new TimeOnly(0, 0, 1)), "1"),
+      (SqlValue.Timestamp(new DateTime(2024, 2, 29)), "1"), (SqlValue.Null, "NULL"), (SqlValue.NullOf(SqlType.Uuid), "NULL"),
+      (uuid, null),
+    };
+    var queries = new (string Sql, Func<string, string> Expected)[]
+    {
+      // CAST(?1 AS BOOLEAN) would give the parameter the type BOOLEAN: a column of the value's type is cast.
+      ("SELECT CAST(x AS BOOLEAN) FROM (SELECT ?1 AS x)", t => t),
+      ("SELECT count(*) FROM (SELECT 1) WHERE ?1", t => t == "1" ? "1" : "0"),
+      ("SELECT CASE WHEN ?1 THEN 'y' WHEN NOT ?1 THEN 'n' END", t => t switch { "1" => "y", "0" => "n", _ => "NULL" }),
+      ("SELECT ?1 AND 1", t => t),
+    };
+    foreach (var (sql, expected) in queries)
+    {
+      foreach (var (value, truth) in cases)
+      {
+        using var s = Session.Prepare(sql);
+        s.Bind(1, value);
+        var name = $"{sql} with {value.Type} {value}";
+        if (truth == null)
+        {
+          var e = Assert.Throws<ZoneTreeSqlException>(() => s.Step(), name);
+          Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch), name);
+          Assert.That(e.Message, Is.EqualTo("cannot cast UUID to BOOLEAN"), name);
+          continue;
+        }
+        Assert.That(s.Step(), Is.True, name);
+        Assert.That(s.GetValue(0).IsNull ? "NULL" : s.GetString(0), Is.EqualTo(expected(truth)), name);
+      }
+    }
+    Exec("CREATE TABLE u (id INTEGER PRIMARY KEY, u UUID)");
+    Exec("INSERT INTO u VALUES (1, NULL)");
+    Assert.That(Query("SELECT count(*) FROM u WHERE u"), Is.EqualTo("0"));
+    Exec("INSERT INTO u VALUES (2, ?)", uuid.ToObject());
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT count(*) FROM u WHERE u")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT NOT CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
+  }
+
   [Test]
   public void ThroughAdoNet()
   {
