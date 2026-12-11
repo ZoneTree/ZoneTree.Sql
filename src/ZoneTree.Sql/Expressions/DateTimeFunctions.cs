@@ -32,6 +32,7 @@ internal static class DateTimeFunctions
       ArgumentTypes = [SqlType.Text, .. t[1..]],
       PropagatesNull = false,
       Deterministic = false,
+      Stable = true,
       Invoke = static (a, c) =>
       {
         if (a[0].IsNull)
@@ -48,6 +49,7 @@ internal static class DateTimeFunctions
       ArgumentTypes = [.. t],
       PropagatesNull = true,
       Deterministic = false,
+      Stable = true,
       Invoke = static (a, c) =>
       {
         if (!TryCompute(a[..1], c, out var x, out _) || !TryCompute(a[1..2], c, out var y, out _))
@@ -83,6 +85,7 @@ internal static class DateTimeFunctions
     PropagatesNull = false,
     // 'now' makes the result depend on the time of the statement.
     Deterministic = false,
+    Stable = true,
     Invoke = (a, c) =>
     {
       if (!TryCompute(a, c, out var d, out var subsec))

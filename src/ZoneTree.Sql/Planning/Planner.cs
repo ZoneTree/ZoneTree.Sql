@@ -1052,10 +1052,13 @@ internal sealed partial class Planner
 
   /// <summary>
   /// A value fixed while a scan runs: constants, parameters and columns of enclosing
-  /// queries (correlated subqueries and trigger rows push them before the scan opens).
+  /// queries (correlated subqueries and trigger rows push them before the scan opens), and
+  /// functions with one value for the whole statement: the date and time functions, whose 'now'
+  /// is the statement's time, so datetime('now', '-1 day') bounds a range, as in SQLite. random()
+  /// is not one.
   /// </summary>
   static bool IsSeekValue(BoundExpr e) =>
-      !BoundExprs.Any(e, x => x is BoundColumn or BoundSubquery or BoundAggregate or BoundWindow || x is BoundFunction { Function.Deterministic: false });
+      !BoundExprs.Any(e, x => x is BoundColumn or BoundSubquery or BoundAggregate or BoundWindow || x is BoundFunction { Function.Deterministic: false, Function.Stable: false });
 
   sealed class PathMatch
   {

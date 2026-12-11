@@ -76,6 +76,25 @@ public sealed class DateTimeTypingTests : SqlTestBase
   }
 
   [Test]
+  public void TheFunctionsBoundAnIndexSeek()
+  {
+    // 'now' is the statement's time, so the date and time functions give one value for the whole
+    // statement and can bound a seek, as in SQLite; random() cannot.
+    Exec("CREATE TABLE e (id INTEGER PRIMARY KEY, day DATE NOT NULL, at TEXT NOT NULL, n INTEGER NOT NULL)");
+    Exec("CREATE INDEX e_day ON e (day)");
+    Exec("CREATE INDEX e_at ON e (at)");
+    Exec("CREATE INDEX e_n ON e (n)");
+    Exec("INSERT INTO e SELECT value, date('2026-06-01', '-' || value || ' days'), datetime('2026-06-01 12:00:00', '-' || value || ' hours'), value FROM generate_series(1, 2000)");
+    Exec("ANALYZE");
+    Assert.That(Query("EXPLAIN QUERY PLAN SELECT count(*) FROM e WHERE day >= date('now', '-7 days')"), Does.Contain("SEARCH e USING COVERING INDEX e_day"));
+    Assert.That(Query("EXPLAIN QUERY PLAN SELECT count(*) FROM e WHERE at > datetime('now', '-1 day')"), Does.Contain("SEARCH e USING COVERING INDEX e_at"));
+    Assert.That(Query("EXPLAIN QUERY PLAN SELECT count(*) FROM e WHERE day = CURRENT_DATE"), Does.Contain("SEARCH e USING COVERING INDEX e_day"));
+    Assert.That(Query("EXPLAIN QUERY PLAN SELECT count(*) FROM e WHERE n = abs(random() % 10)"), Does.Not.Contain("SEARCH"));
+    Assert.That(Query("SELECT count(*) FROM e WHERE day >= date('2026-06-01', '-7 days')"), Is.EqualTo("7"));
+    Assert.That(Query("SELECT count(*) FROM e WHERE at > datetime('2026-06-01 12:00:00', '-1 day')"), Is.EqualTo("23"));
+  }
+
+  [Test]
   public void OtherTypesStillNeedACast()
   {
     Exec("CREATE TABLE t (n INTEGER, at TIME)");

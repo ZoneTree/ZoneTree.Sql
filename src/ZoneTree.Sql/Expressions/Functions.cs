@@ -23,6 +23,13 @@ internal sealed class ScalarFunction
 
   public bool Deterministic { get; init; } = true;
 
+  /// <summary>
+  /// Not deterministic, but the same for the same arguments throughout one statement: the date and
+  /// time functions, whose 'now' is the statement's time (<see cref="Execution.ExecContext.StatementTime"/>).
+  /// Such a call can bound an index seek, as SQLite allows; random() cannot.
+  /// </summary>
+  public bool Stable { get; init; }
+
   /// <summary>When true, a NULL argument gives a NULL result without calling Invoke.</summary>
   public bool PropagatesNull { get; init; } = true;
 
