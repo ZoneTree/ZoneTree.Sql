@@ -167,6 +167,31 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(Query("SELECT id FROM t"), Is.EqualTo("1\n3\n4"));
   }
 
+  /// <summary>A failing DDL statement in a transaction undoes only itself too, the transaction's first included.</summary>
+  [Test]
+  public void AFailingDdlStatementInATransactionLeavesTheRestToCommit()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    Exec("BEGIN");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE nope ADD COLUMN c TEXT"));
+    Exec("INSERT INTO t VALUES (1)");
+    Exec("COMMIT");
+    Assert.That(Session.InTransaction, Is.False);
+    Assert.That(Query("SELECT id FROM t"), Is.EqualTo("1"));
+    // Alone, and after a DDL statement that stands.
+    Exec("BEGIN");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE nope"));
+    Exec("COMMIT");
+    Exec("BEGIN");
+    Exec("CREATE TABLE u (id INTEGER PRIMARY KEY)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE u (id INTEGER PRIMARY KEY)"));
+    Exec("INSERT INTO u VALUES (2)");
+    Exec("COMMIT");
+    Assert.That(Query("SELECT id FROM u"), Is.EqualTo("2"));
+    Exec("CREATE TABLE w (id INTEGER PRIMARY KEY)");
+    Assert.That(Query("SELECT count(*) FROM w"), Is.EqualTo("0"));
+  }
+
   [Test]
   public void ConflictClauses()
   {

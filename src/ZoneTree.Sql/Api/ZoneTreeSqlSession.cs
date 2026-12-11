@@ -1600,6 +1600,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       var tx = ExplicitTransaction(write: true);
       pendingCatalog ??= Database.Catalog.ToBuilder();
       pendingChanged ??= [];
+      var changedBefore = pendingChanged.Count;
       var mark = tx.UndoMark;
       try
       {
@@ -1610,7 +1611,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
       catch
       {
         tx.UndoTo(mark);
-        pendingCatalog = (pendingSnapshot ?? Database.Catalog).ToBuilder();
+        // The transaction's schema is what its earlier DDL made, and without any it has none to publish at COMMIT.
+        if (pendingSnapshot == null)
+        {
+          pendingCatalog = null;
+          pendingChanged = null;
+        }
+        else
+        {
+          pendingCatalog = pendingSnapshot.ToBuilder();
+          pendingChanged.RemoveRange(changedBefore, pendingChanged.Count - changedBefore);
+        }
         throw;
       }
       finally
