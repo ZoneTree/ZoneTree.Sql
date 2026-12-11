@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text;
+using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Cli;
@@ -10,6 +11,9 @@ sealed class ShellOptions
 {
   /// <summary>The database directory, or null for an in-memory database.</summary>
   public string Directory { get; set; }
+
+  /// <summary>The server to connect to, instead of a directory: from a zt:// or zt+unix:// address, or --server.</summary>
+  public ZoneTreeSqlClientOptions Server { get; set; }
 
   public bool ReadOnly { get; set; }
 
@@ -49,6 +53,12 @@ sealed class ShellConsole
   public bool OutIsTerminal { get; init; }
 
   public bool ErrorIsTerminal { get; init; }
+
+  /// <summary>
+  /// Asks for a password without showing it: takes the prompt, returns what was typed, or null when it was
+  /// cancelled. Null when there is no terminal to ask on.
+  /// </summary>
+  public Func<string, string> ReadPassword { get; init; }
 }
 
 /// <summary>
@@ -81,9 +91,14 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   /// <summary>Status lines, footers and timings: on for a terminal unless --quiet.</summary>
   readonly bool decorate;
 
+  /// <summary>The database this process opened; null on a server.</summary>
   ZoneTreeSqlDatabase database;
 
-  ZoneTreeSqlSession session;
+  /// <summary>The server the shell is connected to; null for a database this process opened.</summary>
+  RemoteServer server;
+
+  /// <summary>The session SQL runs in: the database's, or the server's.</summary>
+  ShellSession session;
 
   /// <summary>The database directory, full path, or null in memory.</summary>
   string directory;
@@ -137,17 +152,28 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     print.Mode = options.Mode ?? OutputMode.Table;
     print.Headers = !options.NoHeader;
     schema = new SchemaCache(() => session);
-    completer = new Completer(schema);
+    completer = new Completer(schema, IsAvailable);
   }
 
-  /// <summary>Opens the database the options name. Errors are ShellExceptions with a message for people.</summary>
+  /// <summary>
+  /// Opens the database the options name, or connects to their server. Errors are ShellExceptions with a
+  /// message for people, and ZoneTreeSqlExceptions from the server.
+  /// </summary>
   public void Open()
   {
+    if (options.Server != null)
+    {
+      (server, session) = Connect(options.Server, options.ReadOnly);
+      return;
+    }
     database = OpenDatabase(options.Directory, options.ReadOnly, options.Synchronous, out created, out directory);
-    session = database.OpenSession();
+    session = new EmbeddedSession(database.OpenSession());
   }
 
-  internal ZoneTreeSqlSession Session => session;
+  internal ShellSession Session => session;
+
+  /// <summary>Commands that work where the shell is: the server's on a server, .checkpoint on a database of its own.</summary>
+  bool IsAvailable(CommandInfo command) => server != null ? command.Name != "checkpoint" : !command.ServerOnly;
 
   static string ExpandHome(string path) =>
       path == "~" || path.StartsWith("~/", StringComparison.Ordinal)
@@ -251,6 +277,12 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     }
     interruptArmed = now;
     e.Cancel = true;
+    Interrupt();
+  }
+
+  /// <summary>Interrupts the statement running, and stops the script or import around it.</summary>
+  internal void Interrupt()
+  {
     stop.Cancel();
     session?.Interrupt();
   }
@@ -292,7 +324,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       stdout.Write(theme.Paint(theme.Muted, "Bye.") + "\n");
   }
 
-  void RunInput(string input)
+  internal void RunInput(string input)
   {
     var trimmed = input.Trim();
     if (IsCommandLine(trimmed))
@@ -441,7 +473,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var watch = Stopwatch.StartNew();
     using var status = LiveStatus.Start(stdout, theme, glyphs, decorate && scriptStatus is not { IsRunning: true },
         elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"));
-    List<ZoneTreeSqlStatement> prepared = null;
+    List<ShellStatement> prepared = null;
     try
     {
       prepared = session.PrepareScript(sql);
@@ -490,7 +522,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   (TextWriter Writer, bool Terminal, Theme Theme) ResultTarget() =>
       outputFile != null ? (outputFile, false, Theme.Plain) : (stdout, console.OutIsTerminal, theme);
 
-  void PrintRows(ZoneTreeSqlStatement statement, bool hasRow, string first, LiveStatus status, Stopwatch watch)
+  void PrintRows(ShellStatement statement, bool hasRow, string first, LiveStatus status, Stopwatch watch)
   {
     var (target, toTerminal, targetTheme) = ResultTarget();
     var settings = print.With(targetTheme, toTerminal ? Terminal.Width : 0);
@@ -633,7 +665,10 @@ sealed partial class Shell : IDisposable, ILineEditorHost
           var suggestion = Suggest(z.Message);
           if (suggestion != null)
             sb.Append("  ").Append(t.Paint(t.Muted, "Did you mean ")).Append(t.Paint(t.Accent, suggestion)).Append(t.Paint(t.Muted, "?")).Append('\n');
-          if (z.IsTransient)
+          // A statement that lost its connection lost its session with it.
+          if (z.Code == ZoneTreeSqlErrorCode.Connection && server != null && sql != null)
+            sb.Append("  ").Append(t.Paint(t.Muted, "This session is gone; .use opens a new one.")).Append('\n');
+          else if (z.IsTransient && z.Code != ZoneTreeSqlErrorCode.Connection)
             sb.Append("  ").Append(t.Paint(t.Muted, "Another transaction got in the way; running it again may succeed.")).Append('\n');
           if (showStatement && sql != null)
             sb.Append("  ").Append(t.Paint(t.Muted, "in ")).Append(SqlScanner.Highlight(FirstLine(sql), t)).Append('\n');
@@ -765,12 +800,21 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   // ───────────────────────────── The banner and prompt ─────────────────────────────
 
-  static string Version()
+  static string Version() =>
+      ShortVersion(typeof(ZoneTreeSqlDatabase).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+
+  static string ShortVersion(string version)
   {
-    var version = typeof(ZoneTreeSqlDatabase).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+    version ??= "";
     var plus = version.IndexOf('+');
     return plus >= 0 ? version[..plus] : version;
   }
+
+  /// <summary>The version of ZoneTree.Sql that runs the SQL: this process's, or the server's.</summary>
+  string EngineVersion => server != null ? ShortVersion(server.Client.EngineVersion) : Version();
+
+  /// <summary>Where the database is, for people: its directory, or its server's address.</summary>
+  string Location => server != null ? ServerAddress.Url(server.Options, (session as RemoteSession)?.Database) : DisplayPath(directory);
 
   internal static string DisplayPath(string full)
   {
@@ -797,7 +841,10 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   void Banner()
   {
-    stdout.Write(theme.Paint(theme.Prompt, "ztsql") + theme.Paint(theme.Muted, $" {glyphs.Dot} ZoneTree.Sql {Version()} {glyphs.Dot} SQLite syntax, strict types") + "\n");
+    var engine = server != null
+        ? $"ZoneTree.Sql.Server {ShortVersion(server.Client.ServerVersion)} {glyphs.Dot} ZoneTree.Sql {EngineVersion}"
+        : $"ZoneTree.Sql {Version()}";
+    stdout.Write(theme.Paint(theme.Prompt, "ztsql") + theme.Paint(theme.Muted, $" {glyphs.Dot} {engine} {glyphs.Dot} SQLite syntax, strict types") + "\n");
     OpenedMessage();
     // As many tips as fit on one line.
     var tips = new[] { "Statements end with ;", ".help lists commands", "Tab completes", "Ctrl+R searches history", "Ctrl+D exits" };
@@ -814,6 +861,26 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   void OpenedMessage()
   {
+    if (server != null)
+    {
+      var where = theme.Paint(theme.Accent, ServerAddress.Where(server.Options));
+      switch (session)
+      {
+        case RemoteSession { Database: { } name } remote:
+          stdout.Write(theme.Paint(theme.Success, glyphs.Check) + " Connected to " + theme.Paint(theme.Accent, name) + " at " + where +
+              theme.Paint(theme.Muted, $" {glyphs.Dot} {ObjectCounts()}" + (remote.ReadOnly ? $" {glyphs.Dot} read-only" : "")) + "\n");
+          break;
+        case RemoteSession remote:
+          stdout.Write(theme.Paint(theme.Success, glyphs.Check) + " Connected to " + where + ", its default database" +
+              theme.Paint(theme.Muted, $" {glyphs.Dot} {ObjectCounts()}" + (remote.ReadOnly ? $" {glyphs.Dot} read-only" : "")) + "\n");
+          break;
+        default:
+          stdout.Write(theme.Paint(theme.Warning, glyphs.Warn) + " Connected to " + where + " without a database: it has no default one. " +
+              theme.Paint(theme.Muted, ".use NAME opens one; .databases lists them.") + "\n");
+          break;
+      }
+      return;
+    }
     if (directory == null)
     {
       stdout.Write(theme.Paint(theme.Warning, glyphs.Warn) + " In-memory database: nothing is saved. " +
@@ -830,7 +897,9 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     }
   }
 
-  string DatabaseName => directory == null ? "memory" : Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+  string DatabaseName => server != null
+      ? (session as RemoteSession)?.Database ?? (server.Options.UnixSocket is { Length: > 0 } socket ? Path.GetFileName(socket) : server.Options.Host)
+      : directory == null ? "memory" : Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
 
   public (string Text, int Width) Prompt()
   {
@@ -870,14 +939,97 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   public void Dispose()
   {
     CloseOutput();
-    if (session != null && session.InTransaction)
-    {
-      Warn("The open transaction was rolled back.");
-      session.Rollback();
-    }
-    session?.Dispose();
+    CloseSession();
+    server?.Dispose();
+    server = null;
     CloseDatabase();
     stdout.Flush();
+  }
+
+  /// <summary>Ends the session, rolling back its open transaction.</summary>
+  void CloseSession()
+  {
+    if (session == null)
+      return;
+    try
+    {
+      if (session.InTransaction)
+      {
+        Warn("The open transaction was rolled back.");
+        session.Rollback();
+      }
+    }
+    catch (ZoneTreeSqlException) when (server != null)
+    {
+      // The session or its connection is gone, and the server rolled the transaction back with it.
+    }
+    session.Dispose();
+    session = null;
+  }
+
+  // ───────────────────────────── Servers ─────────────────────────────
+
+  /// <summary>
+  /// Connects to a server and opens a session on the address's database. A user without a password in the address
+  /// takes it from ZTSQL_PASSWORD, or is asked for it. Without a database, when the server has no default one, the
+  /// shell connects without a session: the server's commands work, and .use opens one.
+  /// </summary>
+  (RemoteServer, ShellSession) Connect(ZoneTreeSqlClientOptions address, bool readOnly)
+  {
+    if (!string.IsNullOrEmpty(address.User) && address.Password == null)
+      address.Password = Password(address);
+    if (readOnly)
+      address.ReadOnly = true;
+    // What .sessions shows for the shell's sessions.
+    address.ApplicationName ??= "ztsql";
+    var next = RemoteServer.Connect(address);
+    try
+    {
+      return (next, OpenRemote(next, address.Database, defaultOptional: address.Database == null));
+    }
+    catch
+    {
+      next.Dispose();
+      throw;
+    }
+  }
+
+  /// <summary>Opens a session on a database of the server, with the shell's settings.</summary>
+  ShellSession OpenRemote(RemoteServer on, string database, bool defaultOptional = false)
+  {
+    RemoteSession opened;
+    try
+    {
+      opened = on.Open(database, on.Options.ReadOnly);
+    }
+    catch (ZoneTreeSqlException e) when (defaultOptional && database == null && e.Code == ZoneTreeSqlErrorCode.CantOpen)
+    {
+      return new NoDatabaseSession();
+    }
+    if (options.Synchronous is { } synchronous)
+    {
+      try
+      {
+        opened.Execute($"PRAGMA synchronous = {synchronous.ToString().ToLowerInvariant()}");
+      }
+      catch
+      {
+        opened.Dispose();
+        throw;
+      }
+    }
+    return opened;
+  }
+
+  string Password(ZoneTreeSqlClientOptions address)
+  {
+    var password = Environment.GetEnvironmentVariable("ZTSQL_PASSWORD");
+    if (!string.IsNullOrEmpty(password))
+      return password;
+    if (console.ReadPassword == null)
+      throw new ShellException($"user {address.User} needs a password: set ZTSQL_PASSWORD, or run ztsql in a terminal to type it");
+    stdout.Flush();
+    return console.ReadPassword($"Password for {address.User} at {ServerAddress.Where(address)}: ") ?? throw new ShellException("cancelled");
   }
 
   /// <summary>Set by Ctrl+C while closing waits for a merge: the merge was asked to stop.</summary>

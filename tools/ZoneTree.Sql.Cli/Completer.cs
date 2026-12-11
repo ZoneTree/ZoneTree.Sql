@@ -1,7 +1,11 @@
 namespace ZoneTree.Sql.Cli;
 
 /// <summary>A dot command of the shell.</summary>
-sealed record CommandInfo(string Name, string Arguments, string Description, string Group, params string[] Aliases);
+sealed record CommandInfo(string Name, string Arguments, string Description, string Group, params string[] Aliases)
+{
+  /// <summary>A command of the server's: on a database of the shell's own there is none.</summary>
+  public bool ServerOnly => Group == "Server";
+}
 
 static class CommandTable
 {
@@ -25,9 +29,20 @@ static class CommandTable
     new("import", "FILE [TABLE]", "Load a CSV or TSV file; a new table gets inferred types", "Data"),
     new("dump", "[TABLE]", "Print the database, or a table, as SQL", "Data"),
 
-    new("open", "DIRECTORY", "Close this database and open another (:memory: for none)", "Database"),
+    new("open", "DIRECTORY|ADDRESS", "Close this database and open another (:memory: for none), or connect to a server", "Database"),
     new("info", "", "Show where the database is and what it holds", "Database"),
     new("checkpoint", "", "Move memory segments to disk", "Database"),
+
+    new("databases", "", "List the server's databases and their sessions", "Server"),
+    new("use", "[DATABASE]", "Open a session on a database of the server; alone, on this one again", "Server"),
+    new("create-database", "NAME [--single-file]", "Create a database; in one file with --single-file", "Server"),
+    new("drop-database", "NAME", "Drop a database: its sessions end, and it is deleted", "Server"),
+    new("users", "", "List the users, their roles, and who administers", "Server"),
+    new("set-user", "NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]", "Add or change a user; asks for its new password twice", "Server"),
+    new("remove-user", "NAME", "Remove a user; its sessions end", "Server"),
+    new("sessions", "", "List the server's sessions and what they run", "Server"),
+    new("kill", "ID", "End a session, interrupting its statement", "Server"),
+    new("drain", "[SECONDS]", "Let work finish, then end every session; the server opens no more", "Server"),
 
     new("echo", "on|off", "Print statements before running them", "Shell"),
     new("bail", "on|off", "Stop a script at its first error", "Shell"),
@@ -61,9 +76,13 @@ sealed class Completer
 
   readonly SchemaCache schema;
 
-  public Completer(SchemaCache schema)
+  readonly Func<CommandInfo, bool> available;
+
+  /// <summary>Completes for a schema; <paramref name="available"/> chooses the commands offered, every one by default.</summary>
+  public Completer(SchemaCache schema, Func<CommandInfo, bool> available = null)
   {
     this.schema = schema;
+    this.available = available ?? (_ => true);
   }
 
   public Completion Complete(string input, int cursor)
@@ -88,7 +107,7 @@ sealed class Completer
       var completion = new Completion { Start = leading, End = cursor };
       foreach (var c in CommandTable.All)
       {
-        if (("." + c.Name).StartsWith(before, StringComparison.OrdinalIgnoreCase))
+        if (available(c) && ("." + c.Name).StartsWith(before, StringComparison.OrdinalIgnoreCase))
           completion.Candidates.Add(new Candidate("." + c.Name, CandidateKind.Command));
       }
       return completion;
@@ -136,7 +155,7 @@ sealed class Completer
         AddWords(result, word, ["on", "off"], CandidateKind.Keyword);
         break;
       case "help":
-        AddWords(result, word, CommandTable.All.Select(c => c.Name), CandidateKind.Command);
+        AddWords(result, word, CommandTable.All.Where(available).Select(c => c.Name), CandidateKind.Command);
         break;
     }
     return result;

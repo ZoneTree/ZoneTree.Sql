@@ -181,6 +181,52 @@ static class Terminal
     return alignRight ? new string(' ', padding) + text : text + new string(' ', padding);
   }
 
+  /// <summary>
+  /// Reads a line from the terminal without showing it, as a password: the prompt goes to <paramref name="output"/>.
+  /// Returns null when Ctrl+C or Ctrl+D cancels it.
+  /// </summary>
+  public static string ReadSecret(string prompt, TextWriter output)
+  {
+    output.Write(prompt);
+    output.Flush();
+    var treatControlC = Console.TreatControlCAsInput;
+    Console.TreatControlCAsInput = true;
+    var text = new StringBuilder();
+    try
+    {
+      while (true)
+      {
+        var key = Console.ReadKey(intercept: true);
+        switch (key.Key)
+        {
+          case ConsoleKey.Enter:
+            output.Write("\n");
+            output.Flush();
+            return text.ToString();
+          case ConsoleKey.Backspace:
+            if (text.Length > 0)
+              text.Length -= 1;
+            continue;
+        }
+        var control = (key.Modifiers & ConsoleModifiers.Control) != 0;
+        if (key.KeyChar == '\u0003' || (control && key.Key == ConsoleKey.C) || ((key.KeyChar == '\u0004' || (control && key.Key == ConsoleKey.D)) && text.Length == 0))
+        {
+          output.Write("^C\n");
+          output.Flush();
+          return null;
+        }
+        if (key.KeyChar == '\u0015' || (control && key.Key == ConsoleKey.U))
+          text.Clear();
+        else if (!char.IsControl(key.KeyChar))
+          text.Append(key.KeyChar);
+      }
+    }
+    finally
+    {
+      Console.TreatControlCAsInput = treatControlC;
+    }
+  }
+
   /// <summary>A duration as people read it: 0.42 ms, 12.3 ms, 1.24 s, 2m 05s.</summary>
   public static string FormatElapsed(TimeSpan elapsed)
   {

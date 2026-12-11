@@ -100,6 +100,11 @@ sealed partial class Shell
       ReportError(new ShellException($"unknown command {name}" + (closest != null ? $"; did you mean .{closest}?" : "; .help lists commands")), null, false);
       return;
     }
+    if (command.ServerOnly && server == null)
+    {
+      ReportError(new ShellException($".{command.Name} works on a server: start ztsql with zt://HOST/DATABASE, zt+unix:///PATH?database=NAME or --server"), null, false);
+      return;
+    }
     try
     {
       switch (command.Name)
@@ -192,6 +197,18 @@ sealed partial class Shell
         case "history":
           HistoryCommand(args.FirstOrDefault());
           break;
+        case "databases":
+        case "use":
+        case "create-database":
+        case "drop-database":
+        case "users":
+        case "set-user":
+        case "remove-user":
+        case "sessions":
+        case "kill":
+        case "drain":
+          ServerCommand(command.Name, args);
+          break;
         case "clear":
           stdout.Write("\u001b[H\u001b[2J");
           break;
@@ -266,15 +283,22 @@ sealed partial class Shell
       stdout.Write(sb.ToString());
       return;
     }
-    var width = CommandTable.All.Max(c => Terminal.DisplayWidth(c.Name + " " + c.Arguments)) + 3;
-    foreach (var group in CommandTable.All.GroupBy(c => c.Group))
+    // A usage longer than the column puts its description on the next line.
+    var commands = CommandTable.All.Where(IsAvailable).ToList();
+    var width = commands.Select(c => Terminal.DisplayWidth(c.Name + " " + c.Arguments)).Where(w => w <= 30).Max() + 3;
+    foreach (var group in commands.GroupBy(c => c.Group))
     {
       sb.Append(t.Paint(t.Header, group.Key)).Append('\n');
       foreach (var c in group)
       {
         var usage = "." + c.Name + (c.Arguments.Length > 0 ? " " + c.Arguments : "");
-        sb.Append("  ").Append(t.Paint(t.Accent, "." + c.Name)).Append(c.Arguments.Length > 0 ? " " + t.Paint(t.Muted, c.Arguments) : "")
-            .Append(new string(' ', Math.Max(1, width - Terminal.DisplayWidth(usage)))).Append(c.Description).Append('\n');
+        sb.Append("  ").Append(t.Paint(t.Accent, "." + c.Name)).Append(c.Arguments.Length > 0 ? " " + t.Paint(t.Muted, c.Arguments) : "");
+        var used = Terminal.DisplayWidth(usage);
+        if (used >= width)
+          sb.Append('\n').Append(' ', width + 2);
+        else
+          sb.Append(' ', width - used);
+        sb.Append(c.Description).Append('\n');
       }
       sb.Append('\n');
     }
@@ -612,7 +636,7 @@ sealed partial class Shell
       sb.Clear();
     }
     string Sql(string text) => toTerminal ? SqlScanner.Highlight(text, t) : text;
-    sb.Append(t.Paint(t.Comment, $"-- ZoneTree.Sql {Version()} dump of {DisplayPath(directory)}, {DateTime.Now:yyyy-MM-dd HH:mm}")).Append('\n');
+    sb.Append(t.Paint(t.Comment, $"-- ZoneTree.Sql {EngineVersion} dump of {Location}, {DateTime.Now:yyyy-MM-dd HH:mm}")).Append('\n');
     sb.Append(Sql("PRAGMA foreign_keys = OFF;")).Append('\n');
     sb.Append(Sql("BEGIN;")).Append('\n');
     foreach (var r in tables)
@@ -662,33 +686,61 @@ sealed partial class Shell
 
   // ───────────────────────────── Database ─────────────────────────────
 
-  void OpenCommand(string path)
+  /// <summary>Opens a database directory, or connects to a server's address, then closes what was open.</summary>
+  void OpenCommand(string target)
   {
-    if (path is ":memory:")
-      path = null;
-    var next = OpenDatabase(path, false, options.Synchronous, out var nextCreated, out var nextDirectory);
-    if (session.InTransaction)
+    if (target != null && ServerAddress.IsAddress(target))
     {
-      Warn("The open transaction was rolled back.");
-      session.Rollback();
+      var (nextServer, nextSession) = Connect(ServerAddress.Parse(target), readOnly: false);
+      CloseTarget();
+      server = nextServer;
+      session = nextSession;
+      directory = null;
+      created = false;
     }
-    session.Dispose();
-    database.Dispose();
-    database = next;
-    session = database.OpenSession();
-    directory = nextDirectory;
-    created = nextCreated;
+    else
+    {
+      if (target is ":memory:")
+        target = null;
+      var next = OpenDatabase(target, false, options.Synchronous, out var nextCreated, out var nextDirectory);
+      CloseTarget();
+      database = next;
+      session = new EmbeddedSession(database.OpenSession());
+      directory = nextDirectory;
+      created = nextCreated;
+    }
     options.ReadOnly = false;
     schema.Invalidate();
     if (decorate)
       OpenedMessage();
   }
 
+  /// <summary>Closes the session, and the database or the server connection it was on.</summary>
+  void CloseTarget()
+  {
+    CloseSession();
+    server?.Dispose();
+    server = null;
+    database?.Dispose();
+    database = null;
+  }
+
   void Info()
   {
     var t = theme;
     var rows = new List<(string, string)>();
-    rows.Add(("Database", directory == null ? "in memory (nothing is saved)" : DisplayPath(directory)));
+    if (server != null)
+    {
+      rows.Add(("Server", ServerAddress.Url(server.Options, null)));
+      rows.Add(("Database", session switch
+      {
+        RemoteSession { Database: { } name } => name,
+        RemoteSession => "the server's default database",
+        _ => "none: .use NAME opens one",
+      }));
+    }
+    else
+      rows.Add(("Database", directory == null ? "in memory (nothing is saved)" : DisplayPath(directory)));
     if (directory != null)
     {
       long bytes = 0;
@@ -706,14 +758,28 @@ sealed partial class Shell
       }
       rows.Add(("Size", $"{Terminal.FormatBytes(bytes)} in {Terminal.Count(files, "file")}"));
     }
-    var schemaRows = SchemaRows();
-    int Count(string type) => schemaRows.Count(r => r[0] == type);
-    rows.Add(("Objects", $"{Terminal.Count(Count("table"), "table")} {glyphs.Dot} {Terminal.Count(Count("index"), "index", "indexes")} {glyphs.Dot} {Terminal.Count(Count("view"), "view")} {glyphs.Dot} {Terminal.Count(Count("trigger"), "trigger")}"));
-    rows.Add(("Engine", $"ZoneTree.Sql {Version()} on ZoneTree"));
+    var open = session is not NoDatabaseSession;
+    if (open)
+    {
+      var schemaRows = SchemaRows();
+      int Count(string type) => schemaRows.Count(r => r[0] == type);
+      rows.Add(("Objects", $"{Terminal.Count(Count("table"), "table")} {glyphs.Dot} {Terminal.Count(Count("index"), "index", "indexes")} {glyphs.Dot} {Terminal.Count(Count("view"), "view")} {glyphs.Dot} {Terminal.Count(Count("trigger"), "trigger")}"));
+    }
+    rows.Add(("Engine", server != null
+        ? $"ZoneTree.Sql {EngineVersion} on ZoneTree.Sql.Server {ShortVersion(server.Client.ServerVersion)}, protocol {server.Client.ProtocolVersion}"
+        : $"ZoneTree.Sql {Version()} on ZoneTree"));
     rows.Add(("Dialect", "SQLite SQL with strict types"));
-    var foreignKeys = SchemaCache.Query(session, "PRAGMA foreign_keys")[0][0] == "1";
-    rows.Add(("Settings", $"{(session.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {database.Options.Synchronous.ToString().ToLowerInvariant()} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
-    rows.Add(("Session", session.InTransaction ? "in a transaction" : "no open transaction"));
+    if (open)
+    {
+      var foreignKeys = SchemaCache.Query(session, "PRAGMA foreign_keys")[0][0] == "1";
+      // A server's session has its own durability setting; a database of the shell's own, its options'.
+      var synchronous = server != null
+          ? SchemaCache.Query(session, "PRAGMA synchronous")[0][0] switch { "0" => "off", "1" => "normal", _ => "full" }
+          : database.Options.Synchronous.ToString().ToLowerInvariant();
+      rows.Add(("Settings", $"{(session.ReadOnly ? "read-only" : "read-write")} {glyphs.Dot} synchronous {synchronous} {glyphs.Dot} foreign keys {(foreignKeys ? "on" : "off")}"));
+      var transaction = session.InTransaction ? "in a transaction" : "no open transaction";
+      rows.Add(("Session", session is RemoteSession remote ? $"{remote.Id} on the server {glyphs.Dot} {transaction}" : transaction));
+    }
     rows.Add(("Output", $"{ModeName(print.Mode)}{(outputPath != null ? " to " + outputPath : "")} {glyphs.Dot} max rows {(print.MaxRows == 0 ? "all" : print.MaxRows.ToString(CultureInfo.InvariantCulture))} {glyphs.Dot} timer {(timer ? "on" : "off")}"));
     rows.Add(("History", Environment.GetEnvironmentVariable("ZTSQL_HISTORY") ?? "~/.ztsql_history"));
     var width = rows.Max(r => r.Item1.Length) + 2;
@@ -725,6 +791,8 @@ sealed partial class Shell
 
   void Checkpoint()
   {
+    if (server != null)
+      throw new ShellException(".checkpoint works on a database this shell opened; a server checkpoints its databases itself");
     var watch = Stopwatch.StartNew();
     using (LiveStatus.Start(stdout, theme, glyphs, decorate, e => theme.Paint(theme.Muted, $"Checkpoint {glyphs.Dot} {Terminal.FormatElapsed(e)}")))
       database.Checkpoint();

@@ -44,6 +44,24 @@
     <ProjectReference Include="../../src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
   </ItemGroup>
 
+  <!--
+    ZoneTree.Sql.Client, for servers: its source when ZoneTree.Sql.Server is cloned next to this repository, as the
+    server builds against this one; its package otherwise (or with -p:UsePackages=true). The client references
+    ../ZoneTree.Sql, this repository, so its ZoneTree.Sql is the project above. Only ztsql and its tests reference
+    the client: the library keeps its one dependency.
+  -->
+  <PropertyGroup>
+    <ZoneTreeSqlClientProject>$(MSBuildThisFileDirectory)../../../ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj</ZoneTreeSqlClientProject>
+    <!-- A solution build would build the client, which is outside the solution, in Debug: it builds in ztsql's configuration. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsePackages)' != 'true' and Exists('$(ZoneTreeSqlClientProject)')">
+    <ProjectReference Include="$(ZoneTreeSqlClientProject)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsePackages)' == 'true' or !Exists('$(ZoneTreeSqlClientProject)')">
+    <PackageReference Include="ZoneTree.Sql.Client" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="ZoneTree.Sql.Cli.Tests" />
   </ItemGroup>

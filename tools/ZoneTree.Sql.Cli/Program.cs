@@ -39,6 +39,7 @@ var console = new ShellConsole
   InIsTerminal = !Console.IsInputRedirected,
   OutIsTerminal = !Console.IsOutputRedirected,
   ErrorIsTerminal = !Console.IsErrorRedirected,
+  ReadPassword = Console.IsInputRedirected ? null : prompt => Terminal.ReadSecret(prompt, stderr),
 };
 using var shell = new Shell(options, console);
 try
@@ -127,6 +128,13 @@ namespace ZoneTree.Sql.Cli
           case "--memory":
             memory = true;
             break;
+          case "--server":
+            {
+              if (options.Server != null)
+                throw new ShellException("give one server");
+              options.Server = ServerAddress.FromConnectionString(Value(ref i, arg));
+              break;
+            }
           case "--sync":
           case "--synchronous":
             {
@@ -171,7 +179,16 @@ namespace ZoneTree.Sql.Cli
             break;
         }
       }
-      if (!memory && positional.Count > 0)
+      if (positional.Count > 0 && ServerAddress.IsAddress(positional[0]))
+      {
+        if (options.Server != null)
+          throw new ShellException("give one server: an address or --server");
+        options.Server = ServerAddress.Parse(positional[0]);
+        positional.RemoveAt(0);
+      }
+      if (options.Server != null && memory)
+        throw new ShellException("--memory opens a database in this process; it does not go with a server");
+      if (!memory && options.Server == null && positional.Count > 0)
       {
         var first = positional[0];
         if (first == ":memory:")
@@ -204,10 +221,16 @@ namespace ZoneTree.Sql.Cli
 
         {H("Usage")}
           ztsql [options] [DIRECTORY] [SQL...]
+          ztsql [options] zt://[USER@]HOST[:PORT][/DATABASE] [SQL...]
+          ztsql [options] zt+unix://[USER@]/PATH/TO/SOCKET?database=NAME [SQL...]
+          ztsql [options] --server CONNECTION-STRING [SQL...]
 
           Opens the database in DIRECTORY, creating it when the directory is new or empty,
           and starts the shell. SQL arguments run and exit. Without DIRECTORY the database
-          lives in memory.
+          lives in memory. With a server's address, the shell runs on a database of a
+          ZoneTree.Sql server (port 9663 by default); a USER's password comes from
+          ZTSQL_PASSWORD, or the shell asks for it. Addresses take connection string keys
+          as a query, such as ?tls=VerifyFull&tlsrootcertificate=ca.pem.
 
         {H("Options")}
           {A("-c, --command SQL")}    Run SQL or a dot command, then exit; repeatable
@@ -217,6 +240,7 @@ namespace ZoneTree.Sql.Cli
           {A("--csv, --json, ...")}   Shortcuts for --mode
           {A("-r, --readonly")}       Open the database read-only
           {A("--memory")}             Use an in-memory database
+          {A("--server STRING")}      Connect to a server: Server=HOST;Database=NAME;User=NAME;Tls=MODE
           {A("--sync MODE")}          Commit durability: off, normal (default) or full
           {A("--bail")}               Stop at the first error
           {A("--no-header")}          CSV, TSV and list output without column names
@@ -233,6 +257,8 @@ namespace ZoneTree.Sql.Cli
           ztsql ./shop --csv "SELECT * FROM orders" > orders.csv
           ztsql ./shop -c ".import orders.csv"          {M("Load a CSV file into a new table")}
           ztsql ./shop -c .dump > shop.sql              {M("Back up as SQL")}
+          ztsql zt://admin@db.example.com/shop          {M("Start the shell on a server's database")}
+          ztsql zt+unix://admin@/run/ztsqld/ztsqld.sock {M("Administer a local server: .databases, .users")}
 
         In the shell, .help lists the commands and keys.
 

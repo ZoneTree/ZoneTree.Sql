@@ -75,8 +75,9 @@ public class CsvImportTests
       File.WriteAllText(path, "id,zip,score,born\n1,02134,1.5,2024-01-31\n2,,2,\n");
       using var database = ZoneTreeSqlDatabase.OpenInMemory();
       using var session = database.OpenSession();
-      var schema = new SchemaCache(() => session);
-      var result = CsvImport.Run(session, schema, path, "people", new ImportProgress());
+      var shell = new EmbeddedSession(session);
+      var schema = new SchemaCache(() => shell);
+      var result = CsvImport.Run(shell, schema, path, "people", new ImportProgress());
       Assert.That(result.Rows, Is.EqualTo(2));
       Assert.That(result.CreatedSql, Is.EqualTo("CREATE TABLE people (id INTEGER, zip TEXT, score REAL, born DATE)"));
       Assert.That(session.ExecuteScalar("SELECT typeof(born) || ':' || zip FROM people WHERE id = 1"), Is.EqualTo("date:02134"));
@@ -84,7 +85,7 @@ public class CsvImportTests
 
       // Again into the table that now exists: the header is recognized and skipped.
       schema.Invalidate();
-      result = CsvImport.Run(session, schema, path, "people", new ImportProgress());
+      result = CsvImport.Run(shell, schema, path, "people", new ImportProgress());
       Assert.That(result.CreatedSql, Is.Null);
       Assert.That(session.ExecuteScalar("SELECT count(*) FROM people"), Is.EqualTo(4L));
     }
@@ -103,7 +104,8 @@ public class CsvImportTests
       File.WriteAllText(path, "a,b\n1,2\n3\n");
       using var database = ZoneTreeSqlDatabase.OpenInMemory();
       using var session = database.OpenSession();
-      var e = Assert.Throws<ShellException>(() => CsvImport.Run(session, new SchemaCache(() => session), path, "t", new ImportProgress()));
+      var shell = new EmbeddedSession(session);
+      var e = Assert.Throws<ShellException>(() => CsvImport.Run(shell, new SchemaCache(() => shell), path, "t", new ImportProgress()));
       Assert.That(e.Message, Does.Contain("line 3"));
       Assert.That(session.InTransaction, Is.False);
       Assert.That(session.ExecuteScalar("SELECT count(*) FROM sqlite_schema WHERE name = 't'"), Is.EqualTo(0L));

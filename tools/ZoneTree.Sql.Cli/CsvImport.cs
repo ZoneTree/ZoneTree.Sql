@@ -229,10 +229,11 @@ sealed class ImportResult
 /// Loads a CSV or TSV file into a table in one transaction. A new table takes its column
 /// names from the header and the narrowest type that holds each column's values; an
 /// existing table takes the fields in column order, after a header if the file has one.
+/// On a server the rows go in batches, a round trip each.
 /// </summary>
 static class CsvImport
 {
-  public static ImportResult Run(ZoneTreeSqlSession session, SchemaCache schema, string path, string table, ImportProgress progress,
+  public static ImportResult Run(ShellSession session, SchemaCache schema, string path, string table, ImportProgress progress,
       CancellationToken cancellation = default)
   {
     // Each row is its own short statement, which a session interrupt would miss: the import checks.
@@ -307,7 +308,7 @@ static class CsvImport
       var name = SqlScanner.QuoteName(existing?.Name ?? table);
       if (createSql != null)
         session.Execute(createSql);
-      using var insert = session.Prepare($"INSERT INTO {name} VALUES ({string.Join(", ", Enumerable.Repeat("?", columnCount))})");
+      using var insert = session.PrepareInsert($"INSERT INTO {name} VALUES ({string.Join(", ", Enumerable.Repeat("?", columnCount))})");
       using var stream = OpenTracked(path, progress);
       var csv = new CsvReader(stream, separator);
       if (skipHeader)
@@ -326,16 +327,10 @@ static class CsvImport
           else
             insert.Bind(c + 1, f.Text);
         }
-        try
-        {
-          insert.Execute();
-        }
-        catch (ZoneTreeSqlException e)
-        {
-          throw new ShellException($"line {csv.RecordLine}: {e.Message}");
-        }
+        insert.Add(csv.RecordLine);
         progress.Rows = ++rows;
       }
+      insert.Flush();
       if (ownTransaction)
         session.Commit();
     }

@@ -143,7 +143,8 @@ public class LineEditorTests
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
     session.Execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, nickname TEXT); CREATE VIEW vips AS SELECT name FROM customers;");
-    var completer = new Completer(new SchemaCache(() => session));
+    var shell = new EmbeddedSession(session);
+    var completer = new Completer(new SchemaCache(() => shell));
     List<string> Complete(string input) => completer.Complete(input, input.Length)?.Candidates.Select(c => c.Text).ToList() ?? [];
     Assert.Multiple(() =>
     {

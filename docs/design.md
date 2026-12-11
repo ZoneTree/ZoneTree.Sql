@@ -1176,6 +1176,28 @@ name the object and the constraint, for example `UNIQUE constraint failed: users
 `ztsql <dir>`: a read-eval loop, dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode`,
 `.import` for CSV, `.dump`), and `EXPLAIN` output. It is the everyday tool for working on the engine.
 
+The same shell runs on a database of a ZoneTree.Sql.Server: `ztsql zt://[user@]host[:port]/database` (port
+9663 by default), `ztsql "zt+unix:///path/to/socket?database=name"`, or `ztsql --server "<connection string>"`. A
+query on an address sets the client's connection string keys (`?tls=VerifyFull&tlsrootcertificate=ca.pem`); a
+user's password comes from `ZTSQL_PASSWORD` or is asked for without echo, and never from the address. ztsql talks
+to the engine through a small seam, an embedded session or the client's session, so statements, scripts, output
+modes, the schema commands (which are SQL: `sqlite_schema` and the `PRAGMA`s), transactions, `.import` and `.dump`
+work on both. Remotely, statements run and rows stream through the client's async API, which ztsql waits on;
+Ctrl+C cancels the request, and the server interrupts the statement. `.import` sends its rows in batches of
+inserts, a round trip each, in one transaction; a batch that fails names its lines. `.checkpoint` is the
+server's own business, and works only on a database ztsql opened.
+
+Administrators get the server's administration as dot commands, listed under "Server" by `.help` on a server:
+`.databases`, `.create-database NAME [--single-file]`, `.drop-database NAME`, `.users`,
+`.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]` (asks for the new password twice;
+the client derives the SCRAM credential, so the password never reaches the server), `.remove-user NAME`,
+`.sessions`, `.kill ID` and `.drain [SECONDS]`; `.use [DATABASE]` moves the shell to another database. Lists
+print as results, in the output mode. Anyone else gets the server's `Auth` error. Connected without a database,
+to a server that has no default one, the shell runs the server's commands until `.use` opens one.
+
+Only ztsql and its tests reference ZoneTree.Sql.Client (and the tests ZoneTree.Sql.Server): from source when the
+server's repository is cloned next to this one, as a package otherwise. The library keeps its one dependency.
+
 ## 11. Observability
 
 - **Plans:** `EXPLAIN` shows the physical plan. `EXPLAIN QUERY PLAN` shows SQLite-shaped plan lines.

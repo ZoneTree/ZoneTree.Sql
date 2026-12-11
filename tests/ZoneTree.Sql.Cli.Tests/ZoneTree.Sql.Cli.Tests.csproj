@@ -20,6 +20,18 @@
     <ProjectReference Include="../../tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj" />
   </ItemGroup>
 
+  <!-- ZoneTree.Sql.Server, which the remote tests run in process: as ztsql finds the client, its source next to this repository, or its package. -->
+  <PropertyGroup>
+    <ZoneTreeSqlServerProject>$(MSBuildThisFileDirectory)../../../ZoneTree.Sql.Server/src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj</ZoneTreeSqlServerProject>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsePackages)' != 'true' and Exists('$(ZoneTreeSqlServerProject)')">
+    <ProjectReference Include="$(ZoneTreeSqlServerProject)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsePackages)' == 'true' or !Exists('$(ZoneTreeSqlServerProject)')">
+    <PackageReference Include="ZoneTree.Sql.Server" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="NUnit.Framework" />
   </ItemGroup>

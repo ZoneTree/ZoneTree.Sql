@@ -184,6 +184,37 @@ ztsql ./shop -c .dump > shop.sql                Back up as SQL
 ztsql                                           An in-memory database
 ```
 
+ztsql also works on a database of a [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server), the
+same shell over the server's client:
+
+```text
+ztsql zt://ada@db.example.com/shop              A database on a server (port 9663 by default)
+ztsql zt://ada@db.example.com:9700/shop "SELECT count(*) FROM orders"
+ztsql zt+unix://admin@/run/ztsqld/ztsqld.sock   A server's Unix socket, without a database
+ztsql "zt+unix:///run/ztsqld/ztsqld.sock?database=shop"
+ztsql --server "Server=db.example.com;Database=shop;User=ada;Tls=VerifyFull;Tls Root Certificate=ca.pem"
+```
+
+A user's password comes from `ZTSQL_PASSWORD`, or ztsql asks for it without echoing it; an address takes none.
+An address's query sets the client's connection string keys, such as `?tls=VerifyCA&tlsrootcertificate=ca.pem`.
+Statements, scripts, every output mode, `.tables`, `.schema`, `.describe`, `EXPLAIN`, transactions, `.import`
+(batches of inserts in one transaction) and `.dump` work as they do on a file, and Ctrl+C cancels the statement
+on the server. On a server, `.help` lists its commands, which an administrator runs:
+
+```text
+.databases                                      The databases, and the sessions open on each
+.use [DATABASE]                                 Move the shell to another database of the server
+.create-database NAME [--single-file]           Create a database, in one file with --single-file
+.drop-database NAME                             Drop a database: its sessions end, and it is deleted
+.users                                          The users, their roles, and who administers
+.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password]
+                                                Add or change a user; asks for its password twice
+.remove-user NAME                               Remove a user; its sessions end
+.sessions                                       Who runs what, and for how long
+.kill ID                                        End a session, interrupting its statement
+.drain [SECONDS]                                Let work finish, end every session, open no more
+```
+
 In the shell, `.help` lists the dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode` and more),
 and `EXPLAIN`, `EXPLAIN QUERY PLAN` and `EXPLAIN ANALYZE` show plans:
 
@@ -344,6 +375,12 @@ zlib on Linux, Xcode's command line tools on macOS, Visual Studio's C++ tools on
 ```bash
 dotnet publish tools/ZoneTree.Sql.Cli -c Release --use-current-runtime -o publish
 ```
+
+ztsql builds against ZoneTree.Sql.Server's client from source when
+[ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) and
+[PureGate.Socket](https://github.com/PureGate/PureGate.Socket) are cloned next to this repository, and against the
+`ZoneTree.Sql.Client` package otherwise (`-p:UsePackages=true` forces the package). Only ztsql and its tests use
+them: the `ZoneTree.Sql` package depends on ZoneTree alone.
 
 ## Contributing
 

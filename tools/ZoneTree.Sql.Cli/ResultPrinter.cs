@@ -78,7 +78,7 @@ static class ResultPrinter
   /// <summary>Characters of a value a table measures; longer values are cut first.</summary>
   const int CellCharacterLimit = 2000;
 
-  public static ResultColumn[] Columns(ZoneTreeSqlStatement statement)
+  public static ResultColumn[] Columns(ShellStatement statement)
   {
     var columns = new ResultColumn[statement.ColumnCount];
     for (var c = 0; c < columns.Length; ++c)
@@ -90,7 +90,7 @@ static class ResultPrinter
   /// Prints a statement's rows; <paramref name="hasRow"/> tells whether it is on its first
   /// row. <paramref name="beforeOutput"/> runs before anything is written.
   /// </summary>
-  public static PrintSummary Print(ZoneTreeSqlStatement statement, bool hasRow, TextWriter output, PrintSettings settings, Action beforeOutput)
+  public static PrintSummary Print(ShellStatement statement, bool hasRow, TextWriter output, PrintSettings settings, Action beforeOutput)
   {
     var columns = Columns(statement);
     switch (settings.Mode)
@@ -112,7 +112,7 @@ static class ResultPrinter
     }
   }
 
-  static (List<Cell[]> Head, List<Cell[]> Tail, long Count) Collect(ZoneTreeSqlStatement statement, bool hasRow, int columns, PrintSettings settings, int limit)
+  static (List<Cell[]> Head, List<Cell[]> Tail, long Count) Collect(ShellStatement statement, bool hasRow, int columns, PrintSettings settings, int limit)
   {
     var head = new List<Cell[]>();
     var tail = new Queue<Cell[]>();
@@ -302,7 +302,7 @@ static class ResultPrinter
 
   // ───────────────────────────── Streams ─────────────────────────────
 
-  static PrintSummary PrintStream(ZoneTreeSqlStatement statement, bool hasRow, ResultColumn[] columns, TextWriter output, PrintSettings settings)
+  static PrintSummary PrintStream(ShellStatement statement, bool hasRow, ResultColumn[] columns, TextWriter output, PrintSettings settings)
   {
     var theme = settings.Theme;
     var n = columns.Length;
@@ -423,7 +423,7 @@ static class ResultPrinter
   /// <summary>
   /// Prints EXPLAIN's rows (id, parent, notused, detail) as the tree they describe.
   /// </summary>
-  public static long PrintPlan(ZoneTreeSqlStatement statement, bool hasRow, TextWriter output, PrintSettings settings, Action beforeOutput)
+  public static long PrintPlan(ShellStatement statement, bool hasRow, TextWriter output, PrintSettings settings, Action beforeOutput)
   {
     var theme = settings.Theme;
     var glyphs = settings.Glyphs;
