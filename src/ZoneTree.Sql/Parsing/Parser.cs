@@ -2510,6 +2510,9 @@ internal sealed class Parser
       }
       parameter.Index = index;
     }
+    // As SQLite: a statement keeps a slot for each number up to its largest, which ? and names count on to.
+    if (largestParameter > 32766)
+      throw Error("too many SQL variables", t);
     return Node(parameter, t.Start);
   }
 }

@@ -115,6 +115,20 @@ public sealed class ExpressionParserTests
     Assert.That(e.Message, Does.Contain("?1 and ?32766"));
   }
 
+  /// <summary>
+  /// A text numbers at most 32,766 parameters, as SQLite does: ? and names past them are too many, which the
+  /// slots a statement keeps for its parameters would otherwise grow with.
+  /// </summary>
+  [Test]
+  public void ParametersPastTheLargestNumberAreTooMany()
+  {
+    Assert.That(SqlParser.Parse("SELECT " + string.Join(", ", Enumerable.Repeat("?", 32766))), Has.Count.EqualTo(1));
+    Assert.That(P.Fails("SELECT ?32766, ?").Message, Does.StartWith("too many SQL variables"));
+    Assert.That(P.Fails("SELECT " + string.Join(", ", Enumerable.Repeat("?", 32767))).Message, Does.StartWith("too many SQL variables"));
+    Assert.That(P.Fails("SELECT " + string.Join(", ", Enumerable.Range(0, 32767).Select(i => ":p" + i))).Message, Does.StartWith("too many SQL variables"));
+    Assert.That(P.Fails("SELECT ?32766; SELECT :a").Message, Does.StartWith("too many SQL variables"));
+  }
+
   [Test]
   public void FunctionWithOrderByFilterAndWindow()
   {
