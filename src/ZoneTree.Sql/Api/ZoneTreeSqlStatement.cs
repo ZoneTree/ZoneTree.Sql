@@ -621,10 +621,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     public ExecutablePlan Plan;
     public DmlExecutor Dml;
     public long Functions;
+    public bool? CaseSensitiveLike;
   }
 
   /// <summary>The version of the database's registered functions the plan was bound with.</summary>
   long boundFunctions;
+
+  /// <summary>The PRAGMA case_sensitive_like the plan's LIKE was bound with; null when the plan has no LIKE.</summary>
+  bool? boundCaseSensitiveLike;
 
   static long FunctionsVersion(CatalogSnapshot catalog) => catalog.Functions?.Version ?? 0;
 
@@ -642,12 +646,15 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       hinted = cached.Hinted;
       dml = cached.Dml;
       boundFunctions = cached.Functions;
+      boundCaseSensitiveLike = cached.CaseSensitiveLike;
       boundCatalog = catalog;
       columns = null;
       root = (plan as QueryPlan)?.Root;
       converted = new SqlValue[parameters.Length];
     }
-    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog) && HintsMatch())
+    // A plan is valid for the schema, functions and LIKE case rule it was bound with, and its parameters' types.
+    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog)
+        && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch())
       return;
     var hints = new SqlType[parameters.Length];
     for (var i = 0; i < hints.Length; ++i)
@@ -665,6 +672,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     boundHints = hints;
     hinted = binder.HintedParameters;
+    boundCaseSensitiveLike = binder.ReadsCaseSensitiveLike ? session.CaseSensitiveLike : null;
     // A query's rows go to the API, which reads an out-of-row value only when asked for it.
     var planner = new Planner(session.Database, catalog) { ResultReferences = kind == ZoneTreeSqlStatementKind.Query };
     plan = planner.Build(bound);
@@ -1372,7 +1380,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     disposed = true;
     Reset();
     if (plan != null && !IsBroken && !analyzing)
-      session.DonatePlan(Sql, new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions });
+      session.DonatePlan(Sql, new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions, CaseSensitiveLike = boundCaseSensitiveLike });
     root = null;
     plan = null;
     bound = null;

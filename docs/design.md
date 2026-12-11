@@ -609,7 +609,8 @@ as ZoneTree.Sql.Server's) hands it to its next user without closing it:
   `ReadOnly` (`PRAGMA query_only`) and `MaxDegreeOfParallelism` (which follows the database's option again);
   `LastInsertRowid`, `Changes` and `TotalChanges` go to 0.
 - **Kept:** the prepared statements, the session's statement and plan caches, and the host's restrictions
-  (§5.11). An interrupt that came while no statement ran stops nothing, before or after.
+  (§5.11). The cached statements hold no bindings, so a call passes only its own values, and a cached plan
+  whose `LIKE` was bound for the other `case_sensitive_like` binds again (§8.6). An interrupt that came while no statement ran stops nothing, before or after.
 
 ### 5.11 Session restrictions
 
@@ -792,15 +793,17 @@ reverse direction is verified, a write driven by a reverse scan always spools.
 
 ### 8.6 Plan cache
 
-- **One cache per database**, keyed by SQL text plus the session settings that change plans, such as
-  `case_sensitive_like`.
+- **Per session:** a statement keeps its plan, and a disposed one leaves it to its session, keyed by SQL text,
+  for the next statement of the same SQL. The session's own methods and the ADO.NET provider take their
+  statements from a cache of the session, which keeps no bindings.
 - **An entry** holds the physical plan, the descriptors it used, and the parameter types it assumed. Each
   execution takes a state object, pooled per statement.
 - **Effect:** Dapper creates a new command for every call, so the cache matters most there. From the second
   call on, a statement is neither parsed, bound nor planned.
 - **Re-planning** happens when a descriptor changes, when a referenced table's row count has moved 10× since
   planning, and after `ANALYZE`. A statement also binds again when a parameter that took its type from its
-  value, or that had none, gets a value of another type; a NULL runs the plan it has.
+  value, or that had none, gets a value of another type; a NULL runs the plan it has. A plan with a `LIKE`
+  binds again when `PRAGMA case_sensitive_like` changed since it was bound, as the programs of triggers do.
 
 ## 9. Execution engine
 

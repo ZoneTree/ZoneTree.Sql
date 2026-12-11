@@ -77,6 +77,9 @@ internal sealed class DmlExecutor
 
   CatalogSnapshot programCatalog;
 
+  /// <summary>The PRAGMA case_sensitive_like the trigger programs were bound with.</summary>
+  bool programCaseSensitiveLike;
+
   [ThreadStatic]
   static HashSet<TriggerDef> active;
 
@@ -92,10 +95,12 @@ internal sealed class DmlExecutor
   TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context)
   {
     var catalog = context.Session.Catalog;
-    if (!ReferenceEquals(programCatalog, catalog))
+    var caseSensitiveLike = context.Session.CaseSensitiveLike;
+    if (!ReferenceEquals(programCatalog, catalog) || programCaseSensitiveLike != caseSensitiveLike)
     {
       programs.Clear();
       programCatalog = catalog;
+      programCaseSensitiveLike = caseSensitiveLike;
     }
     if (programs.TryGetValue(trigger, out var program))
       return program;
@@ -103,13 +108,13 @@ internal sealed class DmlExecutor
     var planner = new Planner(database, catalog);
     if (trigger.When != null)
     {
-      var binder = new Binding.Binder(catalog, trigger.Sql, null, context.Session.CaseSensitiveLike);
+      var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table);
       program.When = planner.Compile(binder.BindStandaloneOuter(trigger.When));
     }
     program.Steps = trigger.Body.Select(step =>
     {
-      var binder = new Binding.Binder(catalog, trigger.Sql, null, context.Session.CaseSensitiveLike);
+      var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table);
       return planner.Build(binder.Bind(step));
     }).ToArray();

@@ -197,6 +197,58 @@ public sealed class SessionResetTests : SqlTestBase
   }
 
   [Test]
+  public void ForgetsTheBindingsOfTheSessionsCachedStatements()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, owner TEXT)");
+    Exec("INSERT INTO t VALUES (1, 'alice'), (2, 'alice'), (3, 'bob')");
+    const string sql = "SELECT count(*) FROM t WHERE owner = ?1";
+    using (var fresh = Database.OpenSession())
+      Assert.That(fresh.ExecuteScalar(sql), Is.EqualTo(0L));
+    Assert.That(Session.ExecuteScalar(sql, "alice"), Is.EqualTo(2L));
+    Session.Reset();
+    // The next user's call without a value finds what a new session finds.
+    Assert.That(Session.ExecuteScalar(sql), Is.EqualTo(0L));
+    // A call binds its values and NULL to the rest, whatever the call before bound.
+    const string two = "SELECT count(*) FROM t WHERE owner = ?1 OR id = ?2";
+    Assert.That(Session.ExecuteScalar(two, "bob", 1L), Is.EqualTo(2L));
+    Assert.That(Session.ExecuteScalar(two, "bob"), Is.EqualTo(1L));
+    Assert.That(Session.Execute("UPDATE t SET owner = ?2 WHERE id = ?1", 3L, "carol"), Is.EqualTo(1));
+    Assert.That(Session.Execute("UPDATE t SET owner = ?2 WHERE id = ?1", 3L), Is.EqualTo(1));
+    Assert.That(Query("SELECT owner FROM t WHERE id = 3"), Is.EqualTo("NULL"));
+  }
+
+  [Test]
+  public void CachedPlansFollowCaseSensitiveLike()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+    Exec("CREATE TABLE log (id INTEGER PRIMARY KEY, matched BOOLEAN)");
+    Exec("CREATE TRIGGER t_insert AFTER INSERT ON t BEGIN INSERT INTO log (matched) VALUES (NEW.name LIKE 'abc'); END");
+    Exec("INSERT INTO t (id, name) VALUES (1, 'ABC')");
+    const string sql = "SELECT count(*) FROM t WHERE name LIKE 'abc'";
+    using var prepared = Session.Prepare(sql);
+    string Count()
+    {
+      Assert.That(prepared.Step(), Is.True);
+      var n = prepared.GetInt64(0);
+      prepared.Reset();
+      // The session's cached statement, and the plan a disposed statement left.
+      return $"{n} {Session.ExecuteScalar(sql)} {Query(sql)}";
+    }
+    Assert.That(Count(), Is.EqualTo("1 1 1"));
+    // Changed in the session: the plans of SQL already run follow.
+    Exec("PRAGMA case_sensitive_like = 1");
+    Assert.That(Count(), Is.EqualTo("0 0 0"));
+    Exec("INSERT INTO t (id, name) VALUES (?1, ?2)", 2L, "ABC");
+    // Reset restores it, and the plans follow again.
+    Session.Reset();
+    Assert.That(Query("PRAGMA case_sensitive_like"), Is.EqualTo("0"));
+    Assert.That(Count(), Is.EqualTo("2 2 2"));
+    Exec("INSERT INTO t (id, name) VALUES (?1, ?2)", 3L, "ABC");
+    // The trigger's program too: case-insensitive, case-sensitive, then case-insensitive again.
+    Assert.That(Query("SELECT group_concat(matched) FROM (SELECT matched FROM log ORDER BY id)"), Is.EqualTo("1,0,1"));
+  }
+
+  [Test]
   public void CostsNothingWhenTheSessionHoldsNothing()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");

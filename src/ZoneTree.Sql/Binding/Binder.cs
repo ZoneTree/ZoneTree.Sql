@@ -213,6 +213,9 @@ internal sealed class Binder
 
   public SqlType[] ParameterTypesSoFar => parameterTypes[..parameterCount];
 
+  /// <summary>True when the statement has a LIKE, whose case rule came from PRAGMA case_sensitive_like.</summary>
+  public bool ReadsCaseSensitiveLike { get; private set; }
+
   readonly HashSet<int> hinted = [];
 
   /// <summary>The parameters whose type came from their first value rather than from their context.</summary>
@@ -1359,6 +1362,8 @@ internal sealed class Binder
           var operand = ToText(BindExpr(l.Operand, scope, mode));
           var pattern = ToText(BindExpr(l.Pattern, scope, mode));
           var escape = l.Escape == null ? null : ToText(BindExpr(l.Escape, scope, mode));
+          if (l.Kind == LikeKind.Like)
+            ReadsCaseSensitiveLike = true;
           return new BoundLike { Kind = l.Kind, Operand = operand, Pattern = pattern, Escape = escape, Not = l.Not, CaseSensitive = l.Kind != LikeKind.Like || caseSensitiveLike, Type = SqlType.Boolean };
         }
       case IsNullExpr n:

@@ -132,7 +132,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>
   /// PRAGMA case_sensitive_like: LIKE is case-sensitive. False by default: LIKE ignores the case
-  /// of ASCII letters, as in SQLite.
+  /// of ASCII letters, as in SQLite. A statement reads it when it starts: a plan bound with the
+  /// other value, of a prepared or a cached statement, or of a trigger, binds again.
   /// </summary>
   public bool CaseSensitiveLike { get; set; }
 
@@ -750,9 +751,14 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return null;
   }
 
+  /// <summary>
+  /// Takes back a statement of the cache: its next user starts from no bindings and no timeout, as with a new
+  /// statement, and the cache holds none of its values.
+  /// </summary>
   internal void ReturnStatement(ZoneTreeSqlStatement statement)
   {
     statement.Reset();
+    statement.ClearBindings();
     statement.Timeout = TimeSpan.Zero;
     if (cachedStatements >= 256 || statement.IsBroken)
     {
@@ -1779,8 +1785,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   /// <remarks>
   /// It keeps what a pool wants to keep: the prepared statements, which stay usable with their
-  /// bindings, and the session's cached statements and plans; and the host's
-  /// <see cref="Restrictions"/>. Its cost is a few field writes when the session holds nothing.
+  /// bindings, and the session's cached statements and plans, which hold no bindings (a plan whose
+  /// LIKE was bound for the other <see cref="CaseSensitiveLike"/> binds again when it next runs); and
+  /// the host's <see cref="Restrictions"/>. Its cost is a few field writes when the session holds nothing.
   /// Dropping a TEMP table deletes its rows, as when the session closes, so it costs time in
   /// proportion to them. An interrupt that came while no statement ran stops nothing, as before.
   /// Call it while no statement of the session runs.
