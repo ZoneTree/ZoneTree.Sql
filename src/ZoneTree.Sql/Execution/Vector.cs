@@ -317,6 +317,13 @@ internal sealed class DataChunk
 {
   public const int DefaultCapacity = 2048;
 
+  /// <summary>
+  /// One row of no columns: what an expression that reads no column evaluates over, such as a VALUES
+  /// row, a column default or a scan's bound. A chunk of no rows would compute nothing for the
+  /// expressions that run per row, such as datetime('now') or random(). Shared: never change it.
+  /// </summary>
+  public static readonly DataChunk OneRow = new(Array.Empty<Vector>(), 1);
+
   public Vector[] Columns;
 
   public int Count;

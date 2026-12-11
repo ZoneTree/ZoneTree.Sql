@@ -24,8 +24,6 @@ internal sealed class JsonEachOp : Operator
 
   DataChunk output;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public JsonEachOp(VExpr[] arguments, bool tree)
   {
     this.arguments = arguments;
@@ -37,7 +35,7 @@ internal sealed class JsonEachOp : Operator
   {
     rows.Clear();
     position = 0;
-    var text = arguments[0].Evaluate(Empty, context).Get(0);
+    var text = arguments[0].Evaluate(DataChunk.OneRow, context).Get(0);
     if (text.IsNull)
       return;
     var root = Json.Parse(text).Root;
@@ -45,7 +43,7 @@ internal sealed class JsonEachOp : Operator
     var steps = Array.Empty<Json.Step>();
     if (arguments.Length > 1)
     {
-      var p = arguments[1].Evaluate(Empty, context).Get(0);
+      var p = arguments[1].Evaluate(DataChunk.OneRow, context).Get(0);
       if (p.IsNull)
         return;
       path = p.ToString();

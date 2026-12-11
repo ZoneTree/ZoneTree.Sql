@@ -75,7 +75,7 @@ internal sealed class SeekSpec
         builder.WriteNull(column.Descending);
         continue;
       }
-      var vector = column.Values[0].Evaluate(Empty, context);
+      var vector = column.Values[0].Evaluate(DataChunk.OneRow, context);
       if (vector.IsNull(0))
       {
         key = default;
@@ -87,8 +87,6 @@ internal sealed class SeekSpec
     key = builder.ToKey();
     return true;
   }
-
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
 
   /// <summary>
   /// Builds the byte ranges for this execution's parameter values, in key order, into
@@ -120,7 +118,7 @@ internal sealed class SeekSpec
       }
       if (column.Values != null)
       {
-        var v = column.Values[0].Evaluate(Empty, context).Get(0);
+        var v = column.Values[0].Evaluate(DataChunk.OneRow, context).Get(0);
         if (v.IsNull)
           return ranges;
         codec.WriteKeyValue(builder, in v, column.Type, column.Descending, column.Collation);
@@ -144,13 +142,13 @@ internal sealed class SeekSpec
     high = default;
     if (column.Low != null)
     {
-      low = column.Low.Evaluate(Empty, context).Get(0);
+      low = column.Low.Evaluate(DataChunk.OneRow, context).Get(0);
       if (low.IsNull)
         return false;
     }
     if (column.High != null)
     {
-      high = column.High.Evaluate(Empty, context).Get(0);
+      high = column.High.Evaluate(DataChunk.OneRow, context).Get(0);
       if (high.IsNull)
         return false;
     }
@@ -240,7 +238,7 @@ internal sealed class SeekSpec
         {
           foreach (var e in column.Values)
           {
-            var v = e.Evaluate(Empty, context).Get(0);
+            var v = e.Evaluate(DataChunk.OneRow, context).Get(0);
             if (!v.IsNull)
               values.Add(v);
           }

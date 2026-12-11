@@ -134,8 +134,6 @@ internal sealed class ValuesOp : Operator
 
   bool done;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public ValuesOp(VExpr[][] rows, SqlType[] types)
   {
     this.rows = rows;
@@ -157,7 +155,7 @@ internal sealed class ValuesOp : Operator
     {
       for (var c = 0; c < Types.Length; ++c)
       {
-        var v = rows[r][c].Evaluate(Empty, context);
+        var v = rows[r][c].Evaluate(DataChunk.OneRow, context);
         chunk.Columns[c].CopyRow(v, 0, r);
       }
     }
@@ -351,8 +349,6 @@ internal sealed class LimitOp : Operator
 
   DataChunk output;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public LimitOp(Operator input, VExpr limit, VExpr offset)
   {
     this.input = input;
@@ -367,7 +363,7 @@ internal sealed class LimitOp : Operator
   {
     if (e == null)
       return fallback;
-    var v = e.Evaluate(Empty, context);
+    var v = e.Evaluate(DataChunk.OneRow, context);
     if (v.IsNull(0))
       throw ZoneTreeSqlException.Error("datatype mismatch");
     return v.I64[0];
@@ -2160,8 +2156,6 @@ internal sealed class GenerateSeriesOp : Operator
 
   DataChunk output;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public GenerateSeriesOp(VExpr[] arguments)
   {
     this.arguments = arguments;
@@ -2170,10 +2164,10 @@ internal sealed class GenerateSeriesOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    var start = arguments[0].Evaluate(Empty, context);
+    var start = arguments[0].Evaluate(DataChunk.OneRow, context);
     current = start.IsNull(0) ? 0 : start.I64[0];
-    stop = arguments.Length > 1 ? arguments[1].Evaluate(Empty, context).I64[0] : long.MaxValue;
-    step = arguments.Length > 2 ? arguments[2].Evaluate(Empty, context).I64[0] : 1;
+    stop = arguments.Length > 1 ? arguments[1].Evaluate(DataChunk.OneRow, context).I64[0] : long.MaxValue;
+    step = arguments.Length > 2 ? arguments[2].Evaluate(DataChunk.OneRow, context).I64[0] : 1;
     done = step == 0 || start.IsNull(0);
   }
 

@@ -39,8 +39,6 @@ internal sealed class DmlExecutor
 
   SqlValue[] oldRow;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public DmlExecutor(ZoneTreeSqlDatabase database)
   {
     this.database = database;
@@ -159,7 +157,7 @@ internal sealed class DmlExecutor
       {
         if (program.When != null)
         {
-          var v = program.When.Evaluate(Empty, context);
+          var v = program.When.Evaluate(DataChunk.OneRow, context);
           if (v.IsNull(0) || v.I64[0] == 0)
             continue;
         }
@@ -363,7 +361,7 @@ internal sealed class DmlExecutor
       {
         var values = new SqlValue[width];
         for (var i = 0; i < expressions.Length; ++i)
-          values[plan.Targets[i]] = expressions[i].Evaluate(Empty, context).Get(0);
+          values[plan.Targets[i]] = expressions[i].Evaluate(DataChunk.OneRow, context).Get(0);
         Run(values);
       }
       return result;
@@ -430,7 +428,7 @@ internal sealed class DmlExecutor
       foreach (var expressions in plan.ValuesRows)
       {
         for (var i = 0; i < expressions.Length; ++i)
-          row[plan.Targets[i]] = expressions[i].Evaluate(Empty, context).Get(0);
+          row[plan.Targets[i]] = expressions[i].Evaluate(DataChunk.OneRow, context).Get(0);
         CompleteRow(plan, context, row);
         InsertRow(plan, context, row, result);
       }
@@ -482,7 +480,7 @@ internal sealed class DmlExecutor
         continue;
       }
       var d = plan.Defaults[o];
-      values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.Evaluate(Empty, context).Get(0);
+      values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.Evaluate(DataChunk.OneRow, context).Get(0);
     }
     if (table.IsRowidTable && !targeted[table.Columns.Length])
       values[table.Columns.Length] = SqlValue.NullOf(SqlType.Integer);

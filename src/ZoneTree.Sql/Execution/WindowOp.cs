@@ -53,8 +53,6 @@ internal sealed partial class WindowOp : Operator
   /// <summary>What the materialized input and the results reserved from a memory limit.</summary>
   MemoryHold held;
 
-  static readonly DataChunk Empty = new(Array.Empty<SqlType>(), 1);
-
   public WindowOp(Operator input, WindowSpecPlan[] windows)
   {
     this.input = input;

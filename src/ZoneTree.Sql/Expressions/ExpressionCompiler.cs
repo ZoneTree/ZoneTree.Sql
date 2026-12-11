@@ -513,13 +513,11 @@ internal sealed class ByteKeyComparer : IEqualityComparer<ByteKey>, IAlternateEq
 /// <summary>Evaluates constant expressions at bind time.</summary>
 internal static class ConstantEvaluator
 {
-  static readonly DataChunk OneRow = new(Array.Empty<SqlType>(), 1);
-
   public static SqlValue Evaluate(BoundExpr e)
   {
     var compiled = new ExpressionCompiler(null).Compile(e);
     var context = new ExecContext { StatementTime = DateTime.UtcNow };
-    var v = compiled.Evaluate(OneRow, context);
+    var v = compiled.Evaluate(DataChunk.OneRow, context);
     return v.Get(0);
   }
 }
