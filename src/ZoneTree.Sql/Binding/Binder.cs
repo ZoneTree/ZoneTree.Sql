@@ -517,6 +517,13 @@ internal sealed class Binder
       else
       {
         t = Functions.CommonType(bound.Select(r => r[c].Type).ToArray());
+        // A column of parameters and NULLs alone: the parameters take their values' types, as in a select list.
+        if (t == SqlType.Null)
+        {
+          foreach (var r in bound)
+            r[c] = Settle(r[c]);
+          t = Functions.CommonType(bound.Select(r => r[c].Type).ToArray());
+        }
         if (t == SqlType.Null)
           t = bound[0][c].Type;
       }
@@ -658,7 +665,8 @@ internal sealed class Binder
         }
         continue;
       }
-      var e = BindExpr(rc.Expression, scope, ExprMode.AllowAggregates);
+      // A result column gives a parameter no type: it takes its value's, as in SQLite.
+      var e = Settle(BindExpr(rc.Expression, scope, ExprMode.AllowAggregates));
       var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
       items.Add(new SelectItem { Expr = e, Name = name, Source = (e as BoundColumn)?.Source, Table = rc.Expression is ColumnExpr ? (e as BoundColumn)?.Source != null ? null : null : null });
     }
@@ -1440,15 +1448,18 @@ internal sealed class Binder
     return new BoundParameter { Index = index, Type = type };
   }
 
-  /// <summary>A parameter whose type no context fixed takes the type of its first value.</summary>
+  /// <summary>
+  /// A parameter whose type no context fixed takes the type of its first value. It counts as hinted even
+  /// without a value, which leaves it NULL: a statement planned so plans again when a value comes.
+  /// </summary>
   BoundExpr Settle(BoundExpr e)
   {
     if (e is BoundParameter p && p.Type == SqlType.Null)
     {
+      hinted.Add(p.Index);
       var hint = p.Index < parameterHints.Length ? parameterHints[p.Index] : SqlType.Null;
       if (hint != SqlType.Null)
       {
-        hinted.Add(p.Index);
         parameterTypes[p.Index] = hint;
         return new BoundParameter { Index = p.Index, Type = hint };
       }
