@@ -310,7 +310,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   /// <summary>
   /// The number of result columns: a query's, or the RETURNING columns of an INSERT, UPDATE or
-  /// DELETE; 0 for other statements. PRAGMA and EXPLAIN have theirs once they run.
+  /// DELETE; 0 for other statements. PRAGMA and EXPLAIN have theirs once they run. An execution keeps
+  /// its plan to its end, whatever the schema becomes meanwhile, and between its rows the columns
+  /// are that plan's.
   /// </summary>
   public int ColumnCount
   {
@@ -328,7 +330,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (kind is ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
         or ZoneTreeSqlStatementKind.Delete)
     {
-      EnsurePlan();
+      // An execution keeps its plan to its end, so its columns are that plan's: planning again here would replace
+      // the operators its rows come from.
+      if (!started || plan == null)
+        EnsurePlan();
       columns = plan switch
       {
         QueryPlan q => q.Columns,

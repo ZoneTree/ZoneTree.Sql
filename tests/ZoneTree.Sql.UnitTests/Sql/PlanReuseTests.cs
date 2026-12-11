@@ -39,6 +39,48 @@ public sealed class PlanReuseTests : SqlTestBase
     Assert.That(a.GetValue(0).ToString() + b.GetValue(0), Is.EqualTo("ac"));
   }
 
+  /// <summary>
+  /// An execution keeps its plan to its end, whatever schema changes come between its rows, in its session or
+  /// another; its metadata, read meanwhile, describes that plan. The next execution plans again.
+  /// </summary>
+  [Test]
+  public void AnExecutionKeepsItsPlanToItsEnd()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    Exec("INSERT INTO t SELECT value, 'v' || (value % 7) FROM generate_series(1, 5000)");
+    using var other = Database.OpenSession();
+    // Each reads more than one chunk of rows, through another operator.
+    var queries = new (string Sql, int Rows)[]
+    {
+      ("SELECT * FROM t", 5000),
+      ("WITH c AS MATERIALIZED (SELECT * FROM t) SELECT * FROM c", 5000),
+      ("SELECT * FROM t ORDER BY v, id DESC", 5000),
+      ("SELECT DISTINCT * FROM t", 5000),
+      ("SELECT *, count(*) FROM t GROUP BY id", 5000),
+    };
+    var added = 0;
+    foreach (var (sql, rows) in queries)
+    {
+      foreach (var changer in new[] { Session, other })
+      {
+        using var s = Session.Prepare(sql);
+        Assert.That(s.Step(), Is.True);
+        var columns = 2 + added;
+        changer.Execute($"ALTER TABLE t ADD COLUMN c{++added} INTEGER");
+        changer.Execute($"CREATE TABLE w{added} (id INTEGER PRIMARY KEY)");
+        Assert.That(s.ColumnCount, Is.EqualTo(columns + (sql.Contains("count") ? 1 : 0)), sql);
+        Assert.That(s.GetName(columns - 1), Is.EqualTo(added == 1 ? "v" : $"c{added - 1}"), sql);
+        var count = 1;
+        while (s.Step())
+          ++count;
+        Assert.That(count, Is.EqualTo(rows), sql);
+        s.Reset();
+        Assert.That(s.Step(), Is.True, sql);
+        Assert.That(s.ColumnCount, Is.EqualTo(columns + 1 + (sql.Contains("count") ? 1 : 0)), sql);
+      }
+    }
+  }
+
   /// <summary>Past one batch of rows, later rows still read the table as the statement began.</summary>
   [Test]
   public void UpdateSubqueriesReadTheTableAsTheStatementBegan()
