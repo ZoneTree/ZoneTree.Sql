@@ -1,0 +1,108 @@
+name: Publish NuGet Packages
+
+# Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql and the ztsql tool
+# (ZoneTree.Sql.Cli) at the Version in Directory.Build.props, then tags the commit v<version> and creates a
+# GitHub release. The packages build against the ZoneTree package named in Directory.Packages.props, so the
+# dependency they ship resolves on nuget.org: a ZoneTree version without the engine APIs ZoneTree.Sql uses
+# fails the build. Any failure stops the run: nothing is tagged, released or uploaded unless nuget.org
+# accepted both packages.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: 'When you press run workflow, the nuget packages will be published.'
+        default: 'I understand.'
+
+permissions:
+  contents: write
+  # Trusted publishing: nuget.org trusts this workflow's GitHub OIDC token, so no API key is stored.
+  id-token: write
+
+env:
+  ZoneTreeSource: package
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # Refuses a version that is already tagged or already on nuget.org, before anything is built.
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          raw=$(dotnet msbuild src/ZoneTree.Sql/ZoneTree.Sql.csproj -getProperty:Version)
+          # NuGet normalizes 1.0.0.0 to 1.0.0, in the package file name and on nuget.org.
+          version=$raw
+          if [[ $raw =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0$ ]]; then
+            version=${BASH_REMATCH[1]}
+          fi
+          echo "Publishing ZoneTree.Sql $version (Version $raw)"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already tagged. Raise Version in Directory.Build.props."
+            exit 1
+          fi
+          for id in zonetree.sql zonetree.sql.cli; do
+            # 200 lists the published versions; 404 means nothing is published yet.
+            status=$(curl -sS --retry 3 -o versions.json -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/$id/index.json")
+            if [ "$status" != "200" ] && [ "$status" != "404" ]; then
+              echo "::error::Could not read the published versions of $id from nuget.org (HTTP $status)."
+              exit 1
+            fi
+            if [ "$status" = "200" ] && grep -qi "\"${version}\"" versions.json; then
+              echo "::error::$id $version is already on nuget.org. Raise Version in Directory.Build.props."
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      - name: Test
+        run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
+
+      - name: Pack
+        run: |
+          dotnet pack src/ZoneTree.Sql/ZoneTree.Sql.csproj --no-build --configuration Release -o artifacts/packages
+          dotnet pack tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj --no-build --configuration Release -o artifacts/packages
+
+      # Exchanges the OIDC token for a temporary API key (valid for an hour), per the trusted publishing
+      # policy on nuget.org. user is the nuget.org profile name of the policy's creator.
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: koculu
+
+      # No --skip-duplicate: a package nuget.org refuses (a conflict included) fails the run. The symbols
+      # package (.snupkg) next to each is pushed along with it. The library goes first: the tool depends on it.
+      - name: Publish the packages to nuget.org
+        run: |
+          dotnet nuget push "artifacts/packages/ZoneTree.Sql.${{ steps.version.outputs.version }}.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
+          dotnet nuget push "artifacts/packages/ZoneTree.Sql.Cli.${{ steps.version.outputs.version }}.nupkg" -k "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
+
+      - name: Tag and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v${{ steps.version.outputs.version }}" artifacts/packages/*
+          --target "$GITHUB_SHA"
+          --title "ZoneTree.Sql ${{ steps.version.outputs.version }}"
+          --generate-notes
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/packages/

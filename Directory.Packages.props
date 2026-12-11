@@ -6,7 +6,7 @@
 
   <!-- The library: ZoneTree only. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree" Version="2.2.0" />
+    <PackageVersion Include="ZoneTree" Version="2.2.1" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->
