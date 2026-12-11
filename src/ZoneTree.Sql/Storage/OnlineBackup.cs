@@ -17,7 +17,23 @@ namespace ZoneTree.Sql.Storage;
 /// </remarks>
 internal static class OnlineBackup
 {
+  /// <summary>
+  /// Backs the database up. A cancelled token fails it with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>, as it
+  /// fails the async methods of statements, wherever the copying stopped.
+  /// </summary>
   public static async Task RunAsync(ZoneTreeSqlDatabase database, string destination, bool? singleFile, CancellationToken cancellationToken)
+  {
+    try
+    {
+      await CopyAsync(database, destination, singleFile, cancellationToken).ConfigureAwait(false);
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      throw ZoneTreeSqlException.Interrupted();
+    }
+  }
+
+  static async Task CopyAsync(ZoneTreeSqlDatabase database, string destination, bool? singleFile, CancellationToken cancellationToken)
   {
     cancellationToken.ThrowIfCancellationRequested();
     var single = singleFile ?? database.Store.SingleFile;

@@ -100,7 +100,7 @@ WAL, and replays it when it opens the tree.
 
 **Cancellation:** the token stops the copying into the generations at its next file or block. ZoneTree's
 restore takes no token (E10), so the backup checks it between the trees' restores. A cancelled backup leaves
-nothing behind.
+nothing behind, and fails with `Interrupt`, as the async methods of statements do (§9.7).
 
 ## 2. Storage layout
 

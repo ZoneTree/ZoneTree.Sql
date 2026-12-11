@@ -464,10 +464,12 @@ public sealed class OnlineBackupTests
       s.Execute("INSERT INTO t SELECT value, 'v' || value FROM generate_series(1, 50000)");
       db.Checkpoint();
     }
+    // A cancelled backup fails with Interrupt, as the statements' async methods do.
     using (var cancelled = new CancellationTokenSource())
     {
       await cancelled.CancelAsync();
-      Assert.CatchAsync<OperationCanceledException>(async () => await db.BackupAsync(copy, cancellationToken: cancelled.Token));
+      var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await db.BackupAsync(copy, cancellationToken: cancelled.Token));
+      Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     }
     AssertOnlyEntries("source");
     // Cancelled while the files are copied, which never finishes within the call: the disk segment is copied
@@ -477,7 +479,8 @@ public sealed class OnlineBackupTests
       var backup = db.BackupAsync(copy, cancellationToken: cancel.Token);
       Assert.That(backup.IsCompleted, Is.False);
       await cancel.CancelAsync();
-      Assert.CatchAsync<OperationCanceledException>(async () => await backup);
+      var e = Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await backup);
+      Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     }
     AssertOnlyEntries("source");
     // The database goes on, and the next backup completes.

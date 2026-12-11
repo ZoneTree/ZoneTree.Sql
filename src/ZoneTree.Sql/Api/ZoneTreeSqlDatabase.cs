@@ -420,10 +420,14 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   /// An in-memory database backs up to either.
   /// </param>
   /// <param name="cancellationToken">
-  /// Stops the backup, which then leaves nothing behind. It is checked throughout the copying of the database's
-  /// files, and between the restores that turn them into the copy's two trees.
+  /// Stops the backup, which then leaves nothing behind and fails with <see cref="ZoneTreeSqlErrorCode.Interrupt"/>,
+  /// as the async methods of statements do. It is checked throughout the copying of the database's files, and
+  /// between the restores that turn them into the copy's two trees.
   /// </param>
-  /// <exception cref="ZoneTreeSqlException">The destination already exists (<see cref="ZoneTreeSqlErrorCode.Error"/>).</exception>
+  /// <exception cref="ZoneTreeSqlException">
+  /// The destination already exists (<see cref="ZoneTreeSqlErrorCode.Error"/>), or the token was cancelled
+  /// (<see cref="ZoneTreeSqlErrorCode.Interrupt"/>).
+  /// </exception>
   public ValueTask BackupAsync(string destination, bool? singleFile = null, CancellationToken cancellationToken = default)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(destination);
