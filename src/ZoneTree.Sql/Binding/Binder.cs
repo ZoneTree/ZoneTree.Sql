@@ -151,6 +151,32 @@ internal sealed class Binder
   /// <summary>Set when this binding widened a recursive CTE's types: the statement binds again with them.</summary>
   bool recursiveTypesWidened;
 
+  /// <summary>How deeply the binding nests: expressions, queries, compound terms, joins and views (<see cref="Enter"/>).</summary>
+  int depth;
+
+  /// <summary>The deepest <see cref="depth"/> reached, the depth of the CTEs read there included (<see cref="BindCte"/>).</summary>
+  int deepest;
+
+  /// <summary>
+  /// The levels a query or a join counts toward <see cref="SqlDepth.Max"/>, which an expression counts one of:
+  /// binding one takes about twice the stack.
+  /// </summary>
+  const int QueryLevels = 2;
+
+  /// <summary>
+  /// Enters a nested part of the statement. Past <see cref="SqlDepth.Max"/> levels, or with the thread's stack low,
+  /// the statement is too deep to bind; the caller leaves by taking the levels off <see cref="depth"/>.
+  /// </summary>
+  void Enter(int levels = 1)
+  {
+    depth += levels;
+    if (depth > SqlDepth.Max)
+      throw SqlDepth.TooDeep();
+    SqlDepth.EnsureStack();
+    if (depth > deepest)
+      deepest = depth;
+  }
+
   /// <summary>The scope enclosing every statement: the OLD and NEW rows of a trigger, or null.</summary>
   Scope rootScope;
 
@@ -296,6 +322,7 @@ internal sealed class Binder
 
   BoundExpr ResolveColumn(Scope scope, string table, string name, int depth = 0)
   {
+    SqlDepth.EnsureStack();
     ScopeColumn found = null;
     foreach (var c in scope.Columns)
     {
@@ -393,6 +420,7 @@ internal sealed class Binder
 
   (LogicalNode Plan, List<OutputColumn> Columns) BindQuery(SelectQuery query, Scope outer)
   {
+    Enter(QueryLevels);
     var pushedCtes = false;
     if (query.With != null)
     {
@@ -417,6 +445,7 @@ internal sealed class Binder
     }
     finally
     {
+      depth -= QueryLevels;
       if (pushedCtes)
         cteScopes.RemoveAt(cteScopes.Count - 1);
     }
@@ -424,8 +453,18 @@ internal sealed class Binder
 
   void BindCte(CommonTableExpression cte, bool recursiveAllowed, Scope outer)
   {
-    var scope = cteScopes[^1];
     var definition = new CteDefinition { Name = cte.Name };
+    // How deeply the CTE's binding nested, the CTEs it reads included: a query that reads it nests as deeply.
+    var outerDeepest = deepest;
+    deepest = depth;
+    BindCteQuery(cte, definition, recursiveAllowed, outer);
+    definition.Depth = deepest - depth;
+    deepest = Math.Max(outerDeepest, deepest);
+  }
+
+  void BindCteQuery(CommonTableExpression cte, CteDefinition definition, bool recursiveAllowed, Scope outer)
+  {
+    var scope = cteScopes[^1];
     var isRecursive = recursiveAllowed && cte.Query.Body is CompoundBody compound &&
         compound.Operator is CompoundOperator.Union or CompoundOperator.UnionAll &&
         ReferencesName(compound.Right, cte.Name);
@@ -483,6 +522,7 @@ internal sealed class Binder
 
   static bool ReferencesName(QueryBody body, string name)
   {
+    SqlDepth.EnsureStack();
     switch (body)
     {
       case SelectCore core:
@@ -494,13 +534,17 @@ internal sealed class Binder
     }
   }
 
-  static bool SourceReferences(TableSource source, string name) => source switch
+  static bool SourceReferences(TableSource source, string name)
   {
-    TableReference t => t.Name.Schema == null && string.Equals(t.Name.Name, name, StringComparison.OrdinalIgnoreCase),
-    JoinSource j => SourceReferences(j.Left, name) || SourceReferences(j.Right, name),
-    SubqueryReference s => ReferencesName(s.Query.Body, name),
-    _ => false,
-  };
+    SqlDepth.EnsureStack();
+    return source switch
+    {
+      TableReference t => t.Name.Schema == null && string.Equals(t.Name.Name, name, StringComparison.OrdinalIgnoreCase),
+      JoinSource j => SourceReferences(j.Left, name) || SourceReferences(j.Right, name),
+      SubqueryReference s => ReferencesName(s.Query.Body, name),
+      _ => false,
+    };
+  }
 
   CteDefinition FindCte(string name)
   {
@@ -522,8 +566,11 @@ internal sealed class Binder
         return BindValues(values.Rows, outer, null);
       case CompoundBody compound:
         {
+          // Each term nests the terms before it one level deeper.
+          Enter();
           var left = BindBody(compound.Left, outer);
           var right = BindBody(compound.Right, outer);
+          --depth;
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           // Unify the column types.
@@ -948,6 +995,7 @@ internal sealed class Binder
   /// </summary>
   BoundExpr Lift(BoundExpr e, List<BoundExpr> groups, List<BoundAggregate> aggregates)
   {
+    SqlDepth.EnsureStack();
     if (e == null)
       return null;
     for (var i = 0; i < groups.Count; ++i)
@@ -1002,6 +1050,7 @@ internal sealed class Binder
 
   static BoundExpr MapChildren(BoundExpr e, Func<BoundExpr, BoundExpr> map)
   {
+    SqlDepth.EnsureStack();
     switch (e)
     {
       case BoundUnary u:
@@ -1036,6 +1085,7 @@ internal sealed class Binder
   /// <summary>Structural equality of bound expressions.</summary>
   public static bool ExprEquals(BoundExpr a, BoundExpr b)
   {
+    SqlDepth.EnsureStack();
     if (ReferenceEquals(a, b))
       return true;
     if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type)
@@ -1160,6 +1210,12 @@ internal sealed class Binder
       var cte = FindCte(name);
       if (cte != null)
       {
+        // The CTE's plan nests here as deeply as it did where it was bound.
+        var reached = depth + cte.Depth;
+        if (reached > SqlDepth.Max)
+          throw SqlDepth.TooDeep();
+        if (reached > deepest)
+          deepest = reached;
         LogicalNode node = cte.Recursive && cte.Plan == null
             ? new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }
             : new LogicalCteRef { Cte = cte, Columns = cte.Columns };
@@ -1318,6 +1374,8 @@ internal sealed class Binder
 
   LogicalNode BindJoin(JoinSource j, Scope scope)
   {
+    // Each join nests the tables before it one level deeper.
+    Enter(QueryLevels);
     var left = BindFrom(j.Left, scope);
     var leftCount = scope.Columns.Count;
     var leftWidth = left.Columns.Count;
@@ -1372,12 +1430,21 @@ internal sealed class Binder
       columns.AddRange(right.Columns);
     else
       columns.AddRange(right.Columns);
+    depth -= QueryLevels;
     return new LogicalJoin { Left = left, Right = right, Kind = kind, Condition = condition, Columns = columns };
   }
 
   // ───────────────────────────── Expressions ─────────────────────────────
 
   BoundExpr BindExpr(Expr expr, Scope scope, ExprMode mode)
+  {
+    Enter();
+    var bound = BindNested(expr, scope, mode);
+    --depth;
+    return bound;
+  }
+
+  BoundExpr BindNested(Expr expr, Scope scope, ExprMode mode)
   {
     switch (expr)
     {
@@ -2086,7 +2153,7 @@ internal sealed class Binder
       if (mode != ExprMode.AllowAggregates)
         throw ZoneTreeSqlException.Error($"misuse of aggregate function {f.Name}()");
       // The arguments of an aggregate cannot contain other aggregates.
-      var args = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.Plain))).ToList();
+      var args = BindArguments(f.Arguments, scope, ExprMode.Plain);
       if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
         f.Star = true;
       var function = (f.Star ? null : UserFunctions?.Aggregate(f.Name, args.Count)) ?? Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray(), f.Star);
@@ -2123,7 +2190,7 @@ internal sealed class Binder
     }
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
-    var arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, mode))).ToList();
+    var arguments = BindArguments(f.Arguments, scope, mode);
     var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, TogetherTypes(arguments))
         ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
     for (var i = 0; i < arguments.Count; ++i)
@@ -2135,6 +2202,15 @@ internal sealed class Binder
     resolved = WithJsonArguments(resolved, arguments);
     var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
     return Fold(new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation });
+  }
+
+  /// <summary>Binds a function's arguments, each settled as an operand, in a loop: a call nests in a call with few frames.</summary>
+  List<BoundExpr> BindArguments(List<Expr> arguments, Scope scope, ExprMode mode)
+  {
+    var bound = new List<BoundExpr>(arguments.Count);
+    foreach (var a in arguments)
+      bound.Add(Settle(BindExpr(a, scope, mode)));
+    return bound;
   }
 
   /// <summary>
@@ -2315,6 +2391,7 @@ internal sealed class Binder
   /// <summary>Replaces window calls with references to the window node's output columns.</summary>
   static BoundExpr ExtractWindows(BoundExpr e, List<BoundWindow> windows, int offset)
   {
+    SqlDepth.EnsureStack();
     if (e == null)
       return null;
     if (e is BoundWindow w)

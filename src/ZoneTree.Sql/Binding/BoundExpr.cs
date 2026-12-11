@@ -392,6 +392,7 @@ internal static class BoundExprs
   /// </summary>
   public static void Conjuncts(BoundExpr expr, List<BoundExpr> result)
   {
+    SqlDepth.EnsureStack();
     if (expr is BoundBinary { Op: BinaryOp.And } b)
     {
       Conjuncts(b.Left, result);
@@ -405,6 +406,7 @@ internal static class BoundExprs
 
   public static void Disjuncts(BoundExpr expr, List<BoundExpr> result)
   {
+    SqlDepth.EnsureStack();
     if (expr is BoundBinary { Op: BinaryOp.Or } b)
     {
       Disjuncts(b.Left, result);
@@ -455,6 +457,7 @@ internal static class BoundExprs
 
   public static bool Any(BoundExpr expr, Func<BoundExpr, bool> predicate)
   {
+    SqlDepth.EnsureStack();
     if (expr == null)
       return false;
     if (predicate(expr))
@@ -472,6 +475,7 @@ internal static class BoundExprs
   /// <summary>Collects the input column indexes an expression reads.</summary>
   public static void Columns(BoundExpr expr, HashSet<int> result)
   {
+    SqlDepth.EnsureStack();
     if (expr == null)
       return;
     if (expr is BoundColumn c)
@@ -483,6 +487,7 @@ internal static class BoundExprs
   /// <summary>Rewrites the column references of an expression.</summary>
   public static BoundExpr MapColumns(BoundExpr expr, Func<BoundColumn, BoundExpr> map)
   {
+    SqlDepth.EnsureStack();
     switch (expr)
     {
       case null:

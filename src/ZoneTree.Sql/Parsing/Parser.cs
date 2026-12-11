@@ -48,6 +48,9 @@ internal sealed class Parser
 
   Dictionary<string, int> namedParameters;
 
+  /// <summary>How deeply the construct being parsed nests (<see cref="Enter"/>).</summary>
+  int depth;
+
   public Parser(string sql)
   {
     this.sql = sql;
@@ -145,6 +148,18 @@ internal sealed class Parser
   }
 
   SqlSyntaxException Error(string message, Token token) => SqlErrors.Create(sql, message, token.Start);
+
+  /// <summary>
+  /// Enters a nested construct: an expression, a query, or a parenthesized FROM clause. Past
+  /// <see cref="SqlDepth.Max"/> levels, or with the thread's stack low, the text is too deep to parse; the caller
+  /// leaves with <c>--depth</c>.
+  /// </summary>
+  void Enter()
+  {
+    if (++depth > SqlDepth.Max)
+      throw SqlErrors.Create(sql, SqlDepth.Message, Current.Start);
+    SqlDepth.EnsureStack();
+  }
 
   /// <summary>
   /// Whether a token can be a name: a bare identifier or a keyword that falls back to one,
@@ -405,6 +420,7 @@ internal sealed class Parser
 
   SelectQuery ParseSelectQuery(WithClause with = null)
   {
+    Enter();
     var start = with?.Start ?? Current.Start;
     if (with == null && Is(Keyword.With))
       with = ParseWith();
@@ -417,6 +433,7 @@ internal sealed class Parser
       query.Limit = limit;
       query.Offset = offset;
     }
+    --depth;
     return Node(query, start);
   }
 
@@ -444,6 +461,7 @@ internal sealed class Parser
   QueryBody ParseCompound()
   {
     var start = Current.Start;
+    var outer = depth;
     var left = ParseSimpleBody();
     while (true)
     {
@@ -455,7 +473,12 @@ internal sealed class Parser
       else if (Accept(Keyword.Except))
         op = CompoundOperator.Except;
       else
+      {
+        depth = outer;
         return left;
+      }
+      // Each term nests the terms before it one level deeper.
+      Enter();
       var right = ParseSimpleBody();
       left = Node(new CompoundBody { Left = left, Operator = op, Right = right }, start);
     }
@@ -561,6 +584,7 @@ internal sealed class Parser
   TableSource ParseTableSources()
   {
     var start = Current.Start;
+    var outer = depth;
     var left = ParseTablePrimary();
     while (true)
     {
@@ -601,8 +625,11 @@ internal sealed class Parser
       }
       else
       {
+        depth = outer;
         return left;
       }
+      // Each join nests the tables before it one level deeper.
+      Enter();
       var right = ParseTablePrimary();
       var join = new JoinSource { Left = left, Right = right, Kind = kind, Natural = natural };
       if (Is(Keyword.On) && !IsOnConflict())
@@ -637,7 +664,9 @@ internal sealed class Parser
         var subquery = new SubqueryReference { Query = query, Alias = ParseOptionalAlias() };
         return Node(subquery, start);
       }
+      Enter();
       var inner = ParseTableSources();
+      --depth;
       Expect(TokenKind.RightParen);
       var alias = ParseOptionalAlias();
       if (alias == null)
@@ -1771,7 +1800,13 @@ internal sealed class Parser
 
   // ───────────────────────────── Expressions ─────────────────────────────
 
-  Expr ParseExpr() => ParseOr();
+  Expr ParseExpr()
+  {
+    Enter();
+    var e = ParseOr();
+    --depth;
+    return e;
+  }
 
   Expr ParseOr()
   {
@@ -1803,7 +1838,9 @@ internal sealed class Parser
       return ParseEquality();
     var start = Current.Start;
     ++position;
+    Enter();
     var operand = ParseNot();
+    --depth;
     return Negation(operand, start);
   }
 
@@ -2153,7 +2190,9 @@ internal sealed class Parser
       default:
         return ParsePrimary();
     }
+    Enter();
     var operand = ParseUnary();
+    --depth;
     return Node(new UnaryExpr { Operator = op, Operand = operand }, t.Start);
   }
 
@@ -2228,7 +2267,9 @@ internal sealed class Parser
             {
               // NOT in operand position, e.g. a = NOT b.
               ++position;
+              Enter();
               var operand = ParseEquality();
+              --depth;
               return Negation(operand, start);
             }
         }

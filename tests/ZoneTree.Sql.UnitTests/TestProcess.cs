@@ -13,6 +13,8 @@ public static class TestProcess
   /// when a line arrives on its input.
   /// <c>write PATH SYNCHRONOUS MILLISECONDS</c> inserts rows one autocommit at a time, printing each id after its
   /// commit returns, and ends the process abruptly after the given time, without closing anything.
+  /// <c>deep KIB SHAPE:DEPTH...</c> runs deeply nested statements on a thread with that much stack, printing how
+  /// each ended (<see cref="Sql.DepthLimitTests"/>): a stack overflow would end the process.
   /// </summary>
   public static int Main(string[] args)
   {
@@ -21,6 +23,9 @@ public static class TestProcess
     var path = args[1];
     switch (args[0])
     {
+      case "deep":
+        Sql.DepthLimitTests.Run(int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), args[2..]);
+        return 0;
       case "hold":
         using (var database = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
         {

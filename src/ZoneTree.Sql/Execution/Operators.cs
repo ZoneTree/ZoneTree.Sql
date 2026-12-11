@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
@@ -20,9 +21,21 @@ internal abstract class Operator
   /// </summary>
   public OperatorProfile Profile { get; set; }
 
+  /// <summary>
+  /// Set by the planner on every <see cref="StackCheckInterval"/>-th level of a plan: running a plan recurses as
+  /// deeply as the plan nests, so such an operator checks the thread's stack before it opens and before it makes a
+  /// chunk (SqlDepth). A plan that runs inside another, a subquery's or a CTE's, checks it where it starts.
+  /// </summary>
+  public bool ChecksStack;
+
+  /// <summary>How many levels of a plan run between two checks of the stack (<see cref="ChecksStack"/>).</summary>
+  public const int StackCheckInterval = 16;
+
   /// <summary>Prepares a new run; may be called again to restart (correlated subqueries).</summary>
   public void Open(ExecContext context)
   {
+    if (ChecksStack)
+      SqlDepth.EnsureStack();
     if (!context.Profiling)
     {
       OpenCore(context);
@@ -45,6 +58,8 @@ internal abstract class Operator
   /// <remarks>Outside EXPLAIN ANALYZE, measuring costs one check per chunk.</remarks>
   public DataChunk Next(ExecContext context)
   {
+    if (ChecksStack)
+      SqlDepth.EnsureStack();
     var profile = Profile;
     if (profile == null)
       return NextCore(context);

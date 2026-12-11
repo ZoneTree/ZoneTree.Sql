@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Expressions;
@@ -50,6 +51,27 @@ internal abstract class VExpr
   {
     var v = Evaluate(input, context);
     return v.Get(row);
+  }
+}
+
+/// <summary>
+/// Checks the thread's stack, then evaluates its operand: the compiler puts one every few levels of a deeply nested
+/// expression, whose evaluation recurses as deeply (ExpressionCompiler.Compile).
+/// </summary>
+internal sealed class VStackCheck : VExpr
+{
+  readonly VExpr operand;
+
+  public VStackCheck(VExpr operand)
+  {
+    this.operand = operand;
+    Type = operand.Type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    SqlDepth.EnsureStack();
+    return operand.Evaluate(input, context);
   }
 }
 

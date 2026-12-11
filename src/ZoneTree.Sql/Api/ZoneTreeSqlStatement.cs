@@ -727,6 +727,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     context.Parameters = converted ?? [];
     context.Interruption = interruption;
     context.Profiling = analyzing;
+    // A trigger that failed to compile leaves its level counted: each execution counts from none.
+    context.TriggerDepth = 0;
     // A budget per execution, only under a limit: without one nothing is counted.
     EndMemory();
     memory = session.NewQueryMemory();

@@ -63,6 +63,9 @@ internal sealed class ExecContext
   /// <summary>Incremented per execution, so cached subquery results can tell executions apart.</summary>
   public long ExecutionId { get; set; }
 
+  /// <summary>How many triggers and foreign key actions run one inside another (DmlExecutor.EnterTrigger).</summary>
+  public int TriggerDepth;
+
   public KeyBuilder Keys { get; } = new();
 
   /// <summary>The working tables of the recursive CTEs being evaluated.</summary>

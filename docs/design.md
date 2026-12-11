@@ -732,6 +732,20 @@ each entry.
   SQLite's resolution rules: output aliases in `ORDER BY` and `GROUP BY`, ambiguity errors. It infers and
   coerces types (§6), applies collations, resolves function overloads by arity and argument types, expands
   views, and types each parameter from its context. Its output is a logical plan.
+- **Depth:** no SQL text can overflow the stack of the thread that parses, binds, plans or runs it. The parser
+  counts each nested expression, query and parenthesized join, and each compound term and join after the
+  first; the binder counts each expression level, and each query, view and join as two, since binding one
+  takes about twice the stack; a CTE counts as deep wherever it is read as it was where it was bound. Past
+  400 levels (`SqlDepth.Max`) a statement fails with SQLite's `Expression tree is too large (maximum depth
+  400)`, and a chain of triggers or foreign key actions past 400 with `too many levels of trigger recursion`.
+  - **Measured on x64:** a level takes up to about 2.4 KB of stack, a nested call parsed through some 16
+    frames, and a join or a view about 3.9 KB, counted as two. A thread pool's 1.5 MB stack holds 578 nested
+    calls, so 400 leave about 30% to spare.
+  - **A smaller stack:** every function that recurses on a statement's shape also checks the stack
+    (`RuntimeHelpers.TryEnsureSufficientExecutionStack`) and fails with the same error: at each level while
+    parsing, binding and planning; while running, at every 16th level of a plan and of a deep expression, and
+    where a subquery's or a CTE's plan starts inside another. A shallow plan runs no check.
+  - **LIKE** matches without recursion: a mismatch goes back to the last `%` only.
 - **Function registry:** built-in and user functions (scalar, aggregate, window), each with a determinism
   flag. Only deterministic functions may appear in indexes and in constant folding.
 

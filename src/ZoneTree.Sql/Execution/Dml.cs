@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
@@ -127,6 +128,20 @@ internal sealed class DmlExecutor
   }
 
   /// <summary>
+  /// Enters a trigger, or a foreign key action, which runs inside the statement that fired it: a chain of them
+  /// recurses as long as it is. Past <see cref="SqlDepth.Max"/> levels, or with the thread's stack low, it fails
+  /// with SQLite's error; the caller leaves with <c>--context.TriggerDepth</c>.
+  /// </summary>
+  internal static void EnterTrigger(ExecContext context)
+  {
+    if (++context.TriggerDepth > SqlDepth.Max || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+    {
+      --context.TriggerDepth;
+      throw ZoneTreeSqlException.Error("too many levels of trigger recursion");
+    }
+  }
+
+  /// <summary>
   /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
   /// the row is skipped.
   /// </summary>
@@ -141,8 +156,10 @@ internal sealed class DmlExecutor
           !trigger.UpdateColumns.Any(c => table.FindColumn(c) is { } col && updated.Contains(col.Ordinal)))
         continue;
       // Without recursive triggers a trigger does not fire itself.
-      if (!active.Add(trigger))
+      if (active.Contains(trigger))
         continue;
+      EnterTrigger(context);
+      active.Add(trigger);
       var program = Program(trigger, table, context);
       var row = program.Row;
       var width = row.Columns.Length / 2;
@@ -178,6 +195,7 @@ internal sealed class DmlExecutor
       }
       finally
       {
+        --context.TriggerDepth;
         context.PopOuter();
         context.ExecutionId = execution;
         active.Remove(trigger);

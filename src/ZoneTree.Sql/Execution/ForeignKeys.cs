@@ -252,6 +252,20 @@ internal sealed class ForeignKeyEnforcer
 
   void RunDml(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)
   {
+    // An action runs inside the statement that changed the parent, as a trigger does: a chain of them nests.
+    DmlExecutor.EnterTrigger(context);
+    try
+    {
+      RunAction(child, fk, kind, sql, args, context);
+    }
+    finally
+    {
+      --context.TriggerDepth;
+    }
+  }
+
+  void RunAction(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)
+  {
     var (plan, count) = Plan(child, fk, kind, sql, context);
     var all = new SqlValue[count];
     Array.Copy(args, all, Math.Min(args.Length, count));

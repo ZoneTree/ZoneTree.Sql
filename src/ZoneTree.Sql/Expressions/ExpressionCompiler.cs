@@ -1,6 +1,7 @@
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Types;
 
@@ -18,7 +19,26 @@ internal sealed class ExpressionCompiler
     this.planner = planner;
   }
 
+  /// <summary>How deeply the expression being compiled nests (<see cref="Compile"/>).</summary>
+  int depth;
+
+  /// <summary>
+  /// Compiles an expression. Evaluating it recurses as deeply as it nests, so in a deep one every
+  /// <see cref="Operator.StackCheckInterval"/>-th level checks the thread's stack (<see cref="VStackCheck"/>);
+  /// a shallower one has no check.
+  /// </summary>
   public VExpr Compile(BoundExpr e)
+  {
+    SqlDepth.EnsureStack();
+    ++depth;
+    var compiled = CompileNode(e);
+    if (depth % Operator.StackCheckInterval == 0)
+      compiled = new VStackCheck(compiled);
+    --depth;
+    return compiled;
+  }
+
+  VExpr CompileNode(BoundExpr e)
   {
     switch (e)
     {
@@ -60,24 +80,28 @@ internal sealed class ExpressionCompiler
       case BoundFunction f:
         return new VFunction(f.Function, f.Arguments.Select(Compile).ToArray());
       case BoundSubquery s:
-        {
-          var v = new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
-          // A pipeline that runs on another thread must not plan there: plan now. An
-          // uncorrelated subquery runs once, before the workers start, on this thread.
-          if (planner.PlanSubqueriesNow)
-          {
-            if (s.Correlated)
-              v.BuildPlan();
-            else
-              planner.ShareSubquery(s);
-          }
-          return v;
-        }
+        return CompileSubquery(s);
       case BoundAggregate:
         throw new InvalidOperationException("aggregate outside an aggregate node");
       default:
         throw new InvalidOperationException($"cannot compile {e.GetType().Name}");
     }
+  }
+
+  /// <summary>Compiles a subquery; the planner compiles one for the values of an index seek too.</summary>
+  public VSubquery CompileSubquery(BoundSubquery s)
+  {
+    var v = new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
+    // A pipeline that runs on another thread must not plan there: plan now. An
+    // uncorrelated subquery runs once, before the workers start, on this thread.
+    if (planner.PlanSubqueriesNow)
+    {
+      if (s.Correlated)
+        v.BuildPlan();
+      else
+        planner.ShareSubquery(s);
+    }
+    return v;
   }
 
   VExpr CompileBinary(BoundBinary b)
@@ -416,6 +440,8 @@ internal sealed class VSubquery : VExpr
 
   void Run(ExecContext context)
   {
+    // The subquery's plan runs inside the plan that evaluates it: subqueries in subqueries recurse as deep as they nest.
+    SqlDepth.EnsureStack();
     var op = Plan;
     op.Open(context);
     try

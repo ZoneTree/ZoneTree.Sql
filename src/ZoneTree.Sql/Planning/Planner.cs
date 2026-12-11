@@ -169,6 +169,7 @@ internal sealed partial class Planner
   /// <summary>Records which output columns of each scan the plan reads.</summary>
   void Require(LogicalNode node, HashSet<int> required)
   {
+    SqlDepth.EnsureStack();
     switch (node)
     {
       case LogicalScan scan:
@@ -364,6 +365,7 @@ internal sealed partial class Planner
   /// </summary>
   static bool Varies(LogicalNode node, int level = 0)
   {
+    SqlDepth.EnsureStack();
     bool Any(IEnumerable<BoundExpr> expressions) => expressions.Any(e => Varies(e, level));
     var own = node switch
     {
@@ -391,6 +393,7 @@ internal sealed partial class Planner
   /// <summary>Collects the indexes of outer columns at a depth that a plan's expressions read.</summary>
   static void OuterReferences(LogicalNode node, int depth, HashSet<int> result)
   {
+    SqlDepth.EnsureStack();
     void Visit(BoundExpr e) => VisitAt(e, depth);
     void VisitAt(BoundExpr e, int d)
     {
@@ -460,7 +463,21 @@ internal sealed partial class Planner
 
   // ───────────────────────────── Operators ─────────────────────────────
 
+  /// <summary>How deeply the operator being built nests in its plan (<see cref="BuildOperator"/>).</summary>
+  int buildDepth;
+
   public Operator BuildOperator(LogicalNode node)
+  {
+    SqlDepth.EnsureStack();
+    ++buildDepth;
+    var op = BuildNode(node);
+    if (buildDepth % Operator.StackCheckInterval == 0)
+      op.ChecksStack = true;
+    --buildDepth;
+    return op;
+  }
+
+  Operator BuildNode(LogicalNode node)
   {
     switch (node)
     {
@@ -1023,6 +1040,7 @@ internal sealed partial class Planner
   /// <summary>The rows a plan returns, estimated; -1 when unknown.</summary>
   double EstimateLogicalRows(LogicalNode node)
   {
+    SqlDepth.EnsureStack();
     switch (node)
     {
       case LogicalScan s:
@@ -1107,7 +1125,7 @@ internal sealed partial class Planner
       {
         m.Used.Add(eq.Conjunct);
         multiPoint = true;
-        var runner = (VSubquery)Compile(new BoundSubquery { Kind = SubqueryKind.In, Plan = eq.Subquery.Plan, Type = eq.Subquery.Type, Collation = eq.Subquery.Collation });
+        var runner = compiler.CompileSubquery(new BoundSubquery { Kind = SubqueryKind.In, Plan = eq.Subquery.Plan, Type = eq.Subquery.Type, Collation = eq.Subquery.Collation });
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, ValuesFrom = runner });
       }
       else
@@ -1617,6 +1635,7 @@ internal sealed partial class Planner
 
   static void Flatten(LogicalNode node, int offset, List<Relation> relations, List<BoundExpr> conjuncts)
   {
+    SqlDepth.EnsureStack();
     if (node is LogicalJoin { Kind: JoinKind.Inner } j)
     {
       Flatten(j.Left, offset, relations, conjuncts);
@@ -1757,6 +1776,8 @@ internal sealed partial class Planner
 
   public ColumnStore MaterializeCte(CteDefinition cte, ExecContext context)
   {
+    // The CTE's plan runs inside the plan that reads it: CTEs that read CTEs recurse as deep as they nest.
+    SqlDepth.EnsureStack();
     if (cteResults.TryGetValue(cte, out var cached) && cached.Execution == context.ExecutionId)
       return cached.Rows;
     if (!cteOperators.TryGetValue(cte, out var op))
@@ -1895,14 +1916,18 @@ internal sealed partial class Planner
         _ => false,
       } || node.Inputs.Any(HasSubquery);
 
-  static LogicalScan FindScan(LogicalNode node) => node switch
+  static LogicalScan FindScan(LogicalNode node)
   {
-    LogicalScan s => s,
-    LogicalFilter f => FindScan(f.Input),
-    LogicalSort s => FindScan(s.Input),
-    LogicalLimit l => FindScan(l.Input),
-    _ => null,
-  };
+    SqlDepth.EnsureStack();
+    return node switch
+    {
+      LogicalScan s => s,
+      LogicalFilter f => FindScan(f.Input),
+      LogicalSort s => FindScan(s.Input),
+      LogicalLimit l => FindScan(l.Input),
+      _ => null,
+    };
+  }
 
   /// <summary>
   /// Lets the scan of an UPDATE or DELETE leave the out-of-row values of the columns nothing in
@@ -1981,17 +2006,22 @@ internal sealed partial class Planner
       referenceScans[scan] = new OutOfRowReferences(columns, readOnlyOnly: false);
   }
 
-  static bool HasSort(LogicalNode node) => node switch
+  static bool HasSort(LogicalNode node)
   {
-    LogicalSort => true,
-    LogicalFilter f => HasSort(f.Input),
-    LogicalLimit l => HasSort(l.Input),
-    _ => false,
-  };
+    SqlDepth.EnsureStack();
+    return node switch
+    {
+      LogicalSort => true,
+      LogicalFilter f => HasSort(f.Input),
+      LogicalLimit l => HasSort(l.Input),
+      _ => false,
+    };
+  }
 
   /// <summary>The columns the filters, sorts and limits between a DML statement's source and its scan read.</summary>
   static void ChainColumns(LogicalNode node, HashSet<int> result)
   {
+    SqlDepth.EnsureStack();
     switch (node)
     {
       case LogicalFilter f:

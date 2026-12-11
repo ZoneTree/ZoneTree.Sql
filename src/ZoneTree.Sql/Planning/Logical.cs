@@ -185,4 +185,7 @@ internal sealed class CteDefinition
 
   /// <summary>UNION (true) or UNION ALL (false) between the parts of a recursive CTE.</summary>
   public bool RecursiveDistinct { get; set; }
+
+  /// <summary>How many levels its binding nested, the CTEs it reads included (SqlDepth).</summary>
+  public int Depth { get; set; }
 }
