@@ -33,7 +33,7 @@ internal sealed class JsonEachOp : Operator
     Types = [SqlType.Text, SqlType.Text, SqlType.Text, SqlType.Text, SqlType.Integer, SqlType.Integer, SqlType.Text, SqlType.Text];
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     rows.Clear();
     position = 0;
@@ -114,7 +114,7 @@ internal sealed class JsonEachOp : Operator
     ]);
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (position >= rows.Count)
       return null;
@@ -174,7 +174,7 @@ internal sealed class ApplyOp : Operator
 
   public override IEnumerable<Operator> Children => [left, right];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     left.Open(context);
     pending.Clear();
@@ -204,7 +204,7 @@ internal sealed class ApplyOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (returned != null)
     {

@@ -86,7 +86,7 @@ internal sealed class IndexJoinOp : Operator
 
   public override IEnumerable<Operator> Children => [outer];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     codec ??= new TableCodec(table);
     outer.Open(context);
@@ -111,7 +111,7 @@ internal sealed class IndexJoinOp : Operator
     iteratorOwner = null;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (returned != null)
     {

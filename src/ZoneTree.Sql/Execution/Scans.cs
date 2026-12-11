@@ -396,7 +396,7 @@ internal sealed class TableScanOp : Operator
     return seek.Ranges(context, codec, new KeyBuilder(), []);
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
@@ -472,7 +472,7 @@ internal sealed class TableScanOp : Operator
       iterator.Seek(in key, in upper, false);
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (rangeIndex >= ranges.Count)
       return null;
@@ -651,7 +651,7 @@ internal sealed class IndexScanOp : Operator
 
   public IndexDef Index => index;
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
@@ -668,7 +668,7 @@ internal sealed class IndexScanOp : Operator
     batch = (int)Math.Clamp(covering && limitHint >= 64 ? Math.Max(limitHint, 256) : limitHint, 1, DataChunk.DefaultCapacity);
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (rangeIndex >= ranges.Count)
       return null;
@@ -878,7 +878,7 @@ internal sealed class PointGetOp : Operator
 
   bool hasSingle;
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
@@ -912,7 +912,7 @@ internal sealed class PointGetOp : Operator
     return true;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (done)
       return null;

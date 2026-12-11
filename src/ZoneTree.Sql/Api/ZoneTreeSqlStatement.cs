@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
@@ -83,6 +85,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   StatementDeadline deadline;
 
   TimeSpan timeout;
+
+  /// <summary>
+  /// The statement EXPLAIN ANALYZE runs: its operators measure their rows, loops and time, and its plan is its
+  /// own, neither taken from the session's plans nor given back, so no other execution carries the measuring.
+  /// </summary>
+  bool analyzing;
 
   /// <summary>
   /// Limits each step of the statement's work: its start, which runs DML and DDL and opens a
@@ -447,7 +455,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (kind is not (Kind.Query or Kind.Insert or Kind.Update or Kind.Delete))
       return;
     var catalog = session.Catalog;
-    if (plan == null && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
+    if (plan == null && !analyzing && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
     {
       plan = cached.Plan;
       bound = cached.Bound;
@@ -525,6 +533,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = converted ?? [];
     context.Interruption = interruption;
+    context.Profiling = analyzing;
     // A budget per execution, only under a limit: without one nothing is counted.
     EndMemory();
     var limit = session.QueryMemoryLimit;
@@ -666,7 +675,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql));
         break;
       case Kind.Explain:
-        SetBuffered(Explain((ExplainStatement)Syntax));
+        SetBuffered(((ExplainStatement)Syntax).Analyze ? ExplainAnalyze((ExplainStatement)Syntax) : Explain((ExplainStatement)Syntax));
         break;
       case Kind.NoOp:
         Done();
@@ -859,6 +868,52 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var boundInner = binder.Bind(inner);
     var planner = new Planner(session.Database, session.Catalog);
     var built = planner.Build(boundInner);
+    return PlanRows(TopOperator(built), measured: false, []);
+  }
+
+  /// <summary>
+  /// EXPLAIN ANALYZE: runs the statement, with a DML statement's changes, and lists its plan as EXPLAIN does,
+  /// each operator with the rows it returned, how often it opened and its time, its inputs' included; then the
+  /// planning and execution times. The plan is built for this run alone.
+  /// </summary>
+  (List<OutputColumn>, ColumnStore) ExplainAnalyze(ExplainStatement explain)
+  {
+    using var inner = new ZoneTreeSqlStatement(session, Sql, explain.Statement) { analyzing = true, timeout = timeout };
+    inner.parameters = (SqlValue[])parameters.Clone();
+    var watch = Stopwatch.StartNew();
+    inner.EnsurePlan();
+    var planning = watch.Elapsed.TotalMilliseconds;
+    watch.Restart();
+    long rows = 0;
+    while (inner.Step())
+      ++rows;
+    var execution = watch.Elapsed.TotalMilliseconds;
+    var dmlStatement = inner.kind is Kind.Insert or Kind.Update or Kind.Delete;
+    var count = dmlStatement ? session.Changes : rows;
+    // An INSERT ... VALUES evaluates its rows without an operator.
+    var top = inner.plan is InsertPlan { ValuesRows: not null } ? null : TopOperator(inner.plan);
+    return PlanRows(top, measured: true,
+    [
+      string.Create(CultureInfo.InvariantCulture, $"Planning time: {planning:0.###} ms"),
+      string.Create(CultureInfo.InvariantCulture, $"Execution time: {execution:0.###} ms ({count} {(dmlStatement ? "rows changed" : count == 1 ? "row" : "rows")})"),
+    ]);
+  }
+
+  static Operator TopOperator(object built) => built switch
+  {
+    QueryPlan q => q.Root,
+    InsertPlan i => i.Source,
+    UpdatePlan u => u.Source,
+    DeletePlan d => d.Source,
+    _ => null,
+  };
+
+  /// <summary>
+  /// A plan as EXPLAIN's rows, SQLite's four columns: each operator under its parent, measured ones with what
+  /// EXPLAIN ANALYZE measured, then the notes at the top level.
+  /// </summary>
+  static (List<OutputColumn>, ColumnStore) PlanRows(Operator top, bool measured, IReadOnlyList<string> notes)
+  {
     var cols = new List<OutputColumn>
     {
       new("id", SqlType.Integer),
@@ -869,28 +924,27 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var store = new ColumnStore([SqlType.Integer, SqlType.Integer, SqlType.Integer, SqlType.Text]);
     var oneRow = new DataChunk([SqlType.Integer, SqlType.Integer, SqlType.Integer, SqlType.Text], 1);
     var id = 0;
-    void Add(Operator op, int parent)
+    int Row(string detail, int parent)
     {
       var me = ++id;
       oneRow.Columns[0].Set(0, SqlValue.Integer(me));
       oneRow.Columns[1].Set(0, SqlValue.Integer(parent));
       oneRow.Columns[2].Set(0, SqlValue.Integer(0));
-      oneRow.Columns[3].Set(0, SqlValue.Text(op.Describe()));
+      oneRow.Columns[3].Set(0, SqlValue.Text(detail));
       oneRow.Count = 1;
       store.AppendRow(oneRow, 0);
+      return me;
+    }
+    void Add(Operator op, int parent)
+    {
+      var me = Row(measured ? op.Describe() + " " + OperatorProfile.Describe(op.Profile) : op.Describe(), parent);
       foreach (var child in op.Children)
         Add(child, me);
     }
-    var top = built switch
-    {
-      QueryPlan q => q.Root,
-      InsertPlan i => i.Source,
-      UpdatePlan u => u.Source,
-      DeletePlan d => d.Source,
-      _ => null,
-    };
     if (top != null)
       Add(top, 0);
+    foreach (var note in notes)
+      Row(note, 0);
     return (cols, store);
   }
 
@@ -947,7 +1001,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return;
     disposed = true;
     Reset();
-    if (plan != null && !IsBroken)
+    if (plan != null && !IsBroken && !analyzing)
       session.DonatePlan(Sql, new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions });
     root = null;
     plan = null;

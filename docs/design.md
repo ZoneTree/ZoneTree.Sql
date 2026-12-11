@@ -957,7 +957,13 @@ handling ports easily:
 ## 11. Observability
 
 - **Plans:** `EXPLAIN` shows the physical plan. `EXPLAIN QUERY PLAN` shows SQLite-shaped plan lines.
-  `EXPLAIN ANALYZE` adds rows, time and memory per operator.
+- **`EXPLAIN ANALYZE`** runs the statement, a DML statement's changes included, and shows its plan as
+  `EXPLAIN` does, each operator with `(rows=N loops=N time=N ms)`: the rows it returned, how often it opened,
+  and its time with its inputs'. An operator that never opened shows `(never executed)`, such as the scan of a
+  `DELETE` that swapped the table's storage. Two top-level rows follow: the planning time and the execution
+  time, with the rows returned or changed. Under a parallel operator the workers' copies of the pipeline add
+  up into the plan shown, so their times can exceed the statement's. The plan is built for that run alone and
+  never cached, and outside `EXPLAIN ANALYZE` the measuring costs one check per chunk.
 - **Metrics:** a `System.Diagnostics.Metrics` meter named `ZoneTree.Sql` counts statements, rows read and
   written, conflicts, retries, plan cache hits and misses, metadata-lock waits and reaper progress.
 - **Logging:** passes through ZoneTree's `IZoneTreeLogger`.

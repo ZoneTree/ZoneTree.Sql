@@ -1,0 +1,147 @@
+using System.Text.RegularExpressions;
+
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+/// <summary>
+/// EXPLAIN ANALYZE runs the statement and lists its plan as EXPLAIN does, each operator with the rows it
+/// returned, how often it opened and its time, then the planning and execution times.
+/// </summary>
+public sealed partial class ExplainAnalyzeTests
+{
+  const int RowCount = 10_000;
+
+  sealed record PlanRow(long Id, long Parent, string Detail);
+
+  [GeneratedRegex(@"\(rows=(\d+) loops=(\d+) time=[\d.]+ ms\)$")]
+  private static partial Regex Measured();
+
+  static ZoneTreeSqlDatabase Open(bool parallel) => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+  {
+    InMemory = true,
+    MaxDegreeOfParallelism = parallel ? 4 : 1,
+    ForceParallelPartitions = parallel ? 7 : 0,
+  });
+
+  static ZoneTreeSqlSession Load(ZoneTreeSqlDatabase db)
+  {
+    var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER NOT NULL, v INTEGER NOT NULL)");
+    s.Execute($"INSERT INTO t SELECT value, value % 10, value % 977 FROM generate_series(1, {RowCount})");
+    return s;
+  }
+
+  static List<PlanRow> Plan(ZoneTreeSqlSession s, string sql, params object[] arguments)
+  {
+    using var q = s.Prepare(sql);
+    for (var i = 0; i < arguments.Length; ++i)
+      q.Bind(i + 1, arguments[i]);
+    return Rows(q);
+  }
+
+  static List<PlanRow> Rows(ZoneTreeSqlStatement q)
+  {
+    var rows = new List<PlanRow>();
+    while (q.Step())
+      rows.Add(new PlanRow(q.GetInt64(0), q.GetInt64(1), q.GetValue(3).ToString()));
+    q.Reset();
+    return rows;
+  }
+
+  static (long Rows, long Loops) Measure(PlanRow row)
+  {
+    var m = Measured().Match(row.Detail);
+    Assert.That(m.Success, Is.True, row.Detail);
+    return (long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+        long.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+  }
+
+  static PlanRow Find(List<PlanRow> plan, string start) =>
+      plan.Single(r => r.Detail.StartsWith(start, StringComparison.Ordinal));
+
+  [Test]
+  public void ShowsTheRowsEachOperatorReturned()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    var matching = (long)s.ExecuteScalar("SELECT count(*) FROM t WHERE v < 100");
+    var plan = Plan(s, "EXPLAIN ANALYZE SELECT g, count(*) FROM t WHERE v < 100 GROUP BY g");
+    Assert.That(Measure(Find(plan, "SCAN t")), Is.EqualTo((RowCount, 1L)));
+    Assert.That(Measure(Find(plan, "FILTER")).Rows, Is.EqualTo(matching));
+    Assert.That(Measure(plan[0]).Rows, Is.EqualTo(10));
+    // Every operator under its parent, then the two times at the top level.
+    Assert.That(plan[^2].Detail, Does.Match(@"^Planning time: [\d.]+ ms$"));
+    Assert.That(plan[^1].Detail, Does.Match(@"^Execution time: [\d.]+ ms \(10 rows\)$"));
+    Assert.That(plan[^1].Parent, Is.Zero);
+    Assert.That(plan.Take(plan.Count - 2).Skip(1).All(r => r.Parent > 0), Is.True);
+  }
+
+  [Test]
+  public void ParallelWorkersAddUpUnderTheSerialPlan()
+  {
+    using var db = Open(parallel: true);
+    using var s = Load(db);
+    var plan = Plan(s, "EXPLAIN ANALYZE SELECT g, count(*) FROM t WHERE v < 100 GROUP BY g");
+    // Each partition opens its worker's scan: together they read the table once.
+    var (rows, loops) = Measure(Find(plan, "SCAN t"));
+    Assert.That(rows, Is.EqualTo(RowCount));
+    Assert.That(loops, Is.GreaterThan(1));
+    Assert.That(Measure(plan[0]).Rows, Is.EqualTo(10));
+  }
+
+  [Test]
+  public void RunsDmlAndCountsItsChanges()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    var plan = Plan(s, "EXPLAIN ANALYZE UPDATE t SET v = -1 WHERE g = 3");
+    Assert.That(plan[^1].Detail, Does.EndWith("(1000 rows changed)"));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t WHERE v = -1"), Is.EqualTo(1000L));
+    // In a transaction, its changes roll back with it.
+    s.Execute("BEGIN");
+    plan = Plan(s, "EXPLAIN ANALYZE DELETE FROM t WHERE g = 1");
+    Assert.That(plan[^1].Detail, Does.EndWith("(1000 rows changed)"));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(9000L));
+    s.Execute("ROLLBACK");
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo((long)RowCount));
+  }
+
+  [Test]
+  public void AnOperatorThatNeverRanSaysSo()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    // DELETE without a WHERE swaps the table's storage and never runs its scan.
+    var plan = Plan(s, "EXPLAIN ANALYZE DELETE FROM t");
+    Assert.That(Find(plan, "SCAN t").Detail, Does.EndWith("(never executed)"));
+    Assert.That(plan[^1].Detail, Does.EndWith($"({RowCount} rows changed)"));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(0L));
+  }
+
+  [Test]
+  public void BindsParametersAndMeasuresEachRunAfresh()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    using var q = s.Prepare("EXPLAIN ANALYZE SELECT count(*) FROM t WHERE g = ?1");
+    for (var run = 0; run < 2; ++run)
+    {
+      q.Bind(1, 5);
+      var plan = Rows(q);
+      // A plan of its own each run: the counts never carry over.
+      Assert.That(Measure(Find(plan, "SCAN t")), Is.EqualTo((RowCount, 1L)));
+      Assert.That(Measure(Find(plan, "FILTER")).Rows, Is.EqualTo(1000));
+    }
+    // The same query runs as usual afterwards.
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t WHERE g = ?1", 5), Is.EqualTo(1000L));
+  }
+
+  [Test]
+  public void ExplainWithoutAnalyzeNeitherRunsNorMeasures()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    var plan = Plan(s, "EXPLAIN DELETE FROM t WHERE g = 1");
+    Assert.That(plan.Select(r => r.Detail), Has.None.Contains("rows=").And.None.Contains("never executed").And.None.StartsWith("Execution time"));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo((long)RowCount));
+  }
+}

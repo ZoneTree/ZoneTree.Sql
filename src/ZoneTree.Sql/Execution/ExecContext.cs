@@ -45,6 +45,9 @@ internal sealed class ExecContext
   /// <summary>The session's interrupt and the statement's timeout: long loops check them between chunks of rows.</summary>
   public Interruption Interruption { get; set; }
 
+  /// <summary>EXPLAIN ANALYZE runs the plan: every operator opened records its rows, loops and time (Operator.Profile).</summary>
+  public bool Profiling { get; set; }
+
   /// <summary>
   /// The statement's memory budget and spill files, shared by parallel workers; null when
   /// no limit is set, and then nothing is counted.

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Planning;
@@ -13,11 +14,84 @@ internal abstract class Operator
 {
   public SqlType[] Types { get; protected set; }
 
+  /// <summary>
+  /// What EXPLAIN ANALYZE measured of the operator, while it runs a plan with
+  /// <see cref="ExecContext.Profiling"/>; null otherwise, and for an operator it never opened.
+  /// </summary>
+  public OperatorProfile Profile { get; set; }
+
   /// <summary>Prepares a new run; may be called again to restart (correlated subqueries).</summary>
-  public abstract void Open(ExecContext context);
+  public void Open(ExecContext context)
+  {
+    if (!context.Profiling)
+    {
+      OpenCore(context);
+      return;
+    }
+    var profile = Profile ??= new OperatorProfile();
+    var start = Stopwatch.GetTimestamp();
+    try
+    {
+      OpenCore(context);
+    }
+    finally
+    {
+      ++profile.Loops;
+      profile.Ticks += Stopwatch.GetTimestamp() - start;
+    }
+  }
 
   /// <summary>The next chunk, or null at the end. The chunk stays valid until the next call.</summary>
-  public abstract DataChunk Next(ExecContext context);
+  /// <remarks>Outside EXPLAIN ANALYZE, measuring costs one check per chunk.</remarks>
+  public DataChunk Next(ExecContext context)
+  {
+    var profile = Profile;
+    if (profile == null)
+      return NextCore(context);
+    var start = Stopwatch.GetTimestamp();
+    var chunk = NextCore(context);
+    profile.Ticks += Stopwatch.GetTimestamp() - start;
+    if (chunk != null)
+      profile.Rows += chunk.Count;
+    return chunk;
+  }
+
+  /// <summary>
+  /// Records under EXPLAIN ANALYZE a run of the operator that a parallel worker starts outside
+  /// <see cref="Open"/> and <see cref="Next"/>, from start, a Stopwatch timestamp, with the rows it made.
+  /// </summary>
+  protected void Measured(ExecContext context, long start, long rows)
+  {
+    if (!context.Profiling)
+      return;
+    var profile = Profile ??= new OperatorProfile();
+    ++profile.Loops;
+    profile.Rows += rows;
+    profile.Ticks += Stopwatch.GetTimestamp() - start;
+  }
+
+  /// <summary>The operator's own <see cref="Open"/>.</summary>
+  protected abstract void OpenCore(ExecContext context);
+
+  /// <summary>The operator's own <see cref="Next"/>.</summary>
+  protected abstract DataChunk NextCore(ExecContext context);
+
+  /// <summary>
+  /// Adds what EXPLAIN ANALYZE measured of a copy of this operator, built from the same plan for a parallel
+  /// worker, to this one, through both trees, and clears the copy's, which its next run measures afresh.
+  /// </summary>
+  public void AddProfile(Operator copy)
+  {
+    if (copy.Profile is { } measured)
+    {
+      (Profile ??= new OperatorProfile()).Add(measured);
+      copy.Profile = null;
+    }
+    using var mine = Children.GetEnumerator();
+    using var theirs = copy.Children.GetEnumerator();
+    while (mine.MoveNext() && theirs.MoveNext())
+      mine.Current.AddProfile(theirs.Current);
+  }
 
   public virtual void Close()
   {
@@ -68,9 +142,9 @@ internal sealed class ValuesOp : Operator
     Types = types;
   }
 
-  public override void Open(ExecContext context) => done = false;
+  protected override void OpenCore(ExecContext context) => done = false;
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (done)
       return null;
@@ -113,13 +187,13 @@ internal sealed class FilterOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
-  public override void Open(ExecContext context) => input.Open(context);
+  protected override void OpenCore(ExecContext context) => input.Open(context);
 
   public override void Close() => input.Close();
 
   public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     while (true)
     {
@@ -196,11 +270,11 @@ internal sealed class ProjectOp : Operator
 
   public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
 
-  public override void Open(ExecContext context) => input.Open(context);
+  protected override void OpenCore(ExecContext context) => input.Open(context);
 
   public override void Close() => input.Close();
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     var chunk = input.Next(context);
     if (chunk == null)
@@ -246,11 +320,11 @@ internal sealed class TrimOp : Operator
 
   public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
 
-  public override void Open(ExecContext context) => input.Open(context);
+  protected override void OpenCore(ExecContext context) => input.Open(context);
 
   public override void Close() => input.Close();
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     var chunk = input.Next(context);
     if (chunk == null)
@@ -299,7 +373,7 @@ internal sealed class LimitOp : Operator
     return v.I64[0];
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     remaining = Evaluate(limit, context, long.MaxValue);
     if (remaining < 0)
@@ -312,7 +386,7 @@ internal sealed class LimitOp : Operator
 
   public override void Close() => input.Close();
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     while (remaining > 0)
     {
@@ -420,6 +494,7 @@ internal sealed partial class SortOp : Operator
   /// <summary>Sorts the input, opened for one range, keeping its first keep rows.</summary>
   public Run SortRun(ExecContext context, long keep)
   {
+    var start = Stopwatch.GetTimestamp();
     input.Open(context);
     try
     {
@@ -431,6 +506,7 @@ internal sealed partial class SortOp : Operator
       runs = null;
       chargedMemory = null;
       topHold = default;
+      Measured(context, start, run.Count);
       return run;
     }
     finally
@@ -441,7 +517,7 @@ internal sealed partial class SortOp : Operator
     }
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     input.Open(context);
     var (take, skip) = Bounds(context);
@@ -585,7 +661,7 @@ internal sealed partial class SortOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (spilled != null)
       return spilled.Next(context);
@@ -790,6 +866,7 @@ internal sealed partial class HashAggregateOp : Operator
   /// <summary>Aggregates the input, opened for one range, into new groups and states.</summary>
   public Partial AggregatePartial(ExecContext context)
   {
+    var start = Stopwatch.GetTimestamp();
     input.Open(context);
     try
     {
@@ -801,6 +878,7 @@ internal sealed partial class HashAggregateOp : Operator
       spill = null;
       chargedMemory = null;
       charged = 0;
+      Measured(context, start, groups.Count);
       return partial;
     }
     finally
@@ -836,7 +914,7 @@ internal sealed partial class HashAggregateOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     input.Open(context);
     ResetSpill();
@@ -929,7 +1007,7 @@ internal sealed partial class HashAggregateOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (position >= groups.Count)
       return spill != null || spilledOutput != null ? NextSpilled(context) : null;
@@ -979,7 +1057,7 @@ internal sealed partial class DistinctOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     input.Open(context);
     ResetSpill();
@@ -987,7 +1065,7 @@ internal sealed partial class DistinctOp : Operator
     seen.Clear();
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (context.Memory is { } memory)
       return NextBudgeted(context, memory);
@@ -1167,7 +1245,7 @@ internal sealed partial class HashJoinOp : Operator
     return true;
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     if (context.Memory is { } memory)
     {
@@ -1280,7 +1358,7 @@ internal sealed partial class HashJoinOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (budgeted)
       return NextBudgeted(context);
@@ -1498,7 +1576,7 @@ internal sealed class NestedLoopJoinOp : Operator
 
   public override IEnumerable<Operator> Children => [left, right];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     right.Open(context);
     build ??= new ColumnStore(right.Types);
@@ -1528,7 +1606,7 @@ internal sealed class NestedLoopJoinOp : Operator
     return c;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (output != null)
     {
@@ -1716,7 +1794,7 @@ internal sealed partial class SetOperationOp : Operator
 
   public override IEnumerable<Operator> Children => [left, right];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     if (context.Memory is { } memory)
     {
@@ -1745,7 +1823,7 @@ internal sealed partial class SetOperationOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (context.Memory is { } memory)
       return NextBudgeted(context, memory);
@@ -1861,13 +1939,13 @@ internal sealed class CteScanOp : Operator
     Types = types;
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     rows = planner.MaterializeCte(cte, context);
     position = 0;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (position >= rows.Count)
       return null;
@@ -1900,9 +1978,9 @@ internal sealed class WorkingTableScanOp : Operator
     Types = types;
   }
 
-  public override void Open(ExecContext context) => position = 0;
+  protected override void OpenCore(ExecContext context) => position = 0;
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     var rows = RecursiveCteOp.WorkingTable(context, cte);
     if (rows == null || position >= rows.Count)
@@ -1962,7 +2040,7 @@ internal sealed class RecursiveCteOp : Operator
   public static ColumnStore WorkingTable(ExecContext context, CteDefinition cte) =>
       context.WorkingTables.TryGetValue(cte, out var rows) ? rows : null;
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     seen ??= new GroupTable(Types, Types.Select(_ => Collation.Binary).ToArray());
     seen.Clear();
@@ -2012,7 +2090,7 @@ internal sealed class RecursiveCteOp : Operator
     }
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     while (true)
     {
@@ -2090,7 +2168,7 @@ internal sealed class GenerateSeriesOp : Operator
     Types = [SqlType.Integer];
   }
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     var start = arguments[0].Evaluate(Empty, context);
     current = start.IsNull(0) ? 0 : start.I64[0];
@@ -2099,7 +2177,7 @@ internal sealed class GenerateSeriesOp : Operator
     done = step == 0 || start.IsNull(0);
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (done)
       return null;

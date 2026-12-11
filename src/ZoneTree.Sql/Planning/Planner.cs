@@ -861,9 +861,9 @@ internal sealed partial class Planner
   {
     public readonly Operator Operator = op;
 
-    public override void Open(ExecContext context) => throw new InvalidOperationException();
+    protected override void OpenCore(ExecContext context) => throw new InvalidOperationException();
 
-    public override DataChunk Next(ExecContext context) => throw new InvalidOperationException();
+    protected override DataChunk NextCore(ExecContext context) => throw new InvalidOperationException();
 
     public override string Describe() => Operator.Describe();
   }

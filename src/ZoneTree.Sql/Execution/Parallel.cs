@@ -190,6 +190,18 @@ internal static class ParallelScan
     return partitions;
   }
 
+  /// <summary>
+  /// Under EXPLAIN ANALYZE, adds what the workers' copies of a pipeline measured to the serial pipeline
+  /// EXPLAIN shows: the copies are built from the same plan, so their trees match node for node.
+  /// </summary>
+  public static void MergeProfiles(ExecContext context, Operator serial, IEnumerable<Operator> workers)
+  {
+    if (!context.Profiling)
+      return;
+    foreach (var worker in workers)
+      serial.AddProfile(worker);
+  }
+
   /// <summary>True on a thread while it runs a parallel worker's partitions.</summary>
   [ThreadStatic]
   static bool inWorker;
@@ -210,6 +222,7 @@ internal static class ParallelScan
     Memory = context.Memory,
     ExecutionId = context.ExecutionId,
     SharedSubqueries = shared,
+    Profiling = context.Profiling,
   };
 
   /// <summary>
@@ -365,7 +378,7 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   public override IEnumerable<Operator> Children => [serial];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
     useSerial = partitions == null;
@@ -408,6 +421,7 @@ internal sealed partial class ParallelAggregateOp : Operator
     finally
     {
       unshare();
+      ParallelScan.MergeProfiles(context, serial, used);
     }
     results = serial.Ungrouped ? MergeUngrouped(partials)
         : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
@@ -478,7 +492,7 @@ internal sealed partial class ParallelAggregateOp : Operator
     return [.. merged];
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (useSerial)
       return serial.Next(context);
@@ -561,7 +575,7 @@ internal sealed partial class ParallelSortOp : Operator
 
   public override IEnumerable<Operator> Children => [serial];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
     useSerial = partitions == null;
@@ -605,6 +619,7 @@ internal sealed partial class ParallelSortOp : Operator
     finally
     {
       unshare();
+      ParallelScan.MergeProfiles(context, serial, used);
     }
     if (context.Memory is { } memory)
     {
@@ -680,7 +695,7 @@ internal sealed partial class ParallelSortOp : Operator
     return result;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (useSerial)
       return serial.Next(context);
@@ -806,7 +821,7 @@ internal sealed class ParallelGatherOp : Operator
 
   public override IEnumerable<Operator> Children => [serial];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     var partitions = ParallelScan.InWorker ? null : ParallelScan.Partitions(context, serial, out var degree);
     useSerial = partitions == null;
@@ -880,6 +895,7 @@ internal sealed class ParallelGatherOp : Operator
     finally
     {
       unshare();
+      ParallelScan.MergeProfiles(context, serial, used);
     }
     if (overBudget)
     {
@@ -896,7 +912,7 @@ internal sealed class ParallelGatherOp : Operator
     position = 0;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (useSerial)
       return serial.Next(context);

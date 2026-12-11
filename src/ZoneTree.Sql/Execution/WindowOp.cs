@@ -65,7 +65,7 @@ internal sealed partial class WindowOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
-  public override void Open(ExecContext context)
+  protected override void OpenCore(ExecContext context)
   {
     input.Open(context);
     // The store: input columns, then per window its partition, order, argument and filter values.
@@ -538,7 +538,7 @@ internal sealed partial class WindowOp : Operator
     return members;
   }
 
-  public override DataChunk Next(ExecContext context)
+  protected override DataChunk NextCore(ExecContext context)
   {
     if (spill != null)
       return NextSpilled(context);
