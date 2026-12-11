@@ -104,7 +104,7 @@ internal abstract class LikeMatcher
     }
   }
 
-  /// <summary>LIKE with _ and %, matched by characters, with backtracking over %.</summary>
+  /// <summary>LIKE with _ and %, matched by characters; a mismatch goes back to the last % only.</summary>
   sealed class GeneralLike : LikeMatcher
   {
     // Pattern items: a code point, or -1 for '_', or -2 for '%'.
@@ -156,33 +156,41 @@ internal abstract class LikeMatcher
         codes.Add(caseSensitive ? rune.Value : FoldCode(rune.Value));
         s = s[consumed..];
       }
-      return Match(0, codes, 0);
+      return Match(codes);
     }
 
-    bool Match(int p, List<int> text, int t)
+    /// <summary>
+    /// Matches the items against the text's code points without recursion, which a pattern with many % would
+    /// take as deep as the text is long. On a mismatch the last % takes one more code point and the items after
+    /// it start again: an earlier % taking more never helps once a later one was reached, so the match is
+    /// linear in space and at most quadratic in time.
+    /// </summary>
+    bool Match(List<int> text)
     {
-      while (p < items.Length)
+      int p = 0, t = 0, star = -1, starText = 0;
+      while (t < text.Count)
       {
-        var item = items[p];
-        if (item == -2)
+        if (p < items.Length && items[p] == -2)
         {
-          if (p == items.Length - 1)
-            return true;
-          for (var k = t; k <= text.Count; ++k)
-          {
-            if (Match(p + 1, text, k))
-              return true;
-          }
-          return false;
+          star = p++;
+          starText = t;
         }
-        if (t >= text.Count)
+        else if (p < items.Length && (items[p] == -1 || items[p] == text[t]))
+        {
+          ++p;
+          ++t;
+        }
+        else if (star >= 0)
+        {
+          p = star + 1;
+          t = ++starText;
+        }
+        else
           return false;
-        if (item != -1 && item != text[t])
-          return false;
-        ++p;
-        ++t;
       }
-      return t == text.Count;
+      while (p < items.Length && items[p] == -2)
+        ++p;
+      return p == items.Length;
     }
   }
 

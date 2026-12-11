@@ -214,6 +214,31 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(Query("SELECT 'abc' LIKE 'A%', 'abc' GLOB 'A*', 5 BETWEEN 1 AND 10"), Is.EqualTo("1|0|1"));
   }
 
+  /// <summary>
+  /// LIKE with _, or with % past a prefix, suffix or substring, as SQLite matches it. A mismatch goes back to the
+  /// last % only, so a pattern of many % matches in time that grows with the text and the pattern, not as their
+  /// combinations, and needs no stack per %.
+  /// </summary>
+  [Test]
+  public void LikeMatchesAPatternOfManyPercentsWithoutBacktrackingEach()
+  {
+    var cases = new (string Text, string Pattern, int Match)[]
+    {
+      ("abc", "a_c", 1), ("ac", "a_c", 0), ("ABC", "a_c", 1), ("héllo", "h_llo", 1), ("abbbc", "a%b%c", 1), ("acb", "a%b%c", 0),
+      ("aXbXc", "%b%c", 1), ("abc", "%b%c%", 1), ("", "%%", 1), ("a", "_%", 1), ("", "_%", 0), ("abcabd", "%ab_", 1),
+      ("abcab", "%ab_", 0), ("abab", "%ab%ab", 1), ("aab", "%a%ab", 1), ("ab", "%a%ab", 0), ("mississippi", "%iss%ip_i", 1),
+    };
+    foreach (var (text, pattern, match) in cases)
+      Assert.That(Query("SELECT ? LIKE ?", text, pattern), Is.EqualTo(match == 1 ? "1" : "0"), $"'{text}' LIKE '{pattern}'");
+    Assert.That(Query(@"SELECT 'a%c' LIKE 'a\%_' ESCAPE '\', 'abc' LIKE 'a\%_' ESCAPE '\'"), Is.EqualTo("1|0"));
+    Assert.That(Query(@"SELECT 'a%c' LIKE 'a\%c' ESCAPE '\', 'a%cd' LIKE 'a\%c_' ESCAPE '\'"), Is.EqualTo("1|1"));
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    // Backtracking each % would try the ways to place 14 a's among 40, some 23 billion.
+    Assert.That(Query("SELECT ? LIKE ?", new string('a', 40), string.Concat(Enumerable.Repeat("%a", 14)) + "%b"), Is.EqualTo("0"));
+    Assert.That(Query("SELECT ? LIKE ?", new string('a', 20_000), string.Concat(Enumerable.Repeat("%a", 20_000))), Is.EqualTo("1"));
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+  }
+
   [Test]
   public void CommonTableExpressions()
   {
