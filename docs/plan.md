@@ -41,8 +41,8 @@ technical design that the phases implement.
 | Storage | One transactional `ZoneTree<byte[], byte[]>` for data, indexes and the catalog, plus one plain tree for non-transactional metadata | A commit spans every table and index, and DDL is transactional. See [design.md §2](design.md#2-storage-layout). |
 | Concurrency | Optimistic MVCC with many writers. `SERIALIZABLE` by default, `SNAPSHOT` on request, and an optional serialized-writer mode that behaves like SQLite | Reads never block. Conflicts are reported as retryable errors, and autocommit statements retry by themselves. |
 | Execution | Vectorized push pipelines for queries, plus direct paths for single-row statements. No code is generated at run time. | AOT-safe. Point queries skip the pipeline machinery, and scans, joins and aggregates run in batches. |
-| Database shape | A directory, not a single file | This is what ZoneTree stores. `:memory:` databases use ZoneTree's in-memory file provider. |
-| Process model | One process opens a database | A lock file rejects a second process. Access from several processes is out of scope for 1.0. |
+| Database shape | A directory, or one file | A directory holds ZoneTree's files as they are. `Single File=True` keeps them in one file, a ZoneTree single-file container ([design.md §2.7](design.md#27-single-file-databases)). `:memory:` databases use ZoneTree's in-memory file provider. |
+| Process model | One process opens a database | A lock rejects a second process: the `LOCK` file of a directory, or the database file itself. Access from several processes is out of scope for 1.0. |
 
 **Naming:** the public types use the prefix `ZoneTreeSql` (`ZoneTreeSqlDatabase`, `ZoneTreeSqlSession`,
 `ZoneTreeSqlStatement`, `ZoneTreeSqlConnection`, `ZoneTreeSqlCommand`) in the namespace `ZoneTree.Sql`,
@@ -131,8 +131,8 @@ agree within noise.
   [design.md §2–3](design.md#2-storage-layout).
 - **Catalog:** descriptors, persistence in the transactional tree, immutable in-memory snapshots, stable
   storage ids and column ids, and the system tree.
-- **Database lifecycle:** options, the directory layout, the lock file, maintainers, `:memory:`, and recovery
-  steps (load the catalog, resume the reaper).
+- **Database lifecycle:** options, the directory and single-file layouts, the lock, maintainers, `:memory:`,
+  and recovery steps (load the catalog, resume the reaper).
 - **Transactions:** the session transaction manager, isolation mapping, conflict reporting, the undo log,
   statement atomicity, savepoints, autocommit retry, durability modes, and serialized-writer mode. See
   [design.md §5](design.md#5-transactions).
