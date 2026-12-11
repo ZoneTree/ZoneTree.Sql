@@ -126,6 +126,49 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public async Task AReaderWhoseCloseFailsIsClosed([Values] bool async)
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    c.Execute("INSERT INTO t VALUES (1)");
+    using var command = c.CreateCommand();
+    // The INSERT that the reader runs when it closes fails: the close reports it, and is done.
+    command.CommandText = "SELECT 1; INSERT INTO t VALUES (1)";
+    var reader = async
+        ? await command.ExecuteReaderAsync(CommandBehavior.CloseConnection)
+        : command.ExecuteReader(CommandBehavior.CloseConnection);
+    Assert.That(reader.Read(), Is.True);
+    if (async)
+      Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await reader.CloseAsync());
+    else
+      Assert.Throws<ZoneTreeSqlException>(reader.Close);
+    Assert.That(reader.IsClosed, Is.True);
+    Assert.That(command.ActiveReader, Is.Null);
+    Assert.That(c.State, Is.EqualTo(ConnectionState.Closed));
+    reader.Dispose();
+  }
+
+  [Test]
+  public async Task AReadAfterAFailedNextResultReadsNothing([Values] bool async)
+  {
+    using var c = Memory();
+    c.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    c.Execute("INSERT INTO t VALUES (1)");
+    using var command = c.CreateCommand();
+    command.CommandText = "SELECT 7; INSERT INTO t VALUES (1) RETURNING id; SELECT 8";
+    using var reader = command.ExecuteReader();
+    // The first result set is left unread: the next fails on its way.
+    if (async)
+      Assert.ThrowsAsync<ZoneTreeSqlException>(async () => await reader.NextResultAsync());
+    else
+      Assert.Throws<ZoneTreeSqlException>(() => reader.NextResult());
+    Assert.That(reader.Read(), Is.False);
+    Assert.That(await reader.ReadAsync(), Is.False);
+    Assert.That((reader.HasRows, reader.FieldCount), Is.EqualTo((false, 0)));
+    Assert.That(reader.NextResult(), Is.False);
+  }
+
+  [Test]
   public void CommandsAndParameters()
   {
     using var c = Memory();

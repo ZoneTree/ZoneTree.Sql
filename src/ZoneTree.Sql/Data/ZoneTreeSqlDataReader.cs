@@ -142,9 +142,15 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   /// <summary>
   /// A statement failed: the statements after it do not run, as SQLite stops at an error, neither on the
-  /// way to the next result set nor when the reader closes.
+  /// way to the next result set nor when the reader closes; and no result set is open, so Read reads nothing.
   /// </summary>
-  void Stop() => index = statements.Count;
+  void Stop()
+  {
+    index = statements.Count;
+    current = null;
+    firstRowPending = false;
+    hasRows = false;
+  }
 
   /// <summary>After the first step of a statement that may return rows: whether it is a result set.</summary>
   bool ReachedResultSet(ZoneTreeSqlStatement s)
@@ -656,7 +662,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// <summary>
   /// Closes the reader. The statements it has not reached still run, as other ADO.NET providers
   /// run them, unless a statement failed: the statements after a failed one never run, as SQLite stops
-  /// at an error. With <see cref="CommandBehavior.CloseConnection"/> the connection closes too.
+  /// at an error. With <see cref="CommandBehavior.CloseConnection"/> the connection closes too. A
+  /// statement that fails here fails the close, which still closes the reader, and the connection.
   /// </summary>
   public override void Close()
   {
@@ -664,16 +671,23 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       return;
     LeaveRow();
     closed = true;
-    current?.Reset();
-    // Statements after the current one still run, as ADO.NET providers run them on close.
-    while (++index < statements.Count)
+    try
     {
-      var s = statements[index];
-      s.Reset();
-      (owners?[index] ?? command).Bind(s);
-      s.Execute();
+      current?.Reset();
+      // Statements after the current one still run, as ADO.NET providers run them on close.
+      while (++index < statements.Count)
+      {
+        var s = statements[index];
+        s.Reset();
+        (owners?[index] ?? command).Bind(s);
+        s.Execute();
+      }
     }
-    EndClose();
+    finally
+    {
+      // A statement that failed fails the close, which still ends.
+      EndClose();
+    }
   }
 
   /// <summary>
@@ -686,15 +700,21 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       return;
     LeaveRow();
     closed = true;
-    current?.Reset();
-    while (++index < statements.Count)
+    try
     {
-      var s = statements[index];
-      s.Reset();
-      (owners?[index] ?? command).Bind(s);
-      await s.ExecuteAsync().ConfigureAwait(false);
+      current?.Reset();
+      while (++index < statements.Count)
+      {
+        var s = statements[index];
+        s.Reset();
+        (owners?[index] ?? command).Bind(s);
+        await s.ExecuteAsync().ConfigureAwait(false);
+      }
     }
-    EndClose();
+    finally
+    {
+      EndClose();
+    }
   }
 
   void EndClose()
