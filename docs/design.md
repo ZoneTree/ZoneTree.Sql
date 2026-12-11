@@ -917,8 +917,8 @@ query.Reset();
 
 - **Statements in flight:** a connection allows several statements at once. Each has its own iterator in the
   same transaction, as SQLite allows.
-- **Async methods** complete synchronously, as Microsoft.Data.Sqlite's do, except commits under
-  `synchronous=FULL`, which truly await the shared sync.
+- **Async methods** complete synchronously and return finished tasks, as Microsoft.Data.Sqlite's do,
+  commits under `synchronous=FULL` included.
 - **Parameters:** names with the `@`, `:` and `$` prefixes, and positional `?`. The SQL type is inferred from
   the .NET value, or taken from `DbType` when it is set.
 
