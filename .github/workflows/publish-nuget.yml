@@ -9,12 +9,17 @@ name: Publish NuGet Packages
 # install takes the one for its platform.
 # Any failure stops the run: nothing is pushed until every platform's ztsql is built and the tests pass,
 # and nothing is tagged, released or uploaded unless nuget.org accepted every package.
+# With push off, nothing goes to nuget.org: the release carries every package, to upload by hand.
 on:
   workflow_dispatch:
     inputs:
       name:
         description: 'When you press run workflow, the nuget packages will be published.'
         default: 'I understand.'
+      push:
+        description: 'Push the packages to nuget.org. Off: only tag and release them, with every package attached.'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -207,6 +212,7 @@ jobs:
       # Exchanges the OIDC token for a temporary API key (valid for an hour), per the trusted publishing
       # policy on nuget.org. user is the nuget.org profile name of the policy's creator.
       - name: NuGet login
+        if: inputs.push
         id: nuget-login
         uses: NuGet/login@v1
         with:
@@ -216,6 +222,7 @@ jobs:
       # symbols package (.snupkg) is pushed along with it. The tool's platform packages go before
       # ZoneTree.Sql.Cli, which names them, so no install finds the tool without its platform's package.
       - name: Publish the packages to nuget.org
+        if: inputs.push
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
@@ -230,7 +237,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "v$VERSION" artifacts/packages/* artifacts/ztsql/*
+          gh release create "v$VERSION" artifacts/packages/* artifacts/tool/* artifacts/ztsql/*
           --target "$GITHUB_SHA"
           --title "ZoneTree.Sql $VERSION"
           --generate-notes
@@ -238,4 +245,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: packages
-          path: artifacts/packages/
+          path: |
+            artifacts/packages/
+            artifacts/tool/
