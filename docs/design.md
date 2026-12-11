@@ -134,8 +134,10 @@ bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound w
 
 ### 2.6 The storage seam
 
-Only `Storage/` and `Transactions/` reference ZoneTree types. Everything above them speaks to a narrow
-key-value seam: get, get for update, put, delete, a bounded scan in either direction, commit and roll back. In
+`Storage/` and `Transactions/` hold the code that drives ZoneTree. Two other places touch its types: the
+table scans and index joins in `Execution/` hold ZoneTree's transaction iterators directly, and
+`ZoneTreeSqlOptions` passes some ZoneTree settings through (`SingleFileOptions`, `Logger`). Everything else
+speaks to a narrow key-value seam: get, get for update, put, delete, a bounded scan in either direction, commit and roll back. In
 1.0 it is a sealed implementation over the one MVCC tree. After 1.0 a second implementation can sit on a
 ZoneTree.Cluster domain: per-table trees committed atomically, which scale writes in parallel and drop a
 table by dropping its column. The seam is a module boundary rather than an interface in hot paths. An
@@ -324,7 +326,7 @@ would hold it, and every update of the row would write it again. A value longer 
 | `BEGIN` / `BEGIN DEFERRED` | Starts lazily at the first statement: read-write, `Serializable` |
 | `BEGIN ... READ ONLY` (extension) | A read-only transaction |
 | `BEGIN IMMEDIATE` / `EXCLUSIVE` | In serialized-writer mode, take the writer gate first, then begin. In optimistic mode, the same as `BEGIN`. |
-| `BEGIN ... ISOLATION LEVEL SNAPSHOT` (extension) | `Snapshot`; `SELECT ... FOR UPDATE` reads through `TryGetForUpdate` |
+| `BEGIN ... ISOLATION LEVEL SNAPSHOT` (extension) | `Snapshot` |
 | `COMMIT` / `END` | `TryCommit`, or `TryCommitDurableAsync` under `synchronous=FULL` (§5.5) |
 | `ROLLBACK` | `Rollback` |
 
@@ -403,8 +405,8 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 
 - ZoneTree records the shared WAL mode in the journal when the database opens, so `OFF` is an open-time
   option. `NORMAL` and `FULL` can change per session at any time.
-- The `Auto Sync Interval` option sets ZoneTree's `AutoSyncInterval`, which bounds the power-loss window under
-  `NORMAL`.
+- `ZoneTreeSqlOptions.AutoSyncInterval` sets ZoneTree's `AutoSyncInterval`, which bounds the power-loss window
+  under `NORMAL`.
 - **Benchmark pairs:** SQLite WAL with `NORMAL` against `NORMAL`, and SQLite WAL with `FULL` against `FULL`.
 
 ### 5.6 Metadata locks and schema changes
@@ -532,7 +534,10 @@ standard, with PostgreSQL as the reference.
 - **Date and time functions:** `date`, `time`, `datetime`, `julianday`, `unixepoch`, `strftime` and
   `timediff`, with SQLite's modifiers. They accept SQLite's text, integer and real forms as well as native
   `DATE`, `TIME` and `TIMESTAMP` values, and return text as SQLite does. `CAST` converts ISO-8601 text to the
-  native types.
+  native types. Beside a `DATE`, `TIME` or `TIMESTAMP` value, the text of `date()`, `time()` and `datetime()`,
+  and of `CURRENT_DATE`, `CURRENT_TIME` and `CURRENT_TIMESTAMP`, takes the type it spells, as an untyped literal
+  adapts: in a column default, an `INSERT`, a comparison, `BETWEEN`, `IN`, `CASE` and `COALESCE`. So
+  `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP` and `WHERE day >= date('now', '-7 days')` need no `CAST`.
 - **`typeof()`** returns the lower-case type name: `integer`, `real`, `text`, `blob`, `null`, `boolean`,
   `decimal`, `date`, `time`, `timestamp`, `uuid` or `json`.
 
@@ -876,8 +881,6 @@ query.Reset();
 ```
 
 - **Binding and reading:** typed `Bind` overloads and typed getters, so execution does not box.
-- **Bulk loading:** `session.BulkInsert(table, rows)` encodes rows in parallel and writes them in one
-  transaction.
 - **Retrying transactions:** `session.Execute(tx => ..., maxAttempts)` runs a transaction body and retries it
   on conflict.
 - **User code:** scalar and aggregate functions are registered on the database
@@ -897,15 +900,16 @@ query.Reset();
 
 | Key | Values |
 | --- | --- |
-| `Data Source` | A directory path, or `:memory:` |
+| `Data Source` | A directory path, a file path with `Single File`, or `:memory:` |
+| `Single File` | `true` keeps the database in one file (§2.7); default `false` |
 | `Mode` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly` (a read-only session, §5.9), `Memory` |
 | `Cache` | `Private` or `Shared` (in-memory databases) |
 | `Synchronous` | `Off`, `Normal`, `Full` |
 | `Write Concurrency` | `Optimistic`, `Serialized` |
 | `Busy Timeout` | Seconds; default 5 |
 | `Foreign Keys` | Default `true` |
-| `Auto Sync Interval` | Milliseconds; default 0 (off) |
 | `Out Of Row Threshold` | Bytes; default 4096 (§3.1) |
+| `Pooling` | Keeps a file database open after its last connection closes, so the next open is free; default `true` |
 | `Query Memory Limit` | Bytes per statement execution, past which statements spill (§9.5); default 0 (none) |
 | `Temp Directory` | Where statements spill to disk (§9.5) |
 
@@ -947,7 +951,7 @@ handling ports easily:
 - `Constraint`, with `PrimaryKey`, `Unique`, `NotNull`, `Check`, `ForeignKey` and `DataType`.
 
 A syntax error is a `SqlSyntaxException`, a `ZoneTreeSqlException` with the code `Error` that also carries the
-error's line and column. `IsTransient` is true for `Busy` and `Schema`. Messages name the object and the constraint, for example
+error's line and column. `IsTransient` is true for `Busy`, `Locked` and `Schema`. Messages name the object and the constraint, for example
 `UNIQUE constraint failed: users.email`, as SQLite's do.
 
 ### 10.4 CLI shell
@@ -965,8 +969,6 @@ error's line and column. `IsTransient` is true for `Busy` and `Schema`. Messages
   time, with the rows returned or changed. Under a parallel operator the workers' copies of the pipeline add
   up into the plan shown, so their times can exceed the statement's. The plan is built for that run alone and
   never cached, and outside `EXPLAIN ANALYZE` the measuring costs one check per chunk.
-- **Metrics:** a `System.Diagnostics.Metrics` meter named `ZoneTree.Sql` counts statements, rows read and
-  written, conflicts, retries, plan cache hits and misses, metadata-lock waits and reaper progress.
 - **Logging:** passes through ZoneTree's `IZoneTreeLogger`.
 
 ## 12. Code layout
@@ -977,7 +979,7 @@ Directory.Build.props  Directory.Packages.props  .editorconfig
 src/ZoneTree.Sql/
   Api/            Database, Session, Statement, options, function registration
   Data/           the ADO.NET provider
-  Parsing/        lexer, parser, AST, printer
+  Parsing/        lexer, parser, syntax tree (public)
   Binding/        binder, scopes, type inference, function resolution
   Planning/       logical plan, rewrites, cost model, physical planning, plan cache
   Execution/      direct paths, pipelines, operators, chunks
@@ -987,15 +989,16 @@ src/ZoneTree.Sql/
   Transactions/   session transactions, undo log, metadata locks, writer gate, retry
   Storage/        key codec, row codec, table and index access, the seam over ZoneTree
   Statistics/     counters, ANALYZE, sketches
-src/ZoneTree.Sql.Cli/
-tests/ZoneTree.Sql.UnitTests/         NUnit
-tests/ZoneTree.Sql.LogicTests/        the SLT runner; tests/sql/**/*.test; the corpus fetch script
-tests/ZoneTree.Sql.Differential/      against SQLite; metamorphic oracles; plan diversity
-tests/ZoneTree.Sql.CrashTests/        kill-and-restart harness and worker; fault-injecting file provider
-benchmarks/ZoneTree.Sql.Benchmarks/   the scenario harness and reports against SQLite
-benchmarks/ZoneTree.Sql.Micro/        BenchmarkDotNet
-docs/                                 plan.md, design.md, perf.md (phase 0), differences.md (phase 3)
+tools/ZoneTree.Sql.Cli/                ztsql, the shell (§10.4), a native .NET tool
+tools/ZoneTree.Sql.Slt/                the sqllogictest runner
+tests/ZoneTree.Sql.UnitTests/          NUnit
+tests/ZoneTree.Sql.Cli.Tests/          ztsql's tests
+tests/corpus/                          SQLite's sqllogictest corpus, fetched by scripts/fetch-slt-corpus.py
+benchmarks/ZoneTree.Sql.Benchmarks/    the scenario harness and reports against SQLite
+benchmarks/ZoneTree.Sql.FirstQuery/    a new process's open and first query (L2)
+benchmarks/ZoneTree.Sql.Floor/         the engine floor (phase 0)
+docs/                                  plan.md, design.md, perf.md, differences.md
 ```
 
-Only `Storage/` and `Transactions/` reference ZoneTree types (§2.6). Only the test and benchmark projects
-reference Microsoft.Data.Sqlite.
+ZoneTree's types stay in `Storage/`, `Transactions/`, the scans of `Execution/` and the options (§2.6). Only the
+test and benchmark projects reference Microsoft.Data.Sqlite.
