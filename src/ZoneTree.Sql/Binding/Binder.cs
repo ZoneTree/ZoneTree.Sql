@@ -142,6 +142,15 @@ internal sealed class Binder
 
   readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
 
+  /// <summary>
+  /// By recursive CTE: the types of its columns over both its parts, where an earlier binding found them wider
+  /// than its initial part's (<see cref="BindCte"/>); null while there are none.
+  /// </summary>
+  Dictionary<CommonTableExpression, SqlType[]> recursiveTypes;
+
+  /// <summary>Set when this binding widened a recursive CTE's types: the statement binds again with them.</summary>
+  bool recursiveTypesWidened;
+
   /// <summary>The scope enclosing every statement: the OLD and NEW rows of a trigger, or null.</summary>
   Scope rootScope;
 
@@ -166,7 +175,8 @@ internal sealed class Binder
   /// occurrence binds as it would alone: its context types it, or its value does (<see cref="Settle"/>). When the
   /// occurrences took different types, the statement binds again with the parameter's type fixed
   /// (<see cref="FixTypes"/>), and an occurrence that needs another type converts the value. Each binding again
-  /// fixes another parameter, and a fixed one keeps its type, so it ends.
+  /// fixes another parameter, and a fixed one keeps its type, so it ends. It also binds again when a recursive
+  /// CTE's columns took wider types (<see cref="BindCte"/>), which happens a bounded number of times as well.
   /// </summary>
   public BoundStatement Bind(Statement statement)
   {
@@ -181,8 +191,9 @@ internal sealed class Binder
         _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
       };
       EndOccurrences();
-      if (retyped != null)
+      if (retyped != null || recursiveTypesWidened)
       {
+        recursiveTypesWidened = false;
         FixTypes();
         continue;
       }
@@ -420,17 +431,35 @@ internal sealed class Binder
         ReferencesName(compound.Right, cte.Name);
     if (isRecursive)
     {
+      // The columns have the common type of both parts, as UNION ALL types its columns. The recursive part's
+      // types depend on the columns' own, so they start as the initial part's: when the recursive part widens
+      // them, the statement binds again with the wider types. A type only widens, toward TEXT, so that ends.
       var compoundBody = (CompoundBody)cte.Query.Body;
       var initial = BindBody(compoundBody.Left, outer);
-      definition.Columns = RenameColumns(initial.Columns, cte.Columns, cte.Name);
-      definition.Initial = initial;
+      var typed = RenameColumns(initial.Columns, cte.Columns, cte.Name);
+      if (recursiveTypes != null && recursiveTypes.TryGetValue(cte, out var wider))
+        typed = typed.Select((c, i) => c with { Type = wider[i] }).ToList();
+      definition.Columns = typed;
+      definition.Initial = CastColumns(initial, typed);
       definition.Recursive = true;
       definition.RecursiveDistinct = compoundBody.Operator == CompoundOperator.Union;
       scope[cte.Name] = definition;
       var recursive = BindBody(compoundBody.Right, outer);
       if (recursive.Columns.Count != definition.Columns.Count)
         throw ZoneTreeSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
-      definition.Plan = recursive;
+      for (var i = 0; i < typed.Count; ++i)
+      {
+        var type = typed[i].Type;
+        var common = Functions.CommonType([type, recursive.Columns[i].Type]);
+        if (common == SqlType.Null || common == type)
+          continue;
+        recursiveTypes ??= [];
+        if (!recursiveTypes.TryGetValue(cte, out wider))
+          recursiveTypes[cte] = wider = typed.Select(c => c.Type).ToArray();
+        wider[i] = common;
+        recursiveTypesWidened = true;
+      }
+      definition.Plan = CastColumns(recursive, typed);
       if (cte.Query.OrderBy != null || cte.Query.Limit != null)
       {
         // ORDER BY / LIMIT on a recursive CTE apply to the queue; LIMIT bounds the rows produced.
@@ -524,6 +553,20 @@ internal sealed class Binder
       default:
         throw ZoneTreeSqlException.Error("unsupported query body");
     }
+  }
+
+  /// <summary>A plan whose columns are cast to the types of others, as a set operation's sides are.</summary>
+  static LogicalNode CastColumns(LogicalNode plan, List<OutputColumn> columns)
+  {
+    var cast = false;
+    for (var i = 0; i < columns.Count; ++i)
+      cast |= plan.Columns[i].Type != columns[i].Type;
+    if (!cast)
+      return plan;
+    var expressions = new List<BoundExpr>(columns.Count);
+    for (var i = 0; i < columns.Count; ++i)
+      expressions.Add(CastColumn(i, plan.Columns[i].Type, columns[i].Type));
+    return new LogicalProject { Input = plan, Expressions = expressions, Columns = plan.Columns.Select((c, i) => c with { Type = columns[i].Type }).ToList() };
   }
 
   static BoundExpr CastColumn(int index, SqlType from, SqlType to)
@@ -1616,23 +1659,27 @@ internal sealed class Binder
   /// others bind again as before. Where a parameter's contexts agree, it has their type, and a result column
   /// takes it too. Where they disagree, it keeps its value's type and each occurrence converts the value to
   /// its context's, as it would convert alone; a statement planned so plans again for a value of another
-  /// type. Without a value, which is NULL then, it has the first context's type.
+  /// type. Without a value, which is NULL then, it has the first context's type. With none to fix, as when only
+  /// a recursive CTE's types widened, every parameter binds again as before.
   /// </summary>
   void FixTypes()
   {
     if (fixedTypes == null || fixedTypes.Length < parameterTypes.Length)
       Array.Resize(ref fixedTypes, parameterTypes.Length);
-    foreach (var slot in retyped)
+    if (retyped != null)
     {
-      var type = contextTypes[slot];
-      if (conflicts != null && conflicts.Contains(slot))
+      foreach (var slot in retyped)
       {
-        hinted.Add(slot);
-        var hint = Hint(slot);
-        if (hint != SqlType.Null)
-          type = hint;
+        var type = contextTypes[slot];
+        if (conflicts != null && conflicts.Contains(slot))
+        {
+          hinted.Add(slot);
+          var hint = Hint(slot);
+          if (hint != SqlType.Null)
+            type = hint;
+        }
+        fixedTypes[slot] = type;
       }
-      fixedTypes[slot] = type;
     }
     fixedTypes.CopyTo(parameterTypes, 0);
     Array.Clear(contextTypes);

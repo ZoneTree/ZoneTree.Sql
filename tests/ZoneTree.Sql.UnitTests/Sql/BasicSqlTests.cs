@@ -221,6 +221,35 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(Query("WITH t(a, b) AS (VALUES (1, 2), (3, 4)) SELECT b FROM t WHERE a = 3"), Is.EqualTo("4"));
   }
 
+  /// <summary>
+  /// A recursive CTE's columns have the common type of its two parts, as UNION ALL's columns do: a recursive part
+  /// that makes wider values widens them, and the other part's values convert. Without a common type, the
+  /// recursive part's values are cast to the initial part's type, as UNION ALL casts its right side.
+  /// </summary>
+  [Test]
+  public void ARecursiveCteHasTheCommonTypeOfItsParts()
+  {
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 0.5 FROM c WHERE x < 3) SELECT x, typeof(x) FROM c"),
+        Is.EqualTo("1|real\n1.5|real\n2|real\n2.5|real\n3|real"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x + 0.5 FROM c WHERE x < 2) SELECT x FROM c"), Is.EqualTo("1\n1.5\n2"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1.5 UNION ALL SELECT 2 FROM c WHERE x < 2) SELECT x, typeof(x) FROM c"),
+        Is.EqualTo("1.5|real\n2|real"));
+    Assert.That(Query("WITH RECURSIVE c(x, n) AS (SELECT NULL, 1 UNION ALL SELECT n * 2, n + 1 FROM c WHERE n < 3) SELECT x, typeof(x), n FROM c"),
+        Is.EqualTo("NULL|null|1\n2|integer|2\n4|integer|3"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x || 'a' FROM c WHERE length(x) < 3) SELECT x, typeof(x) FROM c"),
+        Is.EqualTo("1|text\n1a|text\n1aa|text"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 19223372036854775808 FROM c WHERE x < 30000) SELECT count(*), typeof(sum(x)) FROM c"),
+        Is.EqualTo("2|real"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + ?1 FROM c WHERE x < 2) SELECT x FROM c", 0.5), Is.EqualTo("1\n1.5\n2"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT x'01' UNION ALL SELECT 5 FROM c WHERE x = x'01') SELECT hex(x) FROM c"), Is.EqualTo("01\n35"));
+    // Two recursive CTEs, the second over the first, and in a view.
+    const string twice = "WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x + 0.5 FROM a WHERE x < 2), " +
+        "b(y) AS (SELECT 0 UNION ALL SELECT y + (SELECT max(x) FROM a) FROM b WHERE y < 2) SELECT y, typeof(y) FROM b";
+    Assert.That(Query(twice), Is.EqualTo("0|real\n2|real"));
+    Exec("CREATE VIEW v AS " + twice);
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("0|real\n2|real"));
+  }
+
   [Test]
   public void DdlChanges()
   {

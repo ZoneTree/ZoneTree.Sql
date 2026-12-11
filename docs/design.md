@@ -690,6 +690,11 @@ standard, with PostgreSQL as the reference.
   override it.
 - **Booleans:** comparisons produce `BOOLEAN`. A boolean reads as `1` or `0` through integer accessors and in
   the SLT runner, and as `bool` through `GetBoolean` and `GetValue`.
+- **Compound queries:** the columns of `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` have the common type of
+  both sides: numbers widen, `DATE` and `TIMESTAMP` meet in `TIMESTAMP`, and other types in `TEXT`. Without one,
+  the right side is cast to the left side's type. A recursive CTE's columns are typed so over its initial and
+  recursive parts; since the recursive part's types depend on the columns', the statement binds again while
+  they widen.
 - **Truth values:** a condition, `NOT`, `AND`, `OR` and `CAST(x AS BOOLEAN)` take a number, or the 64-bit form
   of a `BOOLEAN`, `DATE`, `TIME` or `TIMESTAMP`, as true when it is not zero, and `TEXT` and `BLOB` by their
   leading number, as SQLite does. A `UUID` has no truth value: it fails with `Mismatch`.
