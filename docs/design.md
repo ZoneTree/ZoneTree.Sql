@@ -1007,9 +1007,10 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
     (`ParallelScan.Partitions`) and start their workers, and by the window functions, `CREATE INDEX`'s
     backfill and sort, `ANALYZE` and the truncate's count (§5.8). A plan never holds it, so a prepared
     statement follows a change at its next execution.
-  - Planning reads the database's option instead, for what a plan is built of: whether a hash join's build
-    side is gathered in parallel, and the join order's costs (§8.4). A session whose degree is 1 runs such a
-    plan serially; a session above a database option of 1 gets no parallel build sides.
+  - A hash join's build side over a table large enough to split is planned to be gathered in parallel, and
+    each execution gathers it with the session's degree, serially at 1, as the other parallel operators do.
+  - Planning reads the database's option for the join order's costs alone (§8.4): a plan's shape may follow
+    the option, its parallelism follows the session.
 
 ### 9.7 Cancellation and timeouts
 

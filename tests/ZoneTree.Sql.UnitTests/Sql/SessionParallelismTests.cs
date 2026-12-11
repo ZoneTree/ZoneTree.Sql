@@ -91,6 +91,46 @@ public sealed partial class SessionParallelismTests
   }
 
   [Test]
+  public void AJoinsBuildSideFollowsTheSessionsDegree()
+  {
+    // The database's option runs serially; a session that raises its degree gathers a build side in parallel.
+    using var serialDb = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, MaxDegreeOfParallelism = 1, ForceParallelPartitions = 7, ParallelScanThreshold = 0 });
+    using var s = serialDb.OpenSession();
+    s.Execute("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("INSERT INTO a SELECT value, value % 1000 FROM generate_series(1, 20000)");
+    s.Execute("INSERT INTO b SELECT value, value FROM generate_series(1, 5000)");
+    const string Sql = "SELECT a.id, b.id FROM a JOIN b ON a.k = b.k";
+    long BuildLoops()
+    {
+      using var q = s.Prepare("EXPLAIN ANALYZE " + Sql);
+      long loops = -1;
+      while (q.Step())
+      {
+        var detail = q.GetString(3);
+        if (detail.StartsWith("SCAN b", StringComparison.Ordinal))
+          loops = long.Parse(Measured().Match(detail).Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+      }
+      return loops;
+    }
+    using var join = s.Prepare(Sql);
+    int Count()
+    {
+      var n = 0;
+      while (join.Step())
+        ++n;
+      join.Reset();
+      return n;
+    }
+    Assert.That((Count(), BuildLoops()), Is.EqualTo((19_980, 1L)));
+    s.MaxDegreeOfParallelism = 4;
+    Assert.That(BuildLoops(), Is.GreaterThan(1));
+    Assert.That(Count(), Is.EqualTo(19_980), "the prepared statement, planned serially");
+    s.MaxDegreeOfParallelism = 1;
+    Assert.That((Count(), BuildLoops()), Is.EqualTo((19_980, 1L)));
+  }
+
+  [Test]
   public void EachSessionHasItsOwnDegree()
   {
     using var other = db.OpenSession();

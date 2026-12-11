@@ -609,11 +609,12 @@ internal sealed partial class Planner
 
   /// <summary>
   /// A hash join's build side, read in parallel when it is a pipeline over a table large
-  /// enough to split; built holds the side, already planned once.
+  /// enough to split; built holds the side, already planned once. Whether it is read in
+  /// parallel is decided per execution, by the session's degree (ParallelScan.Partitions).
   /// </summary>
   internal Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
   {
-    if ((database?.Options.DegreeOfParallelism ?? 1) <= 1 || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
+    if (database == null || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
       return built;
     var scan = node;
     while (scan is LogicalFilter or LogicalProject or LogicalTrim)
