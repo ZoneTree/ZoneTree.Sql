@@ -34,15 +34,18 @@ and let queries run vectorized on every core.
 dotnet add package ZoneTree.Sql
 ```
 
-The `ztsql` shell is a .NET tool, for .NET 11:
+The `ztsql` shell is a native .NET tool:
 
 ```bash
 dotnet tool install -g ZoneTree.Sql.Cli
 ```
 
-Or download it as a native executable, which needs no .NET and starts in milliseconds, from the
-[releases](https://github.com/ZoneTree/ZoneTree.Sql/releases): Linux (x64, Arm64; glibc 2.39 or later), macOS
-(Intel, Apple silicon) and Windows (x64). On macOS, a downloaded `ztsql` runs after
+It installs a native executable, which starts in milliseconds and needs no .NET runtime, on Linux (x64,
+Arm64; glibc 2.39 or later), macOS (Intel, Apple silicon) and Windows (x64), and the JIT build, which needs
+.NET 11, on other platforms. Installing takes the .NET 10 SDK or later.
+
+The [releases](https://github.com/ZoneTree/ZoneTree.Sql/releases) also have the native executables to
+download, which need no .NET at all. On macOS, a downloaded `ztsql` runs after
 `xattr -d com.apple.quarantine ztsql`, since it is not notarized.
 
 ## Quick start
@@ -334,7 +337,7 @@ A native `ztsql` for the machine you are on (Native AOT needs
 zlib on Linux, Xcode's command line tools on macOS, Visual Studio's C++ tools on Windows):
 
 ```bash
-dotnet publish tools/ZoneTree.Sql.Cli -c Release --use-current-runtime -p:Native=true -o publish
+dotnet publish tools/ZoneTree.Sql.Cli -c Release --use-current-runtime -o publish
 ```
 
 ## Contributing

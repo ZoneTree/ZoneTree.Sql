@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - name: Publish ztsql natively
-        run: dotnet publish tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj -c Release --use-current-runtime -p:Native=true -o publish
+        run: dotnet publish tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj -c Release --use-current-runtime -o publish
       - name: Check native ztsql
         shell: bash
         run: |

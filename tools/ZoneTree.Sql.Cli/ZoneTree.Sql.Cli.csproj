@@ -10,17 +10,30 @@
     <RootNamespace>ZoneTree.Sql.Cli</RootNamespace>
     <PackageId>ZoneTree.Sql.Cli</PackageId>
     <Description>ztsql: an interactive shell for ZoneTree.Sql databases.</Description>
-    <PackAsTool>true</PackAsTool>
-    <ToolCommandName>ztsql</ToolCommandName>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsAotCompatible>true</IsAotCompatible>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <!-- dotnet publish -c Release -r linux-x64 -p:Native=true makes a native executable that
-         starts without JIT. PublishAot set here, not on the command line, stays out of the
-         referenced projects, some of whose target frameworks have no AOT. -->
-    <PublishAot Condition="'$(Native)' == 'true'">true</PublishAot>
+    <!-- Published with Native AOT: dotnet publish -r <rid> makes a native executable that starts without
+         JIT. Set here, not on the command line, PublishAot stays out of the referenced projects. -->
+    <PublishAot>true</PublishAot>
+    <!-- A native .NET tool. dotnet pack -r <rid>, on that platform's OS, packs ZoneTree.Sql.Cli.<rid> with
+         the native executable; dotnet pack packs ZoneTree.Sql.Cli, which names them, with the package
+         for the machine it runs on; dotnet pack -r any packs the JIT build for every other platform.
+         dotnet tool install (.NET 10 SDK or later) takes the package for its platform. -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ztsql</ToolCommandName>
+    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;any</ToolPackageRuntimeIdentifiers>
+    <!-- A native executable has no managed symbols to publish. -->
+    <IncludeSymbols>false</IncludeSymbols>
+  </PropertyGroup>
+
+  <!-- A native build ships the executable alone: its debug symbols (.dbg, .dSYM, .pdb) would triple the
+       download, and the referenced projects' .pdb files are of no use to it. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'any'">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
 
   <ItemGroup>
