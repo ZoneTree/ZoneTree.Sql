@@ -67,6 +67,74 @@ public sealed class JsonTests : SqlTestBase
         Is.EqualTo("1|0|0|7|0"));
   }
 
+  /// <summary>
+  /// A value of another type than TEXT is read as JSON in its text, as SQLite reads a number: 214 is the
+  /// number 214, and the text of a DATE or a UUID is malformed JSON. A BLOB is not JSON.
+  /// </summary>
+  [Test]
+  public void ReadsAValueOfAnotherTypeInItsText()
+  {
+    Assert.That(Query("SELECT json_extract(214, '$.a'), json_extract(214, '$'), json(214), json_type(214), json_type(1.5), json_valid(214), " +
+        "json_valid(1.5), json_error_position(214), json_array_length(214), json_set(7, '$', 8)"),
+        Is.EqualTo("NULL|214|214|integer|real|1|1|0|0|8"));
+    Assert.That(Query("SELECT key, value, type FROM json_each(214)"), Is.EqualTo("NULL|214|integer"));
+    var values = new (object Value, string Extracted)[]
+    {
+      (214L, "214"), (2.5, "2.5"), (1.50m, "1.5"), (true, "1"), (new DateOnly(2024, 2, 29), null), (new TimeOnly(12, 0), null),
+      (new DateTime(2024, 2, 29), null), (Guid.Parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), null), (new byte[] { 0x31 }, "BLOB"),
+    };
+    foreach (var (value, extracted) in values)
+    {
+      var name = $"{value.GetType().Name} {value}";
+      if (extracted == null)
+      {
+        Assert.That(() => Query("SELECT json_extract(?1, '$')", value), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("malformed JSON"), name);
+        Assert.That(Query("SELECT json_valid(?1)", value), Is.EqualTo("0"), name);
+        Assert.That(Query("SELECT json_error_position(?1) > 0", value), Is.EqualTo("1"), name);
+      }
+      else if (extracted == "BLOB")
+        Assert.That(() => Query("SELECT json_extract(?1, '$')", value), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("JSON cannot hold BLOB values"), name);
+      else
+      {
+        Assert.That(Query("SELECT json_extract(?1, '$'), json_valid(?1), json_error_position(?1)", value), Is.EqualTo($"{extracted}|1|0"), name);
+        Assert.That(Query("SELECT value FROM json_each(?1)", value), Is.EqualTo(extracted), name);
+      }
+    }
+  }
+
+  /// <summary>
+  /// JSON text is UTF-8: TEXT whose bytes are not, as SqlValue.Text and BindUtf8 take them unchecked, is
+  /// malformed JSON, wherever the bytes are; json_error_position counts the characters before the first.
+  /// </summary>
+  [Test]
+  public void TextThatIsNotUtf8IsMalformed()
+  {
+    var key = Types.SqlValue.Text([.. "{\""u8, 0x89, .. "\":1}"u8]);
+    var value = Types.SqlValue.Text([.. "{\"a\":[1,\"é"u8, 0xC3, .. "\"]}"u8]);
+    foreach (var sql in new[]
+    {
+      "SELECT json_extract(?1, '$.a')", "SELECT json_extract(?1, '$')", "SELECT json_extract(?1, '$.a[1]')", "SELECT json(?1)",
+      "SELECT json_type(?1, '$.a')", "SELECT ?1 ->> '$.a'", "SELECT json_set(?1, '$.b', 2)", "SELECT json_remove(?1, '$.a')",
+      "SELECT json_patch(?1, '{}')", "SELECT json_array_length(?1)", "SELECT value FROM json_each(?1)", "SELECT key FROM json_tree(?1)",
+    })
+    {
+      foreach (var text in new[] { key, value })
+      {
+        using var s = Session.Prepare(sql);
+        s.Bind(1, text);
+        var e = Assert.Throws<ZoneTreeSqlException>(() => s.Step(), sql);
+        Assert.That(e.Message, Is.EqualTo("malformed JSON"), sql);
+      }
+    }
+    using var check = Session.Prepare("SELECT json_valid(?1) || '|' || json_error_position(?1)");
+    foreach (var (text, result) in new[] { (key, "0|3"), (value, "0|11") })
+    {
+      check.Bind(1, text);
+      Assert.That(check.Step(), Is.True);
+      Assert.That(check.GetString(0), Is.EqualTo(result));
+    }
+  }
+
   [Test]
   public void Aggregates()
   {

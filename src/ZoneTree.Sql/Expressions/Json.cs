@@ -28,22 +28,32 @@ internal static class Json
     public readonly JsonNode Root = root;
   }
 
+  /// <summary>
+  /// An SQL value as JSON text, in UTF-8: the bytes of TEXT and of a BLOB, and the text of another type, as
+  /// SQLite reads a number as JSON.
+  /// </summary>
+  public static ReadOnlySpan<byte> TextOf(in SqlValue value) =>
+      value.Type.Physical() == PhysicalType.Bytes ? value.Span : Encoding.UTF8.GetBytes(value.ToString());
+
   public static Document Parse(in SqlValue text)
   {
     if (text.Type == SqlType.Blob)
       throw ZoneTreeSqlException.Error("JSON cannot hold BLOB values");
-    try
-    {
-      return new Document(JsonNode.Parse(text.Span, nodeOptions: null, documentOptions: DocumentOptions));
-    }
-    catch (JsonException)
-    {
+    if (!TryParse(TextOf(text), out var root, out _))
       throw ZoneTreeSqlException.Error("malformed JSON");
-    }
+    return new Document(root);
   }
 
   public static bool TryParse(ReadOnlySpan<byte> text, out JsonNode root, out long errorPosition)
   {
+    // JSON text is UTF-8. System.Text.Json reads a string's bytes as UTF-8 only when the string is taken, a
+    // value or a key, and fails there: text that is not UTF-8 is malformed from its first byte that is not.
+    if (!System.Text.Unicode.Utf8.IsValid(text))
+    {
+      root = null;
+      errorPosition = InvalidUtf8Position(text);
+      return false;
+    }
     try
     {
       root = JsonNode.Parse(text, nodeOptions: null, documentOptions: DocumentOptions);
@@ -56,6 +66,18 @@ internal static class Json
       errorPosition = ErrorPosition(text, e);
       return false;
     }
+  }
+
+  /// <summary>The 1-based character position of the first byte that is not UTF-8, as json_error_position reports it.</summary>
+  static long InvalidUtf8Position(ReadOnlySpan<byte> text)
+  {
+    long characters = 0;
+    while (Rune.DecodeFromUtf8(text, out var rune, out var consumed) == OperationStatus.Done)
+    {
+      characters += rune.Utf16SequenceLength;
+      text = text[consumed..];
+    }
+    return characters + 1;
   }
 
   /// <summary>The 1-based character position of a parse error, as json_error_position reports.</summary>
@@ -423,9 +445,9 @@ internal static class JsonFunctions
   {
     Functions.Register("json", 1, 1, t => Make("json", SqlType.Text, 1, static (a, _) => Json.Text(Json.Parse(a[0]).Root), producesJson: true));
     Functions.Register("json_valid", 1, 2, t => Make("json_valid", SqlType.Integer, t.Length,
-        static (a, c) => SqlValue.Integer(a[0].Type != SqlType.Blob && Json.TryParse(a[0].Span, out _, out _) ? 1 : 0)));
+        static (a, c) => SqlValue.Integer(a[0].Type != SqlType.Blob && Json.TryParse(Json.TextOf(a[0]), out _, out _) ? 1 : 0)));
     Functions.Register("json_error_position", 1, 1, t => Make("json_error_position", SqlType.Integer, 1,
-        static (a, c) => SqlValue.Integer(Json.TryParse(a[0].Span, out _, out var p) ? 0 : p)));
+        static (a, c) => SqlValue.Integer(Json.TryParse(Json.TextOf(a[0]), out _, out var p) ? 0 : p)));
     Functions.Register("json_type", 1, 2, t => Make("json_type", SqlType.Text, t.Length, static (a, _) =>
     {
       var root = Json.Parse(a[0]).Root;
