@@ -367,10 +367,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>
   /// Whether a statement takes the writer gate in serialized-writer mode, so an async method can await
-  /// it first: autocommit DML, BEGIN IMMEDIATE and EXCLUSIVE, SAVEPOINT, and the first write of a
-  /// transaction. DDL is left out: it takes the DDL gate before the writer gate, and taking them the
-  /// other way round could deadlock. So is an autocommit DELETE without WHERE, which may run as a
-  /// truncate, which takes no writer gate (<see cref="TryTruncate"/>).
+  /// it first: autocommit DML, BEGIN IMMEDIATE and EXCLUSIVE, SAVEPOINT, the first write of a
+  /// transaction, and EXPLAIN ANALYZE of such DML, which runs it. DDL is left out: it takes the DDL gate
+  /// before the writer gate, and taking them the other way round could deadlock. So is an autocommit
+  /// DELETE without WHERE, which may run as a truncate, which takes no writer gate (<see cref="TryTruncate"/>).
   /// </summary>
   internal bool NeedsWriterGate(Statement syntax)
   {
@@ -383,6 +383,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       InsertStatement or UpdateStatement or SavepointStatement => writable,
       DeleteStatement d => writable && (explicitActive || d.Where != null || d.Returning != null || d.OrderBy != null || d.Limit != null),
       BeginStatement b => !explicitActive && b.Mode != TransactionMode.Deferred && !b.ReadOnly,
+      ExplainStatement { Analyze: true } e => NeedsWriterGate(e.Statement),
       _ => false,
     };
   }

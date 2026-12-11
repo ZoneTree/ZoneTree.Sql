@@ -462,7 +462,8 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   - A transaction keeps the gate until its commit is visible, also while an async method awaits the
     commit's sync (§5.5), so the next writer's snapshot holds the commit.
   - The async methods (§10.1) await the gate before the statement that takes it, which then finds it held,
-    and again before an autocommit statement's attempt that follows a wait of its retries. They take it
+    `EXPLAIN ANALYZE` of such a statement included, and again before an autocommit statement's attempt that
+    follows a wait of its retries. They take it
     synchronously, as the synchronous methods do, in three cases: DDL, which takes the DDL gate first, so
     taking the writer gate ahead could deadlock; an autocommit `DELETE` without `WHERE`, which may run as a
     truncate (§5.8) and take no gate; and an autocommit statement's attempt that follows a failed one at

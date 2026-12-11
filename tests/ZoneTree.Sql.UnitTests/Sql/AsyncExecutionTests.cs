@@ -852,6 +852,29 @@ public sealed class AsyncDurableTests
   }
 
   [Test]
+  public async Task ExplainAnalyzeOfDmlAwaitsTheWriterGate()
+  {
+    using var db = Open(WriteConcurrency.Serialized);
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    a.Execute("BEGIN IMMEDIATE");
+    b.BusyTimeout = TimeSpan.FromSeconds(2);
+    var watch = Stopwatch.StartNew();
+    var explain = b.ExecuteAsync("EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1)");
+    Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(1)), "the call returns while it waits");
+    Assert.That(explain.IsCompleted, Is.False);
+    a.Execute("COMMIT");
+    await explain;
+    Assert.That(a.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(1L));
+    // EXPLAIN alone runs nothing and takes no gate.
+    a.Execute("BEGIN IMMEDIATE");
+    var plain = b.ExecuteAsync("EXPLAIN INSERT INTO t VALUES (2, 2)");
+    Assert.That(plain.IsCompletedSuccessfully, Is.True);
+    a.Execute("ROLLBACK");
+  }
+
+  [Test]
   public async Task ImmediateTransactionsDoNotConflictWhileACommitSyncs()
   {
     // In serialized-writer mode, a commit awaiting its sync keeps the writer gate until it is visible,
