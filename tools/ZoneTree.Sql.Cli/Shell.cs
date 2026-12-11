@@ -983,21 +983,23 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     RemoteServer next;
     if (string.IsNullOrEmpty(address.User) || address.Password != null)
       next = RemoteServer.Connect(address);
-    else if (address.TlsClientCertificate == null || Environment.GetEnvironmentVariable("ZTSQL_PASSWORD") is { Length: > 0 })
+    else if (address.TlsClientCertificate == null && string.IsNullOrEmpty(address.UnixSocket)
+        || Environment.GetEnvironmentVariable("ZTSQL_PASSWORD") is { Length: > 0 })
     {
       address.Password = Password(address);
       next = RemoteServer.Connect(address);
     }
     else
     {
-      // A client certificate may be the whole login (a certificate-only user): the password is asked for only
-      // when the server wants one too.
+      // A client certificate may be the whole login (a certificate-only user), and so may a Unix socket's peer
+      // check of who runs ztsql: the password is asked for only when the server wants one.
       try
       {
         next = RemoteServer.Connect(address);
       }
-      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Perm && console.ReadPassword != null)
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Perm)
       {
+        // Without a terminal to ask on, this says how to give the password.
         address.Password = Password(address);
         next = RemoteServer.Connect(address);
       }

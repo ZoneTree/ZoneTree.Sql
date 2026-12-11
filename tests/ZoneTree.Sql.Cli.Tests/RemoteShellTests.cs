@@ -689,6 +689,35 @@ public class RemoteShellTests
   }
 
   [Test]
+  public async Task APeerLoginNeedsNoPassword()
+  {
+    if (!OperatingSystem.IsLinux())
+    {
+      Assert.Ignore("Peer credentials are Linux's.");
+      return;
+    }
+    // The user running the tests logs in as itself; the kernel tells the server who that is.
+    var me = Environment.UserName;
+    host.Users[me] = ZoneTreeSqlServerUser.Create(me, "unused-secret", new Dictionary<string, ZoneTreeSqlRole> { ["main"] = ZoneTreeSqlRole.Read });
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    var peerSocket = Path.Combine(Path.GetTempPath(), $"zt-{Guid.NewGuid():N}"[..11] + ".sock");
+    var options = new ZoneTreeSqlServerOptions { Users = host, UnixPeerLogins = true };
+    options.EndPoints.Add(new UnixDomainSocketEndPoint(peerSocket));
+    options.Databases["main"] = database;
+    await using (await ZoneTreeSqlServer.StartAsync(options))
+    {
+      var answers = new Answers();
+      var result = Run(null, answers, "--csv", $"zt+unix://{me}@{peerSocket}?database=main", "SELECT 7 AS n");
+      Assert.That((result.Error, result.Out), Is.EqualTo(("", "n\n7\n")));
+      Assert.That(answers.Prompts, Is.Empty);
+      // Another user's name is refused, even with its password.
+      var other = Assert.Throws<ZoneTreeSqlException>(() => Run(null, new Answers(AdminPassword), $"zt+unix://{Admin}@{peerSocket}?database=main", "SELECT 1"));
+      Assert.That(other.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Perm));
+    }
+    File.Delete(peerSocket);
+  }
+
+  [Test]
   public void ACertificateUserNeedsAServerThatBindsThem()
   {
     var result = RunAsAdmin(".set-user bot --certificate\n.set-user bot --certificate --keep-password\n");

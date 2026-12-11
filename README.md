@@ -197,6 +197,8 @@ ztsql --server "Server=db.example.com;Database=shop;User=ada;Tls=VerifyFull;Tls 
 ```
 
 A user's password comes from `ZTSQL_PASSWORD`, or ztsql asks for it without echoing it; an address takes none.
+Over a Unix socket, or with a client certificate, ztsql asks only when the server wants a password: a server's
+peer logins and certificate-only users need none.
 An address's query sets the client's connection string keys, such as `?tls=VerifyCA&tlsrootcertificate=ca.pem`.
 Statements, scripts, every output mode, `.tables`, `.schema`, `.describe`, `EXPLAIN`, transactions, `.import`
 (batches of inserts in one transaction), `.dump` and `.backup` work as they do on a file (a server places its
