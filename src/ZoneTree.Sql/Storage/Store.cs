@@ -261,10 +261,24 @@ internal sealed class Store : IDisposable
   /// <summary>Moves memory segments to disk and waits for the merges (tests, VACUUM).</summary>
   public void Checkpoint()
   {
-    treeMaintainer.EvictToDisk();
-    // Waits for the bottom segments merges that the merges start too.
-    treeMaintainer.WaitForBackgroundThreads();
-    systemMaintainer.EvictToDisk();
-    systemMaintainer.WaitForBackgroundThreads();
+    Settle(treeMaintainer, Tree.Maintenance.ZoneTree.Maintenance);
+    Settle(systemMaintainer, System.Maintenance);
+  }
+
+  /// <summary>
+  /// Moves a tree's memory segments to disk and waits for its merges, the bottom segments' merges they start
+  /// included; again while read-only segments are left. A merge that was running when this began, or that
+  /// CancelMerges stopped, refuses the merge asked for here and can end without merging them, and nothing
+  /// starts another. A tree whose merges keep failing is left after a bounded number of rounds.
+  /// </summary>
+  static void Settle<TKey, TValue>(IMaintainer maintainer, IZoneTreeMaintenance<TKey, TValue> maintenance)
+  {
+    for (var round = 0; round < 100; ++round)
+    {
+      maintainer.EvictToDisk();
+      maintainer.WaitForBackgroundThreads();
+      if (maintenance.ReadOnlySegments.Count == 0)
+        return;
+    }
   }
 }
