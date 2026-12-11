@@ -51,7 +51,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
 | Large values | Spill to overflow pages; `sqlite3_blob` reads part of one by rowid, and Microsoft.Data.Sqlite's `GetStream` uses it when the results hold the row's rowid | Past `Out Of Row Threshold` (4096 bytes), stored in 64 KiB chunks out of row (design §3.1). ADO.NET's `GetStream`, `GetBytes` and `GetChars` read only the chunks a part needs, for any value a query returns unchanged, with or without the rowid in the results; in a read-write transaction the query reads whole values |
 | A database | One file | A directory, or one file with `Single File=True` (a ZoneTree single-file container, design §2.7) |
-| `sqlite_version()` | The version of the SQLite library | Always `3.46.0`: the SQLite feature level ZoneTree.Sql speaks, for tools and ORMs that check the version before they use newer syntax such as `RETURNING`, `DROP COLUMN`, `STRICT` tables or `->>`. It is not the engine. `zonetree_sql_version()` returns ZoneTree.Sql's own version, and ztsql's `.info` shows both |
+| `sqlite_version()` | The version of the SQLite library | Always `3.46.0`: the SQLite feature level ZoneTree.Sql speaks, for tools and ORMs that check the version before they use newer syntax such as `RETURNING`, `DROP COLUMN`, `STRICT` tables or `->>`. It is not the engine. `zonetree_sql_version()` returns ZoneTree.Sql's own version, which ztsql's `.info` shows |
 
 ## Results in sqllogictest
 

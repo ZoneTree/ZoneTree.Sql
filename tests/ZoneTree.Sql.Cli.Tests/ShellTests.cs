@@ -193,11 +193,11 @@ public class ShellTests
   }
 
   [Test]
-  public void InfoSaysTheEngineIsNotSqliteAndWhatSqliteVersionMeans()
+  public void InfoShowsTheEngineAndTheDialect()
   {
     var result = Run(null, ".info\n", "--memory");
-    Assert.That(result.Out, Does.Match(@"Engine\s+ZoneTree\.Sql \S+ on ZoneTree . not SQLite"));
-    Assert.That(result.Out, Does.Match(@"Dialect\s+SQLite SQL with strict types . sqlite_version\(\) reports 3\.\d+\.\d+, the SQLite feature level tools can rely on"));
+    Assert.That(result.Out, Does.Match(@"(?m)^Engine\s+ZoneTree\.Sql \S+ on ZoneTree$"));
+    Assert.That(result.Out, Does.Match(@"(?m)^Dialect\s+SQLite SQL with strict types$"));
   }
 
   [Test]
