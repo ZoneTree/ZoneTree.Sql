@@ -19,7 +19,15 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   readonly ConcurrentDictionary<int, TableRuntime> runtimes = new();
 
-  readonly ConcurrentDictionary<string, List<Statement>> parseCache = new();
+  /// <summary>
+  /// The parse cache's newer generation, which takes the texts the sessions parse, and its older (<see cref="Parse"/>).
+  /// </summary>
+  volatile ParseGeneration parsed = new();
+
+  volatile ParseGeneration parsedBefore = new();
+
+  /// <summary>Held by the thread that turns the parse cache's generations (<see cref="TurnParseCache"/>).</summary>
+  readonly Lock parseCacheTurn = new();
 
   readonly ConcurrentDictionary<IndexDef, VExpr> partialIndexPredicates = new();
 
@@ -290,14 +298,75 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     }
   }
 
+  /// <summary>The most texts the parse cache keeps: half in each generation.</summary>
+  internal const int ParseCacheTexts = 16_384;
+
+  /// <summary>
+  /// The most bytes the texts in the parse cache hold: half in each generation. A text that would hold more than an
+  /// eighth of a generation's is not kept.
+  /// </summary>
+  internal const long ParseCacheBytes = 64L << 20;
+
+  /// <summary>A text's statements in the parse cache, with the bytes they and the text hold.</summary>
+  sealed class ParsedText(List<Statement> statements, long bytes) : List<Statement>(statements)
+  {
+    public readonly long Bytes = bytes;
+  }
+
+  /// <summary>A generation of the parse cache: its texts, how many, and the bytes they hold.</summary>
+  sealed class ParseGeneration
+  {
+    public readonly ConcurrentDictionary<string, ParsedText> Texts = new();
+
+    int count;
+
+    long bytes;
+
+    /// <summary>Counts a text it took; true when that fills it.</summary>
+    public bool Fills(ParsedText text)
+    {
+      var texts = Interlocked.Increment(ref count);
+      return Interlocked.Add(ref bytes, text.Bytes) >= ParseCacheBytes / 2 || texts >= ParseCacheTexts / 2;
+    }
+  }
+
+  /// <summary>
+  /// The statements of a text, which the sessions share: from the parse cache, or parsed and kept there. A text
+  /// counts the bytes parsing it allocated, a bound of what its statements hold, and its own. The cache keeps two
+  /// generations: the texts parsed, and those the older generation kept and a session takes, go to the newer. When
+  /// the newer is full, the older is dropped and the newer takes its place, so a text stays while sessions take it
+  /// once a generation, and a text found in the newer costs one lookup.
+  /// </summary>
   internal List<Statement> Parse(string sql)
   {
-    if (parseCache.TryGetValue(sql, out var statements))
-      return statements;
-    statements = SqlParser.Parse(sql);
-    if (parseCache.Count < 16_384)
-      parseCache.TryAdd(sql, statements);
-    return statements;
+    var newer = parsed;
+    if (newer.Texts.TryGetValue(sql, out var cached))
+      return cached;
+    if (!parsedBefore.Texts.TryGetValue(sql, out cached))
+    {
+      var allocated = GC.GetAllocatedBytesForCurrentThread();
+      var statements = SqlParser.Parse(sql);
+      var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated + 2L * sql.Length + 24;
+      if (bytes > ParseCacheBytes / 16)
+        return statements;
+      cached = new ParsedText(statements, bytes);
+    }
+    if (newer.Texts.TryAdd(sql, cached) && newer.Fills(cached))
+      TurnParseCache(newer);
+    return cached;
+  }
+
+  /// <summary>Drops the parse cache's older generation, and makes a full newer one the older.</summary>
+  void TurnParseCache(ParseGeneration full)
+  {
+    lock (parseCacheTurn)
+    {
+      // Another thread turned it.
+      if (parsed != full)
+        return;
+      parsedBefore = full;
+      parsed = new ParseGeneration();
+    }
   }
 
   internal TableRuntime Runtime(TableDef table) => runtimes.GetOrAdd(table.StorageId, static _ => new TableRuntime());

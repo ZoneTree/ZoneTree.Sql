@@ -815,6 +815,12 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   planning, and after `ANALYZE`. A statement also binds again when a parameter that took its type from its
   value, or that had none, gets a value of another type; a NULL runs the plan it has. A plan with a `LIKE`
   binds again when `PRAGMA case_sensitive_like` changed since it was bound, as the programs of triggers do.
+- **Parsing:** the database keeps the syntax trees of the texts its sessions parse, which they share, so a text
+  is parsed once. It keeps up to 16,384 texts and 64 MiB, a text counting the bytes parsing it allocated, in two
+  generations: a text parsed, or taken from the older generation, goes to the newer, and when the newer is full
+  the older is dropped and the newer takes its place. So a text stays while it is used once a generation, and a
+  lookup of a text in the newer costs what one lookup does. A text that would take more than an eighth of a
+  generation is parsed and not kept.
 
 ## 9. Execution engine
 
