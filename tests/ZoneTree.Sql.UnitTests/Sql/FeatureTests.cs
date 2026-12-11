@@ -53,6 +53,21 @@ public sealed class FeatureTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
   }
 
+  /// <summary>A trigger whose statements failed to bind fails the statement that fired it, and fires again once they bind.</summary>
+  [Test]
+  public void ATriggerThatFailedToBindFiresOnceItBinds()
+  {
+    Exec("CREATE TABLE t (x INTEGER)");
+    Exec("CREATE TABLE log (x INTEGER)");
+    Exec("CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.x); END");
+    Exec("DROP TABLE log");
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES (1)"));
+    Assert.That(e.Message, Is.EqualTo("no such table: log"));
+    Exec("CREATE TABLE log (x INTEGER)");
+    Exec("INSERT INTO t VALUES (1)");
+    Assert.That(Query("SELECT x FROM log"), Is.EqualTo("1"));
+  }
+
   [Test]
   public void CrossTypeLiteralComparisons()
   {

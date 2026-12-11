@@ -158,8 +158,7 @@ internal sealed class DmlExecutor
       // Without recursive triggers a trigger does not fire itself.
       if (active.Contains(trigger))
         continue;
-      EnterTrigger(context);
-      active.Add(trigger);
+      // Bound before it counts as active: one that fails to bind marks nothing, and fires once it binds.
       var program = Program(trigger, table, context);
       var row = program.Row;
       var width = row.Columns.Length / 2;
@@ -173,6 +172,8 @@ internal sealed class DmlExecutor
         row.Columns[width + c].Set(0, in n);
       }
       row.Count = 1;
+      EnterTrigger(context);
+      active.Add(trigger);
       context.PushOuter(row, 0);
       var execution = context.ExecutionId;
       try
