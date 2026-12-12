@@ -1232,7 +1232,31 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     chunk = null;
     done = true;
     EndMemory();
+    ReleaseLargePlan();
   }
+
+  /// <summary>
+  /// At the end of an execution, lets go of a plan whose operators' batches take more than
+  /// <see cref="ZoneTreeSqlOptions.PlanBufferLimit"/> (<see cref="ExecutablePlan.BufferBytes"/>), as a join of many
+  /// tables' does. A statement kept for later, in the session's caches or a server's, then holds its text and
+  /// columns, and the next execution plans again. Every other plan stays, so a statement that runs again plans
+  /// nothing and reuses its batches.
+  /// </summary>
+  void ReleaseLargePlan()
+  {
+    if (plan == null || analyzing)
+      return;
+    var limit = session.Database.Options.PlanBufferLimit;
+    if (limit == 0 || plan.BufferBytes <= limit)
+      return;
+    // The columns stay readable after the execution.
+    EnsureColumns();
+    root = null;
+    plan = null;
+  }
+
+  /// <summary>Whether the statement holds a plan, which its next execution runs without planning (tests).</summary>
+  internal bool HoldsPlan => plan != null;
 
   void SetBuffered((List<OutputColumn> Columns, ColumnStore Rows) result)
   {
@@ -1345,6 +1369,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         root = null;
         if (chunk == null)
           done = true;
+        // The rows are buffered: the plan has done its work.
+        ReleaseLargePlan();
       }
       else
         Done();
@@ -1526,6 +1552,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       session.Untrack(this);
     if (failed)
       IsBroken = IsBroken || false;
+    ReleaseLargePlan();
   }
 
   /// <summary>

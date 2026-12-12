@@ -882,6 +882,12 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   execution takes a state object, pooled per statement.
 - **Effect:** Dapper creates a new command for every call, so the cache matters most there. From the second
   call on, a statement is neither parsed, bound nor planned.
+- **Large plans:** a plan's operators keep their batches between executions, so a statement that runs again
+  allocates nothing for them. A plan whose batches take more than `PlanBufferLimit` (16 MiB by default, an
+  estimate of 2,048 values of each column's type for each operator) goes when an execution ends, and the next
+  execution plans again: only joins of dozens of tables come near the limit (SQLite's `select5.test`, whose
+  64-table joins took tens of MB each), and the session's caches, or a server that keeps a session's
+  statements, would otherwise hold that for every one. Zero keeps every plan.
 - **Re-planning** happens when a descriptor changes, when a referenced table's row count has moved 10× since
   planning, and after `ANALYZE`. A statement also binds again when a parameter that took its type from its
   value, or that had none, gets a value of another type; a NULL runs the plan it has. A plan with a `LIKE`

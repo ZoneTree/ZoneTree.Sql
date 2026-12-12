@@ -10,6 +10,13 @@ namespace ZoneTree.Sql.Planning;
 internal abstract class ExecutablePlan
 {
   public BoundStatement Bound { get; init; }
+
+  /// <summary>
+  /// The memory its operators' batches take once they have run, estimated: a batch of 2,048 values for each column
+  /// of each operator, each value its type's size and a null flag. A statement lets go of a plan past
+  /// ZoneTreeSqlOptions.PlanBufferLimit when an execution ends.
+  /// </summary>
+  public long BufferBytes { get; set; }
 }
 
 internal sealed class QueryPlan : ExecutablePlan
@@ -142,6 +149,7 @@ internal sealed partial class Planner
 
   public ExecutablePlan Build(BoundStatement statement)
   {
+    ExecutablePlan plan;
     switch (statement)
     {
       case BoundQuery q:
@@ -149,17 +157,56 @@ internal sealed partial class Planner
           Require(q.Plan, AllColumns(q.Plan));
           if (ResultReferences)
             LeaveResultValues(q.Plan);
-          return new QueryPlan { Bound = q, Root = BuildOperator(q.Plan), Columns = q.Columns };
+          plan = new QueryPlan { Bound = q, Root = BuildOperator(q.Plan), Columns = q.Columns };
+          break;
         }
       case BoundInsert i:
-        return BuildInsert(i);
+        plan = BuildInsert(i);
+        break;
       case BoundUpdate u:
-        return BuildUpdate(u);
+        plan = BuildUpdate(u);
+        break;
       case BoundDelete d:
-        return BuildDelete(d);
+        plan = BuildDelete(d);
+        break;
       default:
         throw new InvalidOperationException("unknown statement");
     }
+    var root = plan switch
+    {
+      QueryPlan q => q.Root,
+      InsertPlan i => i.Source,
+      UpdatePlan u => u.Source,
+      DeletePlan d => d.Source,
+      _ => null,
+    };
+    plan.BufferBytes = BufferBytes(root);
+    return plan;
+  }
+
+  /// <summary>
+  /// The memory of a column's batch: 2,048 values of its type's size (8 bytes for INTEGER and REAL, 16 for
+  /// DECIMAL, UUID and a reference to TEXT or BLOB bytes) and a null flag each (Vector).
+  /// </summary>
+  static long ColumnBatchBytes(SqlType type) =>
+      DataChunk.DefaultCapacity * ((type.Physical() is PhysicalType.Int64 or PhysicalType.Double ? 8L : 16L) + 1);
+
+  /// <summary>The estimated memory of the batches of an operator tree once it has run (<see cref="ExecutablePlan.BufferBytes"/>).</summary>
+  static long BufferBytes(Operator root)
+  {
+    if (root == null)
+      return 0;
+    long bytes = 0;
+    var pending = new Stack<Operator>();
+    pending.Push(root);
+    while (pending.TryPop(out var op))
+    {
+      foreach (var type in op.Types ?? [])
+        bytes += ColumnBatchBytes(type);
+      foreach (var child in op.Children)
+        pending.Push(child);
+    }
+    return bytes;
   }
 
   static HashSet<int> AllColumns(LogicalNode node) => [.. Enumerable.Range(0, node.Columns.Count)];

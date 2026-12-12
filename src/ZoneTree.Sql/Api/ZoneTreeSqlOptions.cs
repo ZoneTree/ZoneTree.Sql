@@ -104,6 +104,16 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   public int PlanCacheCapacity { get; set; } = 4096;
 
+  /// <summary>
+  /// The most memory, in bytes, the batches of a statement's plan may take and stay with the statement between
+  /// executions. A statement keeps its plan, so it runs again without planning and reuses the plan's batches; a
+  /// plan estimated past this limit (a batch of 2,048 values for each column of each operator), as a join of
+  /// dozens of tables is, goes when an execution ends, and the next execution plans again. The session's caches
+  /// and a server keep many statements, so the limit bounds what each holds. 16 MiB by default, which no plan of
+  /// a few joins comes near; zero keeps every plan.
+  /// </summary>
+  public long PlanBufferLimit { get; set; } = 16L << 20;
+
   /// <summary>Every n-th disk record is kept in memory to narrow searches. Smaller is faster and uses more memory: 64 reads points 20% faster than ZoneTree's default 1024 (docs/perf.md).</summary>
   public int SparseArrayStepSize { get; set; } = 64;
 
