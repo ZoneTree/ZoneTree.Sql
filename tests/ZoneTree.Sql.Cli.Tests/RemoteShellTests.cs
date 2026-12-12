@@ -158,6 +158,13 @@ public class RemoteShellTests
       Assert.That((unix.UnixSocket, unix.Database, unix.User), Is.EqualTo(("/run/ztsqld/ztsqld.sock", "shop", (string)null)));
       var keys = Server("zt+unix://admin@/run/x.sock?database=shop&applicationname=me&Read%20Only=true");
       Assert.That((keys.UnixSocket, keys.User, keys.ApplicationName, keys.ReadOnly), Is.EqualTo(("/run/x.sock", "admin", "me", true)));
+      // On Windows a socket's path is a drive's, and ztsql reads back the address it writes.
+      var windows = Server(@"zt+unix://root@C:\Users\me\AppData\Local\Temp\zt.sock?database=main");
+      Assert.That((windows.UnixSocket, windows.User, windows.Database), Is.EqualTo((@"C:\Users\me\AppData\Local\Temp\zt.sock", "root", "main")));
+      Assert.That(ServerAddress.Url(windows, "main"), Is.EqualTo(@"zt+unix://root@C:\Users\me\AppData\Local\Temp\zt.sock?database=main"));
+      var slashes = Server("zt+unix://ada@example.com@C:/run/zt.sock");
+      Assert.That((slashes.UnixSocket, slashes.User), Is.EqualTo(("C:/run/zt.sock", "ada@example.com")));
+      Assert.That(Server(@"zt+unix://C:\zt.sock").UnixSocket, Is.EqualTo(@"C:\zt.sock"));
       Assert.That(Server("zt://h/shop?tls=VerifyCA").Tls, Is.EqualTo(ZoneTreeSqlTlsMode.VerifyCA));
       var connectionString = Server("--server", "Server=h:99;Database=shop;User=ada;Tls=Require");
       Assert.That((connectionString.Host, connectionString.Port, connectionString.Database, connectionString.User, connectionString.Tls),
@@ -180,6 +187,8 @@ public class RemoteShellTests
       Assert.That(Refused("zt://h/shop?bogus=1"), Does.Contain("bogus"));
       Assert.That(Refused("zt://h/shop?tls=sometimes"), Does.Contain("zt://h/shop"));
       Assert.That(Refused("zt+unix://h/run/x.sock"), Does.Contain("zt+unix://[USER@]/PATH/TO/SOCKET"));
+      Assert.That(Refused("zt+unix://root@C:"), Does.Contain("zt+unix://[USER@]/PATH/TO/SOCKET"));
+      Assert.That(Refused(@"zt+unix://ada:pw@C:\zt.sock"), Does.Contain("takes no password").And.Not.Contain("pw@"));
       Assert.That(Refused("zt:///shop"), Does.Contain("no host"));
       Assert.That(Refused("--server", "Bogus=1"), Is.EqualTo("--server: Unknown connection string key 'bogus'."));
       Assert.That(Refused("--memory", "zt://h/shop"), Does.Contain("--memory"));

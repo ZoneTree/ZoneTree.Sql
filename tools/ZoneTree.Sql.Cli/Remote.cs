@@ -7,7 +7,8 @@ namespace ZoneTree.Sql.Cli;
 
 /// <summary>
 /// Server addresses: <c>zt://[USER@]HOST[:PORT][/DATABASE]</c>, <c>zt+unix://[USER@]/PATH/TO/SOCKET?database=NAME</c>,
-/// and the client's connection strings. A query string sets connection string keys, as <c>?tls=VerifyCA</c>.
+/// and the client's connection strings. A query string sets connection string keys, as <c>?tls=VerifyCA</c>. On Windows
+/// a socket's path is a drive's, as <c>zt+unix://[USER@]C:\PATH\TO\SOCKET?database=NAME</c>.
 /// </summary>
 static class ServerAddress
 {
@@ -31,7 +32,9 @@ static class ServerAddress
       query = rest[(question + 1)..];
       rest = rest[..question];
     }
-    var slash = rest.IndexOf('/');
+    // A Windows socket's path, C:\ or C:/, starts where a Unix path's slash would.
+    var drive = unix ? WindowsDrive(rest) : -1;
+    var slash = drive >= 0 ? drive : rest.IndexOf('/');
     var authority = slash < 0 ? rest : rest[..slash];
     var path = slash < 0 ? "" : rest[slash..];
     var at = authority.LastIndexOf('@');
@@ -140,6 +143,18 @@ static class ServerAddress
   }
 
   static string Decode(string text) => Uri.UnescapeDataString(text);
+
+  /// <summary>
+  /// Where a Windows path (C:\ or C:/) starts in a zt+unix:// address's rest, or -1: at the start or after the user's
+  /// @. A user name holds no colon, so the first colon is the drive's.
+  /// </summary>
+  static int WindowsDrive(string rest)
+  {
+    var colon = rest.IndexOf(':');
+    var start = colon - 1;
+    var drive = start >= 0 && char.IsAsciiLetter(rest[start]) && (start == 0 || rest[start - 1] == '@');
+    return drive && colon + 1 < rest.Length && (rest[colon + 1] is '\\' or '/') ? start : -1;
+  }
 
   /// <summary>An argument error's message, without the parameter it names: people gave a key, not a parameter.</summary>
   static string Message(ArgumentException e) =>
