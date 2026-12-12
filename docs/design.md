@@ -398,6 +398,14 @@ would hold it, and every update of the row would write it again. A value longer 
 
 `Serializable` is the default, as in SQLite, where one writer at a time makes every schedule serializable.
 
+A query of an explicit transaction may still be in its rows when the transaction ends, as when a server's client
+leaves a cursor open and commits. A read-only transaction (`BEGIN ... READ ONLY`, or any of a read-only session,
+§5.9) has nothing to commit, so `COMMIT` and `ROLLBACK` leave its snapshot to the statements still reading in it,
+each holding it as an autocommit query holds its own: they read on to their end, out-of-row values included, as
+SQLite's queries do, and the last of them ends it. A query of a read-write transaction reads through the ZoneTree
+transaction itself, which cannot be read once it commits or rolls back: the query keeps the rows it holds, whose
+values its scans read whole (§3.1), and fails with `Misuse` when it needs to read the transaction again.
+
 ### 5.2 Statement atomicity and the undo log
 
 ZoneTree stores a transaction's writes as it makes them and has no partial rollback. SQL needs both: a

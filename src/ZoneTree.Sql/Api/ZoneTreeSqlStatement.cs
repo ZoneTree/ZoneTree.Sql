@@ -809,6 +809,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         }
       }
     }
+    catch (Exception e) when (e is not ZoneTreeSqlException && context?.Transaction is { IsEnded: true })
+    {
+      // A query of a read-write transaction reads through it, and once COMMIT or ROLLBACK ended it the query has
+      // only the rows it holds (a read-only one stays the query's: ZoneTreeSqlSession.EndReadOnly).
+      Finish(failed: true);
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "the transaction the statement reads in has ended", e);
+    }
     catch
     {
       Finish(failed: true);
@@ -1347,9 +1354,37 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     if (ownTransaction == null)
       return;
-    session.ReleaseReadTransaction(ownTransaction);
+    var tx = ownTransaction;
     ownTransaction = null;
+    // An explicit transaction that executions kept as it ended goes on while one of them reads in it.
+    if (keptTransaction)
+    {
+      keptTransaction = false;
+      if (session.KeepsTransaction(tx))
+        return;
+    }
+    session.ReleaseReadTransaction(tx);
   }
+
+  /// <summary>The own transaction is an explicit one the execution kept as it ended (<see cref="KeepTransaction"/>).</summary>
+  bool keptTransaction;
+
+  /// <summary>
+  /// Keeps a read-only explicit transaction that COMMIT or ROLLBACK ends while the execution reads in it, as an
+  /// autocommit query keeps its own: the execution reads on to its end, as in SQLite. Other executions may keep it
+  /// too, and the last of them ends it. True when the execution reads in it.
+  /// </summary>
+  internal bool KeepTransaction(Transaction tx)
+  {
+    if (ownTransaction != null || !ReferenceEquals(context?.Transaction, tx))
+      return false;
+    ownTransaction = tx;
+    keptTransaction = true;
+    return true;
+  }
+
+  /// <summary>Whether the execution keeps a transaction as its own.</summary>
+  internal bool Keeps(Transaction tx) => ReferenceEquals(ownTransaction, tx);
 
   void Finish(bool failed)
   {

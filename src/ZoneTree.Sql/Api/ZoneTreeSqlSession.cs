@@ -638,6 +638,31 @@ public sealed class ZoneTreeSqlSession : IDisposable
     cachedRead = null;
   }
 
+  /// <summary>
+  /// Ends a read-only explicit transaction, for COMMIT and ROLLBACK alike, since it wrote nothing; but the
+  /// statements still in the middle of an execution that reads in it keep it, each as an autocommit query keeps
+  /// its own, and read on to their end, as in SQLite. The last of them ends it.
+  /// </summary>
+  void EndReadOnly(Transaction tx)
+  {
+    var kept = false;
+    for (var s = running; s != null; s = s.NextRunning)
+      kept |= s.KeepTransaction(tx);
+    if (!kept)
+      tx.Rollback();
+  }
+
+  /// <summary>Whether a statement in the middle of an execution keeps a transaction as its own.</summary>
+  internal bool KeepsTransaction(Transaction tx)
+  {
+    for (var s = running; s != null; s = s.NextRunning)
+    {
+      if (s.Keeps(tx))
+        return true;
+    }
+    return false;
+  }
+
   /// <summary>Prepares one statement.</summary>
   public ZoneTreeSqlStatement Prepare(string sql)
   {
@@ -1143,7 +1168,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>
   /// Commits the explicit transaction, as COMMIT does. A conflict fails it with
   /// <see cref="ZoneTreeSqlErrorCode.Busy"/> and rolls it back; a violated deferred foreign key fails
-  /// it and leaves it open. Fails with <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open.
+  /// it and leaves it open. Fails with <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open. A query of
+  /// the transaction still in its rows reads on when the transaction is read-only, and otherwise has only the
+  /// rows it holds (docs/design.md §5.1).
   /// </summary>
   public void Commit()
   {
@@ -1198,6 +1225,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var tx = explicitTx;
     if (tx == null)
       return;
+    if (tx.IsReadOnly)
+    {
+      EndReadOnly(tx);
+      return;
+    }
     if (tx.Failed)
     {
       tx.Rollback();
@@ -1272,13 +1304,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>
   /// Rolls back the explicit transaction, its TEMP DDL included, as ROLLBACK does. Fails with
-  /// <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open.
+  /// <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open. A query of the transaction still in its rows
+  /// reads on when the transaction is read-only, and otherwise has only the rows it holds (docs/design.md §5.1).
   /// </summary>
   public void Rollback()
   {
     if (!explicitActive)
       throw ZoneTreeSqlException.Error("cannot rollback - no transaction is active");
-    explicitTx?.Rollback();
+    if (explicitTx is { IsReadOnly: true } tx)
+      EndReadOnly(tx);
+    else
+      explicitTx?.Rollback();
     RestoreTemporary();
     EndExplicit();
   }
