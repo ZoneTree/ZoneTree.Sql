@@ -112,6 +112,7 @@ public sealed class OnlineBackupTests
     var source = Path.Combine(root, "source");
     var copy = Path.Combine(root, "copy");
     long counted = 0;
+    long churned = 0;
     using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { DataDirectory = source, MutableSegmentMaxItemCount = 5_000 });
     using (var s = db.OpenSession())
     {
@@ -160,6 +161,7 @@ public sealed class OnlineBackupTests
         s.Execute($"DELETE FROM churn{i} WHERE id > 50");
         if (i > 1)
           s.Execute($"DROP TABLE churn{i - 1}");
+        Volatile.Write(ref churned, i);
       }
     }, TaskCreationOptions.LongRunning);
     // Bulk updates that move memory segments to disk and merge while the copy runs.
@@ -172,7 +174,9 @@ public sealed class OnlineBackupTests
     long before, after;
     try
     {
-      while (Volatile.Read(ref counted) < 2_000)
+      // The copy starts once the writers are under way: a slow runner's first churn table can come after 2,000
+      // counters.
+      while (Volatile.Read(ref counted) < 2_000 || Volatile.Read(ref churned) < 1)
         await Task.Delay(10);
       before = Volatile.Read(ref counted);
       var backup = db.BackupAsync(copy);
