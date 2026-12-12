@@ -15,6 +15,12 @@ namespace ZoneTree.Sql
 
   /// <summary>Adds one row's argument values to an aggregate's state; returns the new state.</summary>
   public delegate TState ZoneTreeSqlAggregateStep<TState>(TState state, ReadOnlySpan<SqlValue> arguments);
+
+  /// <summary>
+  /// Produces the rows of a table-valued function (<see cref="ZoneTreeSqlDatabase.CreateTableFunction"/>) for a
+  /// query: the session that runs it, the argument values, and the rows to add to.
+  /// </summary>
+  public delegate void ZoneTreeSqlTableFunction(ZoneTreeSqlSession session, ReadOnlySpan<SqlValue> arguments, ZoneTreeSqlTableRows rows);
 }
 
 namespace ZoneTree.Sql.Expressions
@@ -32,10 +38,16 @@ namespace ZoneTree.Sql.Expressions
 
     Dictionary<string, (int Arguments, Func<AggregateFunction> Function)> aggregates = new(StringComparer.OrdinalIgnoreCase);
 
+    Dictionary<string, TableFunction> tables = new(StringComparer.OrdinalIgnoreCase);
+
     long version;
 
     public long Version => Volatile.Read(ref version);
 
+    /// <summary>
+    /// No scalar or aggregate function is registered, so calls bind to the built-in ones without a lookup here.
+    /// Table-valued functions do not count: they are looked up only for a name that is not built in.
+    /// </summary>
     public bool IsEmpty => scalars.Count == 0 && aggregates.Count == 0;
 
     public void AddScalar(string name, int arguments, SqlType returnType, ZoneTreeSqlFunction function, bool deterministic)
@@ -79,6 +91,47 @@ namespace ZoneTree.Sql.Expressions
       }
     }
 
+    public void AddTable(string name, int arguments, IReadOnlyList<(string Name, SqlType Type)> columns, ZoneTreeSqlTableFunction function)
+    {
+      ArgumentException.ThrowIfNullOrEmpty(name);
+      ArgumentOutOfRangeException.ThrowIfLessThan(arguments, -1);
+      ArgumentNullException.ThrowIfNull(columns);
+      ArgumentNullException.ThrowIfNull(function);
+      if (name.ToLowerInvariant() is "json_each" or "json_tree" or "generate_series")
+        throw new ArgumentException($"{name} is a built-in table-valued function.", nameof(name));
+      if (columns.Count == 0)
+        throw new ArgumentException("A table-valued function has at least one column.", nameof(columns));
+      var names = new string[columns.Count];
+      var types = new SqlType[columns.Count];
+      for (var i = 0; i < names.Length; ++i)
+      {
+        var (column, type) = columns[i];
+        ArgumentException.ThrowIfNullOrEmpty(column, nameof(columns));
+        if (type == SqlType.Null || !Enum.IsDefined(type))
+          throw new ArgumentException($"The column {column} has no type.", nameof(columns));
+        if (Array.FindIndex(names, 0, i, n => string.Equals(n, column, StringComparison.OrdinalIgnoreCase)) >= 0)
+          throw new ArgumentException($"Two columns are named {column}.", nameof(columns));
+        names[i] = column;
+        types[i] = type;
+      }
+      var table = new TableFunction(name, arguments, names, types, function);
+      lock (gate)
+      {
+        tables = new(tables, StringComparer.OrdinalIgnoreCase) { [name] = table };
+        Interlocked.Increment(ref version);
+      }
+    }
+
+    /// <summary>A registered table-valued function, or null; an error for the wrong number of arguments.</summary>
+    public TableFunction Table(string name, int count)
+    {
+      if (!tables.TryGetValue(name, out var table))
+        return null;
+      if (table.Arguments >= 0 && table.Arguments != count)
+        throw ZoneTreeSqlException.Error($"{table.Name}() takes {table.Arguments} argument{(table.Arguments == 1 ? "" : "s")}");
+      return table;
+    }
+
     /// <summary>A registered scalar function, or null; an error for the wrong number of arguments.</summary>
     public ScalarFunction Scalar(string name, int count)
     {
@@ -115,6 +168,9 @@ namespace ZoneTree.Sql.Expressions
       }
     }
   }
+
+  /// <summary>A table-valued function the application registered: its columns, and what produces its rows.</summary>
+  internal sealed record TableFunction(string Name, int Arguments, string[] Names, SqlType[] Types, ZoneTreeSqlTableFunction Function);
 
   /// <summary>An application's aggregate: one state per group, folded by its step.</summary>
   internal sealed class UserAggregateState<TState>(string name, SqlType type, Func<TState> seed, ZoneTreeSqlAggregateStep<TState> step,

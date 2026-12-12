@@ -277,11 +277,15 @@ internal sealed partial class Planner
       case LogicalGenerateSeries gs:
         gs.Arguments.ForEach(RequireSubqueries);
         break;
+      case LogicalHostTableFunction h:
+        h.Arguments.ForEach(RequireSubqueries);
+        break;
     }
   }
 
   /// <summary>A table function that reads columns of the FROM items before it.</summary>
-  static bool IsLateral(LogicalNode node) => node is LogicalJsonEach { Lateral: true } or LogicalGenerateSeries { Lateral: true };
+  static bool IsLateral(LogicalNode node) =>
+      node is LogicalJsonEach { Lateral: true } or LogicalGenerateSeries { Lateral: true } or LogicalHostTableFunction { Lateral: true };
 
   /// <summary>The columns of the left side a lateral table function's arguments read.</summary>
   static HashSet<int> LateralReferences(LogicalNode node)
@@ -291,6 +295,7 @@ internal sealed partial class Planner
     {
       LogicalJsonEach j => j.Arguments,
       LogicalGenerateSeries g => g.Arguments,
+      LogicalHostTableFunction h => h.Arguments,
       _ => [],
     };
     foreach (var a in args)
@@ -379,6 +384,8 @@ internal sealed partial class Planner
       LogicalValues v => v.Rows.Any(Any),
       LogicalGenerateSeries { Lateral: false } g => Any(g.Arguments),
       LogicalJsonEach { Lateral: false } je => Any(je.Arguments),
+      // Without arguments it runs once per execution (HostTableFunctionOp).
+      LogicalHostTableFunction { Lateral: false, Arguments.Count: 0 } => false,
       _ => true,
     };
     return own || node.Inputs.Any(i => Varies(i, level));
@@ -415,6 +422,9 @@ internal sealed partial class Planner
         break;
       case LogicalGenerateSeries gs:
         gs.Arguments.ForEach(a => VisitAt(a, gs.Lateral ? depth + 1 : depth));
+        break;
+      case LogicalHostTableFunction h:
+        h.Arguments.ForEach(a => VisitAt(a, h.Lateral ? depth + 1 : depth));
         break;
       case LogicalFilter f:
         Visit(f.Predicate);
@@ -527,6 +537,8 @@ internal sealed partial class Planner
         return new GenerateSeriesOp(g.Arguments.Select(Compile).ToArray());
       case LogicalJsonEach je:
         return new JsonEachOp(je.Arguments.Select(Compile).ToArray(), je.Tree);
+      case LogicalHostTableFunction h:
+        return new HostTableFunctionOp(h.Function, h.Arguments.Select(Compile).ToArray());
       case LogicalWindow w:
         return new WindowOp(BuildOperator(w.Input), w.Windows.Select(x => new WindowSpecPlan
         {

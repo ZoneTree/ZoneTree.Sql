@@ -404,6 +404,6 @@ works without it.
 
 ## Not in 1.0
 
-The EF Core provider, access from several processes, `ATTACH`, virtual tables (other than the built-in
-table-valued functions), full-text search, loadable extensions, compatibility with the SQLite file format,
-online schema changes, and replication.
+The EF Core provider, access from several processes, `ATTACH`, virtual tables (other than table-valued
+functions, built in or registered), full-text search, loadable extensions, compatibility with the SQLite file
+format, online schema changes, and replication.

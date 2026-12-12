@@ -134,6 +134,76 @@ internal sealed class JsonEachOp : Operator
 }
 
 /// <summary>
+/// A table-valued function the application registered (<see cref="ZoneTreeSqlDatabase.CreateTableFunction"/>): when
+/// the operator opens, the function adds its rows for the session that runs the statement, and the operator returns
+/// them a chunk at a time. Without arguments the function runs once per execution, however often the plan opens the
+/// operator (a nested loop's inner side, a subquery that runs again), so every read of it sees the same rows.
+/// </summary>
+internal sealed class HostTableFunctionOp : Operator
+{
+  readonly TableFunction function;
+
+  readonly VExpr[] arguments;
+
+  readonly SqlValue[] values;
+
+  readonly ZoneTreeSqlTableRows rows;
+
+  /// <summary>The execution whose rows <see cref="rows"/> holds, or -1.</summary>
+  long execution = -1;
+
+  int position;
+
+  DataChunk output;
+
+  public HostTableFunctionOp(TableFunction function, VExpr[] arguments)
+  {
+    this.function = function;
+    this.arguments = arguments;
+    values = new SqlValue[arguments.Length];
+    rows = new ZoneTreeSqlTableRows(function);
+    Types = function.Types;
+  }
+
+  protected override void OpenCore(ExecContext context)
+  {
+    position = 0;
+    if (arguments.Length == 0 && execution == context.ExecutionId)
+      return;
+    execution = -1;
+    for (var i = 0; i < arguments.Length; ++i)
+      values[i] = arguments[i].Evaluate(DataChunk.OneRow, context).Get(0);
+    rows.Clear();
+    context.CheckCancellation();
+    function.Function(context.Session, values, rows);
+    execution = context.ExecutionId;
+  }
+
+  protected override DataChunk NextCore(ExecContext context)
+  {
+    var stored = rows.Rows;
+    if (position >= stored.Count)
+      return null;
+    context.CheckCancellation();
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    var n = Math.Min(DataChunk.DefaultCapacity, stored.Count - position);
+    for (var c = 0; c < Types.Length; ++c)
+    {
+      var source = stored.Columns[c];
+      var target = output.Columns[c];
+      for (var r = 0; r < n; ++r)
+        target.CopyRow(source, position + r, r);
+    }
+    output.Count = n;
+    position += n;
+    return output;
+  }
+
+  public override string Describe() => $"SCAN {function.Name}()";
+}
+
+/// <summary>
 /// A lateral join: runs its right side once per left row, with that row as the outer row
 /// its table function's arguments read. Inner, or left: a left row with no right rows
 /// comes out once with NULLs.

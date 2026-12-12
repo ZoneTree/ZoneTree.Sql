@@ -254,7 +254,7 @@ the SQL standard, with PostgreSQL as the reference.
   (`ON CONFLICT DO UPDATE`), `UPDATE ... FROM`, `RETURNING`.
 - **Views and triggers:** `BEFORE`, `AFTER` and `INSTEAD OF`, `FOR EACH ROW`, `WHEN`.
 - **Functions:** SQLite's core, math, date and time, and JSON functions (`->` and `->>` too), `REGEXP`, and your
-  own scalar, aggregate and window functions and collations, written in C#.
+  own scalar, aggregate, window and table-valued functions and collations, written in C#.
 - **Transactions:** `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE]`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`, and the
   extensions `BEGIN READ ONLY` and `BEGIN ISOLATION LEVEL SNAPSHOT`.
 - **Administration:** `ANALYZE`, `VACUUM`, `VACUUM INTO`, `PRAGMA integrity_check`, `table_info`, `index_list`,

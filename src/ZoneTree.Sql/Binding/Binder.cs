@@ -1368,7 +1368,17 @@ internal sealed class Binder
       return AddDerived(json, json.Columns, alias, scope);
     }
     if (name != "generate_series")
-      throw ZoneTreeSqlException.Error($"no such table-valued function: {f.Name.Name}");
+    {
+      var registered = catalog.Functions?.Table(f.Name.Name, f.Arguments.Count)
+          ?? throw ZoneTreeSqlException.Error($"no such table-valued function: {f.Name.Name}");
+      // An untyped parameter takes its value's type, as a registered scalar function's argument does.
+      var hostArgs = BindTableFunctionArguments(f, scope, lateralSource, a => Settle(a), out var hostLateral);
+      var hostAlias = f.Alias ?? registered.Name;
+      var host = new LogicalHostTableFunction { Function = registered, Arguments = hostArgs, Lateral = hostLateral };
+      for (var i = 0; i < registered.Names.Length; ++i)
+        host.Columns.Add(new OutputColumn(registered.Names[i], registered.Types[i], hostAlias));
+      return AddDerived(host, host.Columns, hostAlias, scope);
+    }
     var args = BindTableFunctionArguments(f, scope, lateralSource, a => Coerce(a, SqlType.Integer), out var lateral);
     if (args.Count is < 1 or > 3)
       throw ZoneTreeSqlException.Error("generate_series() takes 1 to 3 arguments");
@@ -2935,6 +2945,19 @@ internal sealed class Binder
 /// <summary>generate_series(start, stop, step).</summary>
 internal sealed class LogicalGenerateSeries : LogicalNode
 {
+  public List<BoundExpr> Arguments { get; set; }
+
+  /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>
+  public bool Lateral { get; set; }
+
+  public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+/// <summary>A table-valued function the application registered (ZoneTreeSqlDatabase.CreateTableFunction).</summary>
+internal sealed class LogicalHostTableFunction : LogicalNode
+{
+  public TableFunction Function { get; set; }
+
   public List<BoundExpr> Arguments { get; set; }
 
   /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>

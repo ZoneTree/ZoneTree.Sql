@@ -50,6 +50,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
 | Generated `VIRTUAL` columns | Computed on read | Computed on write and stored, like `STORED` |
+| Application-defined table-valued functions | Virtual tables (`sqlite3_create_module`), eponymous ones called as `FROM f(args)` | `ZoneTreeSqlDatabase.CreateTableFunction`: columns declared when registered, rows a callback adds for the session that runs the query, once per execution without arguments; queries filter, sort, join and limit them. No `xBestIndex`: a `WHERE` filters the rows the callback gave |
 | Application-defined functions in index expressions | Allowed when deterministic | Not allowed: index entries are computed where the application's functions are not known; CHECK constraints, generated columns and partial-index `WHERE` may use them |
 | `REINDEX` | Rebuilds indexes | Checks its argument; index entries are maintained with every write |
 | `VACUUM` | Rebuilds the file | Writes memory segments to disk and merges the disk segments into one; without it they merge size-tiered in the background |

@@ -83,6 +83,22 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
       Func<TState, SqlValue> result, Func<TState, TState, TState> merge = null) =>
       functions.AddAggregate(name, arguments, returnType, seed, step, result, merge);
 
+  /// <summary>
+  /// Registers a table-valued function for SQL on this database, as json_each and generate_series are:
+  /// <c>FROM name(arguments)</c> reads the rows <paramref name="function"/> adds, with the columns given here, and a
+  /// query filters, orders, joins and limits them as it does a table's. A host gives SQL its own state this way,
+  /// such as a server's sessions. The function runs on the statement's thread when the query first reads its rows,
+  /// for the session that runs the query: without arguments, once per execution; with arguments, each time the query
+  /// reads them, as for each row of the FROM items before it that its arguments read. Registering a name again
+  /// replaces the function; a built-in table-valued function's name is refused.
+  /// </summary>
+  /// <param name="name">The function's name, matched without regard to case.</param>
+  /// <param name="arguments">The number of arguments, or -1 for any.</param>
+  /// <param name="columns">The columns of its rows: names, distinct without regard to case, and types.</param>
+  /// <param name="function">Adds the rows, for the session that runs the query.</param>
+  public void CreateTableFunction(string name, int arguments, IReadOnlyList<(string Name, SqlType Type)> columns, ZoneTreeSqlTableFunction function) =>
+      functions.AddTable(name, arguments, columns, function);
+
   /// <summary>The options the database opened with.</summary>
   public ZoneTreeSqlOptions Options { get; }
 
