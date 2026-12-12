@@ -373,8 +373,11 @@ public class RemoteShellTests
   [Test]
   public async Task CtrlCInterruptsAResultThatStreams()
   {
-    // Rows a few at a time: the result goes on in a cursor stream.
+    // Rows a few at a time: the result goes on in a cursor stream. slow() sleeps on every 16th row: the engine runs it
+    // a chunk (2048 rows) at a time before the first batch goes, and Windows sleeps 15.6 ms for Thread.Sleep(1), so a
+    // sleep on every row held the first batch back 32 s there. The rows stream for 7 s on Linux, 100 s on Windows.
     await Stop();
+    var calls = 0;
     await Start(options =>
     {
       options.FirstBatchBytes = 1;
@@ -382,7 +385,8 @@ public class RemoteShellTests
       var main = options.Databases["main"];
       main.CreateFunction("slow", 1, Types.SqlType.Integer, arguments =>
       {
-        Thread.Sleep(1);
+        if (Interlocked.Increment(ref calls) % 16 == 0)
+          Thread.Sleep(1);
         return arguments[0];
       }, deterministic: false);
       using var session = main.OpenSession();
