@@ -207,6 +207,7 @@ sealed partial class Shell
         case "users":
         case "set-user":
         case "remove-user":
+        case "verifier":
         case "sessions":
         case "kill":
         case "drain":

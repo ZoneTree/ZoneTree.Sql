@@ -79,6 +79,9 @@ sealed partial class Shell
           Success($"Removed user {theme.Paint(theme.Accent, names[0])}; its sessions ended");
           break;
         }
+      case "verifier":
+        Verifier(args);
+        break;
       case "sessions":
         Sessions();
         break;
@@ -254,6 +257,28 @@ sealed partial class Shell
     if (again != password)
       throw new ShellException("the passwords differ; the user is unchanged");
     return password;
+  }
+
+  /// <summary>
+  /// Prints the SCRAM-SHA-256 verifier of a password typed twice, which SQL's CREATE USER and ALTER USER take as
+  /// PASSWORD: the password stays in the shell, and the server keeps the verifier.
+  /// </summary>
+  void Verifier(List<string> args)
+  {
+    var (names, _) = Split(args);
+    if (names.Count > 1)
+      throw new ShellException("usage: .verifier [USER]");
+    if (console.ReadPassword == null)
+      throw new ShellException(".verifier asks for the password, which needs a terminal");
+    stdout.Flush();
+    var password = console.ReadPassword(names.Count == 1 ? $"Password for {names[0]}: " : "Password: ") ?? throw new ShellException("cancelled");
+    if (password.Length == 0)
+      throw new ShellException("a password cannot be empty");
+    if (console.ReadPassword("Type it again: ") != password)
+      throw new ShellException("the passwords differ");
+    stdout.WriteLine(ZoneTreeSqlClientAdmin.CreatePasswordVerifier(password));
+    var user = names.Count == 1 ? names[0] : "NAME";
+    Note($"CREATE USER {user} PASSWORD '...' or ALTER USER {user} PASSWORD '...' takes it; it lets nobody log in, but keep it as secret as a password's hash.");
   }
 
   void Sessions()

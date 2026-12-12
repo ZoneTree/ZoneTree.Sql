@@ -41,6 +41,7 @@ static class CommandTable
     new("users", "", "List the users, their roles, and who administers", "Server"),
     new("set-user", "NAME [--admin] [--role DB=read|write|owner ...] [--keep-password | --certificate]", "Add or change a user; asks for its new password twice, or logs it in by client certificate", "Server"),
     new("remove-user", "NAME", "Remove a user; its sessions end", "Server"),
+    new("verifier", "[USER]", "Make the SCRAM-SHA-256 verifier of a password typed twice, for CREATE USER and ALTER USER ... PASSWORD", "Server"),
     new("sessions", "", "List the server's sessions and what they run", "Server"),
     new("kill", "ID", "End a session, interrupting its statement", "Server"),
     new("drain", "[SECONDS]", "Let work finish, then end every session; the server opens no more", "Server"),

@@ -513,6 +513,40 @@ public class RemoteShellTests
   }
 
   [Test]
+  public async Task AnAdministratorManagesTheServerThroughSqlWithAVerifierTheShellMakes()
+  {
+    // The password stays in the shell: .verifier prints what the server keeps of it.
+    var answers = new Answers(AdminPassword, "bob-1", "bob-1");
+    var made = Run(".verifier bob\n", answers, Address());
+    Assert.That(made.Error, Is.Empty);
+    Assert.That(answers.Prompts, Is.EqualTo(new[] { $"Password for root at {socket}: ", "Password for bob: ", "Type it again: " }));
+    var verifier = made.Out.Trim();
+    Assert.That(verifier, Does.Match(@"^SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$"));
+    Assert.That(Run(".verifier\n", new Answers(AdminPassword, "a", "b"), Address()).Error, Does.Contain("the passwords differ"));
+
+    var result = RunAsAdmin($"""
+        CREATE DATABASE shop;
+        CREATE USER bob PASSWORD '{verifier}';
+        GRANT WRITE ON DATABASE shop TO bob;
+        .mode csv
+        SELECT name, login FROM zt_users() ORDER BY name;
+        SELECT * FROM zt_grants();
+        CREATE USER bob PASSWORD 'bob-1';
+        """);
+    Assert.That(result.Out, Is.EqualTo("name,login\nada,password\nbob,password\nroot,password\nuser,database,role\nada,main,write\nbob,shop,write\n"));
+    Assert.That(result.Error, Does.Contain("PASSWORD takes a SCRAM-SHA-256 verifier"));
+    Assert.That(result.Error, Does.Not.Contain("bob-1"));
+    Assert.That(host.Created, Is.EqualTo(new[] { ("shop", false) }));
+    Assert.That(Run(null, new Answers("bob-1"), Address("bob", "shop"), "CREATE TABLE t (x INTEGER)").Error, Is.Empty, "bob logs in with the password typed into .verifier.");
+
+    // A user who is not an administrator is refused, as by the dot commands.
+    var refused = Run(null, new Answers(UserPassword), Address(User), "SELECT * FROM zt_sessions()");
+    Assert.That(refused.Error, Does.Contain("not an administrator"));
+    await using var admin = await Connect();
+    Assert.That((await admin.Admin.ListUsersAsync()).Select(u => u.Name), Is.EqualTo(new[] { "ada", "bob", "root" }));
+  }
+
+  [Test]
   public async Task AnAdministratorSeesAndEndsSessions()
   {
     await using var ada = await Connect(User, UserPassword, "billing");

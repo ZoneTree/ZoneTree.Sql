@@ -587,7 +587,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       case "DROP":
       case "ALTER":
         {
-          var noun = words.Skip(1).FirstOrDefault(w => w is "TABLE" or "INDEX" or "VIEW" or "TRIGGER") ?? "TABLE";
+          var noun = words.Skip(1).FirstOrDefault(w => w is "TABLE" or "INDEX" or "VIEW" or "TRIGGER" or "DATABASE" or "USER") ?? "TABLE";
           var verb = first switch { "CREATE" => "created", "DROP" => "dropped", _ => "altered" };
           return char.ToUpperInvariant(noun[0]) + noun[1..].ToLowerInvariant() + " " + verb;
         }
@@ -606,6 +606,12 @@ sealed partial class Shell : IDisposable, ILineEditorHost
         return "Statistics updated";
       case "VACUUM":
         return words.Contains("INTO") ? "Database copied" : "Database compacted";
+      case "GRANT":
+        return "Role granted";
+      case "REVOKE":
+        return "Role revoked";
+      case "KILL":
+        return "Session ended";
       default:
         return "Done";
     }

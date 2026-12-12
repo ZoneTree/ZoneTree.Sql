@@ -169,6 +169,12 @@ public class ShellTests
   [TestCase(new[] { "INSERT", "INTO" }, 1, "1 row inserted")]
   [TestCase(new[] { "DELETE", "FROM" }, 1234, "1,234 rows deleted")]
   [TestCase(new[] { "ROLLBACK", "TO" }, 0, "Rolled back to the savepoint")]
+  [TestCase(new[] { "CREATE", "DATABASE", "IF", "NOT", "EXISTS" }, 0, "Database created")]
+  [TestCase(new[] { "DROP", "USER", "IF" }, 0, "User dropped")]
+  [TestCase(new[] { "ALTER", "USER", "ADA" }, 0, "User altered")]
+  [TestCase(new[] { "GRANT", "READ" }, 0, "Role granted")]
+  [TestCase(new[] { "REVOKE", "ON" }, 0, "Role revoked")]
+  [TestCase(new[] { "KILL", "SESSION" }, 0, "Session ended")]
   public void DescribesStatementsThatReturnNoRows(string[] words, long changes, string message) =>
       Assert.That(Shell.Describe([.. words], changes), Is.EqualTo(message));
 
