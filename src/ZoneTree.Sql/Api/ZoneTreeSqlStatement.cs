@@ -396,10 +396,20 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return v;
-    ref var bytes = ref v.Bytes[r];
+    Read(v, r);
+    return v;
+  }
+
+  /// <summary>
+  /// The bytes of a TEXT or BLOB vector's value at an index, its out-of-row value read when it is still a
+  /// reference: the vector keeps the value for later reads.
+  /// </summary>
+  internal ReadOnlySpan<byte> Read(Vector v, int index)
+  {
+    ref var bytes = ref v.Bytes[index];
     if (Storage.Overflow.IsReference(in bytes))
       bytes = Storage.Overflow.Read(context.Transaction, chunkKeys ??= new(), in bytes);
-    return v;
+    return bytes.Span;
   }
 
   /// <summary>
@@ -608,6 +618,57 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (v.Type.Physical() == PhysicalType.Bytes)
       return v.Bytes[r].ToArray();
     return Encoding.UTF8.GetBytes(v.Get(row).ToString());
+  }
+
+  // ───────────────────────────── Chunks ─────────────────────────────
+
+  /// <summary>
+  /// The number of rows of the current chunk from the current row on, the current row included: the rows
+  /// <see cref="GetChunkColumn"/> reads and <see cref="Advance"/> moves over. 0 with no current row.
+  /// </summary>
+  /// <remarks>
+  /// A statement's rows come in chunks, as its operators compute them (docs/design.md §9.2): up to 2,048 rows
+  /// from a scan, and a buffered result, such as RETURNING's, in one. <see cref="Step"/> moves through the
+  /// current chunk, and fetches the next once it is past the last row. Reading the chunk a column at a time
+  /// costs a span per column where the getters cost a call per value, which a server encoding a result pays.
+  /// </remarks>
+  public int ChunkRows => chunk == null || row < 0 ? 0 : chunk.Count - row;
+
+  /// <summary>
+  /// A result column, numbered from 0, over the rows of the current chunk from the current row on
+  /// (<see cref="ChunkRows"/> of them): its values' type, their NULLs and their physical values, in place, which
+  /// are what the getters read row by row (<see cref="ZoneTreeSqlChunkColumn"/>). Reading a column with no
+  /// current row fails with <see cref="ZoneTreeSqlErrorCode.Misuse"/>.
+  /// </summary>
+  /// <remarks>
+  /// The view is valid until the statement steps past the chunk's last row or is reset, as the chunk's arrays
+  /// may then hold the next chunk's values; <see cref="Advance"/> leaves them as they are.
+  /// </remarks>
+  public ZoneTreeSqlChunkColumn GetChunkColumn(int column)
+  {
+    var v = Current(column);
+    return new ZoneTreeSqlChunkColumn(this, v, row, chunk.Count - row);
+  }
+
+  /// <summary>
+  /// Moves the current row <paramref name="rows"/> rows on within the current chunk, as as many calls of
+  /// <see cref="Step"/> would, each returning true: from 0 to <see cref="ChunkRows"/> - 1 rows. Moving past the
+  /// chunk's last row is Step's, which fetches the next chunk and checks for an interrupt and the timeout. A
+  /// number outside that range throws <see cref="ArgumentOutOfRangeException"/>; with no current row, it fails
+  /// with <see cref="ZoneTreeSqlErrorCode.Misuse"/>.
+  /// </summary>
+  /// <remarks>
+  /// The row it moves to is current as a stepped-to row is: the getters, <see cref="GetLength"/> and
+  /// <see cref="ReadBytes"/> read it, and part reads of the rows it moves past end.
+  /// </remarks>
+  public void Advance(int rows)
+  {
+    if (chunk == null || row < 0)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "no current row");
+    ArgumentOutOfRangeException.ThrowIfNegative(rows);
+    ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(rows, chunk.Count - row);
+    row += rows;
+    RowNumber += rows;
   }
 
   // ───────────────────────────── Execution ─────────────────────────────

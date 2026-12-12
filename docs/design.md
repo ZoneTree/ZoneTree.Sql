@@ -1125,6 +1125,18 @@ query.Reset();
   on conflict.
 - **Parts of large values:** `GetLength(column)` and `ReadBytes(column, offset, destination)` read a value's
   length and its bytes from an offset, an out-of-row value only in the chunks a call needs (§3.1).
+- **Reading a chunk at a time:** rows come in chunks (§9.2), and after a step `ChunkRows` is the number of rows
+  of the current chunk from the current row on. `GetChunkColumn(column)` is a `ZoneTreeSqlChunkColumn`, a
+  `ref struct` over a column of those rows, read in place: its type, whether it is constant (one value for every
+  row), a byte per row for its NULLs, and spans of its physical values: `Int64s` for `INTEGER`, `BOOLEAN`,
+  `DATE`, `TIME` and `TIMESTAMP`, `Doubles`, `Decimals`, `Guids`, and `Bytes` (`BytesRef`s) for `TEXT` and
+  `BLOB`. They are what the getters read row by row. The type is the column's in every chunk, as the binder
+  gives each result column one type (§6). A value stored out of row may still be a reference (§3.1), whose
+  `Length` is the value's and whose bytes `GetBytes` reads as the getters do. A `REAL` NaN reads through
+  `GetValue` as NULL; the engine makes NULL of every NaN it computes (§6). `Advance(rows)` moves over rows of
+  the chunk as as many steps would, for part reads too; only a step moves past the chunk's last row, so
+  interrupts and the timeout are checked per chunk as before. A server encodes a result by copying a column's
+  span where the getters cost a call per value.
 - **Backups:** `db.BackupAsync(destination)` and `db.Backup(destination)` copy the database at one commit
   while sessions read and write, without rewriting rows (§1.1).
 - **Pools and hosts:** `session.Reset()` returns a session to a new one's state (§5.10);
