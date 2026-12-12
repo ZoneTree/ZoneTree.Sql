@@ -7,9 +7,11 @@ name: Publish NuGet Packages
 # both repositories' Directory.Build.props is the same. The server, the client and ztsql build against this
 # repository's ZoneTree.Sql, so the server's packages depend on ZoneTree.Sql at the same version; the
 # libraries build against the ZoneTree and PureGate.Socket packages in Directory.Packages.props.
-# Then it tags this repository's commit v<version> and creates a GitHub release with the packages and ztsql
-# as a native executable for Linux, macOS and Windows. The release notes name the server's commit, which is
-# not tagged: this workflow's token writes to this repository only.
+# Then each repository gets its tag v<version> on the released commit and a GitHub release with the notes GitHub
+# writes of its changes: this one's with ZoneTree.Sql and ztsql as a native executable for Linux, macOS and
+# Windows, ZoneTree.Sql.Server's with the server and the client. This workflow's own token writes to this
+# repository only, so the server's release takes the SERVER_RELEASE_TOKEN secret: a fine-grained token (or a
+# GitHub App's) with Contents: read and write on ZoneTree/ZoneTree.Sql.Server. The run checks it first.
 # ztsql is a native .NET tool: ZoneTree.Sql.Cli names a package per platform, ZoneTree.Sql.Cli.<rid>, with
 # a Native AOT executable, and ZoneTree.Sql.Cli.any, the JIT build, for every other platform; dotnet tool
 # install takes the one for its platform.
@@ -65,6 +67,8 @@ jobs:
       - name: Version
         id: version
         shell: bash
+        env:
+          SERVER_RELEASE_TOKEN: ${{ secrets.SERVER_RELEASE_TOKEN }}
         run: |
           # NuGet normalizes 1.0.0.0 to 1.0.0, in the package file name and on nuget.org.
           version_of() {
@@ -85,6 +89,20 @@ jobs:
           echo "Publishing ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client $version; the server from ZoneTree.Sql.Server $server"
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
             echo "::error::v$version is already tagged. Raise Version in Directory.Build.props."
+            exit 1
+          fi
+          if git -C ../ZoneTree.Sql.Server ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::ZoneTree.Sql.Server's v$version is already tagged. Raise Version in both Directory.Build.props."
+            exit 1
+          fi
+          # The server's release, at the end, needs the token: a run without it would publish the packages and
+          # then fail.
+          if [ -z "$SERVER_RELEASE_TOKEN" ]; then
+            echo "::error::The SERVER_RELEASE_TOKEN secret is not set: ZoneTree.Sql.Server's release needs a token with Contents: read and write on ZoneTree/ZoneTree.Sql.Server."
+            exit 1
+          fi
+          if ! GH_TOKEN=$SERVER_RELEASE_TOKEN gh api repos/ZoneTree/ZoneTree.Sql.Server --silent; then
+            echo "::error::SERVER_RELEASE_TOKEN cannot reach ZoneTree/ZoneTree.Sql.Server."
             exit 1
           fi
           for id in zonetree.sql zonetree.sql.server zonetree.sql.client zonetree.sql.cli zonetree.sql.cli.{linux-x64,linux-arm64,osx-x64,osx-arm64,win-x64,any}; do
@@ -293,16 +311,27 @@ jobs:
           done
           push "artifacts/tool/ZoneTree.Sql.Cli.$VERSION.nupkg"
 
-      # The notes GitHub writes, of this repository's changes, follow the server's commit.
+      # Each release links the other's above the notes GitHub writes of its own repository's changes.
       - name: Tag and GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: >
-          gh release create "v$VERSION" artifacts/packages/* artifacts/ztsql/*
+          gh release create "v$VERSION" artifacts/packages/ZoneTree.Sql.$VERSION.* artifacts/ztsql/*
           --target "$GITHUB_SHA"
           --title "ZoneTree.Sql $VERSION"
-          --notes "Released with ZoneTree.Sql.Server and ZoneTree.Sql.Client $VERSION, from https://github.com/ZoneTree/ZoneTree.Sql.Server/commit/$SERVER."
+          --notes "Released with ZoneTree.Sql.Server and ZoneTree.Sql.Client $VERSION: https://github.com/ZoneTree/ZoneTree.Sql.Server/releases/tag/v$VERSION"
+          --generate-notes
+
+      - name: ZoneTree.Sql.Server's tag and GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.SERVER_RELEASE_TOKEN }}
+          GH_REPO: ZoneTree/ZoneTree.Sql.Server
+        run: >
+          gh release create "v$VERSION" artifacts/packages/ZoneTree.Sql.Server.$VERSION.* artifacts/packages/ZoneTree.Sql.Client.$VERSION.*
+          --target "$SERVER"
+          --title "ZoneTree.Sql.Server $VERSION"
+          --notes "Released with ZoneTree.Sql and ztsql $VERSION: https://github.com/${{ github.repository }}/releases/tag/v$VERSION"
           --generate-notes
 
       - uses: actions/upload-artifact@v7
