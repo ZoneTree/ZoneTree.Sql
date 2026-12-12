@@ -138,6 +138,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
     set => restrictions = value;
   }
 
+  /// <summary>
+  /// What runs this session's administration statements, such as CREATE DATABASE, KILL SESSION or SHUTDOWN: a
+  /// server sets it on each session it opens, so that it knows which session asks. Null, the default, runs none:
+  /// they fail as not supported. Only the host sets it, and <see cref="Reset"/> keeps it.
+  /// </summary>
+  public IZoneTreeSqlAdministration Administration { get; set; }
+
   /// <summary>The database the session belongs to.</summary>
   public ZoneTreeSqlDatabase Database { get; }
 
@@ -1869,9 +1876,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// It keeps what a pool wants to keep: the prepared statements, which stay usable with their
   /// bindings, and the session's cached statements and plans, which hold no bindings (a plan whose
   /// LIKE was bound for the other <see cref="CaseSensitiveLike"/> binds again when it next runs); and
-  /// the host's <see cref="Restrictions"/>. Its cost is a few field writes when the session holds nothing.
-  /// Dropping a TEMP table deletes its rows, as when the session closes, so it costs time in
-  /// proportion to them. An interrupt that came while no statement ran stops nothing, as before.
+  /// the host's <see cref="Restrictions"/> and <see cref="Administration"/>. Its cost is a few field
+  /// writes when the session holds nothing. Dropping a TEMP table deletes its rows, as when the
+  /// session closes, so it costs time in proportion to them. An interrupt that came while no statement ran stops nothing, as before.
   /// Call it while no statement of the session runs.
   /// </remarks>
   public void Reset()
@@ -1910,10 +1917,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     // explicitSnapshot are read only while a transaction is open, and BEGIN sets them); cachedRead,
     // whose start time then counts for nothing; the TEMP catalog and its merged views by
     // DropTemporary; deferredKeys, the settings and the counters here.
-    // Kept: Database and restrictions, the host's; the statement and plan caches, which hold
-    // prepared work and no state of a user; the interrupt source, which a statement replaces when it
-    // starts after an interrupt no statement took, so a stale interrupt stops nothing; and the state
-    // of a running async method (deferSync, asyncCancellation, pendingSync, releaseWriterGateAfterSync,
+    // Kept: Database, restrictions and Administration, the host's; the statement and plan caches,
+    // which hold prepared work and no state of a user; the interrupt source, which a statement
+    // replaces when it starts after an interrupt no statement took, so a stale interrupt stops
+    // nothing; and the state of a running async method (deferSync, asyncCancellation, pendingSync, releaseWriterGateAfterSync,
     // writerGateAhead), which belongs to a call in progress and is clear between calls.
   }
 

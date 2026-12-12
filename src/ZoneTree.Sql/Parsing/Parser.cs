@@ -326,6 +326,19 @@ internal sealed class Parser
               statement.Name = ParseObjectName();
             return Node(statement, t.Start);
           }
+        case Keyword.None:
+          // The administration statements that start with a word no SQLite statement starts with.
+          if (IsWord("GRANT"))
+            return ParseGrant();
+          if (IsWord("REVOKE"))
+            return ParseRevoke();
+          if (IsWord("KILL"))
+            return ParseKillSession();
+          if (IsWord("SHUTDOWN"))
+            return ParseShutdown();
+          if (IsWord("BACKUP"))
+            return ParseBackupDatabase();
+          break;
       }
     }
     throw ErrorNear(t);
@@ -1072,6 +1085,10 @@ internal sealed class Parser
       return ParseCreateView(start, temporary);
     if (Is(Keyword.Trigger))
       return ParseCreateTrigger(start, temporary);
+    if (!temporary && Is(Keyword.Database))
+      return ParseCreateDatabase(start);
+    if (!temporary && IsWord("USER"))
+      return ParseCreateUser(start);
     throw ErrorNear(Current);
   }
 
@@ -1610,7 +1627,7 @@ internal sealed class Parser
     return Node(create, start);
   }
 
-  DropStatement ParseDrop()
+  Statement ParseDrop()
   {
     var start = Current.Start;
     Expect(Keyword.Drop);
@@ -1623,6 +1640,10 @@ internal sealed class Parser
       drop.Kind = ObjectKind.View;
     else if (Accept(Keyword.Trigger))
       drop.Kind = ObjectKind.Trigger;
+    else if (Is(Keyword.Database))
+      return ParseDropDatabase(start);
+    else if (IsWord("USER"))
+      return ParseDropUser(start);
     else
       throw ErrorNear(Current);
     drop.IfExists = ParseIfExists();
@@ -1630,11 +1651,16 @@ internal sealed class Parser
     return Node(drop, start);
   }
 
-  AlterTableStatement ParseAlter()
+  Statement ParseAlter()
   {
     var start = Current.Start;
     Expect(Keyword.Alter);
-    Expect(Keyword.Table);
+    if (!Accept(Keyword.Table))
+    {
+      if (IsWord("USER"))
+        return ParseAlterUser(start);
+      throw ErrorNear(Current);
+    }
     var alter = new AlterTableStatement { Table = ParseObjectName() };
     if (Accept(Keyword.Rename))
     {
@@ -1796,6 +1822,198 @@ internal sealed class Parser
         return Node(new LiteralExpr { Kind = LiteralKind.String, Text = NameOf(t) }, start);
     }
     throw ErrorNear(t);
+  }
+
+  // ───────────────────────────── Administration ─────────────────────────────
+  //
+  // The statements a server's host runs (docs/differences.md). Each starts with words no SQLite
+  // statement starts with, so they are tried only where the parse of SQLite's statements fails.
+
+  /// <summary>The longest SHUTDOWN WITH TIMEOUT, in seconds: int.MaxValue milliseconds, the range of a busy timeout.</summary>
+  const double MaxShutdownSeconds = int.MaxValue / 1000.0;
+
+  /// <summary>A database or user name: an identifier, bare or quoted.</summary>
+  string ParseAdministrationName() => ParseName(allowString: false);
+
+  /// <summary>A string literal, as a node with its span in the text.</summary>
+  LiteralExpr ParseStringLiteral()
+  {
+    if (Current.Kind != TokenKind.String)
+      throw ErrorNear(Current);
+    return (LiteralExpr)ParseLiteral();
+  }
+
+  Statement ParseCreateDatabase(int start)
+  {
+    Expect(Keyword.Database);
+    var create = new CreateDatabaseStatement { IfNotExists = ParseIfNotExists(), Name = ParseAdministrationName() };
+    if (AcceptWord("SINGLE"))
+    {
+      ExpectWord("FILE");
+      create.SingleFile = true;
+    }
+    return Node(create, start);
+  }
+
+  Statement ParseDropDatabase(int start)
+  {
+    Expect(Keyword.Database);
+    var drop = new DropDatabaseStatement { IfExists = ParseIfExists(), Name = ParseAdministrationName() };
+    return Node(drop, start);
+  }
+
+  Statement ParseBackupDatabase()
+  {
+    var start = Current.Start;
+    ExpectWord("BACKUP");
+    Expect(Keyword.Database);
+    var backup = new BackupDatabaseStatement { Name = ParseAdministrationName() };
+    if (Accept(Keyword.To))
+      backup.Backup = ParseStringLiteral().Text;
+    if (Accept(Keyword.As))
+    {
+      if (AcceptWord("SINGLE"))
+      {
+        ExpectWord("FILE");
+        backup.SingleFile = true;
+      }
+      else
+      {
+        ExpectWord("DIRECTORY");
+        backup.SingleFile = false;
+      }
+    }
+    return Node(backup, start);
+  }
+
+  Statement ParseCreateUser(int start)
+  {
+    ExpectWord("USER");
+    var create = new CreateUserStatement { Name = ParseAdministrationName() };
+    if (AcceptWord("PASSWORD"))
+    {
+      create.Password = ParseStringLiteral();
+    }
+    else
+    {
+      Expect(Keyword.With);
+      ExpectWord("CERTIFICATE");
+    }
+    create.Admin = AcceptWord("ADMIN");
+    return Node(create, start);
+  }
+
+  Statement ParseAlterUser(int start)
+  {
+    ExpectWord("USER");
+    var alter = new AlterUserStatement { Name = ParseAdministrationName() };
+    if (AcceptWord("PASSWORD"))
+    {
+      alter.Action = AlterUserAction.Password;
+      alter.Password = ParseStringLiteral();
+    }
+    else if (Accept(Keyword.With))
+    {
+      ExpectWord("CERTIFICATE");
+      alter.Action = AlterUserAction.Certificate;
+    }
+    else if (AcceptWord("ADMIN"))
+    {
+      alter.Action = AlterUserAction.Admin;
+    }
+    else if (AcceptWord("NOADMIN"))
+    {
+      alter.Action = AlterUserAction.NoAdmin;
+    }
+    else
+    {
+      throw ErrorNear(Current);
+    }
+    return Node(alter, start);
+  }
+
+  Statement ParseDropUser(int start)
+  {
+    ExpectWord("USER");
+    var drop = new DropUserStatement { IfExists = ParseIfExists(), Name = ParseAdministrationName() };
+    return Node(drop, start);
+  }
+
+  Statement ParseGrant()
+  {
+    var start = Current.Start;
+    ExpectWord("GRANT");
+    var grant = new GrantStatement();
+    if (AcceptWord("READ"))
+      grant.Role = ZoneTreeSqlDatabaseRole.Read;
+    else if (AcceptWord("WRITE"))
+      grant.Role = ZoneTreeSqlDatabaseRole.Write;
+    else if (AcceptWord("OWNER"))
+      grant.Role = ZoneTreeSqlDatabaseRole.Owner;
+    else
+      throw ErrorNear(Current);
+    grant.Database = ParseOnDatabase();
+    Expect(Keyword.To);
+    grant.User = ParseAdministrationName();
+    return Node(grant, start);
+  }
+
+  Statement ParseRevoke()
+  {
+    var start = Current.Start;
+    ExpectWord("REVOKE");
+    var revoke = new RevokeStatement { Database = ParseOnDatabase() };
+    Expect(Keyword.From);
+    revoke.User = ParseAdministrationName();
+    return Node(revoke, start);
+  }
+
+  /// <summary>ON DATABASE name, or ON ALL DATABASES: the name, or null for every database.</summary>
+  string ParseOnDatabase()
+  {
+    Expect(Keyword.On);
+    if (Accept(Keyword.All))
+    {
+      ExpectWord("DATABASES");
+      return null;
+    }
+    Expect(Keyword.Database);
+    return ParseAdministrationName();
+  }
+
+  Statement ParseKillSession()
+  {
+    var start = Current.Start;
+    ExpectWord("KILL");
+    ExpectWord("SESSION");
+    var t = Current;
+    if (t.Kind != TokenKind.Integer)
+      throw ErrorNear(t);
+    var id = (LiteralExpr)ParseLiteral();
+    if (id.Kind != LiteralKind.Integer || id.Integer < 0)
+      throw Error("KILL SESSION takes a session's id: an integer from 0", t);
+    return Node(new KillSessionStatement { Session = id.Integer }, start);
+  }
+
+  Statement ParseShutdown()
+  {
+    var start = Current.Start;
+    ExpectWord("SHUTDOWN");
+    var shutdown = new ShutdownStatement();
+    if (Accept(Keyword.With))
+    {
+      ExpectWord("TIMEOUT");
+      var t = Current;
+      if (t.Kind is not (TokenKind.Integer or TokenKind.Real))
+        throw ErrorNear(t);
+      var literal = (LiteralExpr)ParseLiteral();
+      var seconds = literal.Kind == LiteralKind.Integer ? literal.Integer : literal.Real;
+      // Written so that NaN fails too.
+      if (!(seconds >= 0 && seconds <= MaxShutdownSeconds))
+        throw Error($"SHUTDOWN WITH TIMEOUT takes seconds, from 0 to {MaxShutdownSeconds.ToString(CultureInfo.InvariantCulture)}", t);
+      shutdown.Timeout = TimeSpan.FromMilliseconds(Math.Round(seconds * 1000));
+    }
+    return Node(shutdown, start);
   }
 
   // ───────────────────────────── Expressions ─────────────────────────────

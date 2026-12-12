@@ -647,6 +647,42 @@ cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
   the restrictions were set, or kept in the session's cache, is refused too. Only `PRAGMA` and `VACUUM` are
   checked, so an unrestricted session, and every other statement, pays no more than a null check.
 
+### 5.12 Administration statements and host table functions
+
+A server administers itself through SQL with statements SQLite does not have: `CREATE DATABASE`, `DROP
+DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`, `KILL SESSION` and
+`SHUTDOWN` (the grammar is in differences.md and the server's README). ZoneTree.Sql knows nothing of databases
+beyond its own, of users or of sessions: it parses the statements, and a statement of kind `Administration`
+calls the method of `IZoneTreeSqlAdministration` for it with typed arguments. The host sets one on each session
+it opens (`session.Administration`), so it knows which session asks: it authorizes it, refuses what would wait
+for that session, and does the work. Without a host, or for a method the host leaves out, the statement fails as
+not supported.
+
+- **Outside transactions:** nothing can undo what the host did, so in an explicit transaction, and in the one
+  `Execute(body)` runs, the statement fails before the host is called.
+- **Async:** the methods return `ValueTask`. `StepAsync` and `ExecuteAsync` await the host before the start, and
+  the start takes its result; `Step` waits for it. The token is the statement's: `Interrupt`, the statement's
+  timeout and the async method's token cancel it, and the statement fails with `Interrupt`.
+- **Results:** `BACKUP DATABASE` returns one row, `location`, and `SHUTDOWN` one, `interrupted`, buffered as a
+  `PRAGMA`'s are.
+- **Parsing costs nothing new:** the statements start with words no SQLite statement starts with (`GRANT`,
+  `KILL`, ...), or follow `CREATE`, `DROP` and `ALTER` where those find no table, index, view or trigger, so they
+  are tried only where SQLite's grammar fails.
+
+A host's state reaches queries through table-valued functions it registers on the database
+(`CreateTableFunction(name, arguments, columns, function)`), as ZoneTree.Sql.Server registers `zt_sessions()`:
+
+- **Columns** are declared when the function is registered; binding needs nothing else, so a query plans as
+  over `json_each`, and registering a name again makes statements bind again.
+- **Rows** come from the callback when the operator opens: it gets the session that runs the query, the argument
+  values, and a `ZoneTreeSqlTableRows` to add rows to, each value converted to its column's type as a scalar
+  function's result is. The operator keeps its row buffers between executions, and returns the rows a chunk at a
+  time. Without arguments the callback runs once per execution, however often the plan opens the operator (a
+  nested loop's inner side, a correlated subquery), so every read sees the same rows; with arguments that read
+  the FROM items before it, it runs once per row of them, as a lateral `json_each` does.
+- **Binding** looks registered table functions up only for a name that is not built in, and the scalar-function
+  lookups skip the registry while only table functions are registered, so neither costs ordinary statements.
+
 ## 6. Types and semantics
 
 | SQL type names | Type | .NET | Row slot |
@@ -1141,7 +1177,7 @@ query.Reset();
   while sessions read and write, without rewriting rows (§1.1).
 - **Pools and hosts:** `session.Reset()` returns a session to a new one's state (§5.10);
   `session.Restrictions` limits what its SQL may do (§5.11); `session.MaxDegreeOfParallelism` sets its
-  degree of parallelism (§9.6).
+  degree of parallelism (§9.6); `session.Administration` runs its administration statements (§5.12).
 - **Async methods:** a statement's `StepAsync` and `ExecuteAsync`, and the session's `ExecuteAsync(sql, ...)`,
   `CommitAsync` and `ExecuteAsync(tx => ..., maxAttempts)`, run as the synchronous methods do and await only
   what would block a thread: a durable commit's sync (§5.5), the writer gate (§5.4) and the waits between an
@@ -1158,7 +1194,8 @@ query.Reset();
     where `Execute` takes the gate at the body's first write.
 - **User code:** scalar and aggregate functions are registered on the database
   (`CreateFunction`, `CreateAggregate`); an aggregate also serves as a window function, and runs in
-  parallel when it can merge states. Collations are registered for the process
+  parallel when it can merge states. Table-valued functions are registered there too (`CreateTableFunction`,
+  §5.12). Collations are registered for the process
   (`ZoneTreeSqlDatabase.RegisterCollation`, from a sort-key function or a `CompareInfo`): comparisons and
   index keys use them where no database is known. The catalog stores a registered collation by name, and a
   database that uses one needs it registered, with the same order, before its statements run.

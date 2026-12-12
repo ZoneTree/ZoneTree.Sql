@@ -60,6 +60,13 @@ public enum ZoneTreeSqlStatementKind
 
   /// <summary>VACUUM or VACUUM INTO.</summary>
   Vacuum,
+
+  /// <summary>
+  /// A statement that administers the server the session belongs to, which the session's host runs
+  /// (<see cref="ZoneTreeSqlSession.Administration"/>): CREATE, DROP or BACKUP DATABASE, CREATE, ALTER or DROP
+  /// USER, GRANT, REVOKE, KILL SESSION or SHUTDOWN. BACKUP DATABASE and SHUTDOWN return one row.
+  /// </summary>
+  Administration,
 }
 
 /// <summary>
@@ -162,6 +169,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       AnalyzeStatement => ZoneTreeSqlStatementKind.Analyze,
       VacuumStatement => ZoneTreeSqlStatementKind.Vacuum,
       ReindexStatement => ZoneTreeSqlStatementKind.Reindex,
+      AdministrationStatement => ZoneTreeSqlStatementKind.Administration,
       _ => throw ZoneTreeSqlException.Error($"unsupported statement: {syntax.GetType().Name}"),
     };
     // The host's restrictions refuse a statement here, and again when it runs: they may change in between.
@@ -1037,7 +1045,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return ValueTask.FromException(ZoneTreeSqlException.Interrupted());
     }
     if (!session.NeedsWriterGate(Syntax))
-      return default;
+      return kind == ZoneTreeSqlStatementKind.Administration ? AdministerAsync(cancellationToken) : default;
     // Step binds DML before it takes the gate: a statement that fails to bind fails without waiting.
     if (kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete
         && !TryPlan())
@@ -1057,6 +1065,49 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       FailStart();
       throw;
     }
+  }
+
+  /// <summary>
+  /// The result of the administration statement an async method ran before the start (<see cref="AdministerAsync"/>),
+  /// which the start takes; null otherwise.
+  /// </summary>
+  (List<OutputColumn> Columns, ColumnStore Rows)? administered;
+
+  /// <summary>
+  /// Before an async method starts an administration statement: awaits the session's host, without holding the
+  /// thread, and keeps its result for the start. A failure ends the execution as a Step whose start failed.
+  /// </summary>
+  async ValueTask AdministerAsync(CancellationToken cancellationToken)
+  {
+    try
+    {
+      administered = await AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, session.StartExecution(), cancellationToken, timeout)
+          .ConfigureAwait(false);
+    }
+    catch
+    {
+      FailStart();
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Starts an administration statement: with the result an async method awaited, or by waiting for the host. BACKUP
+  /// DATABASE and SHUTDOWN have one row.
+  /// </summary>
+  void Administer()
+  {
+    var result = administered;
+    administered = null;
+    if (result == null)
+    {
+      var run = AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, interruption.Token, session.AsyncCancellation, timeout);
+      result = run.IsCompletedSuccessfully ? run.Result : run.AsTask().GetAwaiter().GetResult();
+    }
+    if (result.Value.Rows == null)
+      Done();
+    else
+      SetBuffered(result.Value);
   }
 
   /// <summary>Binds and plans ahead of the start; false when that fails, which the start then reports.</summary>
@@ -1169,6 +1220,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           Done();
           break;
         }
+      case ZoneTreeSqlStatementKind.Administration:
+        Administer();
+        break;
     }
   }
 

@@ -363,6 +363,108 @@ public sealed class ReindexStatement : Statement
   public ObjectName Name { get; set; }
 }
 
+// ───────────────────────────── Administration ─────────────────────────────
+
+/// <summary>
+/// A statement that administers the server a session belongs to, which the session's host runs
+/// (<see cref="IZoneTreeSqlAdministration"/>): ZoneTree.Sql's own, not SQLite's (docs/differences.md).
+/// </summary>
+public abstract class AdministrationStatement : Statement
+{
+}
+
+/// <summary>CREATE DATABASE [IF NOT EXISTS] name [SINGLE FILE].</summary>
+public sealed class CreateDatabaseStatement : AdministrationStatement
+{
+  public bool IfNotExists { get; set; }
+  public string Name { get; set; }
+  public bool SingleFile { get; set; }
+}
+
+/// <summary>DROP DATABASE [IF EXISTS] name.</summary>
+public sealed class DropDatabaseStatement : AdministrationStatement
+{
+  public bool IfExists { get; set; }
+  public string Name { get; set; }
+}
+
+/// <summary>BACKUP DATABASE name [TO 'backup'] [AS SINGLE FILE | AS DIRECTORY].</summary>
+public sealed class BackupDatabaseStatement : AdministrationStatement
+{
+  public string Name { get; set; }
+  /// <summary>The backup's name, or null for one the host makes.</summary>
+  public string Backup { get; set; }
+  /// <summary>True for AS SINGLE FILE, false for AS DIRECTORY, null for neither.</summary>
+  public bool? SingleFile { get; set; }
+}
+
+/// <summary>CREATE USER name PASSWORD 'verifier' [ADMIN], or CREATE USER name WITH CERTIFICATE [ADMIN].</summary>
+public sealed class CreateUserStatement : AdministrationStatement
+{
+  public string Name { get; set; }
+  /// <summary>The PASSWORD string, with its span in the text; null for WITH CERTIFICATE.</summary>
+  public LiteralExpr Password { get; set; }
+  public bool Admin { get; set; }
+}
+
+public enum AlterUserAction : byte
+{
+  /// <summary>PASSWORD 'verifier'.</summary>
+  Password,
+  /// <summary>WITH CERTIFICATE.</summary>
+  Certificate,
+  /// <summary>ADMIN.</summary>
+  Admin,
+  /// <summary>NOADMIN.</summary>
+  NoAdmin,
+}
+
+/// <summary>ALTER USER name PASSWORD 'verifier' | WITH CERTIFICATE | ADMIN | NOADMIN.</summary>
+public sealed class AlterUserStatement : AdministrationStatement
+{
+  public string Name { get; set; }
+  public AlterUserAction Action { get; set; }
+  /// <summary>The PASSWORD string, with its span in the text; null for the other actions.</summary>
+  public LiteralExpr Password { get; set; }
+}
+
+/// <summary>DROP USER [IF EXISTS] name.</summary>
+public sealed class DropUserStatement : AdministrationStatement
+{
+  public bool IfExists { get; set; }
+  public string Name { get; set; }
+}
+
+/// <summary>GRANT READ | WRITE | OWNER ON DATABASE name | ON ALL DATABASES TO user.</summary>
+public sealed class GrantStatement : AdministrationStatement
+{
+  public ZoneTreeSqlDatabaseRole Role { get; set; }
+  /// <summary>The database, or null for ALL DATABASES.</summary>
+  public string Database { get; set; }
+  public string User { get; set; }
+}
+
+/// <summary>REVOKE ON DATABASE name | ON ALL DATABASES FROM user.</summary>
+public sealed class RevokeStatement : AdministrationStatement
+{
+  /// <summary>The database, or null for ALL DATABASES.</summary>
+  public string Database { get; set; }
+  public string User { get; set; }
+}
+
+/// <summary>KILL SESSION id.</summary>
+public sealed class KillSessionStatement : AdministrationStatement
+{
+  public long Session { get; set; }
+}
+
+/// <summary>SHUTDOWN [WITH TIMEOUT seconds].</summary>
+public sealed class ShutdownStatement : AdministrationStatement
+{
+  /// <summary>WITH TIMEOUT, or null for the server's own.</summary>
+  public TimeSpan? Timeout { get; set; }
+}
+
 // ───────────────────────────── Queries ─────────────────────────────
 
 /// <summary>A possibly schema-qualified name.</summary>

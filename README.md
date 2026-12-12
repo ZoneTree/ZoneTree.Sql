@@ -258,7 +258,9 @@ the SQL standard, with PostgreSQL as the reference.
 - **Transactions:** `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE]`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`, and the
   extensions `BEGIN READ ONLY` and `BEGIN ISOLATION LEVEL SNAPSHOT`.
 - **Administration:** `ANALYZE`, `VACUUM`, `VACUUM INTO`, `PRAGMA integrity_check`, `table_info`, `index_list`,
-  `foreign_keys`, `user_version` and the other common `PRAGMA`s, and the `sqlite_schema` view.
+  `foreign_keys`, `user_version` and the other common `PRAGMA`s, and the `sqlite_schema` view; and for a server,
+  which runs them, `CREATE DATABASE`, `CREATE USER`, `GRANT`, `KILL SESSION`, `SHUTDOWN` and the other
+  administration statements (differences.md).
 
 A function of your own, in C#:
 
