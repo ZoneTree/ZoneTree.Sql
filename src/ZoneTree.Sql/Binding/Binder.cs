@@ -499,11 +499,15 @@ internal sealed class Binder
         recursiveTypesWidened = true;
       }
       definition.Plan = CastColumns(recursive, typed);
-      if (cte.Query.OrderBy != null || cte.Query.Limit != null)
-      {
-        // ORDER BY / LIMIT on a recursive CTE apply to the queue; LIMIT bounds the rows produced.
-        definition.Plan = recursive;
-      }
+      // SQLite's ORDER BY picks the queued row the recursion takes next, one row at a time; the recursion here
+      // takes each step's rows at once, so it refuses one rather than give another order.
+      if (cte.Query.OrderBy != null)
+        throw ZoneTreeSqlException.Error($"ORDER BY in the recursive CTE {cte.Name} is not supported");
+      // LIMIT bounds the rows the CTE produces, which stops the recursion; OFFSET skips rows that still recur.
+      if (cte.Query.Limit != null)
+        definition.RecursiveLimit = Coerce(BindExpr(cte.Query.Limit, new Scope(null), ExprMode.Plain), SqlType.Integer);
+      if (cte.Query.Offset != null)
+        definition.RecursiveOffset = Coerce(BindExpr(cte.Query.Offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
       return;
     }
     var (plan, columns) = BindQuery(cte.Query, outer);

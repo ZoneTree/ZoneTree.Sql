@@ -186,6 +186,14 @@ internal sealed class CteDefinition
   /// <summary>UNION (true) or UNION ALL (false) between the parts of a recursive CTE.</summary>
   public bool RecursiveDistinct { get; set; }
 
+  /// <summary>
+  /// A recursive CTE's LIMIT and OFFSET, INTEGER, or null: the rows it adds to its result at most, after it
+  /// skipped as many, as in SQLite (RecursiveCteOp).
+  /// </summary>
+  public BoundExpr RecursiveLimit { get; set; }
+
+  public BoundExpr RecursiveOffset { get; set; }
+
   /// <summary>How many levels its binding nested, the CTEs it reads included (SqlDepth).</summary>
   public int Depth { get; set; }
 }

@@ -464,6 +464,12 @@ internal static class JsonFunctions
     }));
     Functions.Register("json_extract", 2, int.MaxValue, t => Make("json_extract", SqlType.Text, t.Length, static (a, _) =>
     {
+      // A NULL document or a NULL path makes the result NULL, as in SQLite.
+      foreach (var argument in a)
+      {
+        if (argument.IsNull)
+          return SqlValue.NullOf(SqlType.Text);
+      }
       var root = Json.Parse(a[0]).Root;
       if (a.Length == 2)
         return Json.TryFind(root, Json.ParsePath(PathText(a[1])), out var node) ? Json.ToSqlText(node) : SqlValue.NullOf(SqlType.Text);

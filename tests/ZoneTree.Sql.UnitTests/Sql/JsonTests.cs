@@ -102,6 +102,21 @@ public sealed class JsonTests : SqlTestBase
     }
   }
 
+  /// <summary>A NULL document or a NULL path makes json_extract NULL, as in SQLite, with one path or more.</summary>
+  [Test]
+  public void JsonExtractOfNullIsNull()
+  {
+    foreach (var sql in new[]
+    {
+      "SELECT json_extract(NULL, '$.a')", "SELECT json_extract(NULL, '$.a', '$.b')", "SELECT json_extract('{\"a\":1}', NULL)",
+      "SELECT json_extract('{\"a\":1}', '$.a', NULL)", "SELECT json_extract('{\"a\":1}', NULL, '$.a')",
+    })
+    {
+      Assert.That(Query(sql), Is.EqualTo("NULL"), sql);
+    }
+    Assert.That(Query("SELECT json_extract('{\"a\":1,\"b\":2}', '$.a', '$.b')"), Is.EqualTo("[1,2]"));
+  }
+
   /// <summary>
   /// JSON text is UTF-8: TEXT whose bytes are not, as SqlValue.Text and BindUtf8 take them unchecked, is
   /// malformed JSON, wherever the bytes are; json_error_position counts the characters before the first.

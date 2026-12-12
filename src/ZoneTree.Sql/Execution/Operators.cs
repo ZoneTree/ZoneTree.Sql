@@ -2013,7 +2013,9 @@ internal sealed class WorkingTableScanOp : Operator
 /// <summary>
 /// WITH RECURSIVE: runs the initial part, then the recursive part over the rows the
 /// previous step produced, until a step produces none. Rows stream out as they are made,
-/// so a LIMIT above stops the recursion.
+/// so a LIMIT above stops the recursion. The CTE's own LIMIT and OFFSET apply as in SQLite:
+/// OFFSET's rows are skipped from the result but still recur, and once LIMIT rows are in the
+/// result the recursion stops; a negative LIMIT sets no bound.
 /// </summary>
 internal sealed class RecursiveCteOp : Operator
 {
@@ -2022,6 +2024,18 @@ internal sealed class RecursiveCteOp : Operator
   readonly Operator initial;
 
   readonly Operator recursive;
+
+  readonly VExpr limit;
+
+  readonly VExpr offset;
+
+  // The rows the result takes yet, and those it skips yet, for this execution.
+  long remaining;
+
+  long toSkip;
+
+  // The end of the produced step's rows that go to the result.
+  int producedEnd;
 
   GroupTable seen;
 
@@ -2040,11 +2054,13 @@ internal sealed class RecursiveCteOp : Operator
 
   long stepBytes;
 
-  public RecursiveCteOp(CteDefinition cte, Operator initial, Operator recursive)
+  public RecursiveCteOp(CteDefinition cte, Operator initial, Operator recursive, VExpr limit = null, VExpr offset = null)
   {
     this.cte = cte;
     this.initial = initial;
     this.recursive = recursive;
+    this.limit = limit;
+    this.offset = offset;
     Types = cte.Columns.Select(c => c.Type).ToArray();
   }
 
@@ -2057,9 +2073,14 @@ internal sealed class RecursiveCteOp : Operator
     seen.Clear();
     produced = new ColumnStore(Types);
     context.WorkingTables[cte] = new ColumnStore(Types);
+    remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
+    if (remaining < 0)
+      remaining = long.MaxValue;
+    toSkip = Math.Max(0, LimitOp.Evaluate(offset, context, 0));
     initial.Open(context);
     initialDone = false;
     position = 0;
+    producedEnd = 0;
     held.Release();
     stepBytes = 0;
   }
@@ -2105,9 +2126,9 @@ internal sealed class RecursiveCteOp : Operator
   {
     while (true)
     {
-      if (position < produced.Count)
+      if (position < producedEnd)
       {
-        var n = Math.Min(DataChunk.DefaultCapacity, produced.Count - position);
+        var n = Math.Min(DataChunk.DefaultCapacity, producedEnd - position);
         output ??= NewChunk(Types);
         var sel = new int[n];
         for (var i = 0; i < n; ++i)
@@ -2116,7 +2137,9 @@ internal sealed class RecursiveCteOp : Operator
         position += n;
         return output;
       }
-      // Everything produced so far was returned: produce the next step.
+      // Everything produced so far was returned: produce the next step, unless the result is full.
+      if (remaining == 0)
+        return null;
       context.CheckCancellation();
       var step = new ColumnStore(Types);
       var seenBefore = seen.Count;
@@ -2149,8 +2172,14 @@ internal sealed class RecursiveCteOp : Operator
       context.WorkingTables[cte] = step;
       if (step.Count == 0)
         return null;
+      // The step recurs whole; the result takes its rows past those OFFSET still skips, up to LIMIT.
+      var skipped = (int)Math.Min(toSkip, step.Count);
+      toSkip -= skipped;
+      var taken = (int)Math.Min(remaining, step.Count - skipped);
+      remaining -= taken;
       produced = step;
-      position = 0;
+      position = skipped;
+      producedEnd = skipped + taken;
     }
   }
 

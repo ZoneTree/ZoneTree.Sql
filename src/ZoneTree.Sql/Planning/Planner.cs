@@ -1783,7 +1783,8 @@ internal sealed partial class Planner
     if (!cteOperators.TryGetValue(cte, out var op))
     {
       op = cte.Recursive
-          ? new RecursiveCteOp(cte, BuildOperator(cte.Initial), BuildOperator(cte.Plan))
+          ? new RecursiveCteOp(cte, BuildOperator(cte.Initial), BuildOperator(cte.Plan),
+              cte.RecursiveLimit == null ? null : Compile(cte.RecursiveLimit), cte.RecursiveOffset == null ? null : Compile(cte.RecursiveOffset))
           : BuildOperator(cte.Plan);
       cteOperators[cte] = op;
     }

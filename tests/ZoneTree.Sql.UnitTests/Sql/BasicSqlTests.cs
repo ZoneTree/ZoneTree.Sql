@@ -247,6 +247,30 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   /// <summary>
+  /// A recursive CTE's LIMIT bounds the rows it produces and stops the recursion, and OFFSET skips rows from
+  /// its result that still recur, as in SQLite; without them a recursion that never ends ran until it ran out
+  /// of memory. ORDER BY, which in SQLite picks the queued row taken next, is refused.
+  /// </summary>
+  [Test]
+  public void ARecursiveCtesLimitStopsTheRecursion()
+  {
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 3) SELECT x FROM c"), Is.EqualTo("1\n2\n3"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 3 OFFSET 2) SELECT x FROM c"), Is.EqualTo("3\n4\n5"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 0) SELECT count(*) FROM c"), Is.EqualTo("0"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5 LIMIT -1) SELECT count(*) FROM c"), Is.EqualTo("5"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT ?1) SELECT sum(x) FROM c", 4), Is.EqualTo("10"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x % 3 + 1 FROM c LIMIT 10) SELECT x FROM c"), Is.EqualTo("1\n2\n3"));
+    // A step of several rows: the result takes the first, in the order they come.
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT x * 10 FROM c LIMIT 5) SELECT x FROM c"),
+        Is.EqualTo("1\n2\n10\n20\n100"));
+    // The columns keep the common type of the parts.
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 0.5 FROM c LIMIT 4) SELECT x, typeof(x) FROM c"),
+        Is.EqualTo("1|real\n1.5|real\n2|real\n2.5|real"));
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3 ORDER BY 1) SELECT x FROM c"));
+    Assert.That(e.Message, Does.Contain("ORDER BY in the recursive CTE c is not supported"));
+  }
+
+  /// <summary>
   /// A recursive CTE's columns have the common type of its two parts, as UNION ALL's columns do: a recursive part
   /// that makes wider values widens them, and the other part's values convert. Without a common type, the
   /// recursive part's values are cast to the initial part's type, as UNION ALL casts its right side.
