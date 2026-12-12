@@ -1,9 +1,15 @@
 name: Publish NuGet Packages
 
-# Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql and the ztsql tool at the
-# Version in Directory.Build.props, built against the ZoneTree package in Directory.Packages.props, then tags
-# the commit v<version> and creates a GitHub release with the library package and ztsql as a native
-# executable for Linux, macOS and Windows.
+# Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql, the ztsql tool, and
+# ZoneTree.Sql.Server's packages, ZoneTree.Sql.Server and ZoneTree.Sql.Client, at one version: two products in
+# two repositories, released together from here. ZoneTree.Sql.Server is checked out next to this repository, the
+# layout development uses, at the commit the server input names; the run refuses to start unless the Version in
+# both repositories' Directory.Build.props is the same. The server, the client and ztsql build against this
+# repository's ZoneTree.Sql, so the server's packages depend on ZoneTree.Sql at the same version; the
+# libraries build against the ZoneTree and PureGate.Socket packages in Directory.Packages.props.
+# Then it tags this repository's commit v<version> and creates a GitHub release with the packages and ztsql
+# as a native executable for Linux, macOS and Windows. The release notes name the server's commit, which is
+# not tagged: this workflow's token writes to this repository only.
 # ztsql is a native .NET tool: ZoneTree.Sql.Cli names a package per platform, ZoneTree.Sql.Cli.<rid>, with
 # a Native AOT executable, and ZoneTree.Sql.Cli.any, the JIT build, for every other platform; dotnet tool
 # install takes the one for its platform.
@@ -12,6 +18,9 @@ name: Publish NuGet Packages
 on:
   workflow_dispatch:
     inputs:
+      server:
+        description: 'The ZoneTree.Sql.Server commit, branch or tag to release with this one.'
+        default: 'main'
       name:
         description: 'When you press run workflow, the nuget packages will be published.'
         default: 'I understand.'
@@ -32,8 +41,19 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      server: ${{ steps.version.outputs.server }}
+    defaults:
+      run:
+        working-directory: ZoneTree.Sql
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: ZoneTree.Sql
+      - uses: actions/checkout@v7
+        with:
+          repository: ZoneTree/ZoneTree.Sql.Server
+          ref: ${{ inputs.server }}
+          path: ZoneTree.Sql.Server
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -46,18 +66,28 @@ jobs:
         id: version
         shell: bash
         run: |
-          raw=$(dotnet msbuild src/ZoneTree.Sql/ZoneTree.Sql.csproj -getProperty:Version)
           # NuGet normalizes 1.0.0.0 to 1.0.0, in the package file name and on nuget.org.
-          version=$raw
-          if [[ $raw =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0$ ]]; then
-            version=${BASH_REMATCH[1]}
-          fi
-          echo "Publishing ZoneTree.Sql $version (Version $raw)"
+          version_of() {
+            local raw
+            raw=$(dotnet msbuild "$1" -getProperty:Version)
+            if [[ $raw =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0$ ]]; then raw=${BASH_REMATCH[1]}; fi
+            echo "$raw"
+          }
+          version=$(version_of src/ZoneTree.Sql/ZoneTree.Sql.csproj)
+          for project in ZoneTree.Sql.Server ZoneTree.Sql.Client; do
+            other=$(version_of "../ZoneTree.Sql.Server/src/$project/$project.csproj")
+            if [ "$other" != "$version" ]; then
+              echo "::error::ZoneTree.Sql is $version and $project is $other: both repositories release at one version. Set the same Version in their Directory.Build.props."
+              exit 1
+            fi
+          done
+          server=$(git -C ../ZoneTree.Sql.Server rev-parse HEAD)
+          echo "Publishing ZoneTree.Sql, ztsql, ZoneTree.Sql.Server and ZoneTree.Sql.Client $version; the server from ZoneTree.Sql.Server $server"
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
             echo "::error::v$version is already tagged. Raise Version in Directory.Build.props."
             exit 1
           fi
-          for id in zonetree.sql zonetree.sql.cli zonetree.sql.cli.{linux-x64,linux-arm64,osx-x64,osx-arm64,win-x64,any}; do
+          for id in zonetree.sql zonetree.sql.server zonetree.sql.client zonetree.sql.cli zonetree.sql.cli.{linux-x64,linux-arm64,osx-x64,osx-arm64,win-x64,any}; do
             # 200 lists the published versions; 404 means nothing is published yet.
             status=$(curl -sS --retry 3 -o versions.json -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/$id/index.json")
             if [ "$status" != "200" ] && [ "$status" != "404" ]; then
@@ -70,12 +100,14 @@ jobs:
             fi
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
 
   # ztsql as a native executable (Native AOT), which starts in milliseconds and needs no .NET installed: its
   # tool package and a release archive per platform. Native AOT compiles only for the operating system it
   # runs on, so each platform builds on its own runner, and the tool packages list the platforms in
   # ToolPackageRuntimeIdentifiers (tools/ZoneTree.Sql.Cli), which this matrix must match.
-  # Linux builds on Ubuntu 24.04, so the executables run on glibc 2.39 or later.
+  # Linux builds on Ubuntu 24.04, so the executables run on glibc 2.39 or later. ztsql builds against the client
+  # from the server's checkout (tools/ZoneTree.Sql.Cli), the same commit in every job.
   ztsql:
     needs: version
     strategy:
@@ -97,8 +129,18 @@ jobs:
     env:
       EXE: ${{ startsWith(matrix.rid, 'win') && 'ztsql.exe' || 'ztsql' }}
       ARCHIVE: ztsql-${{ needs.version.outputs.version }}-${{ matrix.rid }}${{ startsWith(matrix.rid, 'win') && '.zip' || '.tar.gz' }}
+    defaults:
+      run:
+        working-directory: ZoneTree.Sql
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: ZoneTree.Sql
+      - uses: actions/checkout@v7
+        with:
+          repository: ZoneTree/ZoneTree.Sql.Server
+          ref: ${{ needs.version.outputs.server }}
+          path: ZoneTree.Sql.Server
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -152,23 +194,31 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ztsql-${{ matrix.rid }}
-          path: ${{ env.ARCHIVE }}
+          path: ZoneTree.Sql/${{ env.ARCHIVE }}
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
           name: tool-packages-${{ matrix.rid }}
-          path: artifacts/packages/*.nupkg
+          path: ZoneTree.Sql/artifacts/packages/*.nupkg
           if-no-files-found: error
 
   publish:
     needs: [version, ztsql]
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      SERVER: ${{ needs.version.outputs.server }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: ZoneTree.Sql
+      - uses: actions/checkout@v7
+        with:
+          repository: ZoneTree/ZoneTree.Sql.Server
+          ref: ${{ needs.version.outputs.server }}
+          path: ZoneTree.Sql.Server
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -178,13 +228,27 @@ jobs:
             11.0.x
 
       - name: Build
+        working-directory: ZoneTree.Sql
         run: dotnet build --configuration Release
 
       - name: Test
+        working-directory: ZoneTree.Sql
+        run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
+
+      # The server's own build and tests: against this repository's ZoneTree.Sql and the PureGate.Socket package.
+      - name: Build the server
+        working-directory: ZoneTree.Sql.Server
+        run: dotnet build --configuration Release
+
+      - name: Test the server
+        working-directory: ZoneTree.Sql.Server
         run: dotnet test --no-build --configuration Release --verbosity normal --blame-hang --blame-hang-timeout 10m
 
       - name: Pack
-        run: dotnet pack src/ZoneTree.Sql/ZoneTree.Sql.csproj --no-build --configuration Release -o artifacts/packages
+        run: |
+          dotnet pack ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj --no-build --configuration Release -o artifacts/packages
+          dotnet pack ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj --no-build --configuration Release -o artifacts/packages
+          dotnet pack ZoneTree.Sql.Server/src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj --no-build --configuration Release -o artifacts/packages
 
       - uses: actions/download-artifact@v8
         with:
@@ -212,27 +276,33 @@ jobs:
         with:
           user: koculu
 
-      # No --skip-duplicate: a package nuget.org refuses (a conflict included) fails the run. The library's
-      # symbols package (.snupkg) is pushed along with it. The tool's platform packages go before
-      # ZoneTree.Sql.Cli, which names them, so no install finds the tool without its platform's package.
+      # No --skip-duplicate: a package nuget.org refuses (a conflict included) fails the run. A library's
+      # symbols package (.snupkg) is pushed along with it. Each package goes after those it depends on:
+      # ZoneTree.Sql, then the client and the server; the tool's platform packages before ZoneTree.Sql.Cli,
+      # which names them, so no install finds the tool without its platform's package.
       - name: Publish the packages to nuget.org
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
           push() { dotnet nuget push "$1" -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json; }
           push "artifacts/packages/ZoneTree.Sql.$VERSION.nupkg"
+          push "artifacts/packages/ZoneTree.Sql.Client.$VERSION.nupkg"
+          push "artifacts/packages/ZoneTree.Sql.Server.$VERSION.nupkg"
           for rid in linux-x64 linux-arm64 osx-x64 osx-arm64 win-x64 any; do
             push "artifacts/tool/ZoneTree.Sql.Cli.$rid.$VERSION.nupkg"
           done
           push "artifacts/tool/ZoneTree.Sql.Cli.$VERSION.nupkg"
 
+      # The notes GitHub writes, of this repository's changes, follow the server's commit.
       - name: Tag and GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: >
           gh release create "v$VERSION" artifacts/packages/* artifacts/ztsql/*
           --target "$GITHUB_SHA"
           --title "ZoneTree.Sql $VERSION"
+          --notes "Released with ZoneTree.Sql.Server and ZoneTree.Sql.Client $VERSION, from https://github.com/ZoneTree/ZoneTree.Sql.Server/commit/$SERVER."
           --generate-notes
 
       - uses: actions/upload-artifact@v7

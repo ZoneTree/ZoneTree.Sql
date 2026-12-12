@@ -9,10 +9,11 @@
     <PackageVersion Include="ZoneTree" Version="2.2.1" />
   </ItemGroup>
 
-  <!-- ztsql: the server's client, when ZoneTree.Sql.Server is not cloned next to this repository; its tests run the server. -->
+  <!-- ztsql: the server's client, when ZoneTree.Sql.Server is not cloned next to this repository; its tests run the server.
+       Released with this repository, at its version (Directory.Build.props). -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.0" />
-    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.0" />
+    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.1" />
+    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.1" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->

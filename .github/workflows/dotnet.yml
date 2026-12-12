@@ -31,7 +31,8 @@ jobs:
         working-directory: ZoneTree.Sql
     steps:
       # ztsql builds against ZoneTree.Sql.Client from ZoneTree.Sql.Server cloned next to this repository, with
-      # PureGate.Socket next to it, until the client's release (tools/ZoneTree.Sql.Cli): a developer's layout.
+      # PureGate.Socket next to it (tools/ZoneTree.Sql.Cli): a developer's layout, and a release's
+      # (publish-nuget.yml) but for PureGate.Socket, whose package a release uses.
       - uses: actions/checkout@v7
         with:
           path: ZoneTree.Sql

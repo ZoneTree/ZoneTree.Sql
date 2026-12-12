@@ -15,6 +15,8 @@
     <PackageProjectUrl>https://zonetree.dev</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <!-- One version with ZoneTree.Sql.Server's: publish-nuget.yml releases both repositories' packages together,
+         and refuses to run while the two differ. -->
     <Version>1.0.1</Version>
     <!-- Packages carry their symbols (.snupkg) and source links to the repository. -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
