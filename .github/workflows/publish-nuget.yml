@@ -9,7 +9,8 @@ name: Publish NuGet Packages
 # libraries build against the ZoneTree and PureGate.Socket packages in Directory.Packages.props.
 # Then each repository gets its tag v<version> on the released commit and a GitHub release with the notes GitHub
 # writes of its changes: this one's with ZoneTree.Sql and ztsql as a native executable for Linux, macOS and
-# Windows, ZoneTree.Sql.Server's with the server and the client. This workflow's own token writes to this
+# Windows, ZoneTree.Sql.Server's with the server, the client, and ztsqld, the daemon, as a native executable for
+# Linux. This workflow's own token writes to this
 # repository only, so the server's release takes the SERVER_RELEASE_TOKEN secret: a fine-grained token (or a
 # GitHub App's) with Contents: read and write on ZoneTree/ZoneTree.Sql.Server. The run checks it first.
 # ztsql is a native .NET tool: ZoneTree.Sql.Cli names a package per platform, ZoneTree.Sql.Cli.<rid>, with
@@ -221,8 +222,79 @@ jobs:
           path: ZoneTree.Sql/artifacts/packages/*.nupkg
           if-no-files-found: error
 
+  # ztsqld, ZoneTree.Sql.Server's daemon, as a native executable (Native AOT) that needs no .NET: an archive per
+  # platform with the sample systemd units, for ZoneTree.Sql.Server's release. Linux only, as the daemon is made
+  # for it (systemd, peer logins); built on Ubuntu 24.04, so it runs on glibc 2.39 or later.
+  ztsqld:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      ARCHIVE: ztsqld-${{ needs.version.outputs.version }}-${{ matrix.rid }}.tar.gz
+    defaults:
+      run:
+        working-directory: ZoneTree.Sql.Server
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ZoneTree.Sql
+      - uses: actions/checkout@v7
+        with:
+          repository: ZoneTree/ZoneTree.Sql.Server
+          ref: ${{ needs.version.outputs.server }}
+          path: ZoneTree.Sql.Server
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Native AOT prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Publish ztsqld
+        run: dotnet publish tools/ZoneTree.Sql.Server.Daemon/ZoneTree.Sql.Server.Daemon.csproj -c Release -r ${{ matrix.rid }} -o publish
+
+      # A publish that falls back to JIT writes ztsqld.dll instead of failing. Then the executable makes a data
+      # root, serves it on a Unix socket, and drains on SIGTERM, which must end it with 0.
+      - name: Check ztsqld
+        shell: bash
+        env:
+          ZTSQLD_ADMIN_PASSWORD: release-check
+        run: |
+          if [ -e publish/ztsqld.dll ] || [ ! -e publish/ztsqld ]; then
+            echo "::error::ztsqld was not published as a native executable."
+            exit 1
+          fi
+          publish/ztsqld --version
+          root="$RUNNER_TEMP/ztsqld-check"
+          publish/ztsqld init --data "$root" --admin admin
+          timeout --preserve-status -s TERM 5 publish/ztsqld run --data "$root" --listen "unix:$root/ztsqld.sock"
+
+      # The executable alone: its debug symbols (.dbg) would more than triple the download.
+      - name: Archive
+        run: |
+          mkdir stage
+          cp publish/ztsqld LICENSE tools/ZoneTree.Sql.Server.Daemon/deploy/ztsqld.service tools/ZoneTree.Sql.Server.Daemon/deploy/ztsqld.socket stage/
+          tar -czf "$ARCHIVE" -C stage .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ztsqld-${{ matrix.rid }}
+          path: ZoneTree.Sql.Server/${{ env.ARCHIVE }}
+          if-no-files-found: error
+
   publish:
-    needs: [version, ztsql]
+    needs: [version, ztsql, ztsqld]
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     env:
@@ -280,11 +352,16 @@ jobs:
           merge-multiple: true
           path: artifacts/tool
 
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ztsqld-*
+          merge-multiple: true
+          path: artifacts/ztsqld
+
       - name: Checksums
         run: |
-          cd artifacts/ztsql
-          sha256sum ztsql-* > "ztsql-$VERSION-SHA256SUMS.txt"
-          cat "ztsql-$VERSION-SHA256SUMS.txt"
+          (cd artifacts/ztsql && sha256sum ztsql-* > "ztsql-$VERSION-SHA256SUMS.txt" && cat "ztsql-$VERSION-SHA256SUMS.txt")
+          (cd artifacts/ztsqld && sha256sum ztsqld-* > "ztsqld-$VERSION-SHA256SUMS.txt" && cat "ztsqld-$VERSION-SHA256SUMS.txt")
 
       # Exchanges the OIDC token for a temporary API key (valid for an hour), per the trusted publishing
       # policy on nuget.org. user is the nuget.org profile name of the policy's creator.
@@ -328,7 +405,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SERVER_RELEASE_TOKEN }}
           GH_REPO: ZoneTree/ZoneTree.Sql.Server
         run: >
-          gh release create "v$VERSION" artifacts/packages/ZoneTree.Sql.Server.$VERSION.* artifacts/packages/ZoneTree.Sql.Client.$VERSION.*
+          gh release create "v$VERSION" artifacts/packages/ZoneTree.Sql.Server.$VERSION.* artifacts/packages/ZoneTree.Sql.Client.$VERSION.* artifacts/ztsqld/*
           --target "$SERVER"
           --title "ZoneTree.Sql.Server $VERSION"
           --notes "Released with ZoneTree.Sql and ztsql $VERSION: https://github.com/${{ github.repository }}/releases/tag/v$VERSION"
