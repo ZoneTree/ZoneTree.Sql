@@ -735,7 +735,7 @@ public class RemoteShellTests
     request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
     request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
     using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
-    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
+    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
   }
 
   /// <summary>A certificate the authority signs for a name, as a DNS name, for a usage (server or client authentication).</summary>
@@ -754,7 +754,7 @@ public class RemoteShellTests
     serial[0] &= 0x7F;
     using var issued = request.Create(authority, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serial);
     using var withKey = issued.CopyWithPrivateKey(key);
-    return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pkcs12), null);
+    return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
   }
 
   static X509Certificate2 SelfSigned(string name)
@@ -767,7 +767,7 @@ public class RemoteShellTests
     request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
     request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
     using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
-    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+    return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
   }
 
   /// <summary>The server's host: in-memory databases, and users in memory.</summary>
