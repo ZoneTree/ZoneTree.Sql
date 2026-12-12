@@ -82,7 +82,6 @@ public sealed class AdministrationParserTests
 
     Assert.That(P.Fails("CREATE USER ada").Message, Does.Contain("incomplete input"));
     Assert.That(P.Fails("CREATE USER ada PASSWORD secret").Message, Does.Contain("near \"secret\""));
-    Assert.That(P.Fails("CREATE USER ada PASSWORD ?1").Message, Does.Contain("near \"?1\""));
     Assert.That(P.Fails("CREATE USER ada WITH PASSWORD 'v'").Message, Does.Contain("near \"PASSWORD\""));
     Assert.That(P.Fails("CREATE USER ada NOADMIN").Message, Does.Contain("near \"NOADMIN\""));
     Assert.That(P.Fails("CREATE USER ada PASSWORD 'v' NOADMIN").Message, Does.Contain("near \"NOADMIN\""));
@@ -146,6 +145,43 @@ public sealed class AdministrationParserTests
     Assert.That(P.Fails("SHUTDOWN WITH TIMEOUT 2147483.648").Message, Does.StartWith("SHUTDOWN WITH TIMEOUT takes seconds, from 0 to 2147483.647"));
     Assert.That(P.Fails("SHUTDOWN WITH TIMEOUT 1e999").Message, Does.StartWith("SHUTDOWN WITH TIMEOUT takes seconds"));
     Assert.That(P.Fails("SHUTDOWN TIMEOUT 30").Message, Does.Contain("near \"TIMEOUT\""));
+  }
+
+  [Test]
+  public void ParametersStandInForTheValues()
+  {
+    var create = P.One<CreateUserStatement>("CREATE USER ada PASSWORD ? ADMIN");
+    Assert.That((create.Password, create.PasswordParameter.Index, create.Admin), Is.EqualTo(((LiteralExpr)null, 1, true)));
+    var alter = P.One<AlterUserStatement>("ALTER USER ada PASSWORD :verifier");
+    Assert.That((alter.Action, alter.Password, alter.PasswordParameter.Name), Is.EqualTo((AlterUserAction.Password, (LiteralExpr)null, ":verifier")));
+    var backup = P.One<BackupDatabaseStatement>("BACKUP DATABASE shop TO @name AS SINGLE FILE");
+    Assert.That(backup.Backup, Is.Null);
+    Assert.That(backup.BackupParameter.Name, Is.EqualTo("@name"));
+    Assert.That(backup.SingleFile, Is.True);
+    var kill = P.One<KillSessionStatement>("KILL SESSION ?7");
+    Assert.That((kill.Session, kill.SessionParameter.Index), Is.EqualTo((0L, 7)));
+    var shutdown = P.One<ShutdownStatement>("SHUTDOWN WITH TIMEOUT $seconds");
+    Assert.That(shutdown.Timeout, Is.Null);
+    Assert.That(shutdown.TimeoutParameter.Name, Is.EqualTo("$seconds"));
+    // The statement counts them as any statement does.
+    Assert.That(P.One<CreateUserStatement>("CREATE USER ada PASSWORD ?3").Parameters.Single().Index, Is.EqualTo(3));
+    // Names stay identifiers, never parameters.
+    Assert.That(P.Fails("KILL SESSION ? ?").Message, Does.Contain("near \"?\""));
+    Assert.That(P.Fails("CREATE USER ? PASSWORD 'v'").Message, Does.Contain("near \"?\""));
+  }
+
+  [Test]
+  public void ExplainRefusesWhatHasNoPlan()
+  {
+    Assert.That(P.Fails("EXPLAIN CREATE DATABASE shop").Message,
+        Is.EqualTo("EXPLAIN shows the plan of a query, an INSERT, an UPDATE or a DELETE: CREATE has none (line 1, column 9)"));
+    Assert.That(P.Fails("explain query plan drop table t").Message, Does.Contain("DROP has none"));
+    Assert.That(P.Fails("EXPLAIN SHUTDOWN").Message, Does.Contain("SHUTDOWN has none"));
+    Assert.That(P.Fails("EXPLAIN PRAGMA journal_mode").Message, Does.Contain("PRAGMA has none"));
+    Assert.That(P.One<ExplainStatement>("EXPLAIN WITH c AS (SELECT 1) SELECT * FROM c").Statement, Is.InstanceOf<SelectStatement>());
+    Assert.That(P.One<ExplainStatement>("EXPLAIN QUERY PLAN REPLACE INTO t VALUES (1)").Statement, Is.InstanceOf<InsertStatement>());
+    Assert.That(P.One<ExplainStatement>("EXPLAIN ANALYZE DELETE FROM t").Statement, Is.InstanceOf<DeleteStatement>());
+    Assert.That(P.One<ExplainStatement>("EXPLAIN UPDATE t SET x = 1").Statement, Is.InstanceOf<UpdateStatement>());
   }
 
   [Test]

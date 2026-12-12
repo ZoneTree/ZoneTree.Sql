@@ -665,6 +665,10 @@ not supported.
   timeout and the async method's token cancel it, and the statement fails with `Interrupt`.
 - **Results:** `BACKUP DATABASE` returns one row, `location`, and `SHUTDOWN` one, `interrupted`, buffered as a
   `PRAGMA`'s are.
+- **Parameters:** where a statement takes a value (`PASSWORD`, `TO`, `KILL SESSION`, `WITH TIMEOUT`), a parameter
+  may stand in for the literal, so a verifier need not be in the statement's text. Its bound value must be what
+  the literal would be (TEXT, an INTEGER from 0, seconds) and is checked before the host is called; a message
+  about a `PASSWORD` value names its type, never the value. Names stay identifiers.
 - **Parsing costs nothing new:** the statements start with words no SQLite statement starts with (`GRANT`,
   `KILL`, ...), or follow `CREATE`, `DROP` and `ALTER` where those find no table, index, view or trigger, so they
   are tried only where SQLite's grammar fails.

@@ -392,8 +392,10 @@ public sealed class DropDatabaseStatement : AdministrationStatement
 public sealed class BackupDatabaseStatement : AdministrationStatement
 {
   public string Name { get; set; }
-  /// <summary>The backup's name, or null for one the host makes.</summary>
+  /// <summary>The backup's name, or null for one the host makes, or for a parameter.</summary>
   public string Backup { get; set; }
+  /// <summary>TO ?, a parameter in place of the name's string; null for none.</summary>
+  public ParameterExpr BackupParameter { get; set; }
   /// <summary>True for AS SINGLE FILE, false for AS DIRECTORY, null for neither.</summary>
   public bool? SingleFile { get; set; }
 }
@@ -402,8 +404,10 @@ public sealed class BackupDatabaseStatement : AdministrationStatement
 public sealed class CreateUserStatement : AdministrationStatement
 {
   public string Name { get; set; }
-  /// <summary>The PASSWORD string, with its span in the text; null for WITH CERTIFICATE.</summary>
+  /// <summary>The PASSWORD string, with its span in the text; null for WITH CERTIFICATE, and for a parameter.</summary>
   public LiteralExpr Password { get; set; }
+  /// <summary>PASSWORD ?, a parameter in place of the string; null for none.</summary>
+  public ParameterExpr PasswordParameter { get; set; }
   public bool Admin { get; set; }
 }
 
@@ -424,8 +428,10 @@ public sealed class AlterUserStatement : AdministrationStatement
 {
   public string Name { get; set; }
   public AlterUserAction Action { get; set; }
-  /// <summary>The PASSWORD string, with its span in the text; null for the other actions.</summary>
+  /// <summary>The PASSWORD string, with its span in the text; null for the other actions, and for a parameter.</summary>
   public LiteralExpr Password { get; set; }
+  /// <summary>PASSWORD ?, a parameter in place of the string; null for none.</summary>
+  public ParameterExpr PasswordParameter { get; set; }
 }
 
 /// <summary>DROP USER [IF EXISTS] name.</summary>
@@ -456,13 +462,17 @@ public sealed class RevokeStatement : AdministrationStatement
 public sealed class KillSessionStatement : AdministrationStatement
 {
   public long Session { get; set; }
+  /// <summary>KILL SESSION ?, a parameter in place of the id; null for none.</summary>
+  public ParameterExpr SessionParameter { get; set; }
 }
 
 /// <summary>SHUTDOWN [WITH TIMEOUT seconds].</summary>
 public sealed class ShutdownStatement : AdministrationStatement
 {
-  /// <summary>WITH TIMEOUT, or null for the server's own.</summary>
+  /// <summary>WITH TIMEOUT, or null for the server's own, and for a parameter.</summary>
   public TimeSpan? Timeout { get; set; }
+  /// <summary>WITH TIMEOUT ?, a parameter in place of the seconds; null for none.</summary>
+  public ParameterExpr TimeoutParameter { get; set; }
 }
 
 // ───────────────────────────── Queries ─────────────────────────────

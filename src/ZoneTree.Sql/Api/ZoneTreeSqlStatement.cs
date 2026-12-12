@@ -1081,7 +1081,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     try
     {
-      administered = await AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, session.StartExecution(), cancellationToken, timeout)
+      administered = await AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, parameters, session.StartExecution(), cancellationToken, timeout)
           .ConfigureAwait(false);
     }
     catch
@@ -1101,7 +1101,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     administered = null;
     if (result == null)
     {
-      var run = AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, interruption.Token, session.AsyncCancellation, timeout);
+      var run = AdministrationStatements.RunAsync(session, (AdministrationStatement)Syntax, parameters, interruption.Token, session.AsyncCancellation, timeout);
       result = run.IsCompletedSuccessfully ? run.Result : run.AsTask().GetAwaiter().GetResult();
     }
     if (result.Value.Rows == null)

@@ -67,6 +67,65 @@ public sealed class AdministrationStatementTests : SqlTestBase
   }
 
   [Test]
+  public async Task ParametersTakeTheirBoundValues()
+  {
+    using (var create = Session.Prepare("CREATE USER ada PASSWORD ? ADMIN"))
+    {
+      Assert.That(create.ParameterCount, Is.EqualTo(1));
+      create.Bind(1, "v1");
+      create.Execute();
+      create.Reset();
+      create.Bind(1, "v2");
+      await create.ExecuteAsync();
+    }
+    using (var alter = Session.Prepare("ALTER USER ada PASSWORD :verifier"))
+    {
+      alter.Bind(":verifier", "v3");
+      alter.Execute();
+    }
+    using (var backup = Session.Prepare("BACKUP DATABASE shop TO @name AS SINGLE FILE"))
+    {
+      backup.Bind("@name", "nightly");
+      Assert.That(backup.Step(), Is.True);
+    }
+    using (var kill = Session.Prepare("KILL SESSION ?"))
+    {
+      kill.Bind(1, 42L);
+      await kill.ExecuteAsync();
+    }
+    using (var shutdown = Session.Prepare("SHUTDOWN WITH TIMEOUT ?1"))
+    {
+      shutdown.Bind(1, 0.25);
+      Assert.That(shutdown.Step(), Is.True);
+      shutdown.Reset();
+      shutdown.Bind(1, 30L);
+      Assert.That(await shutdown.StepAsync(), Is.True);
+    }
+    Assert.That(host.Calls, Is.EqualTo(new[]
+    {
+      "CreateUser(ada, v1, True)", "CreateUser(ada, v2, True)", "AlterUserLogin(ada, v3)", "BackupDatabase(shop, nightly, True)",
+      "KillSession(42)", "Shutdown(00:00:00.2500000)", "Shutdown(00:00:30)",
+    }));
+
+    // A value the literal could not be fails before the host is called, and a password's message never shows it.
+    string Fails(string sql, object value)
+    {
+      using var statement = Session.Prepare(sql);
+      statement.Bind(1, value);
+      return Assert.Throws<ZoneTreeSqlException>(() => statement.Execute()).Message;
+    }
+    Assert.That(Fails("CREATE USER ada PASSWORD ?", null), Is.EqualTo("PASSWORD takes a TEXT value: ?1 is NULL"));
+    Assert.That(Fails("ALTER USER ada PASSWORD ?", 7L), Is.EqualTo("PASSWORD takes a TEXT value: ?1 is INTEGER"));
+    Assert.That(Fails("BACKUP DATABASE shop TO ?", new byte[] { 1 }), Is.EqualTo("BACKUP DATABASE ... TO takes a TEXT value: ?1 is BLOB"));
+    Assert.That(Fails("KILL SESSION ?", -1L), Is.EqualTo("KILL SESSION takes a session's id, an integer from 0: ?1 is -1"));
+    Assert.That(Fails("KILL SESSION ?", "42"), Is.EqualTo("KILL SESSION takes a session's id, an integer from 0: ?1 is TEXT"));
+    Assert.That(Fails("SHUTDOWN WITH TIMEOUT ?", 2147483.648), Is.EqualTo("SHUTDOWN WITH TIMEOUT takes seconds, from 0 to 2147483.647: ?1 is 2147483.648"));
+    Assert.That(Fails("SHUTDOWN WITH TIMEOUT ?", double.NaN), Does.StartWith("SHUTDOWN WITH TIMEOUT takes seconds"));
+    Assert.That(Fails("SHUTDOWN WITH TIMEOUT ?", null), Does.EndWith("?1 is NULL"));
+    Assert.That(host.Calls, Has.Count.EqualTo(7));
+  }
+
+  [Test]
   public async Task BackupAndShutdownReturnOneRow()
   {
     host.Location = "/backups/shop-1";

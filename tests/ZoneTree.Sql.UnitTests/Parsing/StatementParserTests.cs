@@ -346,9 +346,8 @@ public sealed class StatementParserTests
     Assert.That(explain.Statement, Is.TypeOf<SelectStatement>());
     explain = P.One<ExplainStatement>("EXPLAIN ANALYZE SELECT 1");
     Assert.That(explain.Analyze, Is.True);
-    explain = P.One<ExplainStatement>("EXPLAIN ANALYZE t");
-    Assert.That(explain.Analyze, Is.False);
-    Assert.That(((AnalyzeStatement)explain.Statement).Name.Name, Is.EqualTo("t"));
+    // EXPLAIN of the statement ANALYZE t, not EXPLAIN ANALYZE: it has no plan.
+    Assert.That(P.Fails("EXPLAIN ANALYZE t").Message, Does.Contain("ANALYZE has none"));
     explain = P.One<ExplainStatement>("EXPLAIN UPDATE t SET a = 1");
     Assert.That(explain.Statement, Is.TypeOf<UpdateStatement>());
 

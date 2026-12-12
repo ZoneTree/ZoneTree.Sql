@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 
 using System.Globalization;
+using ZoneTree.Sql.Execution;
 
 namespace ZoneTree.Sql.Parsing;
 
@@ -359,7 +360,11 @@ internal sealed class Parser
       ++position;
       explain.Analyze = true;
     }
+    var inner = Current;
     explain.Statement = ParseStatement();
+    // Only these have a plan: EXPLAIN of any other statement is refused here, before it would run.
+    if (explain.Statement is not (SelectStatement or InsertStatement or UpdateStatement or DeleteStatement))
+      throw Error($"EXPLAIN shows the plan of a query, an INSERT, an UPDATE or a DELETE: {sql.Substring(inner.Start, inner.Length).ToUpperInvariant()} has none", inner);
     return Node(explain, start);
   }
 
@@ -1827,10 +1832,12 @@ internal sealed class Parser
   // ───────────────────────────── Administration ─────────────────────────────
   //
   // The statements a server's host runs (docs/differences.md). Each starts with words no SQLite
-  // statement starts with, so they are tried only where the parse of SQLite's statements fails.
+  // statement starts with, so they are tried only where the parse of SQLite's statements fails. Where
+  // one takes a value (PASSWORD, TO, KILL SESSION, WITH TIMEOUT), a parameter may stand in for the
+  // literal; its value is checked as the literal is, when the statement runs (AdministrationStatements).
 
-  /// <summary>The longest SHUTDOWN WITH TIMEOUT, in seconds: int.MaxValue milliseconds, the range of a busy timeout.</summary>
-  const double MaxShutdownSeconds = int.MaxValue / 1000.0;
+  /// <summary>A parameter, when one comes next, in place of a literal value; null otherwise.</summary>
+  ParameterExpr AcceptParameter() => Current.Kind == TokenKind.Parameter ? (ParameterExpr)ParseParameter() : null;
 
   /// <summary>A database or user name: an identifier, bare or quoted.</summary>
   string ParseAdministrationName() => ParseName(allowString: false);
@@ -1869,7 +1876,11 @@ internal sealed class Parser
     Expect(Keyword.Database);
     var backup = new BackupDatabaseStatement { Name = ParseAdministrationName() };
     if (Accept(Keyword.To))
-      backup.Backup = ParseStringLiteral().Text;
+    {
+      backup.BackupParameter = AcceptParameter();
+      if (backup.BackupParameter == null)
+        backup.Backup = ParseStringLiteral().Text;
+    }
     if (Accept(Keyword.As))
     {
       if (AcceptWord("SINGLE"))
@@ -1892,7 +1903,9 @@ internal sealed class Parser
     var create = new CreateUserStatement { Name = ParseAdministrationName() };
     if (AcceptWord("PASSWORD"))
     {
-      create.Password = ParseStringLiteral();
+      create.PasswordParameter = AcceptParameter();
+      if (create.PasswordParameter == null)
+        create.Password = ParseStringLiteral();
     }
     else
     {
@@ -1910,7 +1923,9 @@ internal sealed class Parser
     if (AcceptWord("PASSWORD"))
     {
       alter.Action = AlterUserAction.Password;
-      alter.Password = ParseStringLiteral();
+      alter.PasswordParameter = AcceptParameter();
+      if (alter.PasswordParameter == null)
+        alter.Password = ParseStringLiteral();
     }
     else if (Accept(Keyword.With))
     {
@@ -1986,6 +2001,9 @@ internal sealed class Parser
     var start = Current.Start;
     ExpectWord("KILL");
     ExpectWord("SESSION");
+    var parameter = AcceptParameter();
+    if (parameter != null)
+      return Node(new KillSessionStatement { SessionParameter = parameter }, start);
     var t = Current;
     if (t.Kind != TokenKind.Integer)
       throw ErrorNear(t);
@@ -2003,15 +2021,17 @@ internal sealed class Parser
     if (Accept(Keyword.With))
     {
       ExpectWord("TIMEOUT");
-      var t = Current;
-      if (t.Kind is not (TokenKind.Integer or TokenKind.Real))
-        throw ErrorNear(t);
-      var literal = (LiteralExpr)ParseLiteral();
-      var seconds = literal.Kind == LiteralKind.Integer ? literal.Integer : literal.Real;
-      // Written so that NaN fails too.
-      if (!(seconds >= 0 && seconds <= MaxShutdownSeconds))
-        throw Error($"SHUTDOWN WITH TIMEOUT takes seconds, from 0 to {MaxShutdownSeconds.ToString(CultureInfo.InvariantCulture)}", t);
-      shutdown.Timeout = TimeSpan.FromMilliseconds(Math.Round(seconds * 1000));
+      shutdown.TimeoutParameter = AcceptParameter();
+      if (shutdown.TimeoutParameter == null)
+      {
+        var t = Current;
+        if (t.Kind is not (TokenKind.Integer or TokenKind.Real))
+          throw ErrorNear(t);
+        var literal = (LiteralExpr)ParseLiteral();
+        if (!AdministrationStatements.TryShutdownTimeout(literal.Kind == LiteralKind.Integer ? literal.Integer : literal.Real, out var timeout))
+          throw Error(AdministrationStatements.ShutdownTimeoutRange, t);
+        shutdown.Timeout = timeout;
+      }
     }
     return Node(shutdown, start);
   }
