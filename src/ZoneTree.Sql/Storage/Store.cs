@@ -166,12 +166,15 @@ internal sealed class Store : IDisposable
         tree.IsReadOnly = true;
         system.IsReadOnly = true;
       }
-      return new Store(tree, system, lockFile, container, inMemory, options.RowCacheSize)
+      var store = new Store(tree, system, lockFile, container, inMemory, options.RowCacheSize)
       {
         ReadOnly = options.ReadOnly,
         IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
         IngestThresholdKeys = (int)Math.Min(int.MaxValue, 16L * options.MutableSegmentMaxItemCount),
       };
+      if (!options.ReadOnly && !inMemory && options.CheckpointInterval > TimeSpan.Zero)
+        store.StartPeriodicCheckpoints(options.CheckpointInterval);
+      return store;
     }
     catch (ZoneTree.Exceptions.DatabaseNotFoundException e)
     {
@@ -270,6 +273,34 @@ internal sealed class Store : IDisposable
   {
     treeMaintainer.TryCancelBackgroundThreads();
     systemMaintainer.TryCancelBackgroundThreads();
+  }
+
+  /// <summary>
+  /// Moves both trees' memory segments to disk every <paramref name="interval"/>, in the background
+  /// (ZoneTreeSqlOptions.CheckpointInterval). The maintainers' timers stop when they are disposed.
+  /// </summary>
+  void StartPeriodicCheckpoints(TimeSpan interval)
+  {
+    foreach (var maintainer in new[] { treeMaintainer, systemMaintainer })
+    {
+      // ZoneTree reads the interval when the timer starts.
+      maintainer.PeriodicCompactionInterval = interval;
+      maintainer.EnablePeriodicCompaction = true;
+    }
+  }
+
+  /// <summary>The periodic checkpoints' interval, or zero when they are off.</summary>
+  internal TimeSpan CheckpointInterval =>
+      treeMaintainer.EnablePeriodicCompaction ? treeMaintainer.PeriodicCompactionInterval : TimeSpan.Zero;
+
+  /// <summary>Records both trees hold in memory segments, which a checkpoint moves to disk.</summary>
+  public long InMemoryRecordCount => Tree.Maintenance.ZoneTree.Maintenance.InMemoryRecordCount + System.Maintenance.InMemoryRecordCount;
+
+  /// <summary>Starts moving both trees' memory segments to disk, and returns without waiting for the merges.</summary>
+  public void StartCheckpoint()
+  {
+    treeMaintainer.EvictToDisk();
+    systemMaintainer.EvictToDisk();
   }
 
   /// <summary>Moves memory segments to disk and waits for the merges (tests, VACUUM).</summary>

@@ -493,6 +493,15 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   option. `NORMAL` and `FULL` can change per session at any time.
 - `ZoneTreeSqlOptions.AutoSyncInterval` sets ZoneTree's `AutoSyncInterval`, which bounds the power-loss window
   under `NORMAL`.
+- **Checkpoints:** the memory segment moves to disk at `MutableSegmentMaxItemCount` records, so a database that
+  writes little would keep its records in memory, and in the WAL an open replays, until it closes.
+  `ZoneTreeSqlOptions.CheckpointInterval` (60 minutes by default) turns on ZoneTree's periodic compaction on
+  both trees' maintainers (`EnablePeriodicCompaction`, `PeriodicCompactionInterval`), which calls
+  `EvictToDisk` on a timer: the memory segment moves forward, an empty one stays, and a merge takes it to
+  disk. Only a writable database on disk runs it. `PRAGMA wal_checkpoint` evicts at once: `PASSIVE`, the
+  default, without waiting; `FULL`, `RESTART` and `TRUNCATE` wait for the merges, as `Checkpoint()` does. Its
+  row is SQLite's (`busy`, `log`, `checkpointed`), counting records: those in memory when it ran, and those on
+  disk by the time it returned.
 - **Async methods** (§10.1, §10.2) await a durable commit's sync instead of blocking a thread on it.
   ZoneTree decides a commit, its conflicts included, before the sync starts: a commit whose sync has not
   ended stands, and becomes visible when the sync ends. The statement therefore finishes as for a commit
@@ -632,7 +641,7 @@ cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
 | Restriction | Refuses |
 | --- | --- |
 | `NoFileAccess` | `VACUUM INTO`, which writes a file wherever the process may. No other statement or pragma reads or writes a file outside the database: spill files go to the database's temp directory, which only the options set, and SQLite's other ways to reach a file (`ATTACH`, `PRAGMA temp_store_directory`) do not exist here. `VACUUM` stays allowed. |
-| `NoDatabaseSettings` | `PRAGMA write_concurrency = ...`, the one pragma that sets an option of the whole database. Reading it runs. |
+| `NoDatabaseSettings` | `PRAGMA write_concurrency = ...`, the one pragma that sets an option of the whole database (reading it runs), and `PRAGMA wal_checkpoint`, which moves the whole database's records in memory to disk. |
 | `ReadOnly` | Keeps the session read-only (§5.9): `ReadOnly` reads true and `PRAGMA query_only = 0` fails. |
 | `MaxQueryMemoryLimit` | A memory limit past the cap, by `PRAGMA query_memory_limit` or the property. 0, no limit, is past every cap, and a session without a limit runs under the cap. |
 | `MaxDegreeOfParallelism` | A degree past the cap, by `PRAGMA threads` or the property (§9.6). |

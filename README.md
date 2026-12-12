@@ -156,8 +156,14 @@ Other connection string keys (`ZoneTreeSqlOptions` has the same settings, and mo
 | `Full` | A power loss. Concurrent commits share one sync. |
 
 `Off` is chosen when the database opens; `PRAGMA synchronous` switches a session between `Normal` and `Full`
-at any time. `Checkpoint()` writes the memory segments to disk, and `VACUUM`
-merges the disk segments into one; without either, both happen in the background.
+at any time.
+
+New records collect in a memory segment, logged to the write-ahead log, and move to disk in the background when
+it holds `MutableSegmentMaxItemCount` records (1 million by default), or at a checkpoint. A checkpoint runs every
+`CheckpointInterval` (60 minutes by default; `TimeSpan.Zero` turns it off), so a database that writes little
+neither keeps its records in memory nor makes the next open replay a long log. `PRAGMA wal_checkpoint` starts
+one at once, and `PRAGMA wal_checkpoint(FULL)` or `Checkpoint()` waits for it. `VACUUM` also merges the disk
+segments into one.
 
 ## Backup
 

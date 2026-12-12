@@ -81,6 +81,17 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Periodic WAL syncs, bounding what a power loss can take under Normal. Zero disables them.</summary>
   public TimeSpan AutoSyncInterval { get; set; }
 
+  /// <summary>
+  /// How often the records in memory move to disk (a checkpoint, as <see cref="ZoneTreeSqlDatabase.Checkpoint"/> does,
+  /// without waiting for it): the active memory segment moves toward disk at
+  /// <see cref="MutableSegmentMaxItemCount"/> records, so a database that writes fewer would otherwise keep them in
+  /// memory, and in the WAL that an open replays, until it closes. 60 minutes by default; zero turns it off, up to
+  /// <see cref="int.MaxValue"/> milliseconds. It runs in the background, and only for a writable database on disk:
+  /// a read-only one holds nothing in memory, and an in-memory one has no disk to move to. PRAGMA wal_checkpoint
+  /// runs one at once.
+  /// </summary>
+  public TimeSpan CheckpointInterval { get; set; } = TimeSpan.FromMinutes(60);
+
   /// <summary>Enforce foreign keys.</summary>
   public bool ForeignKeys { get; set; } = true;
 

@@ -203,6 +203,9 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
       throw new ArgumentException("A data directory is required for a database that is not in memory.", nameof(options));
     if (options.OutOfRowThreshold < 0)
       throw new ArgumentOutOfRangeException(nameof(options), options.OutOfRowThreshold, "OutOfRowThreshold cannot be negative.");
+    if (options.CheckpointInterval < TimeSpan.Zero || options.CheckpointInterval.TotalMilliseconds > int.MaxValue)
+      throw new ArgumentOutOfRangeException(nameof(options), options.CheckpointInterval,
+          "CheckpointInterval is from zero, which turns it off, to int.MaxValue milliseconds.");
     return new ZoneTreeSqlDatabase(options);
   }
 

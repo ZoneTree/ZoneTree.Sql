@@ -80,9 +80,10 @@ internal static class Pragmas
 
   /// <summary>
   /// Refuses, under a session's restrictions, a pragma that sets what they do not allow: a setting
-  /// of the whole database (write_concurrency), leaving a restricted read-only session
-  /// (query_only = 0), and a memory limit or degree of parallelism past a cap (query_memory_limit,
-  /// threads). The other pragmas read, set only the session's own settings (synchronous,
+  /// of the whole database (write_concurrency), a checkpoint of the whole database (wal_checkpoint,
+  /// with or without a mode, which would let any session keep the database merging), leaving a
+  /// restricted read-only session (query_only = 0), and a memory limit or degree of parallelism past
+  /// a cap (query_memory_limit, threads). The other pragmas read, set only the session's own settings (synchronous,
   /// foreign_keys, defer_foreign_keys, case_sensitive_like, busy_timeout), or are accepted for
   /// compatibility and change nothing (user_version, application_id, cache_size, journal_mode and the
   /// like); none reads or writes a file. An argument that does not parse is left to fail when the
@@ -90,9 +91,12 @@ internal static class Pragmas
   /// </summary>
   public static void Authorize(ZoneTreeSqlRestrictions restrictions, PragmaStatement pragma)
   {
+    var name = pragma.Name.Name.ToLowerInvariant();
+    if (name == "wal_checkpoint" && restrictions.NoDatabaseSettings)
+      throw ZoneTreeSqlRestrictions.NotAuthorized("PRAGMA wal_checkpoint moves the whole database's records in memory to disk");
     if (pragma.Value == null || ArgumentText(pragma.Value) is not { } argument)
       return;
-    switch (pragma.Name.Name.ToLowerInvariant())
+    switch (name)
     {
       case "write_concurrency":
         if (restrictions.NoDatabaseSettings)
@@ -350,6 +354,26 @@ internal static class Pragmas
           }
           var r = new Result(("timeout", SqlType.Integer));
           r.Add(SqlValue.Integer((long)session.BusyTimeout.TotalMilliseconds));
+          return (r.Columns, r.Rows);
+        }
+      case "wal_checkpoint":
+        {
+          // SQLite's modes: PASSIVE, the default, starts moving the records in memory to disk and returns at once;
+          // FULL, RESTART and TRUNCATE move them all and wait for the merges. The row is SQLite's: busy, then the
+          // records that were in memory (log) and those that reached disk by the time it returns (checkpointed).
+          var mode = argument?.ToUpperInvariant() ?? "PASSIVE";
+          if (mode is not ("PASSIVE" or "FULL" or "RESTART" or "TRUNCATE"))
+            throw ZoneTreeSqlException.Error($"invalid wal_checkpoint mode: {argument}");
+          var database = session.Database;
+          database.EnsureWritable();
+          var before = database.Store.InMemoryRecordCount;
+          if (mode == "PASSIVE")
+            database.Store.StartCheckpoint();
+          else
+            database.Store.Checkpoint();
+          var moved = Math.Max(0, before - database.Store.InMemoryRecordCount);
+          var r = new Result(("busy", SqlType.Integer), ("log", SqlType.Integer), ("checkpointed", SqlType.Integer));
+          r.Add(SqlValue.Integer(0), SqlValue.Integer(before), SqlValue.Integer(moved));
           return (r.Columns, r.Rows);
         }
       case "journal_mode":
