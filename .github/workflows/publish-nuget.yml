@@ -16,8 +16,12 @@ name: Publish NuGet Packages
 # ztsql is a native .NET tool: ZoneTree.Sql.Cli names a package per platform, ZoneTree.Sql.Cli.<rid>, with
 # a Native AOT executable, and ZoneTree.Sql.Cli.any, the JIT build, for every other platform; dotnet tool
 # install takes the one for its platform.
-# Any failure stops the run: nothing is pushed until every platform's ztsql is built and the tests pass,
-# and nothing is tagged, released or uploaded unless nuget.org accepted every package.
+# Any failure stops the run: nothing is pushed until every platform's ztsql and ztsqld are built and the tests
+# pass. Every package is in the run's artifacts before any is pushed (packages, tool-packages-*). A package
+# nuget.org refuses for authorization (a failed login, the trusted publishing policy, an expired key) is
+# reported in the log and the run's summary, not failed: the run goes on, the GitHub releases are made, and the
+# package can be uploaded by hand from the artifacts. Any other refusal, a conflict included, stops the run
+# before the releases.
 on:
   workflow_dispatch:
     inputs:
@@ -340,6 +344,14 @@ jobs:
           dotnet pack ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj --no-build --configuration Release -o artifacts/packages
           dotnet pack ZoneTree.Sql.Server/src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj --no-build --configuration Release -o artifacts/packages
 
+      # Before any push, so every package can be uploaded by hand whatever nuget.org says; the tool's are in
+      # tool-packages-*.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/packages/
+          if-no-files-found: error
+
       - uses: actions/download-artifact@v8
         with:
           pattern: ztsql-*
@@ -364,22 +376,48 @@ jobs:
           (cd artifacts/ztsqld && sha256sum ztsqld-* > "ztsqld-$VERSION-SHA256SUMS.txt" && cat "ztsqld-$VERSION-SHA256SUMS.txt")
 
       # Exchanges the OIDC token for a temporary API key (valid for an hour), per the trusted publishing
-      # policy on nuget.org. user is the nuget.org profile name of the policy's creator.
+      # policy on nuget.org. user is the nuget.org profile name of the policy's creator. A failed login is an
+      # authorization failure: the push step reports every package as not published, and the run goes on.
       - name: NuGet login
         id: nuget-login
+        continue-on-error: true
         uses: NuGet/login@v1
         with:
           user: koculu
 
-      # No --skip-duplicate: a package nuget.org refuses (a conflict included) fails the run. A library's
-      # symbols package (.snupkg) is pushed along with it. Each package goes after those it depends on:
-      # ZoneTree.Sql, then the client and the server; the tool's platform packages before ZoneTree.Sql.Cli,
-      # which names them, so no install finds the tool without its platform's package.
+      # No --skip-duplicate. A library's symbols package (.snupkg) is pushed along with it. Each package goes
+      # after those it depends on: ZoneTree.Sql, then the client and the server; the tool's platform packages
+      # before ZoneTree.Sql.Cli, which names them, so no install finds the tool without its platform's package.
+      # A refusal for authorization (401, 403: a key that is invalid, expired or without permission for the
+      # package) is an error annotation and a line of the summary, and the next package goes on; any other
+      # refusal, a conflict included, fails the run.
       - name: Publish the packages to nuget.org
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          LOGIN: ${{ steps.nuget-login.outcome }}
         run: |
-          push() { dotnet nuget push "$1" -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json; }
+          unpublished=()
+          push() {
+            local package=$1 name output
+            name=$(basename "$package")
+            if [ "$LOGIN" != "success" ] || [ -z "$NUGET_API_KEY" ]; then
+              echo "::error title=Not published::$name: the NuGet login failed. Upload it from the run's artifacts."
+              unpublished+=("$name")
+              return
+            fi
+            if output=$(dotnet nuget push "$package" -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json 2>&1); then
+              echo "$output"
+              return
+            fi
+            echo "$output"
+            if grep -qiE '\b(401|403)\b|unauthorized|forbidden|api key|permission' <<<"$output"; then
+              echo "::error title=Not published::$name: nuget.org refused it for authorization. Upload it from the run's artifacts."
+              unpublished+=("$name")
+              return
+            fi
+            echo "::error::$name: nuget.org refused it."
+            exit 1
+          }
           push "artifacts/packages/ZoneTree.Sql.$VERSION.nupkg"
           push "artifacts/packages/ZoneTree.Sql.Client.$VERSION.nupkg"
           push "artifacts/packages/ZoneTree.Sql.Server.$VERSION.nupkg"
@@ -387,6 +425,15 @@ jobs:
             push "artifacts/tool/ZoneTree.Sql.Cli.$rid.$VERSION.nupkg"
           done
           push "artifacts/tool/ZoneTree.Sql.Cli.$VERSION.nupkg"
+          {
+            echo "## nuget.org"
+            if [ ${#unpublished[@]} -eq 0 ]; then
+              echo "Every package was published."
+            else
+              echo "Not published, refused for authorization. Upload these by hand, in this order, from the run's artifacts (packages, tool-packages-*), each with its .snupkg:"
+              printf -- '- %s\n' "${unpublished[@]}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Each release links the other's above the notes GitHub writes of its own repository's changes.
       - name: Tag and GitHub release
@@ -410,8 +457,3 @@ jobs:
           --title "ZoneTree.Sql.Server $VERSION"
           --notes "Released with ZoneTree.Sql and ztsql $VERSION: https://github.com/${{ github.repository }}/releases/tag/v$VERSION"
           --generate-notes
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages
-          path: artifacts/packages/
