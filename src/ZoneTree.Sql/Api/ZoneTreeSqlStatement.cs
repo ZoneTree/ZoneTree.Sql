@@ -188,7 +188,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     // A statement of a script numbers its parameters after the earlier statements': keep slots up to the largest.
     ParameterCount = count;
-    parameters = new SqlValue[count];
+    parameters = count == 0 ? [] : new SqlValue[count];
     for (var i = 0; i < count; ++i)
       parameters[i] = SqlValue.Null;
   }
@@ -729,7 +729,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       boundCatalog = catalog;
       columns = null;
       root = (plan as QueryPlan)?.Root;
-      converted = new SqlValue[parameters.Length];
+      converted = parameters.Length == 0 ? [] : new SqlValue[parameters.Length];
     }
     // A plan is valid for the schema, functions and LIKE case rule it was bound with, and its parameters' types.
     if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog)
@@ -759,7 +759,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     boundCatalog = catalog;
     columns = null;
     root = (plan as QueryPlan)?.Root;
-    converted = new SqlValue[parameters.Length];
+    converted = parameters.Length == 0 ? [] : new SqlValue[parameters.Length];
   }
 
   int[] hinted;

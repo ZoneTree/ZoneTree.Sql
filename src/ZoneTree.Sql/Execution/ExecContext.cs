@@ -11,7 +11,11 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal sealed class ExecContext
 {
-  readonly List<(DataChunk Chunk, int Row)> outerRows = [];
+  List<(DataChunk Chunk, int Row)> outerRows;
+
+  KeyBuilder keys;
+
+  Dictionary<Planning.CteDefinition, ColumnStore> workingTables;
 
   public ZoneTreeSqlDatabase Database { get; init; }
 
@@ -66,14 +70,12 @@ internal sealed class ExecContext
   /// <summary>How many triggers and foreign key actions run one inside another (DmlExecutor.EnterTrigger).</summary>
   public int TriggerDepth;
 
-  public KeyBuilder Keys { get; } = new();
+  public KeyBuilder Keys => keys ??= new();
 
   /// <summary>The working tables of the recursive CTEs being evaluated.</summary>
-  public Dictionary<Planning.CteDefinition, Execution.ColumnStore> WorkingTables { get; } = [];
+  public Dictionary<Planning.CteDefinition, ColumnStore> WorkingTables => workingTables ??= [];
 
-  public KeyBuilder Keys2 { get; } = new();
-
-  public void PushOuter(DataChunk chunk, int row) => outerRows.Add((chunk, row));
+  public void PushOuter(DataChunk chunk, int row) => (outerRows ??= []).Add((chunk, row));
 
   public void PopOuter() => outerRows.RemoveAt(outerRows.Count - 1);
 

@@ -350,13 +350,13 @@ internal sealed class TableCodec
   }
 
   /// <summary>
-  /// Decodes a whole row into values by ordinal (and the rowid). Out-of-row values are read in
+  /// Decodes the requested columns (all by default) by ordinal. Out-of-row values are read in
   /// tx; with referenceUnindexed, those of columns no index reads stay references instead
   /// (<see cref="IndexedOrdinals"/>), for callers that only maintain indexes.
   /// </summary>
-  public void DecodeRow(in StoreKey key, byte[] value, Span<SqlValue> row, Transaction tx, bool referenceUnindexed = false)
+  public void DecodeRow(in StoreKey key, byte[] value, Span<SqlValue> row, Transaction tx, bool referenceUnindexed = false, bool[] needed = null)
   {
-    DecodeKey(in key, row, null);
+    DecodeKey(in key, row, needed);
     var layout = LayoutOf(value, out var header);
     var reader = new RowReader(value, layout, header);
     var outOfRow = reader.HasOutOfRow;
@@ -365,13 +365,17 @@ internal sealed class TableCodec
     {
       var ordinals = Table.StoredOrdinals;
       for (var p = 0; p < ordinals.Length; ++p)
-        row[ordinals[p]] = outOfRow ? Get(in reader, p, tx, in key, indexedOrdinals != null && !indexedOrdinals[ordinals[p]]) : reader.Get(p);
+      {
+        var ordinal = ordinals[p];
+        if (needed == null || needed[ordinal])
+          row[ordinal] = outOfRow ? Get(in reader, p, tx, in key, indexedOrdinals != null && !indexedOrdinals[ordinal]) : reader.Get(p);
+      }
       return;
     }
     var map = LayoutMap(layout);
     foreach (var c in Table.Columns)
     {
-      if (Table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && Table.LayoutPositionOfOrdinal[c.Ordinal] < 0)
+      if ((needed != null && !needed[c.Ordinal]) || (Table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && Table.LayoutPositionOfOrdinal[c.Ordinal] < 0))
         continue;
       var p = map[c.Ordinal];
       row[c.Ordinal] = p >= 0 ? Get(in reader, p, tx, in key, indexedOrdinals != null && !indexedOrdinals[c.Ordinal]) : MissingValue(c);

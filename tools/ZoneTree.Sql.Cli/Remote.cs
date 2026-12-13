@@ -265,9 +265,6 @@ sealed class RemoteSession(ZoneTreeSqlClientSession session, string database) : 
 
   public override ShellStatement Prepare(string sql) => new RemoteStatement(this, session.Prepare(sql));
 
-  /// <summary>The shell gives statements one at a time; a text of several runs as one, each statement's rows in turn.</summary>
-  public override List<ShellStatement> PrepareScript(string sql) => [Prepare(sql)];
-
   public override List<(string Name, string DeclaredType)> Columns(string query)
   {
     // A server's statement knows its columns once it ran; the query runs without rows.
@@ -449,7 +446,6 @@ sealed class NoDatabaseSession : ShellSession
 
   public override ShellStatement Prepare(string sql) => throw None();
 
-  public override List<ShellStatement> PrepareScript(string sql) => throw None();
 
   public override List<(string Name, string DeclaredType)> Columns(string query) => throw None();
 

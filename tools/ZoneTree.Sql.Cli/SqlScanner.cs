@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace ZoneTree.Sql.Cli;
@@ -206,6 +207,27 @@ static class SqlScanner
       }
     }
     return tokens;
+  }
+
+  static readonly SearchValues<char> Boundaries = SearchValues.Create(";'\"`[-/");
+
+  /// <summary>A common dump line can be split by looking only for quotes, comments
+  /// and terminators. Leave uncertain boundaries to the full script scanner.</summary>
+  public static bool IsInsertLine(string line)
+  {
+    if (!line.EndsWith(';') || !line.StartsWith("INSERT ", StringComparison.OrdinalIgnoreCase))
+      return false;
+    var i = "INSERT ".Length;
+    while (i < line.Length)
+    {
+      i += line.AsSpan(i).IndexOfAny(Boundaries);
+      if (i == line.Length - 1)
+        return true;
+      if (line[i] is not ('\'' or '"' or '`'))
+        return false;
+      i = ScanQuoted(line, i, line[i], out _);
+    }
+    return false;
   }
 
   static int ScanQuoted(string text, int i, char quote, out bool unterminated)

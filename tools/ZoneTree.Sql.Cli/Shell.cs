@@ -395,9 +395,14 @@ sealed partial class Shell : IDisposable, ILineEditorHost
             return false;
           continue;
         }
+        if (pending.Length == 0 && SqlScanner.IsInsertLine(line))
+        {
+          ++statements;
+          if (!RunStatement(line[..^1].TrimEnd(), "INSERT", quiet, false) && bail)
+            return false;
+          continue;
+        }
         pending.Append(line).Append('\n');
-        // Most lines in a dump are complete statements. Reuse the split that tells us
-        // the input is complete, and check for pending SQL only when we need another line.
         var text = line.Contains(';') ? pending.ToString() : null;
         var script = text == null ? null : SqlScanner.Analyze(text, SqlScanner.Tokenize(text, tokens));
         if (script is not { IsComplete: true })
@@ -475,46 +480,39 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       scriptStatus?.Stop();
       stdout.Write(SqlScanner.Highlight(sql, theme) + ";\n");
     }
-    var watch = Stopwatch.StartNew();
-    using var status = LiveStatus.Start(stdout, theme, glyphs, decorate && scriptStatus is not { IsRunning: true },
-        elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"));
-    List<ShellStatement> prepared = null;
+    var start = decorate ? Stopwatch.GetTimestamp() : 0;
+    using var status = decorate && scriptStatus is not { IsRunning: true }
+        ? LiveStatus.Start(stdout, theme, glyphs, true,
+            elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"))
+        : null;
     try
     {
-      prepared = session.PrepareScript(sql);
-      foreach (var statement in prepared)
+      // ExecuteSql has already separated the statements, including trigger bodies.
+      using var statement = session.Prepare(sql);
+      var hasRow = statement.Step();
+      if (statement.ColumnCount > 0)
       {
-        var hasRow = statement.Step();
-        if (statement.ColumnCount > 0)
-        {
-          scriptStatus?.Stop();
-          PrintRows(statement, hasRow, first, status, watch);
-        }
-        else
-        {
-          watch.Stop();
-          status.Stop();
-          if (!fromScript && decorate)
-            Status(SqlScanner.LeadingWords(sql, 6), session.Changes, watch.Elapsed);
-        }
+        scriptStatus?.Stop();
+        PrintRows(statement, hasRow, first, status, start);
+      }
+      else if (!fromScript && decorate)
+      {
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        status?.Stop();
+        Status(SqlScanner.LeadingWords(sql, 6), session.Changes, elapsed);
       }
       lastFailed = false;
       return true;
     }
     catch (Exception e) when (IsReportable(e))
     {
-      status.Stop();
+      status?.Stop();
       CloseOnce();
       ReportError(e, sql, inBatch);
       return false;
     }
     finally
     {
-      if (prepared != null)
-      {
-        foreach (var s in prepared)
-          s.Dispose();
-      }
       if (!ReadOnlyStatements.Contains(first))
         schema.Invalidate();
     }
@@ -527,7 +525,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   (TextWriter Writer, bool Terminal, Theme Theme) ResultTarget() =>
       outputFile != null ? (outputFile, false, Theme.Plain) : (stdout, console.OutIsTerminal, theme);
 
-  void PrintRows(ShellStatement statement, bool hasRow, string first, LiveStatus status, Stopwatch watch)
+  void PrintRows(ShellStatement statement, bool hasRow, string first, LiveStatus status, long start)
   {
     var (target, toTerminal, targetTheme) = ResultTarget();
     var settings = print.With(targetTheme, toTerminal ? Terminal.Width : 0);
@@ -536,11 +534,12 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var plan = first == "EXPLAIN" && statement.ColumnCount == 4 && statement.GetName(3) == "detail" &&
         settings.Mode is OutputMode.Table or OutputMode.Ascii;
     PrintSummary summary = null;
+    Action beforeOutput = status == null ? static () => { } : status.Stop;
     if (plan)
-      ResultPrinter.PrintPlan(statement, hasRow, target, settings, status.Stop);
+      ResultPrinter.PrintPlan(statement, hasRow, target, settings, beforeOutput);
     else
-      summary = ResultPrinter.Print(statement, hasRow, target, settings, status.Stop);
-    watch.Stop();
+      summary = ResultPrinter.Print(statement, hasRow, target, settings, beforeOutput);
+    var elapsed = decorate ? Stopwatch.GetElapsedTime(start) : default;
     target.Flush();
     var file = outputFile != null ? outputPath : null;
     CloseOnce();
@@ -559,7 +558,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     if (file != null)
       parts.Add("written to " + file);
     if (timer)
-      parts.Add(Terminal.FormatElapsed(watch.Elapsed));
+      parts.Add(Terminal.FormatElapsed(elapsed));
     if (parts.Count > 0)
       stdout.Write(theme.Paint(theme.Muted, string.Join($" {glyphs.Dot} ", parts)) + "\n");
   }

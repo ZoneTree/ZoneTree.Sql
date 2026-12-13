@@ -31,6 +31,27 @@ public sealed class IndexBuildTests
 
   static long Count(ZoneTreeSqlSession s, string sql, params object[] args) => (long)s.ExecuteScalar(sql, args);
 
+  [Test]
+  public void BackfillReadsKeyColumnsAndDefaultsFromOlderLayouts()
+  {
+    using var db = Open(false);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t (a INTEGER, b INTEGER, payload TEXT, PRIMARY KEY (a, b));
+        INSERT INTO t VALUES (1, 2, 'original'), (2, 1, 'another');
+        ALTER TABLE t ADD COLUMN n INTEGER DEFAULT 7;
+        INSERT INTO t VALUES (3, 2, 'new', NULL), (4, 1, 'last', 8);
+        CREATE INDEX ix ON t (n, b);
+        CREATE TABLE u (msg TEXT);
+        INSERT INTO u VALUES ('first'), ('second');
+        CREATE INDEX irow ON u (rowid);
+        """);
+    Assert.That(Count(s, "SELECT a FROM t WHERE n = 7 AND b = 2"), Is.EqualTo(1));
+    Assert.That(Count(s, "SELECT a FROM t WHERE n IS NULL AND b = 2"), Is.EqualTo(3));
+    Assert.That(Count(s, "SELECT a FROM t WHERE n = 8 AND b = 1"), Is.EqualTo(4));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [TestCase(false)]
   [TestCase(true)]
   public void AUniqueIndexOverDuplicatesInDifferentPartsFailsAndLeavesNothing(bool parallel)

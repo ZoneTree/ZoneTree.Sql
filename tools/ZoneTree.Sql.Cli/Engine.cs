@@ -12,9 +12,6 @@ abstract class ShellSession : IDisposable
   /// <summary>Prepares one statement.</summary>
   public abstract ShellStatement Prepare(string sql);
 
-  /// <summary>Prepares the statements of a text, in order; the caller disposes them.</summary>
-  public abstract List<ShellStatement> PrepareScript(string sql);
-
   /// <summary>The names and declared types of the columns a query returns, without reading its rows.</summary>
   public abstract List<(string Name, string DeclaredType)> Columns(string query);
 
@@ -95,15 +92,6 @@ sealed class EmbeddedSession(ZoneTreeSqlSession session) : ShellSession
   public ZoneTreeSqlSession Session => session;
 
   public override ShellStatement Prepare(string sql) => new EmbeddedStatement(session.Prepare(sql));
-
-  public override List<ShellStatement> PrepareScript(string sql)
-  {
-    var statements = session.PrepareScript(sql);
-    var list = new List<ShellStatement>(statements.Count);
-    foreach (var s in statements)
-      list.Add(new EmbeddedStatement(s));
-    return list;
-  }
 
   public override List<(string Name, string DeclaredType)> Columns(string query)
   {

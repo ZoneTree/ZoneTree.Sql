@@ -105,33 +105,35 @@ internal sealed class TableRuntime
     }
   }
 
+  static long LastStoredRowid(ZoneTreeSqlDatabase database, TableDef table)
+  {
+    // A reverse iterator at an empty table can walk every uncommitted row of
+    // the preceding tables in a dump looking for its first visible key.
+    if (table.CreatedSinceOpen)
+      return 0;
+    var builder = new KeyBuilder();
+    builder.WriteInt64(table.StorageId);
+    var prefix = builder.ToArray();
+    builder.AppendPrefixEnd();
+    using var rt = database.Store.Tree.BeginReadOnlyTransaction();
+    using var it = rt.CreateReverseIterator();
+    it.Seek(builder.ToKey());
+    if (!it.Next())
+      return 0;
+    var key = it.CurrentKey.ToArray();
+    if (!key.AsSpan().StartsWith(prefix))
+      return 0;
+    var reader = new KeyReader(key, prefix.Length, key.Length - prefix.Length);
+    return reader.ReadInt64();
+  }
+
   void Initialize(ZoneTreeSqlDatabase database, TableDef table)
   {
     lock (gate)
     {
       if (initialized)
         return;
-      var builder = new KeyBuilder();
-      builder.WriteInt64(table.StorageId);
-      var prefixLength = builder.Length;
-      var prefix = builder.ToArray();
-      builder.AppendPrefixEnd();
-      var upper = builder.ToKey();
-      long max = 0;
-      using (var rt = database.Store.Tree.BeginReadOnlyTransaction())
-      using (var it = rt.CreateReverseIterator())
-      {
-        it.Seek(upper);
-        if (it.Next())
-        {
-          var key = it.CurrentKey.ToArray();
-          if (key.AsSpan().StartsWith(prefix))
-          {
-            var reader = new KeyReader(key, prefixLength, key.Length - prefixLength);
-            max = reader.ReadInt64();
-          }
-        }
-      }
+      var max = LastStoredRowid(database, table);
       if (table.AutoIncrement)
       {
         // Ids up to the persisted mark may have been handed out before a restart.

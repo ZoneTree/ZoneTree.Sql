@@ -284,6 +284,10 @@ internal sealed class TableDef
 
   public int StorageId { get; set; }
 
+  /// <summary>This table's storage started empty during this open. A reopened table must
+  /// recover its rowid counter from disk, so this flag is never persisted.</summary>
+  public bool CreatedSinceOpen { get; set; }
+
   /// <summary>
   /// The storage id of the table's out-of-row values: chunks keyed by (this id, row key, column id,
   /// chunk number) (docs/design.md §3.1). Every table has one, so a column added later needs no DDL

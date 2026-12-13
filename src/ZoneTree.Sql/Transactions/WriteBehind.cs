@@ -320,7 +320,9 @@ internal sealed class WriteBehind
     while (Volatile.Read(ref outstanding) > 0)
       spin.SpinOnce();
     live.Clear();
-    current = new Generation();
+    // No worker still owns a write. Reuse the pending map across scans and
+    // index batches instead of allocating 16,384 slots on every drain.
+    current.Values.Clear();
     if (failure != null)
       Rethrow();
   }

@@ -11,6 +11,45 @@ public sealed class FreshRowsTests
 {
   const int RowCount = 200_000;
 
+  [Test]
+  public void NewTablesStartEmptyAndReopenedTablesRecoverTheLargestRowid()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "ztsql-rowid-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(root))
+      using (var s = db.OpenSession())
+      {
+        s.Execute("""
+            BEGIN;
+            CREATE TABLE a (id INTEGER PRIMARY KEY);
+            INSERT INTO a SELECT value FROM generate_series(1, 10000);
+            CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT);
+            CREATE INDEX b_v ON b(v);
+            INSERT INTO b(v) VALUES ('first');
+            INSERT INTO b VALUES (80, 'explicit');
+            CREATE TABLE c AS SELECT v FROM b;
+            COMMIT;
+            """);
+        Assert.That(s.ExecuteScalar("SELECT id FROM b WHERE v = 'first'"), Is.EqualTo(1L));
+        Assert.That(s.ExecuteScalar("SELECT max(rowid) FROM c"), Is.EqualTo(2L));
+      }
+      using (var db = ZoneTreeSqlDatabase.Open(root))
+      using (var s = db.OpenSession())
+      {
+        s.Execute("INSERT INTO b(v) VALUES ('next'); INSERT INTO c VALUES ('next')");
+        Assert.That(s.ExecuteScalar("SELECT id FROM b WHERE v = 'next'"), Is.EqualTo(81L));
+        Assert.That(s.ExecuteScalar("SELECT rowid FROM c WHERE v = 'next'"), Is.EqualTo(3L));
+        Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO b VALUES (80, 'duplicate')"));
+      }
+    }
+    finally
+    {
+      if (Directory.Exists(root))
+        Directory.Delete(root, true);
+    }
+  }
+
   static readonly string[] Queries =
   [
     "SELECT count(*), sum(v), min(v), max(v) FROM t",

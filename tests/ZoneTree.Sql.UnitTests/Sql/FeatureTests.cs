@@ -172,6 +172,23 @@ public sealed class WriteBehindTests : SqlTestBase
   }
 
   [Test]
+  public void IndexBatchesBetweenLargeLoadsPreservePendingWritesAndUndo()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+    Exec("BEGIN");
+    Exec("INSERT INTO t SELECT value, value * 2 FROM generate_series(1, 6000)");
+    Exec("CREATE INDEX t_v ON t(v)");
+    Exec("CREATE UNIQUE INDEX t_unique ON t(v, id)");
+    Exec("INSERT INTO t SELECT value, value * 2 FROM generate_series(6001, 12000)");
+    Assert.That(Query("SELECT count(*) FROM t WHERE v BETWEEN 11998 AND 12002"), Is.EqualTo("3"));
+    Exec("UPDATE t SET v = -v WHERE id > 8000");
+    Assert.That(Query("SELECT count(*) FROM t WHERE v < 0"), Is.EqualTo("4000"));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
+    Assert.That(Query("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 't'"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void LargeTransactionsStayCorrect()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, v INTEGER)");

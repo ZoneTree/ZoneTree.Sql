@@ -122,9 +122,8 @@ sealed partial class Shell
   void PrintList(IReadOnlyList<(string Name, SqlType Type)> columns, IEnumerable<SqlValue[]> rows)
   {
     using var statement = new RowsStatement(columns, rows.ToList());
-    using var status = LiveStatus.Start(stdout, theme, glyphs, false, _ => "");
-    var watch = Stopwatch.StartNew();
-    PrintRows(statement, statement.Step(), "", status, watch);
+    var start = Stopwatch.GetTimestamp();
+    PrintRows(statement, statement.Step(), "", null, start);
   }
 
   static string RoleName(ZoneTreeSqlClientRole role) => role switch

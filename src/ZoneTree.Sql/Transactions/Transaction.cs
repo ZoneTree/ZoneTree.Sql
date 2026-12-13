@@ -255,6 +255,11 @@ internal sealed class Transaction : IDisposable
       return;
     // A background write of one of the keys would land after the batch.
     Drain();
+    // The ordered batch ends the stream of individual writes. Start counting
+    // again so a few catalog writes between indexes run directly, without
+    // waking workers and immediately waiting for them at the next scan.
+    behind = null;
+    directWrites = 0;
     if (RecordUndo)
     {
       undo ??= [];

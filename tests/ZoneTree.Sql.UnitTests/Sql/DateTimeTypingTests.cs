@@ -8,6 +8,20 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class DateTimeTypingTests : SqlTestBase
 {
   [Test]
+  public void TimestampInsertsAcceptMixedFormatsAndCheckCalendarDates()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, ts TIMESTAMP)");
+    Exec("INSERT INTO t VALUES (1, '2024-02-29')");
+    Exec("INSERT INTO t VALUES (2, '2024-02-29 12:34:56.000')");
+    Exec("INSERT INTO t VALUES (3, '2024-02-29T12:34:56.123')");
+    Exec("INSERT INTO t VALUES (4, '2024-02-29T14:34:56.123+02:00')");
+    Exec("INSERT INTO t VALUES (5, '2024-02-29 12:34')");
+    Assert.That(() => Exec("INSERT INTO t VALUES (6, '2023-02-29 12:34:56')"), Throws.InstanceOf<ZoneTreeSqlException>());
+    Assert.That(Query("SELECT ts FROM t ORDER BY id"), Is.EqualTo(
+        "2024-02-29 00:00:00\n2024-02-29 12:34:56\n2024-02-29 12:34:56.123\n2024-02-29 12:34:56.123\n2024-02-29 12:34:00"));
+  }
+
+  [Test]
   public void TheCurrentTimeDefaultsADateTimeOrTimestampColumn()
   {
     Exec("""

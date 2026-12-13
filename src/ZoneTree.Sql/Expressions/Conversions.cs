@@ -240,7 +240,17 @@ internal static class Conversions
   public static bool TryParseTimestamp(string text, out DateTime value)
   {
     text = text.Trim();
-    if (DateTime.TryParseExact(text, TimestampFormats, Invariant, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out value))
+    const DateTimeStyles styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
+    // Try the usual date and timestamp formats directly before testing the full set.
+    var format = text.Length switch
+    {
+      10 => "yyyy-MM-dd",
+      19 => text[10] == 'T' ? "yyyy-MM-ddTHH:mm:ss" : "yyyy-MM-dd HH:mm:ss",
+      >= 21 and <= 27 when text[19] == '.' => text[10] == 'T' ? "yyyy-MM-ddTHH:mm:ss.FFFFFFF" : "yyyy-MM-dd HH:mm:ss.FFFFFFF",
+      _ => null
+    };
+    if ((format != null && DateTime.TryParseExact(text, format, Invariant, styles, out value)) ||
+        DateTime.TryParseExact(text, TimestampFormats, Invariant, styles, out value))
     {
       value = DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
       return true;

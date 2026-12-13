@@ -313,9 +313,10 @@ internal static class SqlErrors
 /// </summary>
 internal static class Lexer
 {
-  public static List<Token> Tokenize(string sql)
+  public static List<Token> Tokenize(string sql, List<Token> tokens = null)
   {
-    var tokens = new List<Token>(Math.Max(16, sql.Length / 4));
+    tokens ??= new List<Token>(Math.Max(16, sql.Length / 4));
+    tokens.Clear();
     var n = sql.Length;
     var i = 0;
     while (i < n)

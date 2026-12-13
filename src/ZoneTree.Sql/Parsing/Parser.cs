@@ -10,6 +10,10 @@ namespace ZoneTree.Sql.Parsing;
 /// </summary>
 public static class SqlParser
 {
+  // Only token offsets, never SQL text. Each parse borrows the buffer exclusively.
+  [ThreadStatic]
+  static List<Token> spareTokens;
+
   /// <summary>
   /// Parses a script of statements separated by semicolons. Empty statements are skipped.
   /// Parameter numbers span the whole script.
@@ -17,7 +21,13 @@ public static class SqlParser
   public static List<Statement> Parse(string sql)
   {
     ArgumentNullException.ThrowIfNull(sql);
-    return new Parser(sql).ParseScript();
+    var tokens = spareTokens;
+    spareTokens = null;
+    tokens = Lexer.Tokenize(sql, tokens);
+    var statements = new Parser(sql, tokens).ParseScript();
+    if (tokens.Capacity <= 512)
+      spareTokens = tokens;
+    return statements;
   }
 
   /// <summary>
@@ -52,10 +62,10 @@ internal sealed class Parser
   /// <summary>How deeply the construct being parsed nests (<see cref="Enter"/>).</summary>
   int depth;
 
-  public Parser(string sql)
+  public Parser(string sql, List<Token> tokens)
   {
     this.sql = sql;
-    tokens = Lexer.Tokenize(sql);
+    this.tokens = tokens;
   }
 
   // ───────────────────────────── Token helpers ─────────────────────────────
@@ -240,7 +250,8 @@ internal sealed class Parser
         return statements;
       var first = allParameters.Count;
       var statement = ParseStatement();
-      statement.Parameters = allParameters.GetRange(first, allParameters.Count - first);
+      if (first != allParameters.Count)
+        statement.Parameters = allParameters.GetRange(first, allParameters.Count - first);
       statements.Add(statement);
       if (Accept(TokenKind.Semicolon))
         continue;
@@ -2042,7 +2053,11 @@ internal sealed class Parser
   Expr ParseExpr()
   {
     Enter();
-    var e = ParseOr();
+    // A literal ending a list item has no operators. Keep the usual depth
+    // check and literal parser without visiting every precedence level.
+    var e = Current.Kind is TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Blob &&
+        Peek(1).Kind is TokenKind.Comma or TokenKind.RightParen
+        ? ParseLiteral() : ParseOr();
     --depth;
     return e;
   }

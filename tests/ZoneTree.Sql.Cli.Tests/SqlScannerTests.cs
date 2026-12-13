@@ -7,6 +7,16 @@ public class SqlScannerTests
   static List<string> Statements(string text) =>
       SqlScanner.Analyze(text).Statements.Select(s => text[s.Start..s.End].Trim()).ToList();
 
+  [TestCase("INSERT INTO t VALUES (1, 'a;''b');", true)]
+  [TestCase("insert into \"t;1\" values (2, '/*;*/');", true)]
+  [TestCase("INSERT INTO t VALUES (1); SELECT 2;", false)]
+  [TestCase("INSERT INTO t VALUES ('still open;", false)]
+  [TestCase("INSERT INTO t VALUES (3) /* open;", false)]
+  [TestCase("INSERT INTO t VALUES (4) -- ;", false)]
+  [TestCase("INSERT INTO t VALUES (5)", false)]
+  public void RecognizesOnlyCompleteInsertLines(string sql, bool expected) =>
+      Assert.That(SqlScanner.IsInsertLine(sql), Is.EqualTo(expected));
+
   [Test]
   public void SplitsOnSemicolonsOutsideStringsAndComments()
   {

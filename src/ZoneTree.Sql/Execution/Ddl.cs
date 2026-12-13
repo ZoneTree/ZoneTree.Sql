@@ -167,6 +167,7 @@ internal sealed class DdlExecutor
       table = BuildTable(s);
     table.ObjectId = NextObjectId();
     table.StorageId = NextStorageId();
+    table.CreatedSinceOpen = true;
     table.OverflowStorageId = NextStorageId();
     table.Sql = Text(s);
     foreach (var index in table.Indexes)
@@ -787,6 +788,18 @@ internal sealed class DdlExecutor
   {
     var codec = entries.Codec;
     var row = entries.Row;
+    // A plain index takes the row key suffix straight from storage. Only
+    // the indexed columns need decoding. Predicates and expressions can
+    // reference other columns, so they keep the full row.
+    bool[] needed = null;
+    if (index.Where == null && !index.HasExpressions)
+    {
+      needed = new bool[row.Length];
+      foreach (var column in index.Columns)
+        needed[column.Ordinal] = true;
+      foreach (var ordinal in index.Include)
+        needed[ordinal] = true;
+    }
     var count = 0;
     it.Seek(from);
     while (it.Next())
@@ -797,9 +810,7 @@ internal sealed class DdlExecutor
       if ((++count & 0xFFF) == 0)
         Interruption.Check();
       var value = it.CurrentValue;
-      Array.Clear(row);
-      // Out-of-row values of the columns the new index reads are read; the others stay references.
-      codec.DecodeRow(in key, value, row, reader, referenceUnindexed: true);
+      codec.DecodeRow(in key, value, row, reader, referenceUnindexed: needed == null, needed: needed);
       if (index.Where != null && !database.PartialIndexMatches(index, row))
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
@@ -999,6 +1010,7 @@ internal sealed class DdlExecutor
     var copy = Replace(table);
     DeleteStorage(copy.StorageId);
     copy.StorageId = NextStorageId();
+    copy.CreatedSinceOpen = true;
     // The out-of-row chunks go with the rows.
     DeleteStorage(copy.OverflowStorageId);
     copy.OverflowStorageId = NextStorageId();
