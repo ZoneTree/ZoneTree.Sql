@@ -42,6 +42,7 @@ public sealed class AdministrationStatementTests : SqlTestBase
       ("REVOKE ON DATABASE shop FROM ada", "Revoke(ada, shop)"),
       ("REVOKE ON ALL DATABASES FROM ada", "Revoke(ada, <null>)"),
       ("KILL SESSION 42", "KillSession(42)"),
+      ("KILL 43", "KillSession(43)"),
       ("SHUTDOWN", "Shutdown(<null>)"),
       ("SHUTDOWN WITH TIMEOUT 2.5", "Shutdown(00:00:02.5000000)"),
     };

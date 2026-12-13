@@ -659,7 +659,7 @@ cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
 ### 5.12 Administration statements and host table functions
 
 A server administers itself through SQL with statements SQLite does not have: `CREATE DATABASE`, `DROP
-DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`, `KILL SESSION` and
+DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`, `KILL [SESSION]` and
 `SHUTDOWN` (the grammar is in differences.md and the server's README). ZoneTree.Sql knows nothing of databases
 beyond its own, of users or of sessions: it parses the statements, and a statement of kind `Administration`
 calls the method of `IZoneTreeSqlAdministration` for it with typed arguments. The host sets one on each session
@@ -674,7 +674,7 @@ not supported.
   timeout and the async method's token cancel it, and the statement fails with `Interrupt`.
 - **Results:** `BACKUP DATABASE` returns one row, `location`, and `SHUTDOWN` one, `interrupted`, buffered as a
   `PRAGMA`'s are.
-- **Parameters:** where a statement takes a value (`PASSWORD`, `TO`, `KILL SESSION`, `WITH TIMEOUT`), a parameter
+- **Parameters:** where a statement takes a value (`PASSWORD`, `TO`, `KILL`, `WITH TIMEOUT`), a parameter
   may stand in for the literal, so a verifier need not be in the statement's text. Its bound value must be what
   the literal would be (TEXT, an INTEGER from 0, seconds) and is checked before the host is called; a message
   about a `PASSWORD` value names its type, never the value. Names stay identifiers.

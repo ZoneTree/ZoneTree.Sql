@@ -125,14 +125,21 @@ public sealed class AdministrationParserTests
   {
     Assert.That(P.One<KillSessionStatement>("KILL SESSION 42").Session, Is.EqualTo(42));
     Assert.That(P.One<KillSessionStatement>("kill session 0x10").Session, Is.EqualTo(16));
+    Assert.That(P.One<KillSessionStatement>("KILL 42").Session, Is.EqualTo(42));
+    Assert.That(P.One<KillSessionStatement>("kill 0").Session, Is.EqualTo(0));
     Assert.That(P.One<ShutdownStatement>("SHUTDOWN").Timeout, Is.Null);
     Assert.That(P.One<ShutdownStatement>("SHUTDOWN WITH TIMEOUT 30").Timeout, Is.EqualTo(TimeSpan.FromSeconds(30)));
     Assert.That(P.One<ShutdownStatement>("shutdown with timeout 0.25").Timeout, Is.EqualTo(TimeSpan.FromMilliseconds(250)));
     Assert.That(P.One<ShutdownStatement>("SHUTDOWN WITH TIMEOUT 0").Timeout, Is.EqualTo(TimeSpan.Zero));
     Assert.That(P.One<ShutdownStatement>("SHUTDOWN WITH TIMEOUT 2147483.647").Timeout, Is.EqualTo(TimeSpan.FromMilliseconds(int.MaxValue)));
 
-    Assert.That(P.Fails("KILL 42").Message, Does.Contain("near \"42\""));
+    Assert.That(P.Fails("KILL").Message, Does.Contain("incomplete input"));
     Assert.That(P.Fails("KILL SESSION").Message, Does.Contain("incomplete input"));
+    Assert.That(P.Fails("KILL -1").Message, Does.Contain("near \"-\""));
+    Assert.That(P.Fails("KILL 'x'").Message, Does.Contain("near \"'x'\""));
+    Assert.That(P.Fails("KILL SESSION SESSION 1").Message, Does.Contain("near \"SESSION\""));
+    Assert.That(P.Fails("KILL QUERY 1").Message, Does.Contain("near \"QUERY\""));
+    Assert.That(P.Fails("KILL 99999999999999999999").Message, Does.StartWith("KILL SESSION takes a session's id"));
     Assert.That(P.Fails("KILL SESSION -1").Message, Does.Contain("near \"-\""));
     Assert.That(P.Fails("KILL SESSION 1.5").Message, Does.Contain("near \"1.5\""));
     Assert.That(P.Fails("KILL SESSION 'x'").Message, Does.Contain("near \"'x'\""));
@@ -160,6 +167,7 @@ public sealed class AdministrationParserTests
     Assert.That(backup.SingleFile, Is.True);
     var kill = P.One<KillSessionStatement>("KILL SESSION ?7");
     Assert.That((kill.Session, kill.SessionParameter.Index), Is.EqualTo((0L, 7)));
+    Assert.That(P.One<KillSessionStatement>("KILL @id").SessionParameter.Name, Is.EqualTo("@id"));
     var shutdown = P.One<ShutdownStatement>("SHUTDOWN WITH TIMEOUT $seconds");
     Assert.That(shutdown.Timeout, Is.Null);
     Assert.That(shutdown.TimeoutParameter.Name, Is.EqualTo("$seconds"));

@@ -1996,11 +1996,12 @@ internal sealed class Parser
     return ParseAdministrationName();
   }
 
+  /// <summary>KILL [SESSION] id: SESSION may go, as SQL Server's and MySQL's KILL take the id alone.</summary>
   Statement ParseKillSession()
   {
     var start = Current.Start;
     ExpectWord("KILL");
-    ExpectWord("SESSION");
+    AcceptWord("SESSION");
     var parameter = AcceptParameter();
     if (parameter != null)
       return Node(new KillSessionStatement { SessionParameter = parameter }, start);

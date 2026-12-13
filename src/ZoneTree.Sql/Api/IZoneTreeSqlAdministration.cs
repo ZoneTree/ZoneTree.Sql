@@ -102,7 +102,7 @@ public interface IZoneTreeSqlAdministration
   ValueTask RevokeAsync(string user, string database, CancellationToken cancellationToken) =>
       throw NotSupported("REVOKE");
 
-  /// <summary>KILL SESSION id.</summary>
+  /// <summary>KILL [SESSION] id.</summary>
   /// <param name="id">The session's id, as the host numbers sessions.</param>
   /// <param name="cancellationToken">The statement's.</param>
   ValueTask KillSessionAsync(long id, CancellationToken cancellationToken) =>
