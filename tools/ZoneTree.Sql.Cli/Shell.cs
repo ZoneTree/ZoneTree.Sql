@@ -371,6 +371,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     long statements = 0;
     var watch = Stopwatch.StartNew();
     var pending = new StringBuilder();
+    var tokens = new List<SqlToken>();
     var pendingHasSql = false;
     var previousStatus = scriptStatus;
     var status = LiveStatus.Start(stdout, theme, glyphs, quiet && decorate, elapsed =>
@@ -395,11 +396,17 @@ sealed partial class Shell : IDisposable, ILineEditorHost
           continue;
         }
         pending.Append(line).Append('\n');
-        if (!pendingHasSql)
-          pendingHasSql = SqlScanner.HasStatements(line);
-        if (!pendingHasSql || !line.Contains(';') || !SqlScanner.Analyze(pending.ToString()).IsComplete)
+        // Most lines in a dump are complete statements. Reuse the split that tells us
+        // the input is complete, and check for pending SQL only when we need another line.
+        var text = line.Contains(';') ? pending.ToString() : null;
+        var script = text == null ? null : SqlScanner.Analyze(text, SqlScanner.Tokenize(text, tokens));
+        if (script is not { IsComplete: true })
+        {
+          if (!pendingHasSql)
+            pendingHasSql = SqlScanner.HasStatements(line);
           continue;
-        var ok = ExecuteSql(pending.ToString(), quiet, out var count);
+        }
+        var ok = ExecuteSql(text, quiet, out var count, script);
         statements += count;
         pending.Clear();
         pendingHasSql = false;
@@ -439,16 +446,16 @@ sealed partial class Shell : IDisposable, ILineEditorHost
   }
 
   /// <summary>Runs the statements of SQL text, stopping at the first error.</summary>
-  bool ExecuteSql(string text, bool fromScript, out int executed)
+  bool ExecuteSql(string text, bool fromScript, out int executed, SqlScript script = null)
   {
     executed = 0;
-    var script = SqlScanner.Analyze(text);
+    script ??= SqlScanner.Analyze(text);
     for (var i = 0; i < script.Statements.Count; ++i)
     {
-      var (start, end) = script.Statements[i];
+      var (start, end, firstWordLength) = script.Statements[i];
       var sql = text[start..end].TrimEnd();
       ++executed;
-      if (!RunStatement(sql, fromScript, script.Statements.Count > 1))
+      if (!RunStatement(sql, sql[..firstWordLength].ToUpperInvariant(), fromScript, script.Statements.Count > 1))
       {
         var skipped = script.Statements.Count - i - 1;
         if (skipped > 0 && decorate)
@@ -461,15 +468,13 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   static readonly HashSet<string> ReadOnlyStatements = new(StringComparer.Ordinal) { "SELECT", "VALUES", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE" };
 
-  bool RunStatement(string sql, bool fromScript, bool inBatch)
+  bool RunStatement(string sql, string first, bool fromScript, bool inBatch)
   {
     if (echo)
     {
       scriptStatus?.Stop();
       stdout.Write(SqlScanner.Highlight(sql, theme) + ";\n");
     }
-    var words = SqlScanner.LeadingWords(sql, 6);
-    var first = words.Count > 0 ? words[0] : "";
     var watch = Stopwatch.StartNew();
     using var status = LiveStatus.Start(stdout, theme, glyphs, decorate && scriptStatus is not { IsRunning: true },
         elapsed => theme.Paint(theme.Muted, $"Running {glyphs.Dot} {Terminal.FormatElapsed(elapsed)} {glyphs.Dot} Ctrl+C stops it"));
@@ -489,8 +494,8 @@ sealed partial class Shell : IDisposable, ILineEditorHost
         {
           watch.Stop();
           status.Stop();
-          if (!fromScript)
-            Status(words, session.Changes, watch.Elapsed);
+          if (!fromScript && decorate)
+            Status(SqlScanner.LeadingWords(sql, 6), session.Changes, watch.Elapsed);
         }
       }
       lastFailed = false;

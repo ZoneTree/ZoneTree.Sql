@@ -61,6 +61,18 @@ internal sealed class InsertPlan : ExecutablePlan
 
   /// <summary>The generated columns, in the order they are computed.</summary>
   public (int Ordinal, VExpr Value)[] Generated { get; init; }
+
+  /// <summary>Replaces just the constants of a plain INSERT whose plan the previous statement released.</summary>
+  public void BindRow(List<Expr> row)
+  {
+    var values = (LogicalValues)((BoundInsert)Bound).Source;
+    for (var i = 0; i < row.Count; ++i)
+    {
+      var c = Binder.BindConstant((LiteralExpr)row[i], values.Columns[i].Type);
+      values.Rows[0][i] = c;
+      ValuesRows[0][i] = new VConstant(c.Value, c.Type);
+    }
+  }
 }
 
 internal sealed class UpsertPlan
@@ -1945,14 +1957,15 @@ internal sealed partial class Planner
     var targeted = new bool[i.Table.Columns.Length + 1];
     foreach (var t in i.TargetOrdinals)
       targeted[t] = true;
+    var source = BuildOperator(i.Source);
     return new InsertPlan
     {
       Bound = i,
       Table = i.Table,
       Targets = i.TargetOrdinals,
       Targeted = targeted,
-      ValuesRows = i.Source is LogicalValues values ? values.Rows.Select(r => r.Select(Compile).ToArray()).ToArray() : null,
-      Source = BuildOperator(i.Source),
+      ValuesRows = (source as ValuesOp)?.Rows,
+      Source = source,
       Defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray(),
       Action = i.Action,
       Checks = checks,

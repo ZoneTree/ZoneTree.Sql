@@ -40,6 +40,18 @@ public sealed class SelectStatement : Statement
 
 public sealed class InsertStatement : Statement
 {
+  /// <summary>A single row of constants, as written by a SQL dump. Its values can be bound
+  /// afresh without planning the table's defaults, generated columns and checks again.</summary>
+  internal bool IsLiteralRow =>
+      With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && Parameters.Count == 0 &&
+      Upserts.Count == 0 && Returning == null && Values is [var row] &&
+      row.TrueForAll(static e => e is LiteralExpr { Kind: LiteralKind.Null or LiteralKind.Integer or
+          LiteralKind.Real or LiteralKind.String or LiteralKind.Blob or LiteralKind.True or LiteralKind.False });
+
+  internal bool SameTarget(InsertStatement other) =>
+      Table.Name == other.Table.Name && Table.Schema == other.Table.Schema &&
+      (Columns == other.Columns || Columns != null && other.Columns != null && Columns.SequenceEqual(other.Columns));
+
   public WithClause With { get; set; }
   public ConflictAction OrAction { get; set; }
   /// <summary>True for REPLACE INTO.</summary>

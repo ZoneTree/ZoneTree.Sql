@@ -62,6 +62,30 @@ public class ShellTests
   }
 
   [Test]
+  public void ScriptKeepsStatementBoundariesAndReportsTheFailingRow()
+  {
+    var result = Run(null, """
+        .mode list
+        .headers off
+        CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT);
+        CREATE TABLE seen (id INTEGER);
+        CREATE TRIGGER remember AFTER INSERT ON t BEGIN
+          INSERT INTO seen VALUES (new.id);
+        END;
+        BEGIN;
+        /* ; */ INSERT INTO t VALUES (1, 'a;''b'); INSERT INTO t VALUES (2, 'c'); -- ;
+        INSERT INTO t VALUES (2, 'duplicate'); INSERT INTO t VALUES (4, 'skipped');
+        INSERT INTO t VALUES (3,
+          'still; here');
+        COMMIT;
+        SELECT id, s FROM t ORDER BY id; SELECT count(*) FROM seen;
+        """, "--memory");
+    Assert.That(result.Code, Is.EqualTo(1));
+    Assert.That(result.Error, Does.Contain("duplicate"));
+    Assert.That(result.Out, Is.EqualTo("1|a;'b\n2|c\n3|still; here\n3\n"));
+  }
+
+  [Test]
   public void ReportsErrorsWithACaretAndASuggestion()
   {
     var result = Run(directory, null, "-c", "CREATE TABLE customers (id INTEGER)", "-c", "SELECT * FORM customers", "-c", "SELECT * FROM customer");

@@ -256,6 +256,34 @@ public sealed class ChunkReadTests : SqlTestBase
   }
 
   [Test]
+  public void ShortScansGrowAndReuseTheirBuffers()
+  {
+    Exec("CREATE TABLE r (id INTEGER PRIMARY KEY, k INTEGER, v TEXT)");
+    Exec("INSERT INTO r SELECT value, value, CASE WHEN value % 3 = 0 THEN NULL ELSE 'x' END FROM generate_series(1, 5000)");
+    Exec("CREATE INDEX r_k ON r(k)");
+    foreach (var column in new[] { "id", "k" })
+    {
+      using var read = Session.Prepare($"SELECT id, v, id + ?1 FROM r WHERE {column} BETWEEN 1 AND ?2 ORDER BY {column} DESC");
+      foreach (var count in new[] { 1, 50, 64, 5000, 13 })
+      {
+        read.Bind(1, 7);
+        read.Bind(2, count);
+        for (var id = count; id > 0; --id)
+        {
+          Assert.That(read.Step(), Is.True);
+          Assert.That(read.GetInt64(0), Is.EqualTo(id));
+          Assert.That(read.IsNull(1), Is.EqualTo(id % 3 == 0));
+          Assert.That(read.GetInt64(2), Is.EqualTo(id + 7));
+        }
+        Assert.That(read.Step(), Is.False);
+        read.Reset();
+      }
+    }
+    Assert.That(Exec("UPDATE r SET v = 'y' WHERE k BETWEEN 1 AND 4000"), Is.EqualTo(4000));
+    Assert.That(Query("SELECT count(*) FROM r WHERE v = 'y'"), Is.EqualTo("4000"));
+  }
+
+  [Test]
   public void AdvanceMovesAsStepsWould()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");

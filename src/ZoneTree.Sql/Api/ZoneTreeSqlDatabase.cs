@@ -367,6 +367,10 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     {
       var allocated = GC.GetAllocatedBytesForCurrentThread();
       var statements = SqlParser.Parse(sql);
+      // The session reuses the plan across literal rows. Caching every row's distinct
+      // text and syntax would evict the rest of the database's working set on import.
+      if (statements is [InsertStatement { IsLiteralRow: true }])
+        return statements;
       var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated + 2L * sql.Length + 24;
       if (bytes > ParseCacheBytes / 16)
         return statements;

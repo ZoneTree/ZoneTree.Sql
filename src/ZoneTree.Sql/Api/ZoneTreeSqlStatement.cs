@@ -715,6 +715,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var catalog = session.Catalog;
     if (plan == null && !analyzing && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
     {
+      // Only a plain, single-row INSERT can take a plan from different SQL. Bind the new
+      // literals before attaching it, so a failed conversion discards the whole plan.
+      if (!ReferenceEquals(cached.Syntax, Syntax))
+        ((InsertPlan)cached.Plan).BindRow(((InsertStatement)Syntax).Values[0]);
       plan = cached.Plan;
       bound = cached.Bound;
       boundHints = cached.Hints;

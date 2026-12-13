@@ -34,7 +34,7 @@ readonly record struct SqlToken(SqlTokenKind Kind, int Start, int End, bool Unte
 /// </summary>
 sealed class SqlScript
 {
-  public List<(int Start, int End)> Statements { get; } = [];
+  public List<(int Start, int End, int FirstWordLength)> Statements { get; } = [];
 
   /// <summary>Text after the last terminated statement that is not only whitespace and comments.</summary>
   public bool HasIncompleteTail { get; set; }
@@ -104,9 +104,10 @@ static class SqlScanner
 
   public static bool IsWordPart(char c) => IsWordStart(c) || char.IsAsciiDigit(c) || c == '$';
 
-  public static List<SqlToken> Tokenize(string text)
+  public static List<SqlToken> Tokenize(string text, List<SqlToken> tokens = null)
   {
-    var tokens = new List<SqlToken>();
+    tokens ??= [];
+    tokens.Clear();
     var n = text.Length;
     var i = 0;
     while (i < n)
@@ -272,6 +273,7 @@ static class SqlScanner
     var script = new SqlScript();
     var pending = false;
     var start = 0;
+    var firstWordLength = 0;
     var words = 0;
     var create = false;
     var trigger = false;
@@ -287,7 +289,7 @@ static class SqlScanner
       {
         if (!pending || (trigger && !(body && depth == 0)))
           continue;
-        script.Statements.Add((start, t.Start));
+        script.Statements.Add((start, t.Start, firstWordLength));
         pending = false;
         words = 0;
         create = trigger = body = false;
@@ -298,6 +300,7 @@ static class SqlScanner
       {
         pending = true;
         start = t.Start;
+        firstWordLength = t.Kind == SqlTokenKind.Word ? t.Length : 0;
       }
       if (t.Kind != SqlTokenKind.Word)
         continue;
@@ -322,7 +325,7 @@ static class SqlScanner
     if (pending)
     {
       script.HasIncompleteTail = true;
-      script.Statements.Add((start, text.Length));
+      script.Statements.Add((start, text.Length, firstWordLength));
     }
     return script;
   }

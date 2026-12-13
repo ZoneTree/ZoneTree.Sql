@@ -243,7 +243,8 @@ internal sealed class DmlExecutor
       oldRow = new SqlValue[writer.Codec.RowWidth];
       var types = table.Columns.Select(c => c.Type).ToList();
       types.Add(SqlType.Integer);
-      tableChunk = new DataChunk([.. types]);
+      // Generated values, checks and RETURNING evaluate one row at a time.
+      tableChunk = new DataChunk([.. types], 1);
     }
     return writer;
   }
@@ -322,7 +323,7 @@ internal sealed class DmlExecutor
     {
       writer = null;
       viewTable = table;
-      tableChunk = new DataChunk(table.Columns.Select(c => c.Type).ToArray());
+      tableChunk = new DataChunk(table.Columns.Select(c => c.Type).ToArray(), 1);
     }
   }
 
@@ -385,7 +386,7 @@ internal sealed class DmlExecutor
       {
         var values = new SqlValue[width];
         for (var i = 0; i < expressions.Length; ++i)
-          values[plan.Targets[i]] = expressions[i].Evaluate(DataChunk.OneRow, context).Get(0);
+          values[plan.Targets[i]] = expressions[i].EvaluateRow(DataChunk.OneRow, 0, context);
         Run(values);
       }
       return result;
@@ -452,7 +453,7 @@ internal sealed class DmlExecutor
       foreach (var expressions in plan.ValuesRows)
       {
         for (var i = 0; i < expressions.Length; ++i)
-          row[plan.Targets[i]] = expressions[i].Evaluate(DataChunk.OneRow, context).Get(0);
+          row[plan.Targets[i]] = expressions[i].EvaluateRow(DataChunk.OneRow, 0, context);
         CompleteRow(plan, context, row);
         InsertRow(plan, context, row, result);
       }
@@ -504,7 +505,7 @@ internal sealed class DmlExecutor
         continue;
       }
       var d = plan.Defaults[o];
-      values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.Evaluate(DataChunk.OneRow, context).Get(0);
+      values[o] = d == null ? SqlValue.NullOf(table.Columns[o].Type) : d.EvaluateRow(DataChunk.OneRow, 0, context);
     }
     if (table.IsRowidTable && !targeted[table.Columns.Length])
       values[table.Columns.Length] = SqlValue.NullOf(SqlType.Integer);

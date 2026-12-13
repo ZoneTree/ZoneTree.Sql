@@ -145,6 +145,8 @@ internal sealed class ValuesOp : Operator
 {
   readonly VExpr[][] rows;
 
+  public VExpr[][] Rows => rows;
+
   DataChunk chunk;
 
   bool done;

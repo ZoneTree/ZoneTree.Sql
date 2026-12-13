@@ -56,7 +56,7 @@ internal sealed class StoragePurger(Store store) : IDisposable
       task.Wait();
       lock (gate)
       {
-        if (ReferenceEquals(task, running) && !again)
+        if (running == null || ReferenceEquals(task, running))
           return;
       }
     }
@@ -78,7 +78,12 @@ internal sealed class StoragePurger(Store store) : IDisposable
       lock (gate)
       {
         if (!again || stopping)
+        {
+          // Retire while still holding the gate. Otherwise Schedule can set again
+          // after this last check but before the task completes, stranding Wait.
+          running = null;
           return;
+        }
         again = false;
       }
     }

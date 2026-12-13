@@ -17,6 +17,70 @@ public sealed class PlanReuseTests : SqlTestBase
   }
 
   [Test]
+  public void AStreamOfLiteralRowsDoesNotAllocateFullBatchesPerStatement()
+  {
+    Exec("CREATE TABLE d (a INTEGER, b INTEGER, price NUMERIC, qty INTEGER CHECK (qty > 0), discount REAL CHECK (discount BETWEEN 0 AND 1), PRIMARY KEY(a, b))");
+    Exec("BEGIN");
+    var inserts = Enumerable.Range(1, 200).Select(i => $"INSERT INTO d VALUES ({i}, 1, 9.8, 10, 0.1)").ToArray();
+    Exec(inserts[0]);
+    var before = GC.GetAllocatedBytesForCurrentThread();
+    for (var i = 1; i < inserts.Length; ++i)
+      Exec(inserts[i]);
+    var perRow = (GC.GetAllocatedBytesForCurrentThread() - before) / (inserts.Length - 1);
+    Exec("COMMIT");
+    Assert.That(Query("SELECT count(*) FROM d"), Is.EqualTo("200"));
+    // A single full INTEGER vector would take over 16 KiB, even before its NULL flags.
+    Assert.That(perRow, Is.LessThan(16 * 1024));
+  }
+
+  [Test]
+  public void LiteralInsertsBindEachRowAndRunItsChecksAndTriggers()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, amount DECIMAL CHECK (amount > 0), note TEXT, twice INTEGER GENERATED ALWAYS AS (id * 2) STORED)");
+    Exec("CREATE TABLE seen (id INTEGER, note TEXT)");
+    Exec("CREATE TRIGGER log_row AFTER INSERT ON t BEGIN INSERT INTO seen VALUES (new.id, new.note); END");
+    Exec("BEGIN");
+    Run("INSERT INTO t VALUES (1, 5, NULL)");
+    Run("INSERT INTO t VALUES (2, 123456789.123456789, 'two')");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Run("INSERT INTO t VALUES (3, 'bad', 'three')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Run("INSERT INTO t VALUES (3, '2.5', NULL)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Run("INSERT INTO t VALUES (4, 0, 'four')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.Check));
+    Assert.That(Query("SELECT id, amount, note, twice FROM t ORDER BY id"),
+        Is.EqualTo("1|5|NULL|2\n2|123456789.123456789|two|4\n3|2.5|NULL|6"));
+    Assert.That(Query("SELECT * FROM seen ORDER BY id"), Is.EqualTo("1|NULL\n2|two\n3|NULL"));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT count(*) FROM seen"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void LiteralInsertsRespectTheTargetAndLeaveOtherStatementsAlone()
+  {
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER DEFAULT 8, b INTEGER DEFAULT 9)");
+    Exec("CREATE TABLE u (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+    Exec("INSERT INTO t(id, a) VALUES (1, 12)");
+    Exec("INSERT INTO t(id, a) VALUES (2, 13)");
+    Exec("INSERT INTO t(id, b) VALUES (3, 14)");
+    Exec("INSERT INTO u(id, b) VALUES (3, 15)");
+    using var held = Session.Prepare("INSERT INTO t VALUES (4, 16, 17)");
+    Assert.That(held.ColumnCount, Is.Zero);
+    Run("INSERT INTO t VALUES (5, 18, 19)");
+    Assert.That(() => Run("INSERT INTO t VALUES (6, 20)"), Throws.InstanceOf<ZoneTreeSqlException>());
+    Exec("INSERT OR IGNORE INTO t VALUES (5, 0, 0)");
+    Assert.That(Run("INSERT INTO t VALUES (6, ?, 20+1) RETURNING b", 20), Is.EqualTo("21"));
+    held.Execute();
+    Assert.That(Query("SELECT * FROM t ORDER BY id"),
+        Is.EqualTo("1|12|9\n2|13|9\n3|8|14\n4|16|17\n5|18|19\n6|20|21"));
+    Assert.That(Query("SELECT * FROM u"), Is.EqualTo("3|NULL|15"));
+    Exec("INSERT INTO t VALUES (7, 22, 23)");
+    Exec("DROP TABLE t");
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b INTEGER)");
+    Exec("INSERT INTO t VALUES (8, 'new table', 24)");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("8|new table|24"));
+  }
+
+  [Test]
   public void ReusesAPlanUntilTheSchemaChanges()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");

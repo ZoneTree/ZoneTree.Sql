@@ -302,6 +302,34 @@ internal sealed class OutOfRowReferences(bool[] columns, bool readOnlyOnly)
 }
 
 /// <summary>
+/// Storage and decoded rows of one scan batch. Short ranges and small LIMITs need only
+/// their first batch. A larger batch replaces the old one after its consumer is done.
+/// </summary>
+internal struct ScanBuffer
+{
+  public StoreKey[] Keys;
+  public byte[][] Values;
+  public DataChunk Output;
+
+  public int Capacity => Keys?.Length ?? 0;
+
+  public void EnsureCapacity(int rows, SqlType[] types, bool emitRowRefs)
+  {
+    if (rows <= Capacity)
+      return;
+    var size = Math.Max(rows, Math.Min(Capacity * 2, DataChunk.DefaultCapacity));
+    Keys = new StoreKey[size];
+    Values = new byte[size][];
+    Output = new DataChunk(types, size);
+    if (emitRowRefs)
+    {
+      Output.RowKeys = new StoreKey[size];
+      Output.RowValues = new byte[size][];
+    }
+  }
+}
+
+/// <summary>
 /// Scans a table's rows in key order over seek ranges, decoding the needed columns.
 /// </summary>
 internal sealed class TableScanOp : Operator
@@ -346,7 +374,7 @@ internal sealed class TableScanOp : Operator
   /// <summary>True until a reverse scan reads the first key of a range.</summary>
   bool checksUpper;
 
-  DataChunk output;
+  ScanBuffer buffer;
 
   long limitHint = long.MaxValue;
 
@@ -428,7 +456,10 @@ internal sealed class TableScanOp : Operator
       iterator = iteratorOwner.RentIterator(reverse, prefetch, contribute);
     }
     positioned = false;
-    batch = (int)Math.Clamp(limitHint, 1, DataChunk.DefaultCapacity);
+    // As with an index lookup, start a single seek small. A reused scan already
+    // has room for the larger batches it needed on its last run.
+    var first = !expectLarge && ranges.Count == 1 ? Math.Max(64, buffer.Capacity) : DataChunk.DefaultCapacity;
+    batch = (int)Math.Clamp(limitHint, 1, first);
   }
 
   /// <summary>Bytes a scan reads through the block cache before it stops adding to it.</summary>
@@ -474,19 +505,15 @@ internal sealed class TableScanOp : Operator
   {
     if (rangeIndex >= ranges.Count)
       return null;
-    output ??= NewChunk(Types);
+    buffer.EnsureCapacity(batch, Types, emitRowRefs);
+    var output = buffer.Output;
     ResetNulls(output);
-    if (emitRowRefs && output.RowKeys == null)
-    {
-      output.RowKeys = new StoreKey[DataChunk.DefaultCapacity];
-      output.RowValues = new byte[DataChunk.DefaultCapacity][];
-    }
     var n = 0;
     var it = iterator;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
-    var keys = readKeys ??= new StoreKey[DataChunk.DefaultCapacity];
-    var values = readValues ??= new byte[DataChunk.DefaultCapacity][];
+    var keys = buffer.Keys;
+    var values = buffer.Values;
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -542,11 +569,6 @@ internal sealed class TableScanOp : Operator
       context.CheckCancellation();
     return output;
   }
-
-  /// <summary>The records of a batch read, before they are decoded into the chunk.</summary>
-  StoreKey[] readKeys;
-
-  byte[][] readValues;
 
   void NextRange()
   {
@@ -614,7 +636,7 @@ internal sealed class IndexScanOp : Operator
   /// <summary>True until a reverse scan reads the first key of a range.</summary>
   bool checksUpper;
 
-  DataChunk output;
+  ScanBuffer buffer;
 
   readonly KeyBuilder builder = new();
 
@@ -670,20 +692,16 @@ internal sealed class IndexScanOp : Operator
   {
     if (rangeIndex >= ranges.Count)
       return null;
-    output ??= NewChunk(Types);
+    buffer.EnsureCapacity(batch, Types, emitRowRefs);
+    var output = buffer.Output;
     ResetNulls(output);
-    if (emitRowRefs && output.RowKeys == null)
-    {
-      output.RowKeys = new StoreKey[DataChunk.DefaultCapacity];
-      output.RowValues = new byte[DataChunk.DefaultCapacity][];
-    }
     var n = 0;
     var it = iterator;
     var tx = context.Transaction;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
-    var keys = readKeys ??= new StoreKey[DataChunk.DefaultCapacity];
-    var values = readValues ??= new byte[DataChunk.DefaultCapacity][];
+    var keys = buffer.Keys;
+    var values = buffer.Values;
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -739,14 +757,10 @@ internal sealed class IndexScanOp : Operator
     return output;
   }
 
-  /// <summary>The entries of a batch read, before they are decoded into the chunk.</summary>
-  StoreKey[] readKeys;
-
-  byte[][] readValues;
-
   /// <summary>Decodes the index columns and the row key columns from an entry.</summary>
   void DecodeCovering(in StoreKey key, byte[] entryValue, int row)
   {
+    var output = buffer.Output;
     var bytes = codec.KeyBytes(in key, out var length);
     var shortKey = key.Long == null;
     var reader = new KeyReader(bytes, 0, length);

@@ -19,7 +19,7 @@ internal abstract class VExpr
   protected Vector Result(int count)
   {
     if (result == null)
-      result = new Vector(Type, Math.Max(count, DataChunk.DefaultCapacity));
+      result = new Vector(Type, Math.Max(count, 1));
     else
       result.EnsureCapacity(count);
     result.IsConstant = false;
@@ -33,7 +33,7 @@ internal abstract class VExpr
 
   protected Vector ConstantResult()
   {
-    result ??= new Vector(Type, DataChunk.DefaultCapacity);
+    result ??= new Vector(Type, 1);
     result.IsConstant = true;
     if (result.HasNulls)
     {
@@ -47,7 +47,7 @@ internal abstract class VExpr
   public abstract Vector Evaluate(DataChunk input, ExecContext context);
 
   /// <summary>Evaluates the expression for one row.</summary>
-  public SqlValue EvaluateRow(DataChunk input, int row, ExecContext context)
+  public virtual SqlValue EvaluateRow(DataChunk input, int row, ExecContext context)
   {
     var v = Evaluate(input, context);
     return v.Get(row);
@@ -91,6 +91,10 @@ internal sealed class VConstant : VExpr
     Type = type;
     this.value = value;
   }
+
+  // INSERT ... VALUES already has the scalar. Avoid allocating a vector just to read it back.
+  public override SqlValue EvaluateRow(DataChunk input, int row, ExecContext context) =>
+      value.Type == Type ? value : base.EvaluateRow(input, row, context);
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {

@@ -793,9 +793,20 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   int cachedPlans;
 
+  // A dump writes the same INSERT with different literals for each row. Keep one such plan
+  // apart from the cache keyed by the whole SQL text. Only a disposed statement gives it up.
+  ZoneTreeSqlStatement.PlanState lastInsert;
+
   internal void DonatePlan(string sql, ZoneTreeSqlStatement.PlanState state)
   {
-    if (disposed || cachedPlans >= 64)
+    if (disposed)
+      return;
+    if (state.Syntax is InsertStatement { IsLiteralRow: true })
+    {
+      lastInsert = state;
+      return;
+    }
+    if (cachedPlans >= 64)
       return;
     if (!planCache.TryGetValue(sql, out var stack))
       planCache[sql] = stack = new Stack<ZoneTreeSqlStatement.PlanState>();
@@ -803,9 +814,16 @@ public sealed class ZoneTreeSqlSession : IDisposable
     ++cachedPlans;
   }
 
-  /// <summary>A plan a disposed statement of this SQL left, or null.</summary>
+  /// <summary>A plan a disposed statement left, for the same SQL or another literal row of the same INSERT.</summary>
   internal ZoneTreeSqlStatement.PlanState TakePlan(string sql, Statement syntax)
   {
+    if (syntax is InsertStatement insert && lastInsert?.Syntax is InsertStatement previous &&
+        insert.IsLiteralRow && insert.Values[0].Count == previous.Values[0].Count && insert.SameTarget(previous))
+    {
+      var state = lastInsert;
+      lastInsert = null;
+      return state;
+    }
     if (cachedPlans == 0 || !planCache.TryGetValue(sql, out var stack))
       return null;
     while (stack.Count > 0)
@@ -827,7 +845,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     statement.Reset();
     statement.ClearBindings();
     statement.Timeout = TimeSpan.Zero;
-    if (cachedStatements >= 256 || statement.IsBroken)
+    if (cachedStatements >= 256 || statement.IsBroken || statement.Syntax is InsertStatement { IsLiteralRow: true })
     {
       statement.Dispose();
       return;
@@ -1947,6 +1965,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
     statementCache.Clear();
     planCache.Clear();
+    lastInsert = null;
     cachedPlans = 0;
     ReleaseCachedSnapshot();
   }

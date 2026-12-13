@@ -1585,7 +1585,7 @@ internal sealed class Binder
     return total;
   }
 
-  BoundExpr BindLiteral(LiteralExpr lit)
+  static BoundExpr BindLiteral(LiteralExpr lit)
   {
     switch (lit.Kind)
     {
@@ -2450,12 +2450,33 @@ internal sealed class Binder
     return Fold(new BoundCast { Operand = e, Type = SqlType.Text });
   }
 
+  /// <summary>Binds a constant literal of a VALUES row to its target column.</summary>
+  internal static BoundConstant BindConstant(LiteralExpr literal, SqlType target) =>
+      CoerceConstant((BoundConstant)BindLiteral(literal), target);
+
+  static BoundConstant CoerceConstant(BoundConstant c, SqlType target)
+  {
+    if (target == SqlType.Null || c.Type == target)
+      return c;
+    if (c.Value.IsNull)
+      return BoundExprs.Constant(SqlValue.NullOf(target));
+    if (target == SqlType.Decimal && c.NumericText != null
+        && decimal.TryParse(c.NumericText, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
+      return BoundExprs.Constant(SqlValue.Decimal(exact));
+    if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
+      return BoundExprs.Constant(converted);
+    throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
+        $"cannot convert {c.Value.Type.DeclaredName()} value {(c.Value.Type == SqlType.Text ? "'" + c.Value.TextValue + "'" : c.Value.ToString())} to {target.DeclaredName()}");
+  }
+
   /// <summary>
   /// Converts an expression to a type: literals and parameters adapt, numbers widen,
   /// anything else is a type error.
   /// </summary>
   public BoundExpr Coerce(BoundExpr e, SqlType target)
   {
+    if (e is BoundConstant c)
+      return CoerceConstant(c, target);
     if (target == SqlType.Null)
       return e;
     // A parameter takes the type even when the occurrence has it: Settle may have only guided the choice.
@@ -2463,21 +2484,6 @@ internal sealed class Binder
       return TypeParameter(p, target);
     if (e.Type == target)
       return e;
-    switch (e)
-    {
-      case BoundConstant c:
-        {
-          if (c.Value.IsNull)
-            return BoundExprs.Constant(SqlValue.NullOf(target));
-          if (target == SqlType.Decimal && c.NumericText != null
-              && decimal.TryParse(c.NumericText, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
-            return BoundExprs.Constant(SqlValue.Decimal(exact));
-          if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
-            return BoundExprs.Constant(converted);
-          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
-              $"cannot convert {c.Value.Type.DeclaredName()} value {(c.Value.Type == SqlType.Text ? "'" + c.Value.TextValue + "'" : c.Value.ToString())} to {target.DeclaredName()}");
-        }
-    }
     var source = e.Type;
     if (source == SqlType.Null)
       return new BoundCast { Operand = e, Type = target };
