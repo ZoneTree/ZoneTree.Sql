@@ -12,8 +12,8 @@
   <!-- ztsql: the server's client, when ZoneTree.Sql.Server is not cloned next to this repository; its tests run the server.
        Released with this repository, at its version (Directory.Build.props). -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.4" />
-    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.4" />
+    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.5" />
+    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.5" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->
