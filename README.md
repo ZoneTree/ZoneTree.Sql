@@ -1,8 +1,6 @@
-![ZoneTree.Sql: high-performance SQL engine for ZoneTree](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/banner.png)
+![ZoneTree.Sql embedded SQL engine for .NET](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/banner.png)
 
 # ZoneTree.Sql
-
-**An embedded SQL database for .NET. SQLite's SQL with strict types, on the ZoneTree storage engine, faster than SQLite.**
 
 [![NuGet](https://img.shields.io/nuget/v/ZoneTree.Sql.svg)](https://www.nuget.org/packages/ZoneTree.Sql/)
 [![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml)
@@ -10,47 +8,38 @@
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
 [![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
-ZoneTree.Sql runs in your process, as SQLite does, and stores a database in a directory or a single file. You
-write the SQL you know from SQLite. Underneath, [ZoneTree](https://github.com/ZoneTree/ZoneTree)'s LSM tree and
-MVCC transactions let commits append to a log instead of rewriting pages, let readers never wait for writers,
-and let queries run vectorized on every core.
+**ZoneTree.Sql is an embedded SQL database for .NET with concurrent writers and parallel analytics.**
+It runs inside your application, speaks SQLite’s SQL dialect and enforces strict column types.
+Use it through ADO.NET, Dapper or the native C# API.
 
-- **Fast where applications spend their time:** commits 18 to 34 times faster than SQLite, point reads 1.5 times
-  faster on one thread and 4.7 times on 16, and analytical queries 3.8 to 69 times faster
-  ([numbers below](#performance)).
-- **SQLite's SQL:** its grammar, functions, parameter styles, `PRAGMA`s and error codes. It passes 99.998% of
-  SQLite's sqllogictest corpus (5.9 million records); the rest is one documented typing difference.
-- **Strict types:** every column has one type, as in SQLite `STRICT` tables, plus `BOOLEAN`, `DECIMAL(p, s)`,
-  `DATE`, `TIME`, `TIMESTAMP`, `UUID` and `JSON`.
-- **ACID and serializable:** optimistic MVCC with many concurrent writers, `SERIALIZABLE` by default,
-  `SNAPSHOT` on request, and transactional DDL.
-- **Two APIs:** an ADO.NET provider that works with Dapper and existing ADO.NET code, and a native API whose
-  typed getters and binders do not box.
-- **One dependency:** the ZoneTree package. The library is AOT-compatible and trimmable, for .NET 10 and 11.
+Your application can process orders while a report totals sales across millions of rows.
+[ZoneTree](https://github.com/ZoneTree/ZoneTree) uses multi-version concurrency control (MVCC)
+to give readers consistent snapshots while independent writers work in parallel.
+ACID transactions use **serializable isolation by default**.
 
-## Install
+[Quick start](#quick-start) · [Benchmarks](#performance) · [SQL](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell) · [Server](https://github.com/ZoneTree/ZoneTree.Sql.Server)
+
+[![Native throughput compared with SQLite. ZoneTree.Sql handled 5.67× as many primary key lookups, 16.63× as many individually committed inserts and 14.19× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
+
+On a 20-core machine, ZoneTree.Sql led SQLite in **32 of 33**
+[read and write comparisons](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
+across the three APIs. It also beat SQLite on
+[all 22 TPC-H-derived queries](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#tpc-h-derived-queries)
+at both scale factors.
+
+## Quick start
+
+Install the [NuGet package](https://www.nuget.org/packages/ZoneTree.Sql/) in a .NET 10 or 11 console project.
+The library supports Native AOT and trimming. Its only package dependency is ZoneTree.
 
 ```bash
 dotnet add package ZoneTree.Sql
 ```
 
-The `ztsql` shell is a native .NET tool:
-
-```bash
-dotnet tool install -g ZoneTree.Sql.Cli
-```
-
-It installs a native executable, which starts in milliseconds and needs no .NET runtime, on Linux (x64,
-Arm64; glibc 2.39 or later), macOS (Intel, Apple silicon) and Windows (x64), and the JIT build, which needs
-.NET 11, on other platforms. Installing takes the .NET 10 SDK or later.
-
-The [releases](https://github.com/ZoneTree/ZoneTree.Sql/releases) also have the native executables to
-download, which need no .NET at all. On macOS, a downloaded `ztsql` runs after
-`xattr -d com.apple.quarantine ztsql`, since it is not notarized.
-
-## Quick start
-
 ### Native API
+
+Paste this into `Program.cs`. It creates a local shop database, adds 12 keyboards to stock and reads
+the new quantity and price. Run it again to add another shipment.
 
 ```csharp
 using ZoneTree.Sql;
@@ -59,330 +48,302 @@ using var db = ZoneTreeSqlDatabase.Open("data/shop");
 using var session = db.OpenSession();
 
 session.Execute("""
-    CREATE TABLE products (
-        id INTEGER PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
+    CREATE TABLE IF NOT EXISTS products (
+        sku   TEXT PRIMARY KEY,
+        stock INTEGER NOT NULL CHECK (stock >= 0),
         price DECIMAL(10, 2) NOT NULL
     )
     """);
 
-session.Execute("INSERT INTO products (name, price) VALUES (?1, ?2)", "Keyboard", 49.90m);
-session.Execute("INSERT INTO products (name, price) VALUES (?1, ?2)", "Mouse", 19.50m);
+session.Execute("""
+    INSERT INTO products (sku, stock, price) VALUES (?1, ?2, ?3)
+    ON CONFLICT (sku) DO UPDATE SET stock = products.stock + excluded.stock
+    """, "keyboard", 12, 49.90m);
 
-var count = (long)session.ExecuteScalar("SELECT count(*) FROM products");
-
-using var query = session.Prepare("SELECT name, price FROM products WHERE price < ?1 ORDER BY name");
-query.Bind(1, 30m);
-while (query.Step())
-    Console.WriteLine($"{query.GetString(0)}: {query.GetDecimal(1)}");   // Mouse: 19.50
+using (var query = session.Prepare("SELECT stock, price FROM products WHERE sku = ?1"))
+{
+    query.Bind(1, "keyboard");
+    if (query.Step())
+        Console.WriteLine($"{query.GetInt64(0)} in stock at {query.GetDecimal(1):F2} each");
+}
 ```
 
-A database serves many sessions at once; each session belongs to one thread at a time. A prepared statement
-keeps its plan: bind new values, `Step` through the rows, and `Reset` it to run it again. `GetUtf8` reads text
-without creating a string.
+Share the database across requests and open a session per concurrent operation. Use each session
+from one thread at a time. To reuse a prepared query, call `Reset()` and bind the next values.
+Typed getters and binders avoid boxing. `GetUtf8` lets you read text without allocating a string.
 
-### ADO.NET
+### ADO.NET and Dapper
+
+`ZoneTreeSqlConnection` works with ADO.NET commands, transactions, data readers and `DbBatch`.
+To try Dapper, run `dotnet add package Dapper` and replace `Program.cs` with this query against the same shop.
 
 ```csharp
+using Dapper;
 using ZoneTree.Sql;
 
-using var connection = new ZoneTreeSqlConnection("Data Source=data/app");
+using var connection = new ZoneTreeSqlConnection("Data Source=data/shop");
 connection.Open();
 
-using var create = connection.CreateCommand();
-create.CommandText = "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, joined TIMESTAMP NOT NULL)";
-create.ExecuteNonQuery();
+var value = connection.QuerySingle<decimal>(
+    "SELECT stock * price FROM products WHERE sku = @sku",
+    new { sku = "keyboard" });
 
-using var insert = connection.CreateCommand();
-insert.CommandText = "INSERT INTO users (email, joined) VALUES (@email, @joined)";
-insert.Parameters.AddWithValue("@email", "ada@example.com");
-insert.Parameters.AddWithValue("@joined", DateTime.UtcNow);
-insert.ExecuteNonQuery();
-
-using var select = connection.CreateCommand();
-select.CommandText = "SELECT id, email, joined FROM users";
-using var reader = select.ExecuteReader();
-while (reader.Read())
-    Console.WriteLine($"{reader.GetInt64(0)} {reader.GetString(1)} {reader.GetDateTime(2)}");
+Console.WriteLine($"Inventory value: {value:F2}");
 ```
 
-Dapper works on `ZoneTreeSqlConnection` as on any ADO.NET connection. The provider also has transactions,
-`DbBatch`, `DbDataSource`, `DbProviderFactory` and `GetSchema`. Parameters take the `@`, `:` and `$` prefixes, and
-`?` or `?NNN` positionally.
+After one shipment the inventory value is `598.80`. The provider also supports `DbDataSource`,
+`DbProviderFactory` and `GetSchema`.
 
 ### Transactions
 
+Use `session.Execute` to commit a group of statements together. On a write conflict, it rolls back
+and retries the whole callback. Keep external effects such as sending a receipt outside the callback.
+
+<details>
+<summary>Record a sale only if the product is in stock</summary>
+
+Append this to the native example. The update returns the price only when it deducts a unit.
+
 ```csharp
-// Runs the body in a transaction and commits it; on a write conflict it runs the body again.
-session.Execute(tx =>
+session.Execute("""
+    CREATE TABLE IF NOT EXISTS sales (
+        sku TEXT NOT NULL REFERENCES products(sku),
+        price DECIMAL(10, 2) NOT NULL
+    )
+    """);
+
+var sold = session.Execute(tx =>
 {
-    tx.Execute("UPDATE accounts SET balance = balance - 25 WHERE id = 1");
-    tx.Execute("UPDATE accounts SET balance = balance + 25 WHERE id = 2");
+    var price = tx.ExecuteScalar("""
+        UPDATE products SET stock = stock - 1
+        WHERE sku = ?1 AND stock > 0
+        RETURNING price
+        """, "keyboard");
+
+    if (price is null)
+        return false;
+
+    tx.Execute("INSERT INTO sales (sku, price) VALUES (?1, ?2)", "keyboard", price);
+    return true;
 });
+
+Console.WriteLine(sold ? "Sale recorded" : "Out of stock");
 ```
 
-`BEGIN`, `COMMIT`, `ROLLBACK` and savepoints work as in SQLite, through SQL or `BeginTransaction`, `Commit` and
-`Rollback`. A statement outside a transaction commits by itself and retries its own conflicts.
+</details>
 
-## Opening a database
-
-| Layout | Native API | Connection string |
-| --- | --- | --- |
-| A directory | `ZoneTreeSqlDatabase.Open("data/app")` | `Data Source=data/app` |
-| A single file | `Open(new ZoneTreeSqlOptions { DataDirectory = "app.ztdb", SingleFile = true })` | `Data Source=app.ztdb;Single File=True` |
-| In memory | `ZoneTreeSqlDatabase.OpenInMemory()` | `Data Source=:memory:` |
-
-Other connection string keys (`ZoneTreeSqlOptions` has the same settings, and more):
-
-| Key | Values | Default |
-| --- | --- | --- |
-| `Mode` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly`, `Memory` | `ReadWriteCreate` |
-| `Cache` | `Private`, `Shared` (in-memory databases) | `Private` |
-| `Synchronous` | `Off`, `Normal`, `Full` | `Normal` |
-| `Write Concurrency` | `Optimistic` (many writers), `Serialized` (one writer at a time, as SQLite) | `Optimistic` |
-| `Busy Timeout` | Seconds to wait for a lock | `5` |
-| `Foreign Keys` | `True`, `False` | `True` |
-| `Pooling` | Keep the database open after its last connection closes, so the next open is free | `True` |
-| `Out Of Row Threshold` | Bytes past which a value is stored apart from its row | 4_096 bytes |
-| `Query Memory Limit` | Bytes per statement, past which sorts, aggregates and joins spill to disk | `0`, no limit |
-| `Temp Directory` | Where statements spill | `temp` inside a directory database, else the system's |
-
-## Durability
-
-| `Synchronous` | A commit survives |
-| --- | --- |
-| `Off` | Nothing is guaranteed: a process crash can lose the last commits |
-| `Normal` | A process crash. A power loss keeps the commits up to the last sync. |
-| `Full` | A power loss. Concurrent commits share one sync. |
-
-`Off` is chosen when the database opens; `PRAGMA synchronous` switches a session between `Normal` and `Full`
-at any time.
-
-New records collect in a memory segment, logged to the write-ahead log, and move to disk in the background when
-it holds `MutableSegmentMaxItemCount` records (1 million by default), or at a checkpoint. A checkpoint runs every
-`CheckpointInterval` (60 minutes by default; `TimeSpan.Zero` turns it off), so a database that writes little
-neither keeps its records in memory nor makes the next open replay a long log. `PRAGMA wal_checkpoint` starts
-one at once, and `PRAGMA wal_checkpoint(FULL)` or `Checkpoint()` waits for it. `VACUUM` also merges the disk
-segments into one.
-
-## Backup
-
-```csharp
-await db.BackupAsync("backups/shop");                        // the database's layout
-await db.BackupAsync("backups/shop.ztdb", singleFile: true); // or one file
-```
-
-`BackupAsync` (and `Backup`, which blocks) copies the database while sessions go on reading and writing. It
-copies ZoneTree's files instead of rewriting rows, and the copy holds the database at one commit: every
-commit that returned before the call, none that began after it returned, and each transaction whole. The
-copy is a database that `Open` opens, and appears at the destination only when it is complete. An in-memory
-database backs up to disk too. `VACUUM INTO` writes a compacted copy instead, by rewriting every row.
-
-## The ztsql shell
-
-```text
-ztsql ./shop                                    Start the shell on ./shop
-ztsql ./shop "SELECT * FROM orders LIMIT 5"     Run a query and exit
-ztsql ./shop -f schema.sql                      Run a script
-ztsql ./shop --csv "SELECT * FROM orders" > orders.csv
-ztsql ./shop -c ".import orders.csv"            Load a CSV file into a new table
-ztsql ./shop -c .dump > shop.sql                Back up as SQL
-ztsql ./shop -c ".backup ../shop-copy"          Back up online: a copy that opens as a database
-ztsql                                           An in-memory database
-```
-
-ztsql also works on a database of a [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server), the
-same shell over the server's client:
-
-```text
-ztsql zt://ada@db.example.com/shop              A database on a server (port 9663 by default)
-ztsql zt://ada@db.example.com:9700/shop "SELECT count(*) FROM orders"
-ztsql --bail zt://ada@db.example.com/shop -f dump.sql
-ztsql zt+unix://admin@/run/ztsqld/ztsqld.sock   A server's Unix socket, without a database
-ztsql "zt+unix:///run/ztsqld/ztsqld.sock?database=shop"
-ztsql --server "Server=db.example.com;Database=shop;User=ada;Tls=VerifyFull;Tls Root Certificate=ca.pem"
-```
-
-A user's password comes from `ZTSQL_PASSWORD`, or ztsql asks for it without echoing it; an address takes none.
-Over a Unix socket, or with a client certificate, ztsql asks only when the server wants a password: a server's
-peer logins and certificate-only users need none.
-An address's query sets the client's connection string keys, such as `?tls=VerifyCA&tlsrootcertificate=ca.pem`.
-
-`-f dump.sql` and `.read dump.sql` stream consecutive single-line `INSERT` statements inside an explicit
-transaction. Long lines can span multiple network frames. The server executes the statements in order on the
-same session. The file stays on the client. The shell handles commands, transaction boundaries and `RETURNING`
-results as usual. Standard input and echo mode use ordinary statement execution.
-
-Statements, scripts, every output mode, `.tables`, `.schema`, `.describe`, `EXPLAIN`, transactions, `.import`
-(batches of inserts in one transaction), `.dump` and `.backup` work as they do on a file (a server places its
-backups and names them, `.backup [NAME]`), and Ctrl+C cancels the statement on the server. On a server, `.help` lists its commands, which an administrator runs:
-
-```text
-.databases                                      The databases, and the sessions open on each
-.use [DATABASE]                                 Move the shell to another database of the server
-.create-database NAME [--single-file]           Create a database, in one file with --single-file
-.drop-database NAME                             Drop a database: its sessions end, and it is deleted
-.users                                          The users, their roles, and who administers
-.set-user NAME [--admin] [--role DB=read|write|owner ...] [--keep-password | --certificate]
-                                                Add or change a user; asks for its password twice,
-                                                or logs it in by client certificate
-.remove-user NAME                               Remove a user; its sessions end
-.sessions                                       Who runs what, and for how long
-.kill ID                                        End a session, interrupting its statement
-.drain [SECONDS]                                Let work finish, end every session, open no more
-```
-
-In the shell, `.help` lists the dot commands (`.tables`, `.schema`, `.indexes`, `.timer`, `.mode` and more),
-and `EXPLAIN`, `EXPLAIN QUERY PLAN` and `EXPLAIN ANALYZE` show plans:
-
-```sql
-EXPLAIN ANALYZE SELECT customer, sum(total) FROM orders GROUP BY customer;
-```
-
-```text
-QUERY PLAN
-├── PROJECT (2 columns) (rows=3 loops=1 time=0.227 ms)
-│   └── HASH AGGREGATE (1 keys) (rows=3 loops=1 time=0.227 ms)
-│       └── HASH AGGREGATE (1 keys) (rows=3 loops=1 time=0.213 ms)
-│           └── SCAN orders (rows=5 loops=1 time=0.171 ms)
-├── Planning time: 0.075 ms
-└── Execution time: 0.28 ms (3 rows)
-```
-
-## SQL
-
-ZoneTree.Sql follows one rule for every behavior. It matches SQLite where SQLite's behavior does not come from
-dynamic typing, and follows SQLite `STRICT` tables where it does. Where neither defines a behavior, it follows
-the SQL standard, with PostgreSQL as the reference.
-
-- **Tables:** composite primary keys, `INTEGER PRIMARY KEY` rowids, `AUTOINCREMENT`, `UNIQUE`, `CHECK`, `DEFAULT`,
-  `COLLATE`, foreign keys with actions and `DEFERRABLE`, generated columns, `CREATE TABLE ... AS SELECT`,
-  `ALTER TABLE` (rename, add and drop columns), `TEMP` tables.
-- **Indexes:** composite, `ASC`/`DESC`, unique, partial (`WHERE`), on expressions, and covering (`INCLUDE`, an
-  extension).
-- **Queries:** every join type, subqueries (correlated too), `WITH` and `WITH RECURSIVE`, `UNION`, `INTERSECT`,
-  `EXCEPT`, every SQLite window function with `ROWS`/`RANGE`/`GROUPS` frames, aggregate `FILTER`, and the
-  table-valued `json_each`, `json_tree` and `generate_series`.
-- **Changes:** multi-row `INSERT`, `INSERT ... SELECT`, `INSERT OR REPLACE/IGNORE/...`, upsert
-  (`ON CONFLICT DO UPDATE`), `UPDATE ... FROM`, `RETURNING`.
-- **Views and triggers:** `BEFORE`, `AFTER` and `INSTEAD OF`, `FOR EACH ROW`, `WHEN`.
-- **Functions:** SQLite's core, math, date and time, and JSON functions (`->` and `->>` too), `REGEXP`, and your
-  own scalar, aggregate, window and table-valued functions and collations, written in C#.
-- **Transactions:** `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE]`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`, and the
-  extensions `BEGIN READ ONLY` and `BEGIN ISOLATION LEVEL SNAPSHOT`.
-- **Administration:** `ANALYZE`, `VACUUM`, `VACUUM INTO`, `PRAGMA integrity_check`, `table_info`, `index_list`,
-  `foreign_keys`, `user_version` and the other common `PRAGMA`s, and the `sqlite_schema` view; and for a server,
-  which runs them, `CREATE DATABASE`, `CREATE USER`, `GRANT`, `KILL SESSION`, `SHUTDOWN` and the other
-  administration statements (differences.md).
-
-A function of your own, in C#:
-
-```csharp
-using ZoneTree.Sql.Types;
-
-db.CreateFunction("slugify", 1, SqlType.Text, args =>
-    args[0].IsNull ? SqlValue.Null : SqlValue.Text(args[0].TextValue.ToLowerInvariant().Replace(' ', '-')));
-```
-
-### Types
-
-| Type | Names | .NET |
-| --- | --- | --- |
-| `INTEGER` | `INTEGER`, `INT`, `BIGINT`, `SMALLINT`, `TINYINT` | `long` |
-| `REAL` | `REAL`, `DOUBLE`, `FLOAT` | `double` |
-| `TEXT` | `TEXT`, `VARCHAR(n)`, `CHAR(n)`, `CLOB` | `string` |
-| `BLOB` | `BLOB` | `byte[]` |
-| `BOOLEAN` | `BOOLEAN`, `BOOL` | `bool` |
-| `DECIMAL` | `DECIMAL(p, s)`, `NUMERIC` | `decimal` |
-| `DATE` | `DATE` | `DateOnly` |
-| `TIME` | `TIME` | `TimeOnly` |
-| `TIMESTAMP` | `TIMESTAMP`, `DATETIME` | `DateTime` |
-| `UUID` | `UUID`, `GUID` | `Guid` |
-| `JSON` | `JSON` (validated text) | `string` |
-
-Literals and parameters adapt to the column they meet, so `WHERE id = '5'` works. A value that does not convert
-without loss is an error, as in a `STRICT` table:
-
-```sql
-CREATE TABLE t (n INTEGER);
-INSERT INTO t VALUES ('42');    -- stores the integer 42
-INSERT INTO t VALUES ('abc');   -- error: cannot convert TEXT value 'abc' to INTEGER
-```
-
-## Differences from SQLite
-
-The main ones are below. [differences.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md)
-lists them all, each with a test.
-
-- Every column has one type, and a column without a type is an error.
-- Comparing a `TEXT` column with an `INTEGER` column is an error that suggests a `CAST`.
-- Integer overflow is an error, where SQLite switches to `REAL`.
-- Foreign keys are on by default.
-- A database is a directory, or one file with `Single File=True`. It is not a SQLite file, and SQLite cannot
-  open it.
-- `sqlite_version()` returns `3.46.0`, the SQLite feature level ZoneTree.Sql speaks, for tools that check it.
-  `zonetree_sql_version()` returns the engine's version.
+You can also manage transactions explicitly with
+`BEGIN`, `COMMIT`, `ROLLBACK` and savepoints, or opt into `BEGIN ISOLATION LEVEL SNAPSHOT`.
+Schema changes participate in transactions too.
 
 ## Performance
 
-Measured in one process per engine, on the same data, with equal result checksums. SQLite runs in WAL mode with
-`synchronous=NORMAL`, a 1 GB page cache and memory-mapped I/O. ZoneTree.Sql runs with its defaults, which are
-equally durable. The machine is an Intel Core Ultra 7 265KF (20 cores) with an NVMe disk, on Linux, .NET 11 and server GC.
-Above 1x, ZoneTree.Sql is faster.
+We compared the embedded engines on a 20-core Intel Core Ultra 7 265KF with NVMe storage and
+Linux x64. We used .NET 11 Release with Native AOT for the native API and ADO.NET, and the JIT for Dapper.
 
-| Workload (1M rows, 3 secondary indexes) | Native API vs raw SQLite | ADO.NET vs Microsoft.Data.Sqlite |
-| --- | ---: | ---: |
-| Point select by primary key | 1.49x | 1.51x |
-| Point select by primary key, 16 threads | 4.70x | 4.79x |
-| Index range, `LIMIT 50` | 2.51x | 3.66x |
-| Index range, `LIMIT 50`, 16 threads | 9.01x | 9.47x |
-| Autocommit insert | 21.4x | 19.0x |
-| Autocommit update of an indexed column | 17.9x | 16.5x |
-| Autocommit delete | 33.9x | 32.1x |
-| Bulk insert in one transaction | 1.03x | 1.23x |
+### Concurrent reads and writes
 
-| Workload | ZoneTree.Sql faster by |
-| --- | ---: |
-| Bank transfers (read 2 rows, update 2), 1 thread | 4.91x |
-| TPC-C-like new-order and payment, 16 threads | 3.62x |
-| Durable autocommit insert (`synchronous=FULL`), 16 threads | 17.4x |
-| `count`, `sum`, `avg`, `min`, `max` over 2M rows | 11.6x |
-| `GROUP BY` into 10 groups, 2M rows | 69.4x |
-| Fact-dimension join, filter, `GROUP BY` | 22.2x |
-| `count(DISTINCT)` | 19.8x |
-| TPC-H-derived, scale factor 1, all 22 queries | 58x in total; every query faster, from 1.66x to 970x |
+With 20 readers, ZoneTree.Sql handled **13_354_166 primary key lookups per second** across a million
+profiles. A single writer committed **261_199 inserts per second** with three secondary indexes.
+Both engines used WAL with `synchronous=NORMAL`.
 
-SQLite is still ahead on the following:
+At `synchronous=FULL`, ZoneTree.Sql lets concurrent commits share a disk sync. With 16 writers
+it committed **3_274 inserts per second** compared with SQLite’s **406**. With 16 clients transferring
+money between accounts, ZoneTree.Sql completed **171_073 transfers per second** at `NORMAL`.
 
-| Measurement | ZoneTree.Sql | SQLite |
-| --- | ---: | ---: |
-| Open a 1M-row database and run one point query | 17.4 ms | under 0.1 ms |
-| A new process that opens, queries once and exits (NativeAOT) | 33 ms | 4 ms |
-| Reopen after the process is killed (replays the log) | 250 ms | 0.4 ms |
-| Peak memory while loading 1M rows | 810 MB | 269 MB |
-| `DELETE` of all 1M rows | 49.5 ms | 35.1 ms |
-| Loading 2M rows in one transaction | 3.6 s | 1.1 s |
+[Read and write results by API](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes) · [Concurrent transactions](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#concurrent-transactions)
 
-The peak memory is ZoneTree's memory segment, which holds up to 1M records by default
-(`MutableSegmentMaxItemCount`). After the data settles to disk, the database is smaller than SQLite's
-(102 MB against 178 MB).
+### Sakila, Northwind and Employees
 
-[perf.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md) explains how to rerun these
-benchmarks. The [import](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md)
-and [query](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md) benchmarks
-use Sakila, Northwind and Employees.
+ZoneTree.Sql had lower median latency on **all 24 warm queries**, both with prepared statements
+and with ad hoc SQL. Results matched across **191 inputs**. Both engines used compacted databases,
+and ZoneTree.Sql used its default parallelism.
+
+[![Prepared query speedups over SQLite, from 1.1× for filtering salaries to 36.4× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
+
+Grouping **609_283 order lines** by product took **4.76 ms** in ZoneTree.Sql and **173.18 ms** in SQLite.
+With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **29_057_174 lookups per second**,
+11.9× SQLite’s throughput.
+
+[Queries, timings and allocations](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md) · [SQL import results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md)
+
+### Parallel analytics
+
+ZoneTree.Sql’s vectorized engine processes rows in batches and can split joins, aggregates, sorts
+and window functions across cores. It led SQLite on **all ten analytical queries** with all 20 cores
+available. Grouping 2 million rows into ten buckets took **7.2 ms** in ZoneTree.Sql and **621.9 ms** in SQLite.
+
+[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 89.0× at SF1 and 103.6× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
+
+The TPC-H-derived workload scales from about 6 million line items at SF1 to 60 million at SF10.
+At SF1, the best times for the 22 queries add up to **908.0 ms** for ZoneTree.Sql and **80_848.2 ms**
+for SQLite. Excluding SQLite’s slowest query at each scale still gives speedups of **15.5×** and
+**23.5×**. These are project benchmarks with no official TPC-H score.
+
+[Analytics](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics) · [All 22 queries at both scales](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#tpc-h-derived-queries) · [Reproduce the results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reproducing-the-results)
+
+## SQL
+
+ZoneTree.Sql passes **5_939_712 of 5_939_794**
+[SQLite sqllogictest records](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md#results-in-sqllogictest).
+The 82 exceptions come from how `CASE` and `COALESCE` resolve mixed types.
+
+| Task | SQL features |
+| --- | --- |
+| Model data | Composite keys, foreign keys with cascading actions, `CHECK` constraints, generated columns, views and triggers |
+| Speed up queries | Composite, partial, expression and covering indexes with `INCLUDE`, plus `ANALYZE` and `EXPLAIN ANALYZE` |
+| Write data | Multi-row inserts, `INSERT … SELECT`, `ON CONFLICT DO UPDATE`, `UPDATE … FROM` and `RETURNING` |
+| Build reports | Joins, correlated subqueries, recursive CTEs, window functions, aggregate `FILTER` and `generate_series` |
+| Work with JSON | Validated JSON columns, `->`, `->>`, `json_each` and `json_tree` |
+| Extend SQL in C# | Scalar, aggregate, window and table-valued functions, and custom collations |
+
+### Types
+
+Use `DECIMAL(p, s)` for money, `UUID` for identifiers and `DATE`, `TIME` or `TIMESTAMP` for temporal
+data. Literal values and parameters convert to the target column’s type. An `INTEGER` column accepts
+`'42'` as the number `42` and rejects `'abc'`.
+
+<details>
+<summary>SQL types and their .NET counterparts</summary>
+
+| SQL | .NET |
+| --- | --- |
+| `INTEGER` | `long` |
+| `REAL` | `double` |
+| `TEXT`, `JSON` | `string` |
+| `BLOB` | `byte[]` |
+| `BOOLEAN` | `bool` |
+| `DECIMAL`, `NUMERIC` | `decimal` |
+| `DATE` | `DateOnly` |
+| `TIME` | `TimeOnly` |
+| `TIMESTAMP` | `DateTime` |
+| `UUID` | `Guid` |
+
+</details>
+
+## The ztsql shell
+
+Install the [CLI](https://www.nuget.org/packages/ZoneTree.Sql.Cli/) with the .NET 10 SDK or later, or
+[download a standalone executable](https://github.com/ZoneTree/ZoneTree.Sql/releases).
+Run these commands from the directory where you ran the C# example.
+
+```bash
+dotnet tool install -g ZoneTree.Sql.Cli
+ztsql data/shop "SELECT * FROM products"
+ztsql data/shop --csv "SELECT * FROM products" > products.csv
+ztsql data/shop -c .dump > shop.sql
+ztsql --bail data/shop-copy -f shop.sql
+```
+
+Run `ztsql data/shop` for an interactive session on a database directory, or `ztsql` for an
+in-memory database. For a single-file database, use the [C# API](#opening-a-database).
+Use `.help` to list commands, `.schema` to inspect tables and indexes, and `EXPLAIN ANALYZE`
+to see how many rows each operation processed and how long it took.
+
+The native CLI runs on Linux x64 and Arm64 with glibc 2.39 or later, macOS on Intel and Apple silicon,
+and Windows x64. On other platforms, the .NET tool uses the .NET 11 runtime.
+
+### Connect to a server
+
+Use [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) to share a database across
+processes or machines. The same shell connects over TCP or a Unix domain socket. .NET applications
+can use [ZoneTree.Sql.Client](https://www.nuget.org/packages/ZoneTree.Sql.Client/).
+
+<details>
+<summary>Query a remote database or stream a SQL dump to the server</summary>
+
+```bash
+ztsql zt://ada@db.example.com/shop "SELECT count(*) FROM products"
+ztsql --bail zt://ada@db.example.com/shop-copy -f shop.sql
+ztsql "zt+unix:///run/ztsqld/ztsqld.sock?database=shop"
+```
+
+The shell prompts for a password when needed or reads `ZTSQL_PASSWORD`. For imports, `-f` and
+`.read` stream consecutive single-line inserts inside an explicit transaction. The server executes
+them in order on one session. The source file stays on the client.
+
+</details>
+
+### Import from SQLite
+
+ZoneTree.Sql uses its own storage format. To move a SQLite database, export its SQL, review the
+dump and import it into a fresh destination.
+
+```bash
+sqlite3 -readonly source.db .dump > source.sql
+ztsql --bail ./destination -f source.sql
+ztsql ./destination -c "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+```
+
+Look for `ok` from the integrity check and zero rows from the foreign key check.
+The importer understands `unistr()` and preserves `AUTOINCREMENT` high-water marks, even for empty tables.
+Declare a type for every column and check for mixed data before importing. Foreign keys are on by
+default. The [compatibility guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md)
+covers aliases from other databases and how to choose a type for bare `NUMBER` columns.
+
+In the [SQL dump benchmark](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md),
+`ztsql` imported **3_919_015 Employees rows in 4.23 seconds**, including schema creation, index
+builds and commit. The resulting database used **32.9% less disk space** than SQLite’s.
+
+## Opening a database
+
+| Layout | Native API | ADO.NET connection string |
+| --- | --- | --- |
+| Directory | `ZoneTreeSqlDatabase.Open("data/shop")` | `Data Source=data/shop` |
+| Single file | Set `SingleFile = true` in [the open options](#backup) | `Data Source=shop.ztdb;Single File=True` |
+| In memory | `ZoneTreeSqlDatabase.OpenInMemory()` | `Data Source=:memory:` |
+
+<details>
+<summary>Connection settings and defaults</summary>
+
+| Key | Default | Options |
+| --- | --- | --- |
+| `Mode` | `ReadWriteCreate` | `ReadWriteCreate`, `ReadWrite`, `ReadOnly`, `Memory` |
+| `Cache` | `Private` | `Private` or `Shared` for in-memory databases |
+| `Synchronous` | `Normal` | `Off`, `Normal` or `Full` |
+| `Write Concurrency` | `Optimistic` | `Optimistic` runs writers in parallel. `Serialized` admits one at a time. |
+| `Busy Timeout` | `5` | Seconds to wait for a lock |
+| `Foreign Keys` | `True` | Enforce referential integrity |
+| `Pooling` | `True` | Keep the database open between connections |
+| `Out Of Row Threshold` | `4_096` | Size in bytes above which a value is stored separately |
+| `Query Memory Limit` | `0` | Per-statement limit in bytes. Zero means unlimited. Sorts, joins and aggregates can spill to disk. |
+| `Temp Directory` | Layout dependent | `temp` inside a directory database, otherwise the system temporary directory |
+
+</details>
+
+### Durability
+
+The default `Synchronous=Normal` protects committed transactions against a process crash.
+Choose `Full` to wait for a disk sync before acknowledging a commit. With `Off`, even a process
+crash can lose recent commits.
+
+ZoneTree writes a log and moves data to disk in the background. Use `PRAGMA wal_checkpoint(FULL)`
+to wait for a checkpoint or `VACUUM` to compact the database.
+
+### Backup
+
+Create a consistent backup while other sessions keep reading and writing. This example backs up the
+shop to a new file, then opens the copy as an independent database.
+
+```csharp
+await db.BackupAsync("backups/shop.ztdb", singleFile: true);
+
+using var backup = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+{
+    DataDirectory = "backups/shop.ztdb",
+    SingleFile = true
+});
+```
+
+Choose a fresh destination. The backup appears when complete. The shell also supports `.backup`.
+Use `VACUUM INTO` to write a compacted copy.
 
 ## Documentation
 
-- [SQL dump compatibility](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md) covers type
-  and function aliases, escaped text, and restoring SQLite AUTOINCREMENT values.
-- [design.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/design.md): storage layout, transactions,
-  types, planner and execution engine.
-- [differences.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md): every behavior that
-  differs from SQLite.
-- [perf.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md): benchmarks and the measurements
-  behind the design.
-- [plan.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/plan.md): goals and the road to 1.0.
+- [Engine design](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/design.md) explains the storage layout, MVCC, planner and vectorized execution.
+- [Differences from SQLite](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md) covers typing, constraints, transaction semantics and SQL behavior.
+- [SQL dump compatibility](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md) lists accepted aliases and migration examples.
+- [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) covers deployment, client APIs, authentication and administration.
 
 ## Building from source
 
@@ -391,24 +352,23 @@ dotnet build -c Release
 dotnet test -c Release
 ```
 
-A native `ztsql` for the machine you are on (Native AOT needs
-[its prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites): clang and
-zlib on Linux, Xcode's command line tools on macOS, Visual Studio's C++ tools on Windows):
+With the [Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)
+installed, build a standalone shell for your machine.
 
 ```bash
 dotnet publish tools/ZoneTree.Sql.Cli -c Release --use-current-runtime -o publish
 ```
 
-ztsql builds against ZoneTree.Sql.Server's client from source when
-[ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) and
-[PureGate.Socket](https://github.com/PureGate/PureGate.Socket) are cloned next to this repository, and against the
-`ZoneTree.Sql.Client` package otherwise (`-p:UsePackages=true` forces the package). Only ztsql and its tests use
-them: the `ZoneTree.Sql` package depends on ZoneTree alone.
+The CLI builds against sibling checkouts of [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server)
+and [PureGate.Socket](https://github.com/PureGate/PureGate.Socket) when present. Otherwise it uses the
+`ZoneTree.Sql.Client` package. Pass `-p:UsePackages=true` to force the package.
+
+Run `python3 scripts/readme_charts.py` to regenerate the README graphics from the published tables.
 
 ## Contributing
 
-Issues and pull requests are welcome. Read
-[CONTRIBUTING.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/.github/CONTRIBUTING.md) first.
+Issues and pull requests are welcome. See the [contribution guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/.github/CONTRIBUTING.md)
+or join the [discussion on Discord](https://discord.gg/d9aDtzVNNv).
 
 ## License
 

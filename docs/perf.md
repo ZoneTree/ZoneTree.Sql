@@ -149,18 +149,18 @@ shown here can give a slightly different result.
 ## TPC-H-derived queries
 
 **ZoneTree.Sql led SQLite on all 22 queries at both scale factors.**
-Summing the best time for each query gives a **69.6× speedup at SF1**
+Summing the best time for each query gives an **89.0× speedup at SF1**
 (about 6 million line items) and **103.6× at SF10** (about 60 million).
 
 | Queries compared | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| SF1, all 22 | 1_161.4 ms | 80_848.2 ms | 69.6× |
+| SF1, all 22 | 908.0 ms | 80_848.2 ms | 89.0× |
 | SF10, all 22 | 12_673.7 ms | 1_313_263.7 ms | 103.6× |
 
 ![TPC-H-derived query times in milliseconds on a logarithmic scale. ZoneTree.Sql led SQLite on all 22 queries at both SF1 and SF10.](images/perf-tpch.svg)
 
 Q7 accounts for 83% of SQLite's time at SF1 and Q8 for 78% at SF10.
-Excluding the slowest SQLite query at each scale leaves a **12.0×**
+Excluding the slowest SQLite query at each scale leaves a **15.5×**
 speedup at SF1 and **23.5×** at SF10.
 
 The [workload](../benchmarks/ZoneTree.Sql.Benchmarks/Tpch.cs) uses TPC-H
@@ -172,7 +172,7 @@ TPC-H score.
 
 | Scale | Load and stabilization | Executions per query | All 22 queries |
 | --- | ---: | ---: | ---: |
-| SF1 | 26.2 s | 2 | 1_161.4 ms |
+| SF1 | 26.2 s | 2 | 908.0 ms |
 | SF10 | 162.3 s | 3 | 12_673.7 ms |
 
 The driver runs `ANALYZE` and checkpoints before timing. Each total sums
@@ -193,11 +193,14 @@ Q14 ranged from 442.0 ms to 6_383.6 ms over its three executions.
 
 | Reduced query set | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| SF1, excluding Q7 | 1_118.4 ms | 13_376.4 ms | 12.0× |
+| SF1, excluding Q7 | 865.0 ms | 13_376.4 ms | 15.5× |
 | SF10, excluding Q8 | 12_531.4 ms | 294_116.9 ms | 23.5× |
 | SF10, excluding Q7 and Q8 | 12_209.0 ms | 288_123.1 ms | 23.6× |
 
 We measured the engines in separate runs using the same queries.
+We timed ZoneTree.Sql SF1 Q13 separately in both storage layouts after
+pruning unused columns from the left join. Each execution returned
+35 rows with checksum 150_629.
 For SF10 Q7, we timed one SQLite execution after loading and checkpointing
 the database. Both engines returned four rows with the same checksum.
 Times are in milliseconds. Each ratio divides the SQLite time by the
@@ -217,7 +220,7 @@ ZoneTree.Sql time at the same scale.
 | Q10 | 30.1 | 914.0 | 30.35× | 339.4 | 23_923.4 | 70.50× |
 | Q11 | 16.9 | 101.2 | 6.00× | 165.2 | 1_306.3 | 7.91× |
 | Q12 | 45.6 | 663.0 | 14.55× | 528.2 | 8_720.0 | 16.51× |
-| Q13 | 428.3 | 973.3 | 2.27× | 4_299.4 | 22_103.4 | 5.14× |
+| Q13 | 174.9 | 973.3 | 5.56× | 4_299.4 | 22_103.4 | 5.14× |
 | Q14 | 35.5 | 3_541.5 | 99.88× | 442.0 | 120_467.8 | 272.53× |
 | Q15 | 36.9 | 291.4 | 7.91× | 435.8 | 5_051.0 | 11.59× |
 | Q16 | 50.2 | 79.0 | 1.57× | 435.6 | 979.6 | 2.25× |
@@ -332,10 +335,11 @@ per layout. Concurrent read rates varied substantially.
 | A4 fact and dimension join, filter, `GROUP BY` | 16.9 ms | 17.4 ms | 0.97× |
 | A6 `count(DISTINCT)` | 17.6 ms | 36.0 ms | 0.49× |
 | A6 `row_number() OVER (PARTITION BY … ORDER BY …)` | 397.7 ms | 339.1 ms | 1.17× |
-| TPC-H-derived SF1, 22 queries | 1_161.4 ms | 1_150.6 ms | 1.01× |
+| TPC-H-derived SF1, 22 queries | 908.0 ms | 925.3 ms | 0.98× |
 | SF1 load and stabilization | 26.2 s | 25.8 s | 1.02× |
 
 All 22 SF1 result counts and checksums matched between layouts.
+The totals include Q13 at 174.9 ms in a directory and 123.4 ms in a single file.
 A single file reuses space freed by merges and truncates a free tail
 once it reaches 16 MiB. Punching holes in freed extents is opt-in via
 `SingleFileOptions.PunchThreshold`.
@@ -531,6 +535,13 @@ For the published totals, the driver also logged each query execution at full
 precision with its row count and checksum. The standard single-engine runner
 prints the best time for each query rounded to 0.1 ms, so adding its output
 can give a slightly different total.
+
+To reproduce the separate SF1 Q13 timings, run only query 13 in each layout.
+
+```bash
+"$aot" tpch 1 zonetree-sql-native 2 13
+ZTSQL_SINGLE_FILE=1 "$aot" tpch 1 zonetree-sql-native 2 13
+```
 
 To time SQLite as well for a `tpch` run, change `zonetree-sql-native` to
 `zonetree-sql-native,sqlite-raw`. Allow extra time for Q7 and Q8.

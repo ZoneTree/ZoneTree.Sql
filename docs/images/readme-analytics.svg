@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="554" viewBox="0 0 1060 554" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
+  <title id="title">Analytical queries</title>
+  <desc id="desc">The bars compare ten queries on two million fact rows. The TPC-H-derived totals sum the best times for 22 queries and also show the speedup without SQLite’s slowest query.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop offset="0" stop-color="#132741" />
+      <stop offset="1" stop-color="#091523" />
+    </linearGradient>
+    <linearGradient id="teal">
+      <stop offset="0" stop-color="#1abacd" />
+      <stop offset="1" stop-color="#53e5c1" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1060.00" height="554" rx="20" fill="url(#bg)" />
+  <text x="36" y="50" fill="#f4f8ff" font-size="30" font-weight="700" text-anchor="start">Analytical queries</text>
+  <text x="36" y="81" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="start">ZoneTree.Sql speedup over SQLite   ·   Best execution time per query</text>
+  <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
+  <text x="36" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">2 million fact rows</text>
+  <line x1="636" x2="636" y1="129" y2="520" stroke="#2a4059" />
+  <text x="36" y="199" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Group into 10 buckets</text>
+  <rect x="294" y="187" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="187" width="215.00" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="200" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">86.22×</text>
+  <text x="36" y="234" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Join, filter and group</text>
+  <rect x="294" y="222" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="222" width="81.79" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="235" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">32.80×</text>
+  <text x="36" y="269" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Count distinct values</text>
+  <rect x="294" y="257" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="257" width="54.64" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="270" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">21.91×</text>
+  <text x="36" y="304" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Up to 200_000 groups</text>
+  <rect x="294" y="292" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="292" width="43.99" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="305" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">17.64×</text>
+  <text x="36" y="339" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Five aggregates</text>
+  <rect x="294" y="327" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="327" width="37.65" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="340" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">15.10×</text>
+  <text x="36" y="374" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Top 100 by amount</text>
+  <rect x="294" y="362" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="362" width="16.03" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="375" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">6.43×</text>
+  <text x="36" y="409" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Substring search</text>
+  <rect x="294" y="397" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="397" width="13.96" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="410" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">5.60×</text>
+  <text x="36" y="444" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Prefix search</text>
+  <rect x="294" y="432" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="432" width="12.39" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="445" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">4.97×</text>
+  <text x="36" y="479" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Sort 1 million rows</text>
+  <rect x="294" y="467" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="467" width="9.60" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="480" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">3.85×</text>
+  <text x="36" y="514" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Number rows by group</text>
+  <rect x="294" y="502" width="215.00" height="12" rx="4" fill="#2a4059" />
+  <rect x="294" y="502" width="9.53" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="515" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">3.82×</text>
+  <text x="669" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">TPC-H-derived queries</text>
+  <rect x="666" y="176" width="358.00" height="162" rx="14" fill="#163249" />
+  <text x="686" y="209" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF1   ·   22 queries</text>
+  <text x="684" y="260" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">89.0×</text>
+  <text x="686" y="289" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">0.91 s vs 80.85 s</text>
+  <text x="686" y="317" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">15.5× excluding Q7</text>
+  <rect x="666" y="355" width="358.00" height="162" rx="14" fill="#163249" />
+  <text x="686" y="388" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF10   ·   22 queries</text>
+  <text x="684" y="439" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">103.6×</text>
+  <text x="686" y="468" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">12.67 s vs 1_313.26 s</text>
+  <text x="686" y="496" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">23.5× excluding Q8</text>
+</svg>

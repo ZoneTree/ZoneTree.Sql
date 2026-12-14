@@ -41,7 +41,7 @@
   <line x1="30" x2="1024" y1="825" y2="825" stroke="#2a4059" />
   <text x="30" y="854" fill="#f4f8ff" font-size="16" font-weight="600" text-anchor="start">Total</text>
   <text x="96" y="144" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF1, all 22</text>
-  <text x="524" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">69.6× speedup</text>
+  <text x="524" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">89.0× speedup</text>
   <line x1="96.0" x2="96.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="96" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1</text>
   <line x1="127.71428571428572" x2="127.71428571428572" y1="193" y2="816" stroke="#2a4059" />
@@ -55,7 +55,7 @@
   <text x="286.286" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1M</text>
   <line x1="318.0" x2="318.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="405" y="181" fill="#53e5c1" font-size="15" font-weight="600" text-anchor="end">ZoneTree.Sql</text>
-  <text x="405" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">1_161.4</text>
+  <text x="405" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">908.0</text>
   <text x="524" y="181" fill="#ffba76" font-size="15" font-weight="600" text-anchor="end">SQLite</text>
   <text x="524" y="854" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">80_848.2</text>
   <rect x="152.484" y="212" width="52.43" height="2" rx="1" fill="#adc1d9" />
@@ -118,10 +118,10 @@
   <circle cx="148.61" cy="521.00" r="5" fill="#53e5c1" />
   <text x="405" y="526" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">45.6</text>
   <text x="524" y="526" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">663.0</text>
-  <rect x="179.464" y="548" width="11.31" height="2" rx="1" fill="#adc1d9" />
+  <rect x="167.128" y="548" width="23.64" height="2" rx="1" fill="#adc1d9" />
   <rect x="186.27" y="544.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="179.46" cy="549.00" r="5" fill="#53e5c1" />
-  <text x="405" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">428.3</text>
+  <circle cx="167.13" cy="549.00" r="5" fill="#53e5c1" />
+  <text x="405" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">174.9</text>
   <text x="524" y="554" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">973.3</text>
   <rect x="145.164" y="576" width="63.40" height="2" rx="1" fill="#adc1d9" />
   <rect x="204.06" y="572.5" width="9.00" height="9" rx="1" fill="#ffba76" />
