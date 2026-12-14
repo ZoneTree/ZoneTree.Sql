@@ -80,8 +80,22 @@ internal static class Functions
   static Functions()
   {
     RegisterBuiltIns();
+    Alias("length", "char_length", "character_length");
+    Alias("lower", "lcase");
+    Alias("upper", "ucase");
+    Alias("ifnull", "nvl");
+    Alias("iif", "if");
+    Alias("repeat", "replicate");
     DateTimeFunctions.Register();
     JsonFunctions.Register();
+  }
+
+  // Use the canonical resolver (including its typing and execution rules).
+  static void Alias(string name, params string[] aliases)
+  {
+    var (min, max) = Arity[name];
+    foreach (var alias in aliases)
+      Register(alias, min, max, Scalars[name]);
   }
 
   public static void Register(string name, int minArgs, int maxArgs, ScalarResolver resolver)
@@ -91,6 +105,9 @@ internal static class Functions
   }
 
   public static bool Exists(string name) => Scalars.ContainsKey(name);
+
+  public static bool IsConditional(string name) =>
+      Scalars.TryGetValue(name, out var resolver) && (resolver == Scalars["iif"] || resolver == Scalars["ifnull"]);
 
   public static ScalarFunction Resolve(string name, SqlType[] argumentTypes)
   {
@@ -188,7 +205,7 @@ internal static class Functions
     foreach (var name in new[] { "coalesce", "ifnull" })
     {
       var n = name;
-      Register(n, n == "ifnull" ? 2 : 2, n == "ifnull" ? 2 : int.MaxValue, t =>
+      Register(n, 2, n == "ifnull" ? 2 : int.MaxValue, t =>
       {
         var common = CommonType(t);
         return Make(n, common, Repeat(common, t.Length), static (a, _) =>
@@ -236,6 +253,17 @@ internal static class Functions
 
     Register("lower", 1, 1, t => Make("lower", SqlType.Text, [SqlType.Text], static (a, _) => SqlValue.Text(Utf8.AsciiLower(a[0].Span))));
     Register("upper", 1, 1, t => Make("upper", SqlType.Text, [SqlType.Text], static (a, _) => SqlValue.Text(Utf8.AsciiUpper(a[0].Span))));
+
+    Register("left", 2, 2, _ => Make("left", SqlType.Text, [SqlType.Text, SqlType.Integer], static (a, _) =>
+        SqlValue.Text(Utf8.Ends(a[0].Bytes, a[1].Int64, right: false))));
+    Register("right", 2, 2, _ => Make("right", SqlType.Text, [SqlType.Text, SqlType.Integer], static (a, _) =>
+        SqlValue.Text(Utf8.Ends(a[0].Bytes, a[1].Int64, right: true))));
+    Register("reverse", 1, 1, _ => Make("reverse", SqlType.Text, [SqlType.Text], static (a, _) =>
+        SqlValue.Text(Utf8.Reverse(a[0].Span))));
+    Register("repeat", 2, 2, _ => Make("repeat", SqlType.Text, [SqlType.Text, SqlType.Integer], static (a, _) =>
+        SqlValue.Text(Utf8.Repeat(a[0].Bytes, a[1].Int64))));
+    Register("unistr", 1, 1, _ => Make("unistr", SqlType.Text, [SqlType.Text], static (a, _) =>
+        a[0].Span.Contains((byte)'\\') ? SqlValue.Text(UnicodeLiterals.Decode(a[0].TextValue)) : a[0]));
 
     foreach (var name in new[] { "substr", "substring" })
     {
@@ -297,19 +325,11 @@ internal static class Functions
       }
     }));
 
-    Register("quote", 1, 1, t => Make("quote", SqlType.Text, [SqlType.Null], static (a, _) =>
-    {
-      var v = a[0];
-      if (v.IsNull)
-        return SqlValue.Text("NULL");
-      return v.Type switch
-      {
-        SqlType.Text => SqlValue.Text("'" + v.TextValue.Replace("'", "''") + "'"),
-        SqlType.Blob => SqlValue.Text("X'" + Convert.ToHexString(v.Span) + "'"),
-        SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean => SqlValue.Text(v.ToString()),
-        _ => SqlValue.Text("'" + v.ToString() + "'"),
-      };
-    }, propagatesNull: false));
+    Register("quote", 1, 1, _ => Make("quote", SqlType.Text, [SqlType.Null], static (a, _) =>
+        SqlValue.Text(Quote(a[0])), propagatesNull: false));
+    Register("unistr_quote", 1, 1, _ => Make("unistr_quote", SqlType.Text, [SqlType.Null], static (a, _) =>
+        SqlValue.Text(a[0] is { Type: SqlType.Text, IsNull: false } ? UnicodeLiterals.Quote(a[0].TextValue) : Quote(a[0])),
+        propagatesNull: false));
 
     Register("round", 1, 2, t =>
     {
@@ -426,6 +446,14 @@ internal static class Functions
     RegisterMath();
   }
 
+  static string Quote(in SqlValue v) => v.IsNull ? "NULL" : v.Type switch
+  {
+    SqlType.Text => "'" + v.TextValue.Replace("'", "''") + "'",
+    SqlType.Blob => "X'" + Convert.ToHexString(v.Span) + "'",
+    SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean => v.ToString(),
+    _ => "'" + v.ToString() + "'",
+  };
+
   static void RegisterMath()
   {
     void Unary(string name, Func<double, double> f)
@@ -535,6 +563,50 @@ internal static class Utf8
       }
     }
     return s.Length;
+  }
+
+  // LEFT and RIGHT count Unicode code points. A negative count drops
+  // characters from the opposite end, including for long.MinValue.
+  public static BytesRef Ends(BytesRef value, long count, bool right)
+  {
+    var total = CharCount(value.Span);
+    var take = count < 0 ? Math.Max(0, total + count) : Math.Min(count, total);
+    if (take == total)
+      return value;
+    if (take == 0)
+      return BytesRef.Empty;
+    var at = ByteOffset(value.Span, right ? total - take : take);
+    return right ? new BytesRef(value.Array, value.Offset + at, value.Length - at)
+                 : new BytesRef(value.Array, value.Offset, at);
+  }
+
+  public static byte[] Reverse(ReadOnlySpan<byte> text)
+  {
+    var result = new byte[text.Length];
+    for (var start = 0; start < text.Length;)
+    {
+      var end = start + 1;
+      while (end < text.Length && (text[end] & 0xC0) == 0x80)
+        ++end;
+      text[start..end].CopyTo(result.AsSpan(text.Length - end));
+      start = end;
+    }
+    return result;
+  }
+
+  public static BytesRef Repeat(BytesRef value, long count)
+  {
+    if (count <= 0 || value.Length == 0)
+      return BytesRef.Empty;
+    if (count == 1)
+      return value;
+    if (count > Storage.Overflow.MaxLength / value.Length)
+      throw Storage.Overflow.TooBig();
+    var result = new byte[value.Length * (int)count];
+    value.Span.CopyTo(result);
+    for (var n = value.Length; n < result.Length; n *= 2)
+      result.AsSpan(0, Math.Min(n, result.Length - n)).CopyTo(result.AsSpan(n));
+    return new BytesRef(result);
   }
 
   /// <summary>SQLite's substr(X, Y, Z), counting characters for text and bytes for blobs.</summary>

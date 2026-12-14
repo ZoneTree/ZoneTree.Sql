@@ -662,7 +662,9 @@ sealed partial class Shell
         {
           if (c > 0)
             line.Append(", ");
-          line.Append(ValueFormat.Literal(statement.GetValue(c)));
+          var value = statement.GetValue(c);
+          line.Append(value is { Type: SqlType.Text, IsNull: false }
+              ? Expressions.UnicodeLiterals.Quote(value.TextValue) : ValueFormat.Literal(value));
         }
         line.Append(");");
         sb.Append(Sql(line.ToString())).Append('\n');

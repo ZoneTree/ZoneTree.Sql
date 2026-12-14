@@ -1120,6 +1120,75 @@ internal sealed class VCase : VExpr
   }
 }
 
+/// <summary>For IIF and IFNULL, evaluate each arm only on the rows that need it.
+/// IFNULL uses its first argument as both the test and the non-null result.</summary>
+internal sealed class VConditional : VExpr
+{
+  readonly VExpr test;
+  readonly VExpr whenTrue;
+  readonly VExpr whenFalse;
+  int[] selection;
+  DataChunk subset;
+
+  public VConditional(VExpr test, VExpr whenTrue, VExpr whenFalse, SqlType type)
+  {
+    this.test = test;
+    this.whenTrue = whenTrue;
+    this.whenFalse = whenFalse;
+    Type = type;
+  }
+
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var condition = test.Evaluate(input, context);
+    var count = input.Count;
+    if (count == 0)
+      return Result(0);
+    bool Matches(int i) => !condition.IsNull(i) && (whenTrue == null || condition.I64[condition.IsConstant ? 0 : i] != 0);
+    if (condition.IsConstant || count == 1)
+      return Matches(0) ? whenTrue?.Evaluate(input, context) ?? condition : whenFalse.Evaluate(input, context);
+
+    if (selection == null || selection.Length < count)
+      selection = new int[count];
+    var yes = 0;
+    for (var i = 0; i < count; ++i)
+      if (Matches(i))
+        selection[yes++] = i;
+    if (yes == 0)
+      return whenFalse.Evaluate(input, context);
+    if (yes == count)
+      return whenTrue?.Evaluate(input, context) ?? condition;
+
+    var output = Result(count);
+    if (whenTrue != null)
+      EvaluateSelected(whenTrue, input, context, selection.AsSpan(0, yes), output);
+    else
+      for (var i = 0; i < yes; ++i)
+        output.CopyRow(condition, selection[i], selection[i]);
+    var no = 0;
+    for (var i = 0; i < count; ++i)
+      if (!Matches(i))
+        selection[no++] = i;
+    EvaluateSelected(whenFalse, input, context, selection.AsSpan(0, no), output);
+    return output;
+  }
+
+  void EvaluateSelected(VExpr arm, DataChunk input, ExecContext context, ReadOnlySpan<int> rows, Vector output)
+  {
+    subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
+    subset.Count = rows.Length;
+    for (var c = 0; c < input.ColumnCount; ++c)
+    {
+      var source = input.Columns[c];
+      if (source != null)
+        (subset.Columns[c] ??= new Vector(source.Type, rows.Length)).Gather(source, rows);
+    }
+    var values = arm.Evaluate(subset, context);
+    for (var i = 0; i < rows.Length; ++i)
+      output.CopyRow(values, i, rows[i]);
+  }
+}
+
 internal sealed class VFunction : VExpr
 {
   readonly ScalarFunction function;

@@ -128,14 +128,29 @@ internal static class SqlTypes
       case "DOUBLE":
       case "DOUBLE PRECISION":
       case "FLOAT":
+      case "FLOAT4":
+      case "FLOAT8":
         type = SqlType.Real;
         return true;
       case "TEXT":
       case "VARCHAR":
       case "CHAR":
       case "CHARACTER":
+      case "CHARACTER VARYING":
+      case "NATIONAL CHARACTER":
+      case "NATIONAL CHAR":
+      case "NATIONAL VARCHAR":
+      case "NATIONAL CHARACTER VARYING":
+      case "NATIONAL CHAR VARYING":
       case "NCHAR":
       case "NVARCHAR":
+      case "NVARCHAR2":
+      case "VARCHAR2":
+      case "NTEXT":
+      case "TINYTEXT":
+      case "MEDIUMTEXT":
+      case "LONGTEXT":
+      case "NCLOB":
       case "VARYING CHARACTER":
       case "NATIVE CHARACTER":
       case "CLOB":
@@ -145,6 +160,13 @@ internal static class SqlTypes
         return true;
       case "BLOB":
       case "BINARY":
+      case "TINYBLOB":
+      case "MEDIUMBLOB":
+      case "LONGBLOB":
+      case "BYTEA":
+      case "RAW":
+      case "LONG RAW":
+      case "IMAGE":
       case "VARBINARY":
         type = SqlType.Blob;
         return true;
@@ -153,6 +175,7 @@ internal static class SqlTypes
         type = SqlType.Boolean;
         return true;
       case "NUMERIC":
+      case "NUMBER":
       case "DECIMAL":
         type = SqlType.Decimal;
         return true;
@@ -163,6 +186,9 @@ internal static class SqlTypes
         type = SqlType.Time;
         return true;
       case "DATETIME":
+      case "DATETIME2":
+      case "SMALLDATETIME":
+      case "DATETIME64":
       case "TIMESTAMP":
         type = SqlType.Timestamp;
         return true;

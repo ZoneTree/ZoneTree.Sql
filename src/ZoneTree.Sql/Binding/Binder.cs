@@ -151,6 +151,8 @@ internal sealed class Binder
   /// <summary>Set when this binding widened a recursive CTE's types: the statement binds again with them.</summary>
   bool recursiveTypesWidened;
 
+  bool deferFolding;
+
   /// <summary>How deeply the binding nests: expressions, queries, compound terms, joins and views (<see cref="Enter"/>).</summary>
   int depth;
 
@@ -2204,14 +2206,28 @@ internal sealed class Binder
     }
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
-    var arguments = BindArguments(f.Arguments, scope, mode);
-    var resolved = UserFunctions?.Scalar(f.Name, arguments.Count) ?? Functions.Resolve(f.Name, TogetherTypes(arguments))
-        ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
-    for (var i = 0; i < arguments.Count; ++i)
+    var resolved = UserFunctions?.Scalar(f.Name, f.Arguments.Count);
+    // Folding a deterministic call here could run an unused branch before
+    // the conditional has even seen its test. Fold the whole call instead.
+    var previous = deferFolding;
+    if (resolved == null && Functions.IsConditional(f.Name))
+      deferFolding = true;
+    List<BoundExpr> arguments;
+    try
     {
-      var target = i < resolved.ArgumentTypes.Length ? resolved.ArgumentTypes[i] : SqlType.Null;
-      if (target != SqlType.Null)
-        arguments[i] = target == SqlType.Text ? ToText(arguments[i]) : Coerce(arguments[i], target);
+      arguments = BindArguments(f.Arguments, scope, mode);
+      resolved ??= Functions.Resolve(f.Name, TogetherTypes(arguments))
+          ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
+      for (var i = 0; i < arguments.Count; ++i)
+      {
+        var target = i < resolved.ArgumentTypes.Length ? resolved.ArgumentTypes[i] : SqlType.Null;
+        if (target != SqlType.Null)
+          arguments[i] = target == SqlType.Text ? ToText(arguments[i]) : Coerce(arguments[i], target);
+      }
+    }
+    finally
+    {
+      deferFolding = previous;
     }
     resolved = WithJsonArguments(resolved, arguments);
     var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
@@ -2553,6 +2569,9 @@ internal sealed class Binder
   /// <summary>Folds constant expressions: literals, parameters excluded.</summary>
   BoundExpr Fold(BoundExpr e)
   {
+    // BindUnary keeps the exact digits of a signed decimal literal on its folded constant.
+    if (deferFolding && e is not BoundUnary { Op: UnaryOp.Negate, Operand: BoundConstant })
+      return e;
     if (!e.IsConstant || BoundExprs.Any(e, x => x is BoundParameter or BoundSubquery))
       return e;
     try
@@ -2586,18 +2605,29 @@ internal sealed class Binder
     scale = -1;
     if (type == null)
       return SqlType.Null;
-    if (!SqlTypes.TryParse(type.Name, out var t))
+    var name = type.Name;
+    if (!SqlTypes.TryParse(name, out var t))
     {
-      // Type names with extra words, as SQLite allows: VARCHAR2, INT UNSIGNED.
-      var first = type.Name.Split(' ')[0];
-      if (!SqlTypes.TryParse(first, out t))
+      // SQLite also accepts extra words, as in INT UNSIGNED.
+      name = type.Name.Split(' ')[0];
+      if (!SqlTypes.TryParse(name, out t))
         throw ZoneTreeSqlException.Error($"unknown datatype: {type.Name}");
     }
     if (t == SqlType.Decimal && type.Arguments.Count > 0)
     {
-      precision = int.Parse(type.Arguments[0], CultureInfo.InvariantCulture);
-      scale = type.Arguments.Count > 1 ? int.Parse(type.Arguments[1], CultureInfo.InvariantCulture) : 0;
+      scale = 0;
+      if (!int.TryParse(type.Arguments[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out precision) ||
+          (type.Arguments.Count > 1 && !int.TryParse(type.Arguments[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out scale)))
+        throw ZoneTreeSqlException.Error($"invalid precision or scale for {type.Name}");
+      // Every NUMBER(p,s) we accept must fit in a decimal, including all p nines.
+      if (name.Equals("NUMBER", StringComparison.OrdinalIgnoreCase) &&
+          (precision is < 1 or > 28 || scale < 0 || scale > precision))
+        throw ZoneTreeSqlException.Error("NUMBER requires precision 1 to 28 and scale 0 to precision");
     }
+    if (t == SqlType.Timestamp && type.Arguments.Count > 0 &&
+        (name.Equals("DATETIME2", StringComparison.OrdinalIgnoreCase) || name.Equals("DATETIME64", StringComparison.OrdinalIgnoreCase)) &&
+        (type.Arguments.Count != 1 || !int.TryParse(type.Arguments[0], NumberStyles.None, CultureInfo.InvariantCulture, out var digits) || digits > 7))
+      throw ZoneTreeSqlException.Error($"{type.Name} requires fractional precision 0 to 7");
     return t;
   }
 

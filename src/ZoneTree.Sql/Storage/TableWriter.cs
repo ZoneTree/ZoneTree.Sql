@@ -47,23 +47,42 @@ internal sealed class TableRuntime
   {
     if (!initialized)
       Initialize(database, table);
-    var id = Interlocked.Increment(ref next);
+    long current;
+    do
+    {
+      current = Volatile.Read(ref next);
+      if (current == long.MaxValue)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Full, "rowid space exhausted");
+    }
+    while (Interlocked.CompareExchange(ref next, current + 1, current) != current);
+    var id = current + 1;
     if (table.AutoIncrement && id > Volatile.Read(ref reserved))
       Reserve(database, table, id);
     return id;
   }
 
   /// <summary>AUTOINCREMENT: persists a high-water mark ahead of the ids handed out.</summary>
-  void Reserve(ZoneTreeSqlDatabase database, TableDef table, long id)
+  void Reserve(ZoneTreeSqlDatabase database, TableDef table, long id, bool ahead = true)
   {
     lock (gate)
     {
       if (id <= reserved)
         return;
-      var mark = id + ReservationBlock;
+      var mark = ahead ? Math.Min(id, long.MaxValue - ReservationBlock) + ReservationBlock : id;
       database.WriteRowidHighWater(table.StorageId, mark);
       Volatile.Write(ref reserved, mark);
     }
+  }
+
+  /// <summary>A dump records the last issued id. Preserve a larger local
+  /// reservation, but do not reserve another block just for restoring it.</summary>
+  public void Restore(ZoneTreeSqlDatabase database, TableDef table, long id)
+  {
+    if (!initialized)
+      Initialize(database, table);
+    if (id > Volatile.Read(ref reserved))
+      Reserve(database, table, id, ahead: false);
+    Observe(database, table, id);
   }
 
   /// <summary>
@@ -250,6 +269,8 @@ internal sealed class TableWriter
       long rowid;
       if (given.IsNull)
       {
+        if (Table.AutoIncrement && tx.Sequences != null)
+          runtime.Restore(database, Table, tx.Sequences.Minimum(Table));
         rowid = runtime.Allocate(database, Table);
         fresh = true;
       }

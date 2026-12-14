@@ -372,6 +372,8 @@ how to rerun it with `benchmarks/ZoneTree.Sql.Benchmarks`.
 
 ## Documentation
 
+- [SQL dump compatibility](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md) covers type
+  and function aliases, escaped text, and restoring SQLite AUTOINCREMENT values.
 - [design.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/design.md): storage layout, transactions,
   types, planner and execution engine.
 - [differences.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md): every behavior that

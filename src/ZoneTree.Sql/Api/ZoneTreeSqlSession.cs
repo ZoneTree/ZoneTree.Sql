@@ -31,7 +31,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   bool holdsWriterGate;
 
-  readonly List<(string Name, int Mark, bool Started)> savepoints = [];
+  readonly List<(string Name, int Mark, bool Started, (int Count, bool Accepting)? Sequences)> savepoints = [];
 
   // The database shares each parsed statement. Its identity distinguishes statements
   // in the same script without hashing the entire script for every lookup.
@@ -1213,6 +1213,21 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  internal void CloseSequenceRestore() => explicitTx?.Sequences?.Close();
+
+  void ApplySequences(Transaction tx)
+  {
+    try
+    {
+      tx.Sequences.Apply(Database, pendingSnapshot ?? Database.Catalog);
+    }
+    catch
+    {
+      tx.Rollback();
+      throw;
+    }
+  }
+
   void CommitExplicit()
   {
     var tx = explicitTx;
@@ -1234,6 +1249,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
       Database.SchemaLock.EnterWriteLock();
       try
       {
+        if (tx.Sequences != null)
+          ApplySequences(tx);
         committed = tx.TryCommit(Durable);
         if (committed)
           Database.Publish(pendingSnapshot, pendingChanged, tx.CommitTimestamp);
@@ -1252,7 +1269,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
   internal bool CommitWrite(Transaction tx)
   {
-    if (tx.IsReadOnly || !tx.HasWrites)
+    if (tx.IsReadOnly || (!tx.HasWrites && tx.Sequences == null))
       return tx.TryCommit(false);
     Database.SchemaLock.EnterReadLock();
     try
@@ -1268,6 +1285,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
           }
         }
       }
+      if (tx.Sequences != null)
+        ApplySequences(tx);
       if (!deferSync || pendingSync != null)
         return tx.TryCommit(Durable);
       return TryCommitDeferringSync(tx);
@@ -1353,7 +1372,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       started = true;
     }
     var tx = ExplicitTransaction(write: !ReadOnly);
-    savepoints.Add((name, tx.UndoMark, started));
+    savepoints.Add((name, tx.UndoMark, started, tx.Sequences?.Mark));
   }
 
   internal void Release(string name)
@@ -1374,6 +1393,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
       throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
     var mark = savepoints[i].Mark;
     explicitTx?.UndoTo(mark);
+    if (explicitTx?.Sequences is { } restore)
+    {
+      if (savepoints[i].Sequences is { } sequences)
+        restore.UndoTo(sequences);
+      else
+        explicitTx.Sequences = null;
+    }
     savepoints.RemoveRange(i + 1, savepoints.Count - i - 1);
   }
 

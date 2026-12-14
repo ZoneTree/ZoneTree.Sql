@@ -104,6 +104,18 @@ public class SqlScannerTests
   }
 
   [Test]
+  public void RecognizesCompatibilityNamesWithoutChangingJoinKeywords()
+  {
+    const string sql = "SELECT IF(x, LEFT(v, 1), unistr(z)) FROM t LEFT JOIN u ON t.x = u.x";
+    var theme = Theme.Colored;
+    var styles = SqlScanner.Styles(sql, theme);
+    Assert.That(styles[sql.IndexOf("IF", StringComparison.Ordinal)], Is.SameAs(theme.Function));
+    Assert.That(styles[sql.IndexOf("LEFT(", StringComparison.Ordinal)], Is.SameAs(theme.Function));
+    Assert.That(styles[sql.IndexOf("LEFT JOIN", StringComparison.Ordinal)], Is.SameAs(theme.Keyword));
+    Assert.That(SqlScanner.Functions, Does.Contain("unistr_quote"));
+  }
+
+  [Test]
   public void HighlightsKeywordsFunctionsAndLiterals()
   {
     var theme = Theme.Colored;

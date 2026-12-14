@@ -27,6 +27,8 @@ internal sealed class Transaction : IDisposable
 
   List<UndoEntry> undo;
 
+  public Execution.SequenceRestore Sequences;
+
   /// <summary>Writes after this many go to background workers (docs/perf.md).</summary>
   internal const int WriteBehindThreshold = 4096;
 

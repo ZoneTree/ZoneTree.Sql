@@ -399,6 +399,15 @@ internal static class Pragmas
             r.Add(SqlValue.Text(p));
           return (r.Columns, r.Rows);
         }
+      // sqlite3 wraps the sequence block in these directives. They never
+      // change permissions, and a query always reports a protected catalog.
+      case "writable_schema" when argument != null:
+        if (!Flag(argument))
+          session.CloseSequenceRestore();
+        else if (!session.InTransaction)
+          throw ZoneTreeSqlException.Error("writable_schema is only accepted inside a dump transaction");
+        return ([], null);
+      case "writable_schema":
       case "user_version":
       case "application_id":
       case "schema_version":

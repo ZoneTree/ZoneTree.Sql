@@ -329,6 +329,29 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void StreamsEscapedRowsAndSqliteSequenceRestoration()
+  {
+    var file = Path.Combine(directory, "sqlite.sql");
+    var sql = new StringBuilder("BEGIN; CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT, s NTEXT);\n");
+    for (var i = 1; i <= 300; ++i)
+      sql.AppendLine($"INSERT INTO t VALUES({i}," + (i == 42 ? @"unistr('a\u000ab')" : "'text'") + ");");
+    sql.AppendLine("""
+        PRAGMA writable_schema=ON;
+        CREATE TABLE IF NOT EXISTS sqlite_sequence(name,seq);
+        DELETE FROM sqlite_sequence;
+        INSERT INTO sqlite_sequence VALUES('t',4500);
+        PRAGMA writable_schema=OFF;
+        COMMIT;
+        SELECT hex(s) FROM t WHERE id=42;
+        INSERT INTO t(s) VALUES('next') RETURNING id;
+        """);
+    File.WriteAllText(file, sql.ToString());
+    var result = RunAsAdmin(null, "--bail", "-m", "list", "--no-header", "-f", file);
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("610A62\n4501\n"));
+  }
+
+  [Test]
   public void ImportsAndDumpsThroughTheServer()
   {
     var csv = Path.Combine(directory, "people.csv");

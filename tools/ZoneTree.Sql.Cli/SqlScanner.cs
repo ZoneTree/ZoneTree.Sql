@@ -158,24 +158,28 @@ static class SqlScanner
     "INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "REAL", "DOUBLE", "FLOAT", "TEXT",
     "VARCHAR", "CHAR", "CHARACTER", "NCHAR", "NVARCHAR", "CLOB", "STRING", "JSON", "BLOB", "BINARY",
     "VARBINARY", "BOOLEAN", "BOOL", "NUMERIC", "DECIMAL", "DATE", "TIME", "DATETIME", "TIMESTAMP", "UUID",
-    "GUID", "UNIQUEIDENTIFIER",
+    "GUID", "UNIQUEIDENTIFIER", "NTEXT", "VARCHAR2", "NVARCHAR2", "NCLOB", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT",
+    "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW", "IMAGE", "FLOAT4", "FLOAT8", "NUMBER", "DATETIME2",
+    "SMALLDATETIME", "DATETIME64",
   };
 
   /// <summary>The built-in functions: scalar, aggregate, window and table-valued.</summary>
   public static readonly HashSet<string> Functions = new(StringComparer.OrdinalIgnoreCase)
   {
     "abs", "acos", "any_value", "asin", "atan", "atan2", "avg", "ceil", "ceiling", "changes", "char",
-    "coalesce", "concat", "concat_ws", "cos", "count", "cume_dist", "date", "datetime", "degrees",
+    "char_length", "character_length", "coalesce", "concat", "concat_ws", "cos", "count", "cume_dist",
+    "date", "datetime", "degrees",
     "dense_rank", "exp", "first_value", "floor", "format", "generate_series", "glob", "group_concat", "hex",
-    "ifnull", "iif", "instr", "json", "json_array", "json_array_length", "json_each", "json_error_position",
+    "if", "ifnull", "iif", "instr", "json", "json_array", "json_array_length", "json_each", "json_error_position",
     "json_extract", "json_group_array", "json_group_object", "json_object", "json_patch", "json_quote",
     "json_remove", "json_tree", "json_type", "json_valid", "julianday", "lag", "last_insert_rowid",
-    "last_value", "lead", "length", "like", "likelihood", "likely", "ln", "log", "log10", "log2", "lower",
-    "ltrim", "max", "min", "mod", "nth_value", "ntile", "nullif", "octet_length", "percent_rank", "pi",
-    "pow", "power", "printf", "quote", "radians", "random", "randomblob", "rank", "replace", "round",
+    "last_value", "lcase", "lead", "left", "length", "like", "likelihood", "likely", "ln", "log", "log10", "log2", "lower",
+    "ltrim", "max", "min", "mod", "nth_value", "ntile", "nullif", "nvl", "octet_length", "percent_rank", "pi",
+    "pow", "power", "printf", "quote", "radians", "random", "randomblob", "rank", "repeat", "replace",
+    "replicate", "reverse", "right", "round",
     "row_number", "rtrim", "sign", "sin", "sqlite_version", "sqrt", "strftime", "string_agg", "substr",
     "substring", "sum", "tan", "time", "timediff", "total", "total_changes", "trim", "trunc", "typeof",
-    "unhex", "unicode", "unixepoch", "unlikely", "upper", "zeroblob", "zonetree_sql_version",
+    "ucase", "unhex", "unicode", "unistr", "unistr_quote", "unixepoch", "unlikely", "upper", "zeroblob", "zonetree_sql_version",
   };
 
   static bool IsWordStart(char c) => char.IsLetter(c) || c == '_' || (c > 127 && !char.IsWhiteSpace(c) && !char.IsPunctuation(c));

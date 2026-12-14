@@ -84,6 +84,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   readonly ZoneTreeSqlStatementKind kind;
 
+  readonly bool sequenceStatement;
+
   SqlValue[] parameters;
 
   readonly Dictionary<string, int> names;
@@ -151,6 +153,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     this.session = session;
     Sql = sql;
     Syntax = syntax;
+    sequenceStatement = SequenceRestore.TargetsSequence(syntax);
     kind = syntax switch
     {
       SelectStatement => ZoneTreeSqlStatementKind.Query,
@@ -340,7 +343,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void EnsureColumns()
   {
-    if (columns != null)
+    if (sequenceStatement || columns != null)
       return;
     if (kind is ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
         or ZoneTreeSqlStatementKind.Delete)
@@ -1059,7 +1062,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return kind == ZoneTreeSqlStatementKind.Administration ? AdministerAsync(cancellationToken) : default;
     // Step binds DML before it takes the gate: a statement that fails to bind fails without waiting.
     if (kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete
-        && !TryPlan())
+        && !sequenceStatement && !TryPlan())
       return default;
     return TakeWriterGateAsync(cancellationToken);
   }
@@ -1145,6 +1148,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void Start()
   {
+    if (sequenceStatement)
+    {
+      SequenceRestore.Execute(session, Syntax);
+      Done();
+      return;
+    }
     switch (kind)
     {
       case ZoneTreeSqlStatementKind.Query:

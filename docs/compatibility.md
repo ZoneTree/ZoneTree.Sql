@@ -1,0 +1,168 @@
+# SQL dump compatibility
+
+ZoneTree.Sql accepts common type and function names from other databases so
+that a dump needs fewer edits. The embedded engine and ZoneTree.Sql.Server
+apply the same rules automatically. Columns keep a fixed type, and an
+incompatible value still fails. No new storage types or migration steps
+are required.
+
+| Source | What can stay in the SQL |
+| --- | --- |
+| SQLite | `unistr(...)` text literals and the AUTOINCREMENT restoration block |
+| Oracle | `NUMBER`, `VARCHAR2`, `NVARCHAR2`, `NCLOB`, `RAW`, `LONG RAW`, `NVL` |
+| SQL Server | `NTEXT`, `IMAGE`, `DATETIME2`, `SMALLDATETIME`, `REPLICATE` |
+| MySQL | Text and blob size variants, `IF`, `LCASE`, `UCASE`, `REPEAT` |
+| PostgreSQL | `BYTEA`, `FLOAT4`, `FLOAT8`, `CHARACTER VARYING`, `CHAR_LENGTH` |
+| ClickHouse | `DateTime64` within the precision limits below |
+
+## Import a SQLite dump
+
+Use a fresh destination and stop on the first error. Review the SQL first,
+since a dump can contain executable statements and shell commands.
+
+```sh
+sqlite3 -readonly source.db .dump > source.sql
+ztsql --bail ./destination -f source.sql
+ztsql ./destination -c "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+```
+
+Expect `ok` from the integrity check and no rows from the foreign key check.
+Compare table counts with the source. Keep the dump's transaction boundaries
+and its `sqlite_sequence` block, even when an AUTOINCREMENT table is empty.
+
+## Type names
+
+These names work in column declarations and `CAST`. The catalog keeps the
+declared spelling. The second column gives the type used for storage,
+comparisons, expression binding and `typeof()`.
+
+| Accepted names | ZoneTree.Sql type | What to expect |
+| --- | --- | --- |
+| `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. Lengths such as `NVARCHAR2(100)` are advisory. |
+| `CHARACTER VARYING`, `NATIONAL CHARACTER`, `NATIONAL CHAR`, `NATIONAL VARCHAR`, `NATIONAL CHARACTER VARYING`, `NATIONAL CHAR VARYING` | `TEXT` | No fixed-width padding. |
+| `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT` | `TEXT` | All use the same text representation. |
+| `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `BYTEA`, `RAW`, `LONG RAW`, `IMAGE` | `BLOB` | Use SQL blob literals such as `X'00FF'`. A type alias does not decode a vendor's binary literal syntax. |
+| `FLOAT4`, `FLOAT8` | `REAL` | Both use 64-bit floating point. No rounding to 32 bits. |
+| `NUMBER`, `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL` | Exact decimal arithmetic within the .NET decimal range. See the limits below. |
+| `DATETIME2`, `SMALLDATETIME`, `DATETIME64` | `TIMESTAMP` | Date and time in 100 ns ticks. No stored time zone or minute rounding. |
+
+`NUMBER` alone uses the same range as an unconstrained `DECIMAL` (28 to 29
+significant digits). For `NUMBER(p,s)`, precision must be 1 through 28 and
+scale must be 0 through `p`. This ensures every value of the declared size
+fits. `NUMBER(p)` has scale zero. Assignments and casts round halfway values
+away from zero, then check for overflow. A declaration such as `NUMBER(38)`
+or `NUMBER(10,-2)` fails. Check the source range before changing it.
+
+For example, the original Employees database declares salaries as
+`NUMBER`. It can keep that spelling. The [import benchmark](perf-imports.md)
+uses `INTEGER` for those whole salaries, which takes 8 bytes per row slot
+instead of 16 for a decimal.
+
+`DATETIME2(n)` and `DATETIME64(n)` accept a single precision from 0 through
+7. The annotation does not round values. ZoneTree.Sql retains the fractional
+seconds supported by `TIMESTAMP`. Convert nanosecond values and named time
+zones explicitly before loading. Use a timestamp string such as
+`'2026-03-01 10:11:12.1234567'`.
+
+## Functions
+
+| Function | Behavior |
+| --- | --- |
+| `CHAR_LENGTH(x)`, `CHARACTER_LENGTH(x)` | Same as `LENGTH(x)`. Counts Unicode code points in text and bytes in blobs. |
+| `LCASE(x)`, `UCASE(x)` | Same ASCII case mapping as `LOWER(x)` and `UPPER(x)`. |
+| `NVL(x,y)` | Same as `IFNULL(x,y)`. Evaluates `y` only for rows where `x` is NULL. |
+| `IF(test,x,y)` | Same three arguments as `IIF(test,x,y)`. TRUE selects `x`. FALSE and NULL select `y`. |
+| `POWER(x,y)` | Existing spelling of `POW(x,y)`. |
+| `LEFT(text,n)`, `RIGHT(text,n)` | Take up to `n` code points from that end. A negative count drops that many from the opposite end. |
+| `REVERSE(text)` | Reverses Unicode code points. A combining mark counts separately from the character it modifies. |
+| `REPEAT(text,n)`, `REPLICATE(text,n)` | Repeat text `n` times. Zero or negative counts give empty text. Results over the engine's 1,000,000,000-byte limit fail. |
+
+Conditional functions bind both results to a common type. They evaluate
+only the selected result for each row. Unknown functions and type errors
+can still fail during binding. The string operations above return NULL
+when an argument is NULL.
+
+### Escaped text in dumps
+
+SQLite can emit [`unistr(...)`](https://sqlite.org/lang_corefunc.html#unistr)
+when a value contains a line break or another control character. Ordinary
+SQL strings keep backslashes literally. Only `UNISTR` decodes these forms.
+
+| Escape | Meaning |
+| --- | --- |
+| `\0041`, `\u0041` | Four hexadecimal digits, here `A` |
+| `\+01F388`, `\U0001F388` | Six or eight hexadecimal digits, here 🎈 |
+| `\\` | One literal backslash |
+
+Paired UTF-16 surrogate escapes are accepted. Malformed escapes, unpaired
+surrogates and values above U+10FFFF fail. `UNISTR(NULL)` returns SQL NULL.
+
+`UNISTR_QUOTE(x)` produces SQL source. Ordinary text uses single quotes with
+doubled apostrophes. If text contains U+0000 through U+001F, the output uses
+`unistr(...)` and escapes the control characters and backslashes. This also
+preserves embedded NULs. Other types follow `QUOTE`, so `UNISTR_QUOTE(NULL)`
+returns the four characters `NULL`. The CLI's `.dump` uses the same escaping
+for text, keeping each value on one line.
+
+```sql
+SELECT hex(unistr('A\u000aB'));           -- 410A42
+SELECT unistr_quote('A'||char(10)||'B');  -- unistr('A\u000aB')
+SELECT left('a🎈b', 2), right('abc', -1); -- a🎈 and bc
+```
+
+## Restoring AUTOINCREMENT
+
+SQLite's [`sqlite_sequence`](https://sqlite.org/fileformat2.html#seqtab)
+records IDs that can exceed the largest row still present. For example,
+deleting order 900 leaves its ID reserved. Loading only the surviving rows
+could cause the destination to issue order 900 again.
+
+ZoneTree.Sql recognizes the following block in an explicit writable
+transaction. The target table must already exist and have an
+`INTEGER PRIMARY KEY AUTOINCREMENT` column.
+
+```sql
+BEGIN;
+CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, description TEXT);
+INSERT INTO orders VALUES(1,'first');
+PRAGMA writable_schema=ON;
+CREATE TABLE IF NOT EXISTS sqlite_sequence(name,seq);
+DELETE FROM sqlite_sequence;
+INSERT INTO sqlite_sequence VALUES('orders',900);
+PRAGMA writable_schema=OFF;
+COMMIT;
+INSERT INTO orders(description) VALUES('next') RETURNING id; -- 901 in this session
+```
+
+- `writable_schema=ON` is accepted only inside a transaction. The catalog
+  stays protected. Reading the pragma returns `0`. The exact `CREATE TABLE
+  IF NOT EXISTS` above creates no user table.
+- `DELETE FROM sqlite_sequence` starts restoration. Older dumps can omit
+  the pragmas and the `CREATE`. The delete never resets local counters.
+- Each `INSERT` supplies one literal table name and one nonnegative signed
+  64-bit integer. An explicit `(name,seq)` column list and a table name
+  escaped by `unistr(...)` are accepted. Missing, temporary and ordinary
+  non-AUTOINCREMENT tables fail. Arbitrary catalog updates remain unsupported.
+- `writable_schema=OFF` ends the block. Values are staged until commit.
+  Rollback discards pending values. Rolling back to a savepoint restores
+  the block's state at that savepoint. An automatic insert in the same
+  transaction observes the restored value immediately.
+- Local counters only advance. Previously reserved IDs, concurrent writes,
+  and reservations made before a rollback or failed commit can leave gaps.
+  After reopening, the next ID can exceed the imported value plus one
+  because ZoneTree.Sql reserves IDs in blocks. Exhausting the signed
+  64-bit range raises `Full`.
+
+This restoration applies when loading a SQLite dump. The `ztsql .dump`
+command exports the rows and their IDs. It omits the counter for IDs
+whose rows have been deleted. Keep the original sequence block if you
+need to preserve those IDs across another export.
+
+## What still needs review
+
+The source must use SQL syntax and values ZoneTree.Sql can bind. Quote text
+with single quotes. For example, change the original Employees check to
+`CHECK (gender IN ('M','F'))` because double quotes denote identifiers.
+Translate dialect-specific syntax such as `NVARCHAR(MAX)`, vendor-specific
+date constructors and binary encodings before importing. See
+[differences from SQLite](differences.md) for the broader typing rules.

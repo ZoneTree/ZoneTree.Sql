@@ -307,6 +307,19 @@ public class ShellTests
   }
 
   [Test]
+  public void DumpPreservesControlCharactersAsSingleLineInserts()
+  {
+    var dump = Run(null, null, "--memory", "--bail", "-c",
+        "CREATE TABLE t(s NVARCHAR2); INSERT INTO t VALUES('A'||char(10)||char(9)||char(92)||char(39)||'🎈');",
+        "-c", ".dump");
+    Assert.That(dump.Error, Is.Empty);
+    Assert.That(dump.Out, Does.Contain(@"unistr('A\u000a\u0009\\''🎈')"));
+    var result = Run(null, dump.Out + "SELECT hex(s) FROM t;\n", "--memory", "--bail", "--csv", "--no-header");
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("410A095C27F09F8E88\n"));
+  }
+
+  [Test]
   public void DumpRebuildsTheDatabase()
   {
     Run(directory, null, "-c", """

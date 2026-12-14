@@ -1,0 +1,121 @@
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+public sealed class CompatibilityTests : SqlTestBase
+{
+  [Test]
+  public void AliasesWorkInDeclarationsAndCasts()
+  {
+    Check("text", "'café'", "NTEXT", "VARCHAR2(42)", "NVARCHAR2", "NCLOB", "CHARACTER VARYING(3)",
+        "NATIONAL CHARACTER", "national char(5)", "NATIONAL VARCHAR", "NATIONAL CHARACTER VARYING",
+        "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT");
+    Check("blob", "X'01F0'", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW(3)", "LONG RAW", "IMAGE");
+    Check("real", "1.25", "FLOAT4", "float8");
+    Check("decimal", "42", "NUMBER", "number(12)", "NUMBER(18, 3)");
+    Check("timestamp", "'2024-02-29 12:00:00.1234567'", "DATETIME2(7)", "SMALLDATETIME", "DateTime64(6)");
+
+    void Check(string type, string literal, params string[] aliases)
+    {
+      foreach (var alias in aliases)
+      {
+        Exec($"CREATE TABLE t(v {alias}); INSERT INTO t VALUES ({literal})");
+        Assert.That(Query($"SELECT typeof(v), typeof(CAST({literal} AS {alias})), v = CAST({literal} AS {alias}) FROM t"),
+            Is.EqualTo($"{type}|{type}|1"), alias);
+        Exec("DROP TABLE t");
+      }
+    }
+  }
+
+  [TestCase("NUMBER(29)")]
+  [TestCase("NUMBER(0)")]
+  [TestCase("NUMBER(10,-1)")]
+  [TestCase("NUMBER(5,6)")]
+  [TestCase("NUMBER(1.5)")]
+  [TestCase("DATETIME2(-1)")]
+  [TestCase("DATETIME2(8)")]
+  [TestCase("DateTime64(9)")]
+  [TestCase("DateTime64(2,1)")]
+  [TestCase("UNKNOWN_TYPE")]
+  public void RejectsUnsupportedDeclarations(string type)
+  {
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TABLE t(v {type})"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST(1 AS {type})"));
+  }
+
+  [Test]
+  public void NumberUsesExactDecimalRules()
+  {
+    Exec("CREATE TABLE t(v NUMBER(20,2)); INSERT INTO t VALUES(123456789012345678.125)");
+    Assert.That(Query("SELECT v, CAST(-1.005 AS NUMBER(5,2)) FROM t"), Is.EqualTo("123456789012345678.13|-1.01"));
+    Assert.That(Query("SELECT IF(TRUE, CAST(-123456789012345678.125 AS NUMBER(20,2)), NULL)"),
+        Is.EqualTo("-123456789012345678.13"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(1000000000000000000)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('not a number')"));
+  }
+
+  [Test]
+  public void AliasesShareTypesAndArity()
+  {
+    Assert.That(Query("SELECT CHAR_LENGTH('a🎈'), CHARACTER_LENGTH('東京'), LCASE('AÖ'), UCASE('aö'), NVL(NULL,5), IF(TRUE,1,2), POWER(2,3)"),
+        Is.EqualTo("2|2|aÖ|Aö|5|1|8"));
+    Assert.That(Query("SELECT typeof(NVL(NULL, CAST(2 AS NUMBER))), IF(NULL,1,2)"), Is.EqualTo("decimal|2"));
+    foreach (var call in new[] { "nvl(1)", "lcase()", "if(1)", "repeat(1)", "char_length(1,2)" })
+      Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT {call}"), call);
+  }
+
+  [Test]
+  public void ConditionalFunctionsOnlyEvaluateSelectedRows()
+  {
+    var calls = 0;
+    Database.CreateFunction("checked_value", 1, SqlType.Integer, a =>
+    {
+      ++calls;
+      Assert.That(a[0].Int64, Is.GreaterThan(0));
+      return a[0];
+    });
+    Assert.That(Query(@"SELECT IF(TRUE,7,unistr('\bad!')), IIF(FALSE,abs(-9223372036854775808),5), NVL(8,checked_value(-1))"),
+        Is.EqualTo("7|5|8"));
+    Assert.That(calls, Is.Zero);
+    Exec("CREATE TABLE t(id INTEGER, x INTEGER); INSERT INTO t VALUES (1,-2),(2,5),(3,NULL),(4,-4)");
+    Assert.That(Query("SELECT IF(x>0,checked_value(x),-1), IIF(x<0,checked_value(-x),-1), NVL(x,checked_value(id)) FROM t ORDER BY id"),
+        Is.EqualTo("-1|2|-2\n5|-1|5\n-1|-1|3\n-1|4|-4"));
+    Assert.That(calls, Is.EqualTo(4));
+    Assert.That(Query("SELECT sum(IF(value%2=0, value, -value)) FROM generate_series(1, 10000)"), Is.EqualTo("5000"));
+  }
+
+  [Test]
+  public void ConditionalNamesRespectUserOverrides()
+  {
+    Database.CreateFunction("iif", 3, SqlType.Integer, a => a[2]);
+    Database.CreateFunction("nvl", 2, SqlType.Integer, a => a[1]);
+    Assert.That(Query("SELECT IIF(TRUE,1,2), IF(TRUE,1,2), NVL(3,4), IFNULL(3,4)"), Is.EqualTo("2|1|4|3"));
+  }
+
+  [Test]
+  public void UnicodeStringsCountCodePointsAndCheckSizes()
+  {
+    Assert.That(Query("SELECT left('a🎈界',2),right('a🎈界',2),reverse('a🎈界'),repeat('🍋',3),replicate('é',2)"),
+        Is.EqualTo("a🎈|🎈界|界🎈a|🍋🍋🍋|éé"));
+    Assert.That(Query("SELECT left('abc',-1),right('abc',-1),left('abc',9223372036854775807),right('a',-9223372036854775808),repeat('x',-1),reverse(NULL)"),
+        Is.EqualTo("ab|bc|abc|||NULL"));
+    Assert.That(Query("SELECT repeat('',9223372036854775807),replicate(NULL,3),left('x',NULL),right('',0)"), Is.EqualTo("|NULL|NULL|"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT repeat('ab',9223372036854775807)")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.TooBig));
+  }
+
+  [Test]
+  public void UnicodeLiteralsRoundTrip()
+  {
+    Assert.That(Query(@"SELECT unistr('\0041\u0042\+01f388\U0001F388\\\uD83C\uDF88'), '\0041', unistr(NULL)"),
+        Is.EqualTo("AB🎈🎈\\🎈|\\0041|NULL"));
+    Assert.That(Query(@"SELECT unistr_quote('a\b'),unistr_quote('a''b'),unistr_quote(x'ff'),unistr_quote(NULL),unistr_quote(42)"),
+        Is.EqualTo(@"'a\b'|'a''b'|X'FF'|NULL|42"));
+    const string input = "a\nb\tc\\'🎈\0z";
+    var quoted = (string)Session.ExecuteScalar("SELECT unistr_quote(?)", input);
+    Assert.That(quoted, Is.EqualTo(@"unistr('a\u000ab\u0009c\\''🎈\u0000z')"));
+    Assert.That(Session.ExecuteScalar("SELECT " + quoted), Is.EqualTo(input));
+    foreach (var bad in new[] { @"\", @"\u12", @"\UFFFFFFFF", @"\+110000", @"\D800", @"\udfff", @"\uD800\0041", @"\n", @"\uZZZZ", "\\u123\0" })
+      Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT unistr(?)", bad), bad);
+  }
+}

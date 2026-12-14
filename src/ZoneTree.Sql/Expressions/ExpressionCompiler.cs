@@ -77,6 +77,9 @@ internal sealed class ExpressionCompiler
         return new VInList(Compile(i.Operand), i.Values.Select(Compile).ToArray(), i.Not, i.Collation, i.Values.All(v => v.IsConstant));
       case BoundLike l:
         return new VLike(Compile(l.Operand), Compile(l.Pattern), l.Escape == null ? null : Compile(l.Escape), l.Kind, l.Not, l.CaseSensitive);
+      case BoundFunction { Function: { Registered: false, Name: "iif" or "ifnull" } } f:
+        return new VConditional(Compile(f.Arguments[0]),
+            f.Arguments.Count == 3 ? Compile(f.Arguments[1]) : null, Compile(f.Arguments[^1]), f.Type);
       case BoundFunction f:
         return new VFunction(f.Function, f.Arguments.Select(Compile).ToArray());
       case BoundSubquery s:
