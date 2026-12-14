@@ -91,6 +91,98 @@ public sealed partial class SessionParallelismTests
   }
 
   [Test]
+  public void FilteredResultsFollowTheSessionAndKeepScanOrderAcrossResets()
+  {
+    const string Sql = "SELECT id, g FROM t WHERE g = ?1";
+    using var q = session.Prepare(Sql);
+    long[] Read(int group)
+    {
+      q.Reset();
+      q.Bind(1, group);
+      var ids = new List<long>();
+      while (q.Step())
+        ids.Add(q.GetInt64(0));
+      return [.. ids];
+    }
+
+    const string Range = "SELECT id, g FROM t WHERE g >= 1 AND g < 2";
+    Assert.That(ScanLoops(Range), Is.GreaterThan(1));
+    var expected = Enumerable.Range(1, RowCount).Where(id => id % 3 == 1).Select(id => (long)id).ToArray();
+    session.QueryMemoryLimit = 1 << 20;
+    q.Bind(1, 0);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(Read(1), Is.EqualTo(expected), "reset after one row");
+    Assert.That(Read(4), Is.Empty);
+    session.QueryMemoryLimit = 64;
+    Assert.That(Read(1), Is.EqualTo(expected), "restart serially when the result does not fit");
+    session.QueryMemoryLimit = 0;
+    session.MaxDegreeOfParallelism = 1;
+    Assert.That(ScanLoops(Range), Is.EqualTo(1));
+    Assert.That(Read(1), Is.EqualTo(expected));
+    session.MaxDegreeOfParallelism = 4;
+    Assert.That(Read(1), Is.EqualTo(expected));
+
+    session.Execute("BEGIN IMMEDIATE");
+    session.Execute("UPDATE t SET g = 4 WHERE id = 1");
+    Assert.That(ScanLoops(Range), Is.EqualTo(1));
+    Assert.That(Read(4), Is.EqualTo(new long[] { 1 }), "read the transaction's own write");
+    session.Execute("ROLLBACK");
+  }
+
+  [Test]
+  public void FilteredResultsKeepTheSnapshotWhenAnotherSessionUpdatesAnOverflowValue()
+  {
+    session.Execute("ALTER TABLE t ADD COLUMN note TEXT");
+    var text = new string('a', 8192);
+    session.Execute("UPDATE t SET note = ? WHERE id = 19999", text);
+    const string Sql = "SELECT id, note FROM t WHERE g = 1";
+    Assert.That(ScanLoops(Sql), Is.GreaterThan(1));
+    using var q = session.Prepare(Sql);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.IsNull(1), Is.True);
+    using var writer = db.OpenSession();
+    writer.Execute("UPDATE t SET note = 'changed' WHERE id = 19999");
+    string last = null;
+    while (q.Step())
+      last = q.GetString(1);
+    Assert.That(last, Is.EqualTo(text));
+    q.Reset();
+    Assert.That(session.ExecuteScalar("SELECT note FROM t WHERE id = 19999"), Is.EqualTo("changed"));
+  }
+
+  [Test]
+  public void ResultWorkersCountTowardsPlanRetention()
+  {
+    db.Options.PlanBufferLimit = 256 * 1024;
+    using var q = session.Prepare("SELECT id FROM t WHERE g = 1");
+    session.MaxDegreeOfParallelism = 1;
+    Assert.That(q.Step(), Is.True);
+    q.Reset();
+    Assert.That(q.HoldsPlan, Is.True);
+    session.MaxDegreeOfParallelism = 4;
+    Assert.That(q.Step(), Is.True);
+    q.Reset();
+    Assert.That(q.HoldsPlan, Is.False);
+  }
+
+  [Test]
+  public void InterruptStopsReadingBufferedPartitions()
+  {
+    using var q = session.Prepare("SELECT id FROM t WHERE g = 1");
+    Assert.That(q.Step(), Is.True);
+    session.Interrupt();
+    var e = Assert.Throws<ZoneTreeSqlException>(() =>
+    {
+      while (q.Step())
+      {
+      }
+    });
+    Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    q.Reset();
+    Assert.That(q.Step(), Is.True);
+  }
+
+  [Test]
   public void AJoinsBuildSideFollowsTheSessionsDegree()
   {
     // The database's option runs serially; a session that raises its degree gathers a build side in parallel.

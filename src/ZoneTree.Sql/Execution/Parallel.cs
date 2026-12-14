@@ -20,7 +20,8 @@ internal static class RangeSplitter
   const long MinimumRecordsPerPartition = 16_384;
 
   /// <summary>Split keys strictly inside (lower, upper), ascending; empty when the range is too small.</summary>
-  public static List<StoreKey> Split(ExecContext context, StoreKey lower, StoreKey upper, int maximumPartitions)
+  public static List<StoreKey> Split(ExecContext context, StoreKey lower, StoreKey upper, int maximumPartitions,
+      bool filteredResult = false)
   {
     var database = context.Database;
     var forced = database.Options.ForceParallelPartitions;
@@ -29,9 +30,11 @@ internal static class RangeSplitter
     try
     {
       var records = Storage.Segments.Count(database.Store, in lower, in upper);
-      if (records < database.Options.ParallelScanThreshold)
+      if (records < (filteredResult ? database.Options.FilteredScanThreshold : database.Options.ParallelScanThreshold))
         return [];
-      var parts = (int)Math.Min(maximumPartitions, records / MinimumRecordsPerPartition);
+      // An early filter can discard most of a batch before decoding its keys.
+      var minimum = filteredResult ? DataChunk.DefaultCapacity : MinimumRecordsPerPartition;
+      var parts = (int)Math.Min(maximumPartitions, records / minimum);
       if (parts < 2)
         return [];
       return Storage.Segments.Split(database.Store, in lower, in upper, parts);
@@ -164,7 +167,8 @@ internal static class ParallelScan
   /// The partitions of the scan a pipeline reads, for this execution; null when the query
   /// must run serially: a writing transaction, parallelism off, or a small range.
   /// </summary>
-  public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree)
+  public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree,
+      bool filteredResult = false)
   {
     degree = Degree(context);
     // Inside a worker a query runs serially: its operators were planned for one thread.
@@ -176,7 +180,7 @@ internal static class ParallelScan
     var ranges = scan.PlanRanges(context);
     if (ranges.Count == 0)
       return null;
-    var splits = RangeSplitter.Split(context, ranges[0].Lower, ranges[^1].Upper, degree * 4);
+    var splits = RangeSplitter.Split(context, ranges[0].Lower, ranges[^1].Upper, degree * 4, filteredResult);
     if (splits.Count == 0)
       return null;
     var partitions = new List<(StoreKey?, StoreKey?)>(splits.Count + 1);
@@ -869,7 +873,7 @@ internal static class ParallelSort
 /// <summary>
 /// The rows of a pipeline over a large table scan, read in parallel and returned in the
 /// serial order: partitions are key ranges in key order, and their rows come out
-/// partition by partition. Used for a hash join's build side, which reads all its input.
+/// partition by partition. Used for a hash join's build side and for selective query results.
 /// </summary>
 /// <remarks>
 /// Copies of the pipeline are planned on first parallel use. That happens only outside
@@ -877,6 +881,14 @@ internal static class ParallelSort
 /// </remarks>
 internal sealed class ParallelGatherOp : Operator
 {
+  // Bound the rows held before the first Step even when the session has no memory limit.
+  internal const long MaxResultBytes = 1L << 20;
+
+  readonly bool filteredResult;
+
+  /// <summary>Copies of the result pipeline retained by this plan, including the serial one.</summary>
+  public int PipelineCount => 1 + pipelines.Count;
+
   readonly Func<Operator> factory;
 
   readonly Operator serial;
@@ -900,11 +912,13 @@ internal sealed class ParallelGatherOp : Operator
 
   DataChunk output;
 
-  public ParallelGatherOp(Func<Operator> factory, List<Expressions.VSubquery> sharedSubqueries)
+  public ParallelGatherOp(Operator serial, Func<Operator> factory, List<Expressions.VSubquery> sharedSubqueries,
+      bool filteredResult = false)
   {
+    this.serial = serial;
     this.factory = factory;
     this.sharedSubqueries = sharedSubqueries;
-    serial = factory();
+    this.filteredResult = filteredResult;
     Types = serial.Types;
   }
 
@@ -912,14 +926,14 @@ internal sealed class ParallelGatherOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    var partitions = ParallelScan.InWorker ? null : ParallelScan.Partitions(context, serial, out var degree);
+    var partitions = ParallelScan.Partitions(context, serial, out var degree, filteredResult);
     useSerial = partitions == null;
     if (useSerial)
     {
       serial.Open(context);
       return;
     }
-    var workers = Math.Min(ParallelScan.Degree(context), partitions.Count);
+    var workers = Math.Min(degree, partitions.Count);
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
@@ -941,7 +955,10 @@ internal sealed class ParallelGatherOp : Operator
     var memory = context.Memory;
     var rowBytes = MemoryEstimate.RowBytes(Types);
     var hasBytes = MemoryEstimate.HasBytes(Types);
-    var reserved = new long[partitions.Count];
+    var remaining = MaxResultBytes;
+    var reserved = memory == null ? null : new long[partitions.Count];
+    charges = reserved;
+    chargedMemory = memory;
     var overBudget = false;
     try
     {
@@ -951,26 +968,29 @@ internal sealed class ParallelGatherOp : Operator
           return;
         var op = used[w];
         ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper);
-        var rows = new ColumnStore(Types);
+        ColumnStore rows = null;
         op.Open(worker);
         try
         {
           DataChunk chunk;
-          while ((chunk = op.Next(worker)) != null)
+          while (!Volatile.Read(ref overBudget) && (chunk = op.Next(worker)) != null)
           {
             if (chunk.Count == 0)
               continue;
-            if (memory != null)
+            if (filteredResult || memory != null)
             {
               // Rows held for the consumer: past the budget the gather gives way to a serial read.
               var bytes = MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, rowBytes, hasBytes);
-              if (!memory.TryReserve(bytes))
+              if ((filteredResult && Interlocked.Add(ref remaining, -bytes) < 0) ||
+                  (memory != null && !memory.TryReserve(bytes)))
               {
                 Volatile.Write(ref overBudget, true);
                 return;
               }
-              reserved[p] += bytes;
+              if (reserved != null)
+                reserved[p] += bytes;
             }
+            rows ??= new ColumnStore(Types, filteredResult ? Math.Max(256, chunk.Count) : 1024);
             rows.Append(chunk);
           }
         }
@@ -989,14 +1009,11 @@ internal sealed class ParallelGatherOp : Operator
     if (overBudget)
     {
       // The serial pipeline streams its rows instead of holding them.
-      memory.Release(reserved.Sum());
-      results = null;
+      ReleaseResults();
       useSerial = true;
       serial.Open(context);
       return;
     }
-    charges = memory == null ? null : reserved;
-    chargedMemory = memory;
     part = 0;
     position = 0;
   }
@@ -1005,7 +1022,9 @@ internal sealed class ParallelGatherOp : Operator
   {
     if (useSerial)
       return serial.Next(context);
-    while (part < results.Length && position >= results[part].Count)
+    if (filteredResult)
+      context.CheckCancellation();
+    while (part < results.Length && (results[part] == null || position >= results[part].Count))
     {
       results[part] = null;
       if (charges != null)
@@ -1019,6 +1038,12 @@ internal sealed class ParallelGatherOp : Operator
     if (part >= results.Length)
       return null;
     var rows = results[part];
+    if (filteredResult && rows.Count <= DataChunk.DefaultCapacity)
+    {
+      // The partition owns these vectors until the next call. Hand them straight to the reader.
+      position = rows.Count;
+      return new DataChunk(rows.Columns, rows.Count);
+    }
     var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
     output ??= NewChunk(Types);
     ResetNulls(output);
@@ -1033,8 +1058,18 @@ internal sealed class ParallelGatherOp : Operator
   {
     if (useSerial)
       serial.Close();
+    ReleaseResults();
+  }
+
+  void ReleaseResults()
+  {
+    // A caller can reset or dispose a reader before it reaches the last partition.
+    if (charges != null)
+      chargedMemory.Release(charges.Sum());
+    charges = null;
+    chargedMemory = null;
     results = null;
   }
 
-  public override string Describe() => serial.Describe();
+  public override string Describe() => filteredResult ? (useSerial ? "GATHER (serial)" : "GATHER") : serial.Describe();
 }

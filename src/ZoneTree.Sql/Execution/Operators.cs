@@ -216,6 +216,8 @@ internal sealed class FilterOp : Operator
     Types = input.Types;
   }
 
+  public Operator Input => input;
+
   public override IEnumerable<Operator> Children => [input];
 
   protected override void OpenCore(ExecContext context) => input.Open(context);

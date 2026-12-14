@@ -153,8 +153,8 @@ public sealed class ZoneTreeSqlOptions
   public long ScanCacheBudget { get; set; } = long.MaxValue;
 
   /// <summary>
-  /// Threads a read-only query may scan with: aggregates and sorts over a large scan
-  /// split it into key ranges read in parallel. 1 turns parallel scans off. It is read as
+  /// Threads a read-only query may scan with. Selective filters, aggregates and sorts can
+  /// split a scan into key ranges read in parallel. 1 turns parallel scans off. It is read as
   /// a degree from 1 to 1,024, the bound a session's degree is set within: a value below
   /// reads as 1, and one above as 1,024.
   /// </summary>
@@ -169,8 +169,19 @@ public sealed class ZoneTreeSqlOptions
   /// <summary><see cref="MaxDegreeOfParallelism"/> as it is read: from 1 to <see cref="DegreeOfParallelismLimit"/>.</summary>
   internal int DegreeOfParallelism => Math.Clamp(MaxDegreeOfParallelism, 1, DegreeOfParallelismLimit);
 
-  /// <summary>Stored records a scan must span before it runs in parallel.</summary>
-  public long ParallelScanThreshold { get; set; } = 100_000;
+  long? parallelScanThreshold;
+
+  /// <summary>
+  /// Stored records a scan must span before it runs in parallel. The default is 100_000,
+  /// or 8_192 for selective filters returning plain columns. Setting this overrides both.
+  /// </summary>
+  public long ParallelScanThreshold
+  {
+    get => parallelScanThreshold ?? 100_000;
+    set => parallelScanThreshold = value;
+  }
+
+  internal long FilteredScanThreshold => parallelScanThreshold ?? 8_192;
 
   /// <summary>
   /// The longest TEXT or BLOB value, in bytes, that a row holds inline. A longer value is stored

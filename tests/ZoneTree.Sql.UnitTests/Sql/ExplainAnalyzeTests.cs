@@ -93,6 +93,51 @@ public sealed partial class ExplainAnalyzeTests
   }
 
   [Test]
+  public void OnlySelectiveFullScansGatherQueryResults()
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, MaxDegreeOfParallelism = 4 });
+    using var s = Load(db);
+    const string Sql = "SELECT id, v FROM t WHERE g = 7 AND v > 500";
+    var plan = Plan(s, "EXPLAIN ANALYZE " + Sql);
+    Assert.That(plan[0].Detail, Does.StartWith("GATHER"));
+    Assert.That(Measure(Find(plan, "SCAN t")).Loops, Is.GreaterThan(1));
+    Assert.That(Measure(plan[0]).Rows, Is.EqualTo(s.ExecuteScalar("SELECT count(*) FROM t WHERE g = 7 AND v > 500")));
+    foreach (var sql in new[]
+    {
+      Sql + " LIMIT 1",
+      "SELECT id FROM t WHERE g <> 2",
+      "SELECT id + 1 FROM t WHERE g = 7",
+      "SELECT id FROM t WHERE g = 7 AND v IN (SELECT v FROM t WHERE id = 1)",
+      "SELECT id FROM t WHERE id BETWEEN 10 AND 20 AND g = 7",
+    })
+      Assert.That(Plan(s, "EXPLAIN " + sql).Any(r => r.Detail.StartsWith("GATHER", StringComparison.Ordinal)), Is.False, sql);
+
+    db.Options.ParallelScanThreshold = 100_000;
+    Assert.That(Measure(Find(Plan(s, "EXPLAIN ANALYZE " + Sql), "SCAN t")).Loops, Is.EqualTo(1));
+    s.Execute("CREATE INDEX t_g ON t(g)");
+    db.Options.ParallelScanThreshold = 0;
+    Assert.That(Plan(s, "EXPLAIN " + Sql)[0].Detail, Does.Not.StartWith("GATHER"));
+  }
+
+  [Test]
+  public void AResultThatOutgrowsTheEstimateStreamsWithoutLosingRows()
+  {
+    using var db = Open(parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, note TEXT)");
+    s.Execute("INSERT INTO t SELECT value, 1, repeat('x', 128) FROM generate_series(1, 10000)");
+    const string Sql = "SELECT id, note FROM t WHERE g = 1";
+    var plan = Plan(s, "EXPLAIN ANALYZE " + Sql);
+    Assert.That(plan[0].Detail, Does.StartWith("GATHER (serial)"));
+    Assert.That(Measure(plan[0]).Rows, Is.EqualTo(10_000));
+    using var q = s.Prepare(Sql);
+    var ids = new List<long>();
+    while (q.Step())
+      ids.Add(q.GetInt64(0));
+    Assert.That(ids, Is.EqualTo(Enumerable.Range(1, 10_000).Select(id => (long)id)));
+  }
+
+  [Test]
   public void TopNPrunesOnlyDirectColumnScans()
   {
     using var db = Open(parallel: false);

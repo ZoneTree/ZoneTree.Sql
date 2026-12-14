@@ -1151,14 +1151,24 @@ applications that must bound a statement's memory.
 
 ### 9.6 Parallel query (phase 7)
 
-Morsel-driven: pipelines split their sources into key ranges and run on worker threads. The split points come
-from engine ask E6. Parallel scans inside a read-write transaction need E8.
+Parallel scans divide a table into key ranges. Each worker reads the statement's snapshot. If a
+worker cannot acquire that snapshot, the statement uses its original transaction and runs serially.
+Scans in read-write transactions also run serially.
 
 - **Split points and row estimates** come from ZoneTree's `GetSplitKeys` and `CountRecords`, over every segment:
   the disk segments from their sparse arrays, and the mutable and read-only segments in memory from a walk of
   their leaves without locks. A table just loaded, whose rows are not merged to disk yet, is estimated and
   scanned in parallel as one on disk would be. The counts are estimates: a row in several segments, and every
   version a snapshot still needs, counts once in each.
+- **Selective filters** can use `GATHER` to return plain columns from a full table scan in key order.
+  The scan must be able to test all comparisons before decoding the key. The planner expects at most
+  25% of the rows to qualify. The default threshold is 8_192 records for these scans and 100_000 for
+  other parallel scans. Setting `ParallelScanThreshold` overrides both defaults.
+  - Workers buffer matching rows before the first row reaches the caller. If the estimated size of those
+    rows exceeds 1 MiB or the statement's remaining memory budget, the engine discards the buffered rows
+    and streams the scan serially. `EXPLAIN ANALYZE` reports `GATHER (serial)` for a serial execution.
+  - An index seek, a `LIMIT`, a computed result or a subquery in the filter keeps its existing plan.
+    This avoids evaluating user functions twice on a restart and lets a limited scan stop early.
 - **Degree of parallelism:** `ZoneTreeSqlOptions.MaxDegreeOfParallelism` (default the processor count, up to
   16) is the threads one statement execution may run on, the calling thread included; 1 runs everything
   serially. Each session has its own, `ZoneTreeSqlSession.MaxDegreeOfParallelism`, which follows the option

@@ -16,7 +16,12 @@ internal abstract class ExecutablePlan
   /// of each operator, each value its type's size and a null flag. A statement lets go of a plan past
   /// ZoneTreeSqlOptions.PlanBufferLimit when an execution ends.
   /// </summary>
-  public long BufferBytes { get; set; }
+  public long BufferBytes
+  {
+    // A result gather creates its worker copies lazily, after the plan was sized.
+    get => this is QueryPlan { Root: ParallelGatherOp gather } ? field * gather.PipelineCount : field;
+    set;
+  }
 }
 
 internal sealed class QueryPlan : ExecutablePlan
@@ -172,7 +177,7 @@ internal sealed partial class Planner
           Require(q.Plan, AllColumns(q.Plan));
           if (ResultReferences)
             LeaveResultValues(q.Plan);
-          plan = new QueryPlan { Bound = q, Root = BuildOperator(q.Plan), Columns = q.Columns };
+          plan = new QueryPlan { Bound = q, Root = BuildQueryRoot(q.Plan), Columns = q.Columns };
           break;
         }
       case BoundInsert i:
@@ -714,6 +719,28 @@ internal sealed partial class Planner
   }
 
   /// <summary>
+  /// Gather a selective full scan in key order. Only plain columns over a single early
+  /// filter qualify. Its comparisons read stored fields and constants or parameters, so
+  /// restarting serially on a budget miss cannot repeat a function call or a subquery.
+  /// </summary>
+  Operator BuildQueryRoot(LogicalNode node)
+  {
+    var built = BuildOperator(node);
+    if (database == null || node is not LogicalProject { Input: LogicalFilter { Input: LogicalScan } filter } ||
+        built is not ProjectOp { ColumnSource: FilterOp { Input: TableScanOp scan } } ||
+        !scan.Seek.IsFullScan || !scan.Forward || scan.Comparisons == null)
+      return built;
+
+    var rows = TableRows(scan.Table);
+    if (rows < database.Options.FilteredScanThreshold)
+      return built;
+    var fraction = Selectivity(filter.Predicate, scan.Table, rows);
+    if (fraction > 0.25 || rows * fraction * MemoryEstimate.RowBytes(built.Types) > ParallelGatherOp.MaxResultBytes)
+      return built;
+    return new ParallelGatherOp(built, () => BuildOperator(node), [], filteredResult: true);
+  }
+
+  /// <summary>
   /// A hash join's build side, read in parallel when it is a pipeline over a table large
   /// enough to split; built holds the side, already planned once. Whether it is read in
   /// parallel is decided per execution, by the session's degree (ParallelScan.Partitions).
@@ -729,18 +756,8 @@ internal sealed partial class Planner
       scan = scan.Inputs.Single();
     if (scan is not LogicalScan s || TableRows(s.Table) < database.Options.ParallelScanThreshold)
       return built;
-    var first = built;
     var shared = new List<VSubquery>();
-    return new ParallelGatherOp(() =>
-    {
-      if (first != null)
-      {
-        var op = first;
-        first = null;
-        return op;
-      }
-      return BuildPartition(() => Project(BuildSide(node, predicates)), shared);
-    }, shared);
+    return new ParallelGatherOp(built, () => BuildPartition(() => Project(BuildSide(node, predicates)), shared), shared);
   }
 
   /// <summary>Filters, projections and trims of one table scan, reading only the row.</summary>
