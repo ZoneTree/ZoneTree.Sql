@@ -4,7 +4,7 @@ With default parallelism, **ZoneTree.Sql had lower median latency than SQLite
 on all 24 warm queries** in both prepared and ad hoc runs. It also led on
 the two extra `SELECT *` cases. Results matched across all 191 inputs.
 
-The largest speedup came from grouping **609,283 Northwind order lines**
+The largest speedup came from grouping **609_283 Northwind order lines**
 by product. With a prepared statement, ZoneTree.Sql took **4.76 ms** and
 SQLite took **173.18 ms**, a **36.4× speedup**. SQLite led on all three
 [first queries after reopening](#first-query-after-reopening).
@@ -13,15 +13,15 @@ SQLite took **173.18 ms**, a **36.4× speedup**. SQLite led on all three
 
 ## Reporting and analytics
 
-ZoneTree.Sql calculated the gross amount for **16,282 orders in 6.96 ms**,
+ZoneTree.Sql calculated the gross amount for **16_282 orders in 6.96 ms**,
 including the time to read every total. SQLite took 83.67 ms. On Employees,
-finding the highest salary for each of 300,024 people took **22.72 ms** in
+finding the highest salary for each of 300_024 people took **22.72 ms** in
 ZoneTree.Sql and 164.72 ms in SQLite.
 
 ![Prepared reports and scans. ZoneTree.Sql speedups range from 1.09× for filtering salaries to 36.42× for grouping order lines by product.](images/query-analytics.svg)
 
-The engines were closest when filtering current salaries above 100,000 (E5).
-Both engines returned 17,497 rows. With ad hoc SQL they finished within 2% of each other.
+The engines were closest when filtering current salaries above 100_000 (E5).
+Both engines returned 17_497 rows. With ad hoc SQL they finished within 2% of each other.
 
 ## Primary key lookups
 
@@ -48,11 +48,11 @@ The readers cycled through the same 16 film ranges, 12 orders or 16 employees.
 
 | Readers | S3 ZoneTree.Sql | S3 SQLite | N4 ZoneTree.Sql | N4 SQLite | E1 ZoneTree.Sql | E1 SQLite |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 | 477,244 | 380,647 | 119,361 | 97,123 | 7,250,251 | 993,200 |
-| 4 | 928,270 | 796,335 | 235,808 | 196,038 | 14,738,952 | 1,851,656 |
-| 8 | 1,779,781 | 1,485,364 | 430,433 | 378,954 | 25,676,642 | 2,810,316 |
-| 16 | 3,364,361 | 2,473,582 | 909,699 | 749,219 | 27,881,537 | 2,483,894 |
-| 20 | 4,168,827 | 2,559,742 | 1,138,652 | 913,492 | 29,057,174 | 2,442,516 |
+| 2 | 477_244 | 380_647 | 119_361 | 97_123 | 7_250_251 | 993_200 |
+| 4 | 928_270 | 796_335 | 235_808 | 196_038 | 14_738_952 | 1_851_656 |
+| 8 | 1_779_781 | 1_485_364 | 430_433 | 378_954 | 25_676_642 | 2_810_316 |
+| 16 | 3_364_361 | 2_473_582 | 909_699 | 749_219 | 27_881_537 | 2_483_894 |
+| 20 | 4_168_827 | 2_559_742 | 1_138_652 | 913_492 | 29_057_174 | 2_442_516 |
 
 </details>
 
@@ -104,9 +104,9 @@ by ZoneTree.Sql's median before rounding.
 | N2 | Line by order and product ID | 1 | 0.229 µs | 1.716 µs | 0.298 µs | 2.961 µs |
 | N3 | Lines for one order | 3–77 | 4.949 µs | 11.25 µs | 5.165 µs | 12.45 µs |
 | N4 | Order, customer, lines and products | 3–77 | 15.41 µs | 21.50 µs | 15.82 µs | 26.27 µs |
-| N5 | Orders placed in 2016 | 1,506 | 468.26 µs | 967.56 µs | 467.19 µs | 954.81 µs |
+| N5 | Orders placed in 2016 | 1_506 | 468.26 µs | 967.56 µs | 467.19 µs | 954.81 µs |
 | N6 | Quantity by product | 77 | 4.76 ms | 173.18 ms | 4.71 ms | 183.09 ms |
-| N7 | Gross amount by order | 16,282 | 6.96 ms | 83.67 ms | 6.78 ms | 84.72 ms |
+| N7 | Gross amount by order | 16_282 | 6.96 ms | 83.67 ms | 6.78 ms | 84.72 ms |
 | N8 | Top 10 customers by net revenue | 10 | 14.54 ms | 169.14 ms | 13.72 ms | 167.62 ms |
 
 </details>
@@ -120,8 +120,8 @@ by ZoneTree.Sql's median before rounding.
 | E2 | One employee’s salary history | 2–17 | 1.812 µs | 3.834 µs | 1.948 µs | 5.202 µs |
 | E3 | Latest salary by employee ID | 1 | 0.599 µs | 1.644 µs | 0.699 µs | 3.010 µs |
 | E4 | Average salary across all records | 1 | 8.28 ms | 42.80 ms | 8.42 ms | 43.19 ms |
-| E5 | Current salaries above 100,000 | 17,497 | 81.17 ms | 88.55 ms | 87.85 ms | 89.17 ms |
-| E6 | Highest salary per employee | 300,024 | 22.72 ms | 164.72 ms | 21.93 ms | 164.37 ms |
+| E5 | Current salaries above 100_000 | 17_497 | 81.17 ms | 88.55 ms | 87.85 ms | 89.17 ms |
+| E6 | Highest salary per employee | 300_024 | 22.72 ms | 164.72 ms | 21.93 ms | 164.37 ms |
 | E7 | 100 highest salary records | 100 | 9.90 ms | 78.35 ms | 9.60 ms | 78.38 ms |
 | E8 | Current average salary by department | 9 | 28.38 ms | 234.91 ms | 29.72 ms | 236.31 ms |
 
@@ -139,31 +139,31 @@ do not measure total memory use.
 | ID | Prepared ZT | Prepared SQLite | Ad hoc ZT | Ad hoc SQLite |
 | --- | ---: | ---: | ---: | ---: |
 | S1 | 9.8 | 0 | 560.1 | 0 |
-| S1w | 0 | 0 | 560 | 3,640 |
+| S1w | 0 | 0 | 560 | 3_640 |
 | S2 | 67 | 0 | 627 | 0 |
 | S3 | 147.5 | 0 | 707.5 | 0 |
-| S3w | 147.5 | 0 | 707.5 | 3,696 |
+| S3w | 147.5 | 0 | 707.5 | 3_696 |
 | S4 | 176.6 | 0 | 701 | 0 |
 | S5 | 235.1 | 0 | 700 | 0 |
 | S6 | 216 | 0 | 776 | 0 |
-| S7 | 814 | 0 | 1,374 | 2,640 |
-| S8 | 1,624 | 0 | 2,184 | 0 |
+| S7 | 814 | 0 | 1_374 | 2_640 |
+| S8 | 1_624 | 0 | 2_184 | 0 |
 | N1 | 67.5 | 0 | 592 | 0 |
 | N2 | 1.9 | 0 | 560 | 0 |
 | N3 | 173.3 | 0 | 733.3 | 0 |
-| N4 | 431 | 0 | 949.3 | 4,344 |
+| N4 | 431 | 0 | 949.3 | 4_344 |
 | N5 | 56 | 0 | 616 | 0 |
-| N6 | 500,616 | 14,622,944 | 498,680 | 14,622,944 |
-| N7 | 194,960 | 0 | 195,304 | 0 |
-| N8 | 9,602,528 | 26,605,576 | 9,604,792 | 26,614,040 |
+| N6 | 500_616 | 14_622_944 | 498_680 | 14_622_944 |
+| N7 | 194_960 | 0 | 195_304 | 0 |
+| N8 | 9_602_528 | 26_605_576 | 9_604_792 | 26_614_040 |
 | E1 | 3.5 | 0 | 560 | 0 |
 | E2 | 136 | 0 | 696 | 0 |
 | E3 | 61 | 0 | 621 | 0 |
-| E4 | 215,564 | 0 | 215,864 | 0 |
-| E5 | 64,368 | 0 | 64,928 | 0 |
-| E6 | 217,336 | 0 | 217,480 | 0 |
-| E7 | 1,692,920 | 20,160 | 1,693,544 | 20,160 |
-| E8 | 14,608,716 | 8,535,312 | 14,607,008 | 8,543,048 |
+| E4 | 215_564 | 0 | 215_864 | 0 |
+| E5 | 64_368 | 0 | 64_928 | 0 |
+| E6 | 217_336 | 0 | 217_480 | 0 |
+| E7 | 1_692_920 | 20_160 | 1_693_544 | 20_160 |
+| E8 | 14_608_716 | 8_535_312 | 14_607_008 | 8_543_048 |
 
 </details>
 

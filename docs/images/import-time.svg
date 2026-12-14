@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="390" viewBox="0 0 1060 390" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
+  <title id="title">SQL import time</title>
+  <desc id="desc">Milliseconds from startup through shutdown for each database. The percentage is the change for ztsql relative to sqlite3.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop offset="0" stop-color="#132741" />
+      <stop offset="1" stop-color="#091523" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1060.00" height="390" rx="20" fill="url(#bg)" />
+  <text x="36" y="50" fill="#f4f8ff" font-size="30" font-weight="700" text-anchor="start">SQL import time</text>
+  <text x="36" y="81" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="start">Milliseconds from startup through shutdown   ·   Median of 9 trials   ·   Lower is better</text>
+  <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
+  <text x="36" y="140" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="start">Database</text>
+  <text x="747" y="140" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">ztsql</text>
+  <text x="864" y="140" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">sqlite3</text>
+  <text x="955" y="140" fill="#adc1d9" font-size="16" font-weight="600" text-anchor="middle">ztsql vs. sqlite3</text>
+  <line x1="225.0" x2="225.0" y1="155" y2="360" stroke="#2a4059" />
+  <text x="225" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">0</text>
+  <line x1="291.3333333333333" x2="291.3333333333333" y1="155" y2="360" stroke="#2a4059" />
+  <text x="291.333" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">1_000</text>
+  <line x1="357.66666666666663" x2="357.66666666666663" y1="155" y2="360" stroke="#2a4059" />
+  <text x="357.667" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">2_000</text>
+  <line x1="424.0" x2="424.0" y1="155" y2="360" stroke="#2a4059" />
+  <text x="424" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">3_000</text>
+  <line x1="490.3333333333333" x2="490.3333333333333" y1="155" y2="360" stroke="#2a4059" />
+  <text x="490.333" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">4_000</text>
+  <line x1="556.6666666666667" x2="556.6666666666667" y1="155" y2="360" stroke="#2a4059" />
+  <text x="556.667" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">5_000</text>
+  <line x1="623.0" x2="623.0" y1="155" y2="360" stroke="#2a4059" />
+  <text x="623" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">6_000</text>
+  <text x="36" y="183" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Sakila</text>
+  <text x="36" y="205" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">46_273 rows</text>
+  <rect x="225" y="169" width="12.54" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="188" width="8.26" height="13" rx="4" fill="#ffba76" />
+  <text x="747" y="192" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">189</text>
+  <text x="864" y="192" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">124</text>
+  <rect x="895" y="166" width="120.00" height="38" rx="9" fill="#1c364b" />
+  <text x="955" y="192" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+51.9%</text>
+  <text x="36" y="255" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Northwind</text>
+  <text x="36" y="277" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">625_890 rows</text>
+  <rect x="225" y="241" width="50.40" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="260" width="78.68" height="13" rx="4" fill="#ffba76" />
+  <text x="747" y="264" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">760</text>
+  <text x="864" y="264" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">1_186</text>
+  <rect x="895" y="238" width="120.00" height="38" rx="9" fill="#1c364b" />
+  <text x="955" y="264" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">−35.9%</text>
+  <text x="36" y="327" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Employees</text>
+  <text x="36" y="349" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">3_919_015 rows</text>
+  <rect x="225" y="313" width="280.79" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="332" width="366.16" height="13" rx="4" fill="#ffba76" />
+  <text x="747" y="336" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">4_233</text>
+  <text x="864" y="336" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">5_520</text>
+  <rect x="895" y="310" width="120.00" height="38" rx="9" fill="#1c364b" />
+  <text x="955" y="336" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">−23.3%</text>
+</svg>

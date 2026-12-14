@@ -10,6 +10,8 @@ Please also familiarize yourself with our [Code of Conduct](CODE_OF_CONDUCT.md) 
 
 [docs/plan.md](../docs/plan.md) holds the goals and the roadmap, [docs/design.md](../docs/design.md) the technical design, and [docs/perf.md](../docs/perf.md) the measured performance.
 
+In Markdown prose, tables and charts, use underscores between groups of three digits and a dot for decimals, as in `1_234_567.89`. Keep commands and code examples valid in their original syntax.
+
 ## Building
 
 `dotnet build -c Release` and `dotnet test -c Release` run from the repository root.

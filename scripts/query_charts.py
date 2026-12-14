@@ -3,6 +3,8 @@ import csv
 import math
 import xml.etree.ElementTree as ET
 
+from bench_charts import Chart, GOLD, MINT, MUTED, WHITE, scale
+
 
 LOOKUPS = {
     "S1": "Film title by ID",
@@ -23,8 +25,6 @@ ANALYTICS = {
 CONCURRENT = {"S3": "50 film IDs", "N4": "Order details", "E1": "Employee name"}
 READERS = (2, 4, 8, 16, 20)
 ENGINES = ("ZoneTree", "SQLite")
-MINT, GOLD = "#53e5c1", "#ffba76"
-WHITE, MUTED, GRID = "#f4f8ff", "#adc1d9", "#2a4059"
 
 
 def measurements(path, metric, queries, counts):
@@ -45,49 +45,6 @@ def measurements(path, metric, queries, counts):
         raise SystemExit(f"Cannot draw charts from {path} ({error}). Run the full query benchmark first.") from error
 
 
-class Chart:
-    def __init__(self, height, title, subtitle, description):
-        self.svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", width="1060",
-                              height=str(height), viewBox=f"0 0 1060 {height}", role="img",
-                              **{"aria-labelledby": "title desc", "font-family": "Inter, Arial, sans-serif"})
-        ET.SubElement(self.svg, "title", id="title").text = title
-        ET.SubElement(self.svg, "desc", id="desc").text = description
-        bg = ET.SubElement(ET.SubElement(self.svg, "defs"), "linearGradient", id="bg", x2="1", y2="1")
-        for offset, color in (("0", "#132741"), ("1", "#091523")):
-            ET.SubElement(bg, "stop", offset=offset, **{"stop-color": color})
-        self.rect(0, 0, 1060, height, "url(#bg)", 20)
-        self.text(36, 50, title, 30, WHITE, 700)
-        self.text(36, 81, subtitle, 17)
-        self.line(36, 105, 1024, 105)
-
-    def rect(self, x, y, width, height, color, radius):
-        ET.SubElement(self.svg, "rect", x=f"{x:g}", y=f"{y:g}", width=f"{width:.2f}",
-                      height=str(height), rx=str(radius), fill=color)
-
-    def text(self, x, y, value, size=16, color=MUTED, weight=400, anchor="start"):
-        ET.SubElement(self.svg, "text", x=f"{x:g}", y=f"{y:g}", fill=color,
-                      **{"font-size": str(size), "font-weight": str(weight), "text-anchor": anchor}).text = str(value)
-
-    def line(self, x1, y1, x2, y2):
-        ET.SubElement(self.svg, "line", x1=str(x1), x2=str(x2), y1=str(y1), y2=str(y2), stroke=GRID)
-
-    def point(self, x, y, color):
-        if color == MINT:
-            ET.SubElement(self.svg, "circle", cx=f"{x:.2f}", cy=f"{y:.2f}", r="5", fill=color)
-        else:
-            self.rect(x - 4.5, y - 4.5, 9, 9, color, 1)
-
-    def render(self):
-        ET.indent(self.svg)
-        return ET.tostring(self.svg, encoding="unicode") + "\n"
-
-
-def scale(maximum):
-    """Round up to a readable axis limit, keeping the baseline at zero."""
-    unit = 10 ** math.floor(math.log10(maximum))
-    return next(tick * unit for tick in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if tick * unit >= maximum)
-
-
 def latency(data, queries, title, unit, divisor, precision):
     limit = scale(max(max(data[q, 1]) for q in queries) / divisor)
     height = 166 + 54 * len(queries)
@@ -101,7 +58,7 @@ def latency(data, queries, title, unit, divisor, precision):
     for i in range(divisions + 1):
         x = 340 + 336 * i / divisions
         chart.line(x, 150, x, height - 23)
-        chart.text(x, 136, f"{limit * i / divisions:g}", 14, anchor="middle")
+        chart.text(x, 136, f"{limit * i / divisions:_g}", 14, anchor="middle")
     for i, (q, name) in enumerate(queries.items()):
         z, s = (value / divisor for value in data[q, 1])
         y = 172 + 54 * i
@@ -109,10 +66,10 @@ def latency(data, queries, title, unit, divisor, precision):
         chart.text(78, y + 6, name, 18, WHITE, 500)
         chart.rect(340, y - 13, 336 * z / limit, 10, MINT, 3)
         chart.rect(340, y + 3, 336 * s / limit, 10, GOLD, 3)
-        chart.text(806, y + 6, f"{z:.{precision}f}", 18, MINT, 600, "end")
-        chart.text(908, y + 6, f"{s:.{precision}f}", 18, GOLD, 600, "end")
+        chart.text(806, y + 6, f"{z:_.{precision}f}", 18, MINT, 600, "end")
+        chart.text(908, y + 6, f"{s:_.{precision}f}", 18, GOLD, 600, "end")
         chart.rect(932, y - 17, 92, 34, "#1c364b", 9)
-        chart.text(978, y + 6, f"{s / z:.2f}×", 18, WHITE, 700, "middle")
+        chart.text(978, y + 6, f"{s / z:_.2f}×", 18, WHITE, 700, "middle")
     return chart.render()
 
 
@@ -136,7 +93,7 @@ def throughput(data):
         for j in range(3):
             y = 333 - 72 * j
             chart.line(xs[0], y, xs[-1], y)
-            tick = f"{limit * j / 2 / divisor:g}{suffix}" if j else "0"
+            tick = f"{limit * j / 2 / divisor:_g}{suffix}" if j else "0"
             chart.text(xs[0] - 10, y + 5, tick, 14, anchor="end")
         for x, n in zip(xs, READERS):
             chart.text(x, 357, n, 15, anchor="middle")
@@ -148,7 +105,7 @@ def throughput(data):
             for x, y in points:
                 chart.point(x, y, color)
             value = rates[-1][series]
-            text = f"{value / 1e6:.2f}M" if value >= 1e6 else f"{value / 1e3:.1f}k"
+            text = f"{value / 1e6:_.2f}M" if value >= 1e6 else f"{value / 1e3:_.1f}k"
             chart.text(left + 207 + 90 * series, 426, text, 19, color, 700, "end")
         chart.text(left, 426, f"At {READERS[-1]} readers", 16)
     return chart.render()

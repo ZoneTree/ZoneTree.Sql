@@ -245,7 +245,7 @@ reference report is published.
 ### Phase 8: hardening and release
 
 - **Campaigns:**
-  - at least 10,000 crash cycles, and fault injection;
+  - at least 10_000 crash cycles, and fault injection;
   - fuzzing of the parser, binder and codecs;
   - differential and metamorphic runs until a full week finds no new bug;
   - the serializability checker;
@@ -335,7 +335,7 @@ targets.
    with SQLite. Results are compared without regard to order unless the query has `ORDER BY`.
 3. **Metamorphic oracles,** which need no reference engine: ternary logic partitioning (TLP), NoREC and pivoted
    query synthesis (PQS), the methods of SQLancer. **Plan diversity:** every query also runs under forced
-   alternative plans (each join algorithm, each access path, other join orders, batch sizes 1, 7 and 2048,
+   alternative plans (each join algorithm, each access path, other join orders, batch sizes 1, 7 and 2_048,
    parallelism on and off), and the results must be identical.
 4. **Storage invariants.** `PRAGMA integrity_check` runs after every test file, every crash recovery and
    every fuzz case.

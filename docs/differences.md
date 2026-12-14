@@ -22,7 +22,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
 | `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | TEXT: `'1'`, `'1.5'`, `'x'`, as PostgreSQL's `->>`; JSON `true` and `false` read `'1'` and `'0'`, so `CAST(j ->> 'n' AS INTEGER)` gives SQLite's number |
 | `DECIMAL(p, s)` | NUMERIC affinity: precision and scale are ignored | As PostgreSQL's `numeric(p, s)`: a stored value rounds half away from zero to `s` places, keeping `p - s` or more integer digits is a `numeric field overflow`, and it reads back with `s` places (`2.50`, not `2.5`); `DECIMAL(p)` is `DECIMAL(p, 0)`. `CAST(x AS DECIMAL(p, s))` rounds and checks the same way. A `REAL` converts through the 15 digits it shows, as PostgreSQL converts float8, so `1.005` stores as `1.01` |
-| A numeric literal stored in a `DECIMAL` column | Its nearest double | Exact: `123456789.123456789` keeps every digit |
+| A numeric literal stored in a `DECIMAL` column | Its nearest double | The value 123_456_789.123456789 keeps every digit |
 | `json_each`, `json_tree`: `key` | INTEGER for array elements, TEXT for object members | TEXT for both: `'0'`, `'1'`, ...; `value` and `atom` are TEXT as `->>` returns them |
 
 ## Constraints
@@ -42,10 +42,10 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | A query still in its rows when its transaction commits or rolls back | Reads on, unless a `ROLLBACK` undid a schema change | Reads on in a read-only transaction; in a read-write one, keeps the rows it holds and fails with `Misuse` when it needs to read the transaction again (design §5.1) |
 | TEMP tables on a read-only database or session | Allowed: the temp schema is a separate file | Refused with `ReadOnly`: TEMP rows are stored in the database's tree |
 | A statement's memory | Bounded by the process's heap limits (`sqlite3_hard_heap_limit64`); sorts and temporary b-trees use temp files (`temp_store`) | Unbounded by default. Under `Query Memory Limit` or `PRAGMA query_memory_limit` (an extension), sorts, hash aggregates, hash joins, DISTINCT and set operations spill to disk with the same results, and other rows past the limit fail the statement with `NoMem` (design §9.5) |
-| How deeply a statement nests | An expression up to 1,000 levels (`SQLITE_MAX_EXPR_DEPTH`), 500 compound terms, 64 tables in a join, triggers 1,000 deep | 400 levels in all, a query, view or join counting two, so that a thread pool's stack holds them (design §7): past them `Expression tree is too large (maximum depth 400)`, or for triggers and foreign key actions `too many levels of trigger recursion`. A thread with a smaller stack fails sooner with the same errors |
+| How deeply a statement nests | An expression up to 1_000 levels (`SQLITE_MAX_EXPR_DEPTH`), 500 compound terms, 64 tables in a join, triggers 1_000 deep | 400 levels in all, a query, view or join counting two, so that a thread pool's stack holds them (design §7): past them `Expression tree is too large (maximum depth 400)`, or for triggers and foreign key actions `too many levels of trigger recursion`. A thread with a smaller stack fails sooner with the same errors |
 | `EXPLAIN` of a statement without a plan: DDL, `PRAGMA`, transaction control, administration | Lists the statement's bytecode | Refused when it is prepared: `EXPLAIN` shows the plan of a query, an `INSERT`, an `UPDATE` or a `DELETE` |
 | Administration statements: `CREATE DATABASE`, `DROP DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`, `KILL [SESSION]`, `SHUTDOWN` | None: SQLite has no server, no users and no sessions to administer | ZoneTree.Sql's own, for a server: it parses them and passes their arguments to the session's host (`ZoneTreeSqlSession.Administration`, an `IZoneTreeSqlAdministration`), which authorizes and runs them, as ZoneTree.Sql.Server does. Without a host they fail as not supported. They run outside transactions, failing inside one; `BACKUP DATABASE` and `SHUTDOWN` return one row. A parameter may stand in for the value of `PASSWORD`, `TO`, `KILL` and `WITH TIMEOUT` |
-| `PRAGMA threads` | 0 by default: no auxiliary threads; sorts may use up to the set number, clamped to `SQLITE_MAX_WORKER_THREADS` | The session's degree of parallelism less one, `MaxDegreeOfParallelism - 1` by default (up to 15); parallel aggregates, sorts, joins' build sides and window functions use up to that many threads besides the statement's own (design §9.6). It takes 0 to 1,023, and refuses a value past it rather than clamping it |
+| `PRAGMA threads` | 0 by default: no auxiliary threads; sorts may use up to the set number, clamped to `SQLITE_MAX_WORKER_THREADS` | The session's degree of parallelism less one, `MaxDegreeOfParallelism - 1` by default (up to 15); parallel aggregates, sorts, joins' build sides and window functions use up to that many threads besides the statement's own (design §9.6). It takes 0 to 1_023, and refuses a value past it rather than clamping it |
 
 ## Schema
 
@@ -58,7 +58,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | `VACUUM` | Rebuilds the file | Writes memory segments to disk and merges the disk segments into one; without it they merge size-tiered in the background |
 | `VACUUM INTO 'path'` | Writes a compacted copy to a new file | Writes a compacted copy, from one snapshot, to a new directory; TEMP tables stay out, as in SQLite |
 | `ANALYZE` | Gathers statistics into `sqlite_stat1` | Gathers row counts and per-column distinct values and NULLs, which the planner uses; there is no `sqlite_stat1` table |
-| Large values | Spill to overflow pages; `sqlite3_blob` reads part of one by rowid, and Microsoft.Data.Sqlite's `GetStream` uses it when the results hold the row's rowid | Past `Out Of Row Threshold` (4096 bytes), stored in 64 KiB chunks out of row (design §3.1). ADO.NET's `GetStream`, `GetBytes` and `GetChars` read only the chunks a part needs, for any value a query returns unchanged, with or without the rowid in the results; in a read-write transaction the query reads whole values |
+| Large values | Spill to overflow pages; `sqlite3_blob` reads part of one by rowid, and Microsoft.Data.Sqlite's `GetStream` uses it when the results hold the row's rowid | Past `Out Of Row Threshold` (4_096 bytes), stored in 64 KiB chunks out of row (design §3.1). ADO.NET's `GetStream`, `GetBytes` and `GetChars` read only the chunks a part needs, for any value a query returns unchanged, with or without the rowid in the results; in a read-write transaction the query reads whole values |
 | A database | One file | A directory, or one file with `Single File=True` (a ZoneTree single-file container, design §2.7) |
 | `sqlite_version()` | The version of the SQLite library | Always `3.46.0`: the SQLite feature level ZoneTree.Sql speaks, for tools and ORMs that check the version before they use newer syntax such as `RETURNING`, `DROP COLUMN`, `STRICT` tables or `->>`. It is not the engine. `zonetree_sql_version()` returns ZoneTree.Sql's own version, which ztsql's `.info` shows |
 
@@ -68,7 +68,7 @@ SQLite's sqllogictest corpus, run by `tools/ZoneTree.Sql.Slt`:
 
 | Part | Records | Passed |
 | --- | ---: | ---: |
-| `select1`–`select5` | 10,706 | 100% |
+| `select1`–`select5` | 10_706 | 100% |
 | `evidence` | 404 | 100% |
-| `index` | 2,058,307 | 100% |
-| `random` | 3,870,377 | 99.998%: the 82 others are the `COALESCE`/`CASE` typing difference above |
+| `index` | 2_058_307 | 100% |
+| `random` | 3_870_377 | 99.998%: the 82 others are the `COALESCE`/`CASE` typing difference above |

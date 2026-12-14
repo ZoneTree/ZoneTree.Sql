@@ -107,7 +107,7 @@ when you want automatic row IDs.
 | `POWER(x,y)` | Existing spelling of `POW(x,y)`. |
 | `LEFT(text,n)`, `RIGHT(text,n)` | Take up to `n` code points from that end. A negative count drops that many from the opposite end. |
 | `REVERSE(text)` | Reverses Unicode code points. A combining mark counts separately from the character it modifies. |
-| `REPEAT(text,n)`, `REPLICATE(text,n)` | Repeat text `n` times. Zero or negative counts give empty text. Results over the engine's 1,000,000,000-byte limit fail. |
+| `REPEAT(text,n)`, `REPLICATE(text,n)` | Repeat text `n` times. Zero or negative counts give empty text. Results over the engine's 1_000_000_000-byte limit fail. |
 
 Conditional functions bind both results to a common type. They evaluate
 only the selected result for each row. Unknown functions and type errors

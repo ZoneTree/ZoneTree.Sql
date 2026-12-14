@@ -296,14 +296,14 @@ scans and point reads of other columns would read and decompress it, the row cac
 would hold it, and every update of the row would write it again. A value longer than
 `ZoneTreeSqlOptions.OutOfRowThreshold` therefore goes out of row, into chunks.
 
-- **Threshold:** 4096 bytes by default (connection-string key `Out Of Row Threshold`), about where SQLite
+- **Threshold:** 4_096 bytes by default (connection-string key `Out Of Row Threshold`), about where SQLite
   moves a value to overflow pages with its default 4 KB page. `int.MaxValue` keeps every value inline. Each
   stored value records where it is, so the threshold can change between opens with no migration: it applies
   to the values written from then on, while a value an `UPDATE` leaves unchanged stays where it is.
 - **Chunks** are keys of the same transactional tree: `(overflowStorageId, rowKey, columnId, chunk)`, where
   `rowKey` is the row key after the table's storage id (the rowid, or the primary key of a `WITHOUT ROWID`
   table), the column id is the stable one (§3), and chunks count from 0. Every chunk but a value's last holds
-  64 KiB, below the 85,000 bytes from which .NET puts an array on the large-object heap. MVCC, transactions,
+  64 KiB, below the 85_000 bytes from which .NET puts an array on the large-object heap. MVCC, transactions,
   undo (§5.2), snapshot reads and crash recovery cover the chunks as they cover rows, and a row's chunks sort
   together, in the row's order. The overflow storage id is the table's own, kept in its catalog record next to
   the table's and its indexes' ids (catalog record format 2); every table has one, so a column added later
@@ -312,7 +312,7 @@ would hold it, and every update of the row would write it again. A value longer 
   existed, and costs nothing more to write or read: the encoder compares each variable-width length with the
   threshold, and the decoder tests bit 6 once per row. A row with one sets bit 6, adds the out-of-row bitmap,
   and holds a descriptor in the value's slot: its length, 4 bytes little-endian.
-- **Maximum length:** SQLite's default `SQLITE_MAX_LENGTH`, 1,000,000,000 bytes, since a value is one .NET
+- **Maximum length:** SQLite's default `SQLITE_MAX_LENGTH`, 1_000_000_000 bytes, since a value is one .NET
   array and arrays end near 2 GB. A longer value fails with `TooBig` (`string or blob too big`), at the write
   and in `zeroblob` and `randomblob`.
 - **Reads:** decoding a row reads an out-of-row value only for a column it decodes, and projection pruning
@@ -552,7 +552,7 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
   insert reads a shared key to allocate, so concurrent inserts never conflict over ids.
 - **Start value:** after open, the counter starts at the largest existing rowid plus one, found with one
   reverse seek on the table's first insert. `AUTOINCREMENT` tables also take the maximum with a high-water
-  mark in the system tree. The mark is reserved in blocks of 1,024 ids, written outside user transactions. It
+  mark in the system tree. The mark is reserved in blocks of 1_024 ids, written outside user transactions. It
   only grows, so it never reuses an id, even after a crash.
 - **Explicit ids:** an explicit rowid above the counter moves the counter past it, with an atomic maximum.
 - **Blind writes:** an `INSERT` with an allocated rowid skips the existence check, because the id is new.
@@ -581,7 +581,7 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
     the same snapshot.
   - An `AUTOINCREMENT` table continues after the largest id it handed out, as SQLite does; other rowid
     tables start again at 1, as in SQLite.
-  - It applies only from 1,024 rows, where a DDL transaction and a re-plan cost less than the deletes (by
+  - It applies only from 1_024 rows, where a DDL transaction and a re-plan cost less than the deletes (by
     the disk segments' record count, which reads nothing, or else by counting the first keys), and
     only while no session holds an explicit transaction open: a transaction that already read the table
     would fail with `SchemaChanged` after the swap, where SQLite's reader keeps its snapshot. Otherwise
@@ -827,7 +827,7 @@ each entry.
   - `ANALYZE` computes exact counts, average rows per index prefix (as SQLite's `sqlite_stat1`), distinct
     counts with HyperLogLog, most common values, equi-depth histograms and null fractions.
   - Automatic analysis runs in the background, on a read-only snapshot, after 10% of a table's rows plus
-    1,000 have changed.
+    1_000 have changed.
 - **Without statistics,** SQLite-like defaults apply: one row for equality on a unique index, a fixed
   fraction for ranges. When estimating join costs, the planner keeps the scan's row count for equality
   on an unindexed column with no table statistics. A common value can match most of the scan. Use
@@ -900,7 +900,7 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   call on, a statement is neither parsed, bound nor planned.
 - **Large plans:** a plan's operators keep their batches between executions, so a statement that runs again
   allocates nothing for them. A plan whose batches take more than `PlanBufferLimit` (16 MiB by default, an
-  estimate of 2,048 values of each column's type for each operator) goes when an execution ends, and the next
+  estimate of 2_048 values of each column's type for each operator) goes when an execution ends, and the next
   execution plans again: only joins of dozens of tables come near the limit (SQLite's `select5.test`, whose
   64-table joins took tens of MB each), and the session's caches, or a server that keeps a session's
   statements, would otherwise hold that for every one. Zero keeps every plan.
@@ -909,7 +909,7 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   value, or that had none, gets a value of another type; a NULL runs the plan it has. A plan with a `LIKE`
   binds again when `PRAGMA case_sensitive_like` changed since it was bound, as the programs of triggers do.
 - **Parsing:** the database keeps the syntax trees of the texts its sessions parse, which they share, so a text
-  is parsed once. It keeps up to 16,384 texts and 64 MiB, a text counting the bytes parsing it allocated, in two
+  is parsed once. It keeps up to 16_384 texts and 64 MiB, a text counting the bytes parsing it allocated, in two
   generations: a text parsed, or taken from the older generation, goes to the newer, and when the newer is full
   the older is dropped and the newer takes its place. So a text stays while it is used once a generation, and a
   lookup of a text in the newer costs what one lookup does. A text that would take more than an eighth of a
@@ -932,7 +932,7 @@ reverse direction is verified, a write driven by a reverse scan always spools.
 
 ### 9.2 Data chunks and vectors
 
-- **A chunk** holds up to 2,048 rows. The size is tunable; tests also run with 1 and 7 to expose edge cases.
+- **A chunk** holds up to 2_048 rows. The size is tunable; tests also run with 1 and 7 to expose edge cases.
   It has one vector per column and an optional selection vector.
 - **Vectors** are typed arrays from pools, each with a validity bitmap: `long`, `double`, `decimal`, `int`
   (days), `Guid` and `bool`. Text and blobs are `StringRef` values, `(byte[] array, int offset, int length)`,
@@ -1040,7 +1040,7 @@ column mask, the join keeps every column from that input.
 
 Index joins and in-memory hash joins allocate output batches for at least 64
 rows or the number needed by the probe, whichever is larger. They reuse these
-batches and grow them on demand up to 2,048 rows. Larger results span batches.
+batches and grow them on demand up to 2_048 rows. Larger results span batches.
 
 **Ordered aggregation** applies when a forward table scan feeds a single grouping column
 that leads the primary key and uses 64-bit integer storage. The operator compares each key
@@ -1080,14 +1080,15 @@ applications that must bound a statement's memory.
   - Sorts, hash aggregates, hash joins, DISTINCT and set operations try to reserve as they grow, and spill
     to disk when the budget refuses.
   - Everything else that holds rows reserves outright, and past the limit fails the statement with `NoMem`
-    (7, SQLite's `SQLITE_NOMEM`): `query memory limit exceeded: 268435456 bytes`. These are the input of
-    several window functions over one query, and a single window function's partition, materialized CTEs
+    (7, SQLite's `SQLITE_NOMEM`). The error includes `query memory limit exceeded` and the configured
+    limit in bytes, for example 268_435_456. This applies to the shared input of several window
+    functions in one query, a single window function's partition, materialized CTEs
     and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows that
     `INSERT ... SELECT`, `DELETE` and a spooling `UPDATE` (§8.5) read before they write, and `RETURNING`
     rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
     grow inside groups that stay in memory: their growth counts against the budget, and when it does not
     fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
-    (`LIMIT` plus `OFFSET` up to 100,000 rows) keeps its heap in memory and reserves it.
+    (`LIMIT` plus `OFFSET` up to 100_000 rows) keeps its heap in memory and reserves it.
   - A statement that fails this way fails as any failed statement does (§5.2).
   - The statement's own execution takes the limit, and so do the query of `CREATE TABLE ... AS SELECT`,
     which spills as a query does, and the entries `CREATE INDEX` sorts (below). Queries the engine runs for
@@ -1163,9 +1164,9 @@ from engine ask E6. Parallel scans inside a read-write transaction need E8.
   serially. Each session has its own, `ZoneTreeSqlSession.MaxDegreeOfParallelism`, which follows the option
   until set, and which a host may cap (§5.11). `PRAGMA threads` reads and sets it with SQLite's meaning,
   the auxiliary threads a statement may start: the degree less one, so `PRAGMA threads = 0` turns parallel
-  query off for the session, and, as in SQLite, it returns the value it sets. A degree is from 1 to 1,024,
+  query off for the session, and, as in SQLite, it returns the value it sets. A degree is from 1 to 1_024,
   more threads than a machine has processors, as PostgreSQL bounds its parallel workers: the session's
-  property and `PRAGMA threads` (0 to 1,023) refuse a value outside, and the option reads as the nearest
+  property and `PRAGMA threads` (0 to 1_023) refuse a value outside, and the option reads as the nearest
   bound.
   - The session's degree is read when a statement runs, where the parallel operators split their scans
     (`ParallelScan.Partitions`) and start their workers, and by the window functions, `CREATE INDEX`'s
@@ -1193,7 +1194,7 @@ native API's default.
 
 - **Checks** come between chunks of rows, where a loop could otherwise run unbounded: table and index scans
   (after full chunks), the pairs of nested-loop and hash joins (a chunk of the left side can make millions),
-  CTE and working-table scans, each step of a recursive CTE, `generate_series`, and every 4,096 rows of
+  CTE and working-table scans, each step of a recursive CTE, `generate_series`, and every 4_096 rows of
   `CREATE INDEX`'s backfill, `CREATE TABLE ... AS`, `ANALYZE` and `VACUUM INTO`; and before each attempt of a
   DML statement, so an autocommit statement's conflict retries stop. Parallel workers check the same token.
 - **An interrupted statement** fails with `Interrupt` (`interrupted`) and is undone as any failed statement
@@ -1309,7 +1310,7 @@ query.Reset();
 | `Write Concurrency` | `Optimistic`, `Serialized` |
 | `Busy Timeout` | Seconds; default 5 |
 | `Foreign Keys` | Default `true` |
-| `Out Of Row Threshold` | Bytes; default 4096 (§3.1) |
+| `Out Of Row Threshold` | Bytes; default 4_096 (§3.1) |
 | `Pooling` | Keeps a file database open after its last connection closes, so the next open is free; default `true` |
 | `Query Memory Limit` | Bytes per statement execution, past which statements spill (§9.5); default 0 (none) |
 | `Temp Directory` | Where statements spill to disk (§9.5) |

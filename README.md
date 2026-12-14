@@ -143,7 +143,7 @@ Other connection string keys (`ZoneTreeSqlOptions` has the same settings, and mo
 | `Busy Timeout` | Seconds to wait for a lock | `5` |
 | `Foreign Keys` | `True`, `False` | `True` |
 | `Pooling` | Keep the database open after its last connection closes, so the next open is free | `True` |
-| `Out Of Row Threshold` | Bytes past which a value is stored apart from its row | `4096` |
+| `Out Of Row Threshold` | Bytes past which a value is stored apart from its row | 4_096 bytes |
 | `Query Memory Limit` | Bytes per statement, past which sorts, aggregates and joins spill to disk | `0`, no limit |
 | `Temp Directory` | Where statements spill | `temp` inside a directory database, else the system's |
 

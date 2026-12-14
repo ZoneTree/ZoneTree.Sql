@@ -2,10 +2,13 @@
 """Time trusted SQL dumps with sqlite3 and one or more ztsql builds in WAL mode with synchronous=NORMAL.
 
   python3 scripts/bench-import.py
+  python3 scripts/bench-import.py --phase charts
   python3 scripts/bench-import.py --ztsql ztsql dump.sql
 
 With no dump arguments, prepare the three samples and publish ztsql
 in Release Native AOT for Linux x64 unless --ztsql is supplied.
+The default suite saves individual measurements and SVG charts under
+.tmp/import-bench/results/. Custom comparisons print results only.
 Custom dumps should leave journal_mode and synchronous unchanged.
 Each process creates a fresh database. The timer includes
 startup, commit and close. Disk usage is measured after close, before
@@ -14,6 +17,7 @@ Allocation profiling and peak memory run separately, outside the timer.
 With a systemd user manager and cgroup v2, peak memory includes file cache.
 """
 import argparse
+import csv
 from ctypes.util import find_library
 import errno
 import os
@@ -27,7 +31,10 @@ import sys
 import tempfile
 import time
 
+from import_charts import SAMPLES, write_charts
 
+
+DEFAULT_WORK = Path(__file__).resolve().parents[1] / ".tmp/import-bench"
 SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryAccounting=yes", "--", "sh", "-ec"]
 GROUP = """
 IFS=: read -r id controllers path < /proc/self/cgroup
@@ -174,7 +181,7 @@ def prepare_samples(work, ztsql):
         raise SystemExit(error.returncode) from error
     except OSError as error:
         raise SystemExit(f"Could not prepare the benchmark: {error}") from error
-    dumps = [work / "dumps" / name for name in ("sakila.sql", "northwind.sql", "employees.sql")]
+    dumps = [work / "dumps" / f"{name}.sql" for name in SAMPLES]
     return dumps, ztsql
 
 
@@ -215,12 +222,23 @@ def trial(dump, ztsql, metric, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dumps", type=Path, nargs="*", help="SQL files (default: Sakila, Northwind and Employees)")
+    parser.add_argument("--phase", choices=["all", "charts"], default="all",
+                        help="Run the suite or redraw the SVGs from the saved imports.csv")
+    parser.add_argument("--work", type=Path,
+                        help="Build, database and report directory (default for samples: .tmp/import-bench)")
     parser.add_argument("--ztsql", action="append", help="Path to ztsql, repeat to compare builds")
     parser.add_argument("--runs", type=int, help="Trials per engine (default: 9 for the suite, 3 for custom dumps)")
     parser.add_argument("--memory-runs", type=int, help="Trials per memory metric (default: --runs, 0 for timing only)")
     parser.add_argument("--footprint-only", action="store_true",
                         help="Measure peak total memory, file cache and RSS only (requires Linux cgroup v2 and systemd --user)")
     args = parser.parse_args()
+    work = (args.work or (Path.cwd() if args.dumps else DEFAULT_WORK)).resolve()
+    directory = work / "results"
+    if args.phase == "charts":
+        if args.dumps or args.ztsql or args.footprint_only or args.runs is not None or args.memory_runs is not None:
+            parser.error("--phase charts reads the saved sample report and accepts only --work")
+        write_charts(directory)
+        return
     if args.runs is None:
         args.runs = 3 if args.dumps else 9
     if args.runs < 1:
@@ -232,10 +250,11 @@ def main():
     scope = memory_runs and has_memory_scope()
     if args.footprint_only and not scope:
         parser.error("--footprint-only requires a positive memory run count and a systemd user scope with memory.peak")
-    work = Path(".")
+    save_report = not (args.dumps or args.ztsql or args.footprint_only)
     if not args.dumps:
-        work = Path(__file__).resolve().parents[1] / ".tmp/import-bench"
         args.dumps, args.ztsql = prepare_samples(work, args.ztsql)
+    elif args.work:
+        work.mkdir(parents=True, exist_ok=True)
     native = not args.footprint_only and sys.platform == "linux" and find_library("memusage")
     if memory_runs and not rss:
         print("Peak RSS unavailable (requires Linux and GNU or BusyBox time).")
@@ -247,11 +266,12 @@ def main():
     if not args.footprint_only:
         metrics = [("time", args.runs), *metrics, ("alloc", memory_runs)]
     print("Both engines use WAL and synchronous=NORMAL", flush=True)
+    records = []
     for dump in args.dumps:
         results = {engine: {} for engine in [None, *(args.ztsql or ["ztsql"])]}
         expected = None
         for metric, runs in metrics:
-            for _ in range(runs):
+            for attempt in range(1, runs + 1):
                 for engine, samples in results.items():
                     if metric == "alloc" and not engine and not native:
                         continue
@@ -263,6 +283,9 @@ def main():
                         raise SystemExit(f"Row counts differ for {engine or 'sqlite3'}: {counts} vs {expected}")
                     for label, value in measurements.items():
                         samples.setdefault(label, []).append(value)
+                        if save_report:
+                            records.append((dump.stem, sum(counts.values()), "ztsql" if engine else "sqlite3",
+                                            attempt, label, value))
             if metric == "time":
                 for engine, samples in results.items():
                     times = samples["seconds"]
@@ -276,6 +299,14 @@ def main():
             for engine, samples in results.items():
                 values = [f"{label} {median(v) / 2**20:.2f} MiB" for label, v in samples.items()]
                 print(f"  {engine or 'sqlite3'}  " + ",  ".join(values), flush=True)
+    if save_report:
+        directory.mkdir(exist_ok=True)
+        with (directory / "imports.csv").open("w", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("dump", "rows", "engine", "trial", "metric", "value"))
+            writer.writerows(records)
+        print(f"Reports: {directory}")
+        write_charts(directory)
 
 
 if __name__ == "__main__":
