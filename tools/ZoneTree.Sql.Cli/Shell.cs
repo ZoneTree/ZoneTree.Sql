@@ -374,7 +374,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     var watch = Stopwatch.StartNew();
     var pending = new StringBuilder();
     var tokens = new List<SqlToken>();
-    var pendingHasSql = false;
+    var script = new SqlScript();
     var previousStatus = scriptStatus;
     var status = LiveStatus.Start(stdout, theme, glyphs, quiet && decorate, elapsed =>
     {
@@ -385,44 +385,57 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     scriptStatus = status;
     try
     {
-      string line;
-      while (exitCode == null && !stop.IsCancellationRequested && (line = reader.ReadLine()) != null)
+      InsertBatch batch = null;
+      while (exitCode == null && !stop.IsCancellationRequested)
       {
-        if (!pendingHasSql && IsCommandLine(line))
+        var line = reader.ReadLine();
+        var insert = line != null && pending.Length == 0 && SqlScanner.IsInsertLine(line);
+        // Only read ahead in files. A caller on stdin may be waiting for this statement.
+        if (insert && fraction != null && session is EmbeddedSession { InTransaction: true } && !echo)
         {
-          pending.Clear();
+          batch ??= new InsertBatch();
+          batch.Add(line);
+          if (batch.Full && !RunInserts(batch, ref statements))
+            return false;
+          continue;
+        }
+        if (batch is { Count: > 0 } && !RunInserts(batch, ref statements))
+          return false;
+        if (line == null)
+          break;
+        if (pending.Length == 0 && IsCommandLine(line))
+        {
           status.Stop();
           RunCommand(line.Trim());
           if (lastFailed && bail)
             return false;
           continue;
         }
-        if (pending.Length == 0 && SqlScanner.IsInsertLine(line))
+        if (insert)
         {
           ++statements;
           if (!RunStatement(line[..^1].TrimEnd(), "INSERT", quiet, false) && bail)
             return false;
           continue;
         }
+        script.Append(line, pending.Length, tokens);
         pending.Append(line).Append('\n');
-        var text = line.Contains(';') ? pending.ToString() : null;
-        var script = text == null ? null : SqlScanner.Analyze(text, SqlScanner.Tokenize(text, tokens));
-        if (script is not { IsComplete: true })
-        {
-          if (!pendingHasSql)
-            pendingHasSql = SqlScanner.HasStatements(line);
+        if (!script.IsComplete)
           continue;
+        if (script.Statements.Count > 0)
+        {
+          var ok = ExecuteSql(pending.ToString(), quiet, out var count, script);
+          statements += count;
+          if (!ok && bail)
+            return false;
+          script.Statements.Clear();
         }
-        var ok = ExecuteSql(text, quiet, out var count, script);
-        statements += count;
         pending.Clear();
-        pendingHasSql = false;
-        if (!ok && bail)
-          return false;
       }
-      if (exitCode == null && pendingHasSql && !stop.IsCancellationRequested)
+      if (exitCode == null && pending.Length > 0 && !stop.IsCancellationRequested)
       {
-        var ok = ExecuteSql(pending.ToString(), quiet, out var count);
+        script.Finish(pending.Length);
+        var ok = ExecuteSql(pending.ToString(), quiet, out var count, script);
         statements += count;
         if (!ok && bail)
           return false;
@@ -475,7 +488,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   static readonly HashSet<string> ReadOnlyStatements = new(StringComparer.Ordinal) { "SELECT", "VALUES", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE" };
 
-  bool RunStatement(string sql, string first, bool fromScript, bool inBatch)
+  bool RunStatement(string sql, string first, bool fromScript, bool inBatch, ShellStatement prepared = null)
   {
     if (echo)
     {
@@ -490,7 +503,9 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     try
     {
       // ExecuteSql has already separated the statements, including trigger bodies.
-      using var statement = session.Prepare(sql);
+      // The batch owns its prepared statement and binds it again for the next row.
+      using var owned = prepared == null ? session.Prepare(sql) : null;
+      var statement = prepared ?? owned;
       var hasRow = statement.Step();
       if (statement.ColumnCount > 0)
       {

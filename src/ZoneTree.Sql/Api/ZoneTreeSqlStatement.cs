@@ -176,7 +176,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Vacuum)
       session.Restrictions?.Authorize(syntax);
     var count = 0;
-    foreach (var p in syntax.Parameters)
+    foreach (var p in syntax.ParameterSpan)
     {
       count = Math.Max(count, p.Index);
       if (p.Name != null)
@@ -198,6 +198,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   /// <summary>The statement's syntax tree, which the database's parse cache shares among sessions: read only.</summary>
   internal Statement Syntax { get; }
+
+  /// <summary>The target types of the placeholders in a prepared INSERT ... VALUES row.</summary>
+  internal SqlType[] InsertParameterTypes()
+  {
+    EnsurePlan();
+    return bound.ParameterTypes;
+  }
 
   /// <summary>
   /// What the statement is. <see cref="ZoneTreeSqlStatementKind.Insert"/>, <see cref="ZoneTreeSqlStatementKind.Update"/>
@@ -713,7 +720,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         or ZoneTreeSqlStatementKind.Delete))
       return;
     var catalog = session.Catalog;
-    if (plan == null && !analyzing && session.TakePlan(Sql, Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
+    if (plan == null && !analyzing && session.TakePlan(Syntax) is { } cached && ReferenceEquals(cached.Catalog, catalog))
     {
       // Only a plain, single-row INSERT can take a plan from different SQL. Bind the new
       // literals before attaching it, so a failed conversion discards the whole plan.
@@ -1596,8 +1603,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return;
     disposed = true;
     Reset();
-    if (plan != null && !IsBroken && !analyzing)
-      session.DonatePlan(Sql, new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions, CaseSensitiveLike = boundCaseSensitiveLike });
+    if (plan != null && !IsBroken && !analyzing && !Syntax.SkipSessionCache)
+      session.DonatePlan(new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions, CaseSensitiveLike = boundCaseSensitiveLike });
     root = null;
     plan = null;
     bound = null;

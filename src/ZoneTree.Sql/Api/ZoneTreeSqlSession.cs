@@ -33,9 +33,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   readonly List<(string Name, int Mark, bool Started)> savepoints = [];
 
-  readonly Dictionary<string, Stack<ZoneTreeSqlStatement>> statementCache = new(StringComparer.Ordinal);
-
-  int cachedStatements;
+  // The database shares each parsed statement. Its identity distinguishes statements
+  // in the same script without hashing the entire script for every lookup.
+  // Overlapping commands rent separate statements and leave one idle copy per syntax.
+  readonly Dictionary<Statement, ZoneTreeSqlStatement> statementCache = new(ReferenceEqualityComparer.Instance);
 
   bool disposed;
 
@@ -771,33 +772,19 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return result is DBNull ? null : result;
   }
 
-  /// <summary>A prepared statement for this SQL from the session's cache, or a new one.</summary>
-  internal ZoneTreeSqlStatement RentStatement(string sql, Statement statement)
-  {
-    if (statementCache.TryGetValue(sql, out var stack))
-    {
-      while (stack.Count > 0)
-      {
-        var cached = stack.Pop();
-        --cachedStatements;
-        if (ReferenceEquals(cached.Syntax, statement))
-          return cached;
-        cached.Dispose();
-      }
-    }
-    return new ZoneTreeSqlStatement(this, sql, statement);
-  }
+  /// <summary>A prepared statement for this syntax from the session's cache, or a new one.</summary>
+  internal ZoneTreeSqlStatement RentStatement(string sql, Statement statement) =>
+      !statement.SkipSessionCache && statementCache.Remove(statement, out var cached)
+          ? cached : new ZoneTreeSqlStatement(this, sql, statement);
 
-  /// <summary>Plans that disposed statements left, by SQL, for the next statements of the same SQL.</summary>
-  readonly Dictionary<string, Stack<ZoneTreeSqlStatement.PlanState>> planCache = new(StringComparer.Ordinal);
-
-  int cachedPlans;
+  /// <summary>Plans left by disposed statements for the next use of the same syntax.</summary>
+  readonly Dictionary<Statement, ZoneTreeSqlStatement.PlanState> planCache = new(ReferenceEqualityComparer.Instance);
 
   // A dump writes the same INSERT with different literals for each row. Keep one such plan
-  // apart from the cache keyed by the whole SQL text. Only a disposed statement gives it up.
+  // apart from the cache keyed by syntax. Only a disposed statement gives it up.
   ZoneTreeSqlStatement.PlanState lastInsert;
 
-  internal void DonatePlan(string sql, ZoneTreeSqlStatement.PlanState state)
+  internal void DonatePlan(ZoneTreeSqlStatement.PlanState state)
   {
     if (disposed)
       return;
@@ -806,16 +793,12 @@ public sealed class ZoneTreeSqlSession : IDisposable
       lastInsert = state;
       return;
     }
-    if (cachedPlans >= 64)
-      return;
-    if (!planCache.TryGetValue(sql, out var stack))
-      planCache[sql] = stack = new Stack<ZoneTreeSqlStatement.PlanState>();
-    stack.Push(state);
-    ++cachedPlans;
+    if (planCache.Count < 64)
+      planCache.TryAdd(state.Syntax, state);
   }
 
   /// <summary>A plan a disposed statement left, for the same SQL or another literal row of the same INSERT.</summary>
-  internal ZoneTreeSqlStatement.PlanState TakePlan(string sql, Statement syntax)
+  internal ZoneTreeSqlStatement.PlanState TakePlan(Statement syntax)
   {
     if (syntax is InsertStatement insert && lastInsert?.Syntax is InsertStatement previous &&
         insert.IsLiteralRow && insert.Values[0].Count == previous.Values[0].Count && insert.SameTarget(previous))
@@ -824,16 +807,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       lastInsert = null;
       return state;
     }
-    if (cachedPlans == 0 || !planCache.TryGetValue(sql, out var stack))
-      return null;
-    while (stack.Count > 0)
-    {
-      var state = stack.Pop();
-      --cachedPlans;
-      if (ReferenceEquals(state.Syntax, syntax))
-        return state;
-    }
-    return null;
+    return !syntax.SkipSessionCache && planCache.Remove(syntax, out var cached) ? cached : null;
   }
 
   /// <summary>
@@ -845,15 +819,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
     statement.Reset();
     statement.ClearBindings();
     statement.Timeout = TimeSpan.Zero;
-    if (cachedStatements >= 256 || statement.IsBroken || statement.Syntax is InsertStatement { IsLiteralRow: true })
-    {
+    if (disposed || statement.IsBroken || statement.Syntax.SkipSessionCache || statementCache.Count >= 256 ||
+        statement.Syntax is InsertStatement { IsLiteralRow: true } || !statementCache.TryAdd(statement.Syntax, statement))
       statement.Dispose();
-      return;
-    }
-    if (!statementCache.TryGetValue(statement.Sql, out var stack))
-      statementCache[statement.Sql] = stack = new Stack<ZoneTreeSqlStatement>();
-    stack.Push(statement);
-    ++cachedStatements;
   }
 
   // ───────────────────────────── Transactions ─────────────────────────────
@@ -1958,15 +1926,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
       EndExplicit();
     }
     DropTemporary();
-    foreach (var stack in statementCache.Values)
-    {
-      foreach (var s in stack)
-        s.Dispose();
-    }
+    foreach (var statement in statementCache.Values)
+      statement.Dispose();
     statementCache.Clear();
     planCache.Clear();
     lastInsert = null;
-    cachedPlans = 0;
     ReleaseCachedSnapshot();
   }
 }

@@ -5,20 +5,92 @@
 
 Use dumps that leave journal_mode and synchronous unchanged. Each process
 creates a fresh database under the current directory. The timer includes
-startup, commit and close. Reopening and checking the rows are untimed.
-Allocation profiling and peak RSS run separately, outside the timer.
+startup, commit and close. Disk usage is measured after close, before
+reopening and checking the rows. Both checks are untimed.
+Allocation profiling and peak memory run separately, outside the timer.
+With a systemd user manager and cgroup v2, peak memory includes file cache.
 """
 import argparse
 from ctypes.util import find_library
+import errno
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 from statistics import median
 import subprocess
 import sys
 import tempfile
 import time
+
+
+SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryAccounting=yes", "--", "sh", "-ec"]
+GROUP = """
+IFS=: read -r id controllers path < /proc/self/cgroup
+group=/sys/fs/cgroup$path
+test "$id" = 0
+test -r "$group/memory.peak"
+test -r "$group/memory.stat"
+"""
+
+
+def has_memory_scope():
+    return (sys.platform == "linux" and shutil.which("systemd-run") and
+            subprocess.run([*SCOPE, GROUP], stderr=subprocess.DEVNULL).returncode == 0)
+
+
+def rss_timer():
+    if sys.platform == "linux":
+        if shutil.which("time"):
+            return ["time"]
+        if shutil.which("busybox"):
+            return ["busybox", "time"]
+    return []
+
+
+def cold_copy(dump, root):
+    # Charge the input cache to each import even if the original dump is already hot.
+    # Only evict pages from our own temporary copy.
+    copy = Path(root) / "input.sql"
+    with dump.open("rb") as source, copy.open("wb") as target:
+        shutil.copyfileobj(source, target, length=1024 * 1024)
+        target.flush()
+        os.fsync(target.fileno())
+        os.posix_fadvise(target.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    return copy
+
+
+def footprint(load, source, root):
+    # Keep the scope alive through CLI shutdown to read the kernel's high-water
+    # mark. The Python sampler stays outside it. Use stdout for the two readings.
+    script = GROUP + """
+echo "$group"
+output=$1
+shift
+"$@" > "$output"
+read -r peak < "$group/memory.peak"
+echo "$peak"
+"""
+    output = Path(root) / "output"
+    command = [*SCOPE, script, "import", output, *load]
+    with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE) as proc:
+        group = Path(os.fsdecode(proc.stdout.readline().strip()))
+        file_peak = 0
+        while proc.poll() is None:
+            try:
+                stats = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+            except OSError as error:
+                # The scope can disappear immediately after close.
+                if error.errno in (errno.ENOENT, errno.ENODEV):
+                    break
+                raise
+            file_peak = max(file_peak, int(stats["file"]))
+            time.sleep(0.005)
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, load)
+        peak = int(proc.stdout.readline())
+    return output.read_bytes(), {"peak total": peak, "peak file cache (sampled)": file_peak}
 
 
 def measure(load, source, root, metric, ztsql):
@@ -27,13 +99,19 @@ def measure(load, source, root, metric, ztsql):
         output = subprocess.check_output(load, stdin=source)
         return output, {"seconds": time.perf_counter() - start}
 
-    if metric == "rss":
+    if metric in ("rss", "footprint"):
         # A small launcher avoids inheriting the Python parent's RSS high-water mark
         # in wait4. Measure the uninstrumented CLI, including process shutdown.
         report = Path(root) / "rss"
-        timer = ["time"] if shutil.which("time") else ["busybox", "time"]
-        output = subprocess.check_output([*timer, "-f", "%M", "-o", report, *load], stdin=source)
-        return output, {"peak RSS": int(report.read_text()) * 1024}
+        timer = rss_timer()
+        command = [*timer, "-f", "%M", "-o", report, *load] if timer else load
+        if metric == "footprint":
+            output, measurements = footprint(command, source, root)
+        else:
+            output, measurements = subprocess.check_output(command, stdin=source), {}
+        if timer:
+            measurements["peak RSS"] = int(report.read_text()) * 1024
+        return output, measurements
 
     env = None
     if ztsql:
@@ -52,8 +130,33 @@ def measure(load, source, root, metric, ztsql):
     return result.stdout, dict(zip(labels, map(int, stats.groups()), strict=True))
 
 
+def disk_usage(db):
+    # Include the whole ztsql directory or the SQLite file and any surviving
+    # sidecars. Keep the dump, initialization script and reports out of the sum.
+    paths = [db, *db.rglob("*")] if db.is_dir() else [db, *db.parent.glob(db.name + "-*")]
+    seen = set()
+    allocated = 0 if hasattr(os.stat_result, "st_blocks") else None
+    logical = 0
+    for path in paths:
+        info = path.stat()
+        key = (info.st_dev, info.st_ino)
+        if key in seen:
+            continue
+        seen.add(key)
+        if stat.S_ISREG(info.st_mode):
+            logical += info.st_size
+        if allocated is not None:
+            allocated += info.st_blocks * 512
+    sizes = {"file bytes": logical}
+    if allocated is not None:
+        sizes["disk bytes"] = allocated
+    return sizes
+
+
 def trial(dump, ztsql, metric):
     with tempfile.TemporaryDirectory(dir=".") as root:
+        if metric == "footprint":
+            dump = cold_copy(dump, root)
         db = Path(root) / "db"
         if ztsql:
             command = [ztsql, "-q", "--bail", "--sync", "normal", "-m", "list", "--no-header"]
@@ -67,6 +170,8 @@ def trial(dump, ztsql, metric):
             load = [*command, "-init", init, db]
         with dump.open("rb") as source:
             output, measurements = measure(load, source, root, metric, ztsql)
+        if metric == "time":
+            measurements.update(disk_usage(db))
         settings = output.splitlines()[:2]
         if settings != [b"wal", b"1"]:
             raise SystemExit(f"{ztsql or 'sqlite3'} expected WAL and synchronous=NORMAL, got {settings}")
@@ -88,23 +193,33 @@ def main():
     parser.add_argument("--ztsql", action="append", help="Path to ztsql, repeat to compare builds")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--memory-runs", type=int, help="Trials per memory metric (default: --runs, 0 for timing only)")
+    parser.add_argument("--footprint-only", action="store_true",
+                        help="Measure peak total memory, file cache and RSS only (requires Linux cgroup v2 and systemd --user)")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
     memory_runs = args.runs if args.memory_runs is None else args.memory_runs
     if memory_runs < 0:
         parser.error("--memory-runs cannot be negative")
-    rss = sys.platform == "linux" and (shutil.which("time") or shutil.which("busybox"))
-    native = sys.platform == "linux" and find_library("memusage")
+    rss = rss_timer()
+    scope = memory_runs and has_memory_scope()
+    if args.footprint_only and not scope:
+        parser.error("--footprint-only requires a positive memory run count and a systemd user scope with memory.peak")
+    native = not args.footprint_only and sys.platform == "linux" and find_library("memusage")
     if memory_runs and not rss:
         print("Peak RSS unavailable (requires Linux and GNU or BusyBox time).")
-    if memory_runs and not native:
+    if memory_runs and not scope:
+        print("Peak total unavailable (requires a systemd user scope with cgroup v2 memory.peak).")
+    if memory_runs and not native and not args.footprint_only:
         print("SQLite native allocations unavailable (requires glibc libmemusage.so).")
+    metrics = [("footprint" if scope else "rss", memory_runs if scope or rss else 0)]
+    if not args.footprint_only:
+        metrics = [("time", args.runs), *metrics, ("alloc", memory_runs)]
     print("Both engines use WAL and synchronous=NORMAL", flush=True)
     for dump in args.dumps:
         results = {engine: {} for engine in [None, *(args.ztsql or ["ztsql"])]}
         expected = None
-        for metric, runs in [("time", args.runs), ("rss", memory_runs if rss else 0), ("alloc", memory_runs)]:
+        for metric, runs in metrics:
             for _ in range(runs):
                 for engine, samples in results.items():
                     if metric == "alloc" and not engine and not native:
@@ -120,12 +235,15 @@ def main():
             if metric == "time":
                 for engine, samples in results.items():
                     times = samples["seconds"]
+                    sizes = [f"{median(samples[key]) / 2**20:.2f} MiB {label}"
+                             for key, label in (("disk bytes", "on disk"), ("file bytes", "in files")) if key in samples]
                     print(f"  {engine or 'sqlite3'}  median {median(times):.3f}s  " +
-                          " ".join(f"{sample:.3f}s" for sample in times), flush=True)
+                          " ".join(f"{sample:.3f}s" for sample in times) + "  " + ", ".join(sizes), flush=True)
+                    samples.clear()
         if memory_runs:
-            print(f"  Memory medians ({memory_runs} separate trials per metric)")
+            print("  Memory (one trial per pass)" if memory_runs == 1 else f"  Memory medians ({memory_runs} trials per pass)")
             for engine, samples in results.items():
-                values = [f"{label} {median(v) / 2**20:.2f} MiB" for label, v in samples.items() if label != "seconds"]
+                values = [f"{label} {median(v) / 2**20:.2f} MiB" for label, v in samples.items()]
                 print(f"  {engine or 'sqlite3'}  " + ",  ".join(values), flush=True)
 
 

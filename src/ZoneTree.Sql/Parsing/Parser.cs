@@ -20,27 +20,45 @@ public static class SqlParser
   /// </summary>
   public static List<Statement> Parse(string sql)
   {
-    ArgumentNullException.ThrowIfNull(sql);
-    var tokens = spareTokens;
-    spareTokens = null;
-    tokens = Lexer.Tokenize(sql, tokens);
-    var statements = new Parser(sql, tokens).ParseScript();
-    if (tokens.Capacity <= 512)
-      spareTokens = tokens;
+    var statements = new List<Statement>();
+    ParseCore(sql, statements);
     return statements;
   }
 
   /// <summary>
   /// Parses exactly one statement.
   /// </summary>
-  public static Statement ParseOne(string sql)
+  public static Statement ParseOne(string sql) => ParseCore(sql, null);
+
+  static Statement ParseCore(string sql, List<Statement> script)
   {
-    var statements = Parse(sql);
-    if (statements.Count == 1)
-      return statements[0];
-    if (statements.Count == 0)
-      throw SqlErrors.Create(sql, "incomplete input", sql.Length);
-    throw SqlErrors.Create(sql, "expected exactly one statement", statements[1].Start);
+    ArgumentNullException.ThrowIfNull(sql);
+    var tokens = spareTokens;
+    spareTokens = null;
+    tokens = Lexer.Tokenize(sql, tokens);
+    try
+    {
+      var parser = new Parser(sql, tokens);
+      if (script != null)
+      {
+        while (parser.NextStatement() is { } statement)
+          script.Add(statement);
+        return null;
+      }
+      var first = parser.NextStatement() ?? throw SqlErrors.Create(sql, "incomplete input", sql.Length);
+      if (parser.NextStatement() is { } second)
+      {
+        // As with Parse, syntax errors anywhere in the script take precedence.
+        while (parser.NextStatement() != null) { }
+        throw SqlErrors.Create(sql, "expected exactly one statement", second.Start);
+      }
+      return first;
+    }
+    finally
+    {
+      if (tokens.Capacity <= Lexer.ReusableTokenCapacity)
+        spareTokens = tokens;
+    }
   }
 }
 
@@ -236,28 +254,23 @@ internal sealed class Parser
 
   // ───────────────────────────── Scripts and statements ─────────────────────────────
 
-  readonly List<ParameterExpr> allParameters = [];
+  // Numbering and names span the script. Only the occurrences belong to one statement.
+  List<ParameterExpr> parameters;
 
-  public List<Statement> ParseScript()
+  public Statement NextStatement()
   {
-    var statements = new List<Statement>();
-    while (true)
+    while (Accept(TokenKind.Semicolon)) { }
+    if (Current.Kind == TokenKind.End)
+      return null;
+    var statement = ParseStatement();
+    if (parameters != null)
     {
-      while (Accept(TokenKind.Semicolon))
-      {
-      }
-      if (Current.Kind == TokenKind.End)
-        return statements;
-      var first = allParameters.Count;
-      var statement = ParseStatement();
-      if (first != allParameters.Count)
-        statement.Parameters = allParameters.GetRange(first, allParameters.Count - first);
-      statements.Add(statement);
-      if (Accept(TokenKind.Semicolon))
-        continue;
-      if (Current.Kind != TokenKind.End)
-        throw ErrorNear(Current);
+      statement.Parameters = parameters;
+      parameters = null;
     }
+    if (Current.Kind is not (TokenKind.Semicolon or TokenKind.End))
+      throw ErrorNear(Current);
+    return statement;
   }
 
   Statement ParseStatement()
@@ -453,7 +466,14 @@ internal sealed class Parser
     var start = with?.Start ?? Current.Start;
     if (with == null && Is(Keyword.With))
       with = ParseWith();
-    var query = new SelectQuery { With = with, Body = ParseCompound() };
+    var query = FinishQuery(start, with, ParseSimpleBody());
+    --depth;
+    return query;
+  }
+
+  SelectQuery FinishQuery(int start, WithClause with, QueryBody first)
+  {
+    var query = new SelectQuery { With = with, Body = ParseCompound(first) };
     if (Is(Keyword.Order))
       query.OrderBy = ParseOrderBy();
     if (Accept(Keyword.Limit))
@@ -462,7 +482,6 @@ internal sealed class Parser
       query.Limit = limit;
       query.Offset = offset;
     }
-    --depth;
     return Node(query, start);
   }
 
@@ -487,11 +506,10 @@ internal sealed class Parser
     }
   }
 
-  QueryBody ParseCompound()
+  QueryBody ParseCompound(QueryBody left)
   {
-    var start = Current.Start;
+    var start = left.Start;
     var outer = depth;
-    var left = ParseSimpleBody();
     while (true)
     {
       CompoundOperator op;
@@ -518,23 +536,25 @@ internal sealed class Parser
     if (Is(Keyword.Select))
       return ParseSelectCore();
     if (Is(Keyword.Values))
-      return ParseValuesBody();
+    {
+      var start = Current.Start;
+      return Node(new ValuesBody(ParseValueRows()), start);
+    }
     throw ErrorNear(Current);
   }
 
-  ValuesBody ParseValuesBody()
+  List<List<Expr>> ParseValueRows()
   {
-    var start = Current.Start;
     Expect(Keyword.Values);
-    var body = new ValuesBody();
+    var rows = new List<List<Expr>>(1);
     do
     {
       Expect(TokenKind.LeftParen);
-      body.Rows.Add(ParseExprList());
+      rows.Add(ParseExprList());
       Expect(TokenKind.RightParen);
     }
     while (Accept(TokenKind.Comma));
-    return Node(body, start);
+    return rows;
   }
 
   SelectCore ParseSelectCore()
@@ -712,7 +732,7 @@ internal sealed class Parser
       ++position;
       var function = new TableFunctionReference { Name = name };
       if (Current.Kind != TokenKind.RightParen)
-        function.Arguments = ParseExprList();
+        ParseExprList(function.Arguments);
       Expect(TokenKind.RightParen);
       function.Alias = ParseOptionalAlias();
       return Node(function, start);
@@ -776,9 +796,9 @@ internal sealed class Parser
     return NullsOrder.Last;
   }
 
-  List<Expr> ParseExprList()
+  List<Expr> ParseExprList(List<Expr> list = null)
   {
-    var list = new List<Expr>();
+    list ??= [];
     do
       list.Add(ParseExpr());
     while (Accept(TokenKind.Comma));
@@ -937,14 +957,21 @@ internal sealed class Parser
       Expect(Keyword.Values);
       insert.DefaultValues = true;
     }
-    else
+    else if (Is(Keyword.Values))
     {
-      var query = ParseSelectQuery();
-      if (query.With == null && query.OrderBy == null && query.Limit == null && query.Body is ValuesBody values)
-        insert.Values = values.Rows;
+      // Plain VALUES belongs directly to the INSERT. Only a query continuation
+      // such as UNION, ORDER BY or LIMIT needs a query and a VALUES body.
+      Enter();
+      var valuesStart = Current.Start;
+      var rows = ParseValueRows();
+      if (Current.Kind is TokenKind.Semicolon or TokenKind.End || IsOnConflict() || Is(Keyword.Returning))
+        insert.Values = rows;
       else
-        insert.Select = query;
+        insert.Select = FinishQuery(valuesStart, null, Node(new ValuesBody(rows), valuesStart));
+      --depth;
     }
+    else
+      insert.Select = ParseSelectQuery();
     while (IsOnConflict())
       insert.Upserts.Add(ParseUpsert());
     if (Accept(Keyword.Returning))
@@ -2053,11 +2080,22 @@ internal sealed class Parser
   Expr ParseExpr()
   {
     Enter();
-    // A literal ending a list item has no operators. Keep the usual depth
-    // check and literal parser without visiting every precedence level.
-    var e = Current.Kind is TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Blob &&
-        Peek(1).Kind is TokenKind.Comma or TokenKind.RightParen
-        ? ParseLiteral() : ParseOr();
+    // A delimiter after a single primary rules out operators. Keep parameter
+    // numbering, name handling and depth checks on their usual paths.
+    Expr e;
+    if (Peek(1).Kind is TokenKind.Comma or TokenKind.RightParen or TokenKind.Semicolon or TokenKind.End)
+    {
+      e = Current.Kind switch
+      {
+        TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Blob => ParseLiteral(),
+        TokenKind.Parameter => ParseParameter(),
+        TokenKind.QuotedIdentifier => ParseIdentifierExpression(),
+        TokenKind.Identifier when Current.Keyword is Keyword.None or Keyword.Null => ParsePrimary(),
+        _ => ParseOr(),
+      };
+    }
+    else
+      e = ParseOr();
     --depth;
     return e;
   }
@@ -2576,7 +2614,7 @@ internal sealed class Parser
         function.Distinct = true;
       else
         Accept(Keyword.All);
-      function.Arguments = ParseExprList();
+      ParseExprList(function.Arguments);
       if (Is(Keyword.Order))
         function.OrderBy = ParseOrderBy();
       Expect(TokenKind.RightParen);
@@ -2736,7 +2774,7 @@ internal sealed class Parser
   {
     var t = tokens[position++];
     var parameter = new ParameterExpr();
-    allParameters.Add(parameter);
+    (parameters ??= []).Add(parameter);
     if (sql[t.Start] == '?')
     {
       if (t.Length == 1)

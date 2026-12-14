@@ -18,8 +18,21 @@ public abstract class SqlNode
 
 public abstract class Statement : SqlNode
 {
+  List<ParameterExpr> parameters;
+
+  // An oversized script is reparsed on each use. Its nodes cannot hit an identity cache.
+  internal bool SkipSessionCache { get; set; }
+
   /// <summary>The parameters the statement's text contains, in order of appearance.</summary>
-  public List<ParameterExpr> Parameters { get; set; } = [];
+  public List<ParameterExpr> Parameters
+  {
+    get => parameters ??= [];
+    set => parameters = value;
+  }
+
+  // Reading cached syntax must not allocate an empty list or mutate the shared tree.
+  internal ReadOnlySpan<ParameterExpr> ParameterSpan =>
+      System.Runtime.InteropServices.CollectionsMarshal.AsSpan(parameters);
 }
 
 public enum ConflictAction : byte
@@ -43,7 +56,7 @@ public sealed class InsertStatement : Statement
   /// <summary>A single row of constants, as written by a SQL dump. Its values can be bound
   /// afresh without planning the table's defaults, generated columns and checks again.</summary>
   internal bool IsLiteralRow =>
-      With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && Parameters.Count == 0 &&
+      With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && ParameterSpan.IsEmpty &&
       Upserts.Count == 0 && Returning == null && Values is [var row] &&
       row.TrueForAll(static e => e is LiteralExpr { Kind: LiteralKind.Null or LiteralKind.Integer or
           LiteralKind.Real or LiteralKind.String or LiteralKind.Blob or LiteralKind.True or LiteralKind.False });
@@ -542,7 +555,11 @@ public sealed class SelectCore : QueryBody
 
 public sealed class ValuesBody : QueryBody
 {
-  public List<List<Expr>> Rows { get; set; } = [];
+  public ValuesBody() : this([]) { }
+
+  internal ValuesBody(List<List<Expr>> rows) => Rows = rows;
+
+  public List<List<Expr>> Rows { get; set; }
 }
 
 public enum CompoundOperator : byte

@@ -38,13 +38,89 @@ sealed class SqlScript
   public List<(int Start, int End, int FirstWordLength)> Statements { get; } = [];
 
   /// <summary>Text after the last terminated statement that is not only whitespace and comments.</summary>
-  public bool HasIncompleteTail { get; set; }
+  public bool HasIncompleteTail { get; private set; }
 
   /// <summary>A string, quoted name or block comment that the text does not close.</summary>
-  public bool HasUnterminatedToken { get; set; }
+  public bool HasUnterminatedToken => open != '\0';
 
   /// <summary>Whether Enter should run the text: every statement ends with a semicolon.</summary>
   public bool IsComplete => !HasIncompleteTail && !HasUnterminatedToken;
+
+  char open;
+  int start;
+  int firstWordLength;
+  int words;
+  bool create;
+  bool trigger;
+  bool body;
+  int depth;
+
+  /// <summary>
+  /// Scans a whole script or one more line at its offset in the accumulated text.
+  /// Inside a trigger body, only the semicolon following the outer END ends the statement.
+  /// </summary>
+  public void Append(string text, int offset, List<SqlToken> tokens = null)
+  {
+    var i = 0;
+    if (HasUnterminatedToken)
+    {
+      // The first line already counted this token. Resume after its closing delimiter.
+      i = SqlScanner.ScanDelimited(text, 0, open, out var unterminated);
+      if (unterminated)
+        return;
+      open = '\0';
+    }
+    foreach (var t in SqlScanner.Tokenize(text, tokens, i))
+    {
+      if (t.Unterminated)
+        open = t.Kind == SqlTokenKind.Blob ? '\'' : text[t.Start];
+      if (t.IsTrivia)
+        continue;
+      if (t.Kind == SqlTokenKind.Semicolon)
+      {
+        if (!HasIncompleteTail || (trigger && !(body && depth == 0)))
+          continue;
+        Statements.Add((start, offset + t.Start, firstWordLength));
+        HasIncompleteTail = false;
+        words = 0;
+        create = trigger = body = false;
+        depth = 0;
+        continue;
+      }
+      if (!HasIncompleteTail)
+      {
+        HasIncompleteTail = true;
+        start = offset + t.Start;
+        firstWordLength = t.Kind == SqlTokenKind.Word ? t.Length : 0;
+      }
+      if (t.Kind != SqlTokenKind.Word)
+        continue;
+      var word = text.AsSpan(t.Start, t.Length);
+      if (words == 0)
+        create = word.Equals("CREATE", StringComparison.OrdinalIgnoreCase);
+      else if (create && words <= 2 && word.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase))
+        trigger = true;
+      ++words;
+      if (!trigger)
+        continue;
+      if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+      {
+        body = true;
+        ++depth;
+      }
+      else if (body && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+        ++depth;
+      else if (body && word.Equals("END", StringComparison.OrdinalIgnoreCase))
+        --depth;
+    }
+  }
+
+  /// <summary>At end of input the last statement can omit its semicolon.</summary>
+  public void Finish(int length)
+  {
+    if (HasIncompleteTail)
+      Statements.Add((start, length, firstWordLength));
+  }
 }
 
 /// <summary>
@@ -105,12 +181,12 @@ static class SqlScanner
 
   public static bool IsWordPart(char c) => IsWordStart(c) || char.IsAsciiDigit(c) || c == '$';
 
-  public static List<SqlToken> Tokenize(string text, List<SqlToken> tokens = null)
+  public static List<SqlToken> Tokenize(string text, List<SqlToken> tokens = null, int offset = 0)
   {
     tokens ??= [];
     tokens.Clear();
     var n = text.Length;
-    var i = 0;
+    var i = offset;
     while (i < n)
     {
       var c = text[i];
@@ -131,30 +207,23 @@ static class SqlScanner
       }
       else if (c == '/' && next == '*')
       {
-        var close = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
-        i = close < 0 ? n : close + 2;
-        tokens.Add(new(SqlTokenKind.BlockComment, start, i, close < 0));
+        i = ScanDelimited(text, i + 2, c, out var open);
+        tokens.Add(new(SqlTokenKind.BlockComment, start, i, open));
       }
       else if (c == '\'')
       {
-        i = ScanQuoted(text, i, '\'', out var open);
+        i = ScanDelimited(text, i + 1, c, out var open);
         tokens.Add(new(SqlTokenKind.String, start, i, open));
       }
       else if (c is 'x' or 'X' && next == '\'')
       {
-        i = ScanQuoted(text, i + 1, '\'', out var open);
+        i = ScanDelimited(text, i + 2, '\'', out var open);
         tokens.Add(new(SqlTokenKind.Blob, start, i, open));
       }
-      else if (c is '"' or '`')
+      else if (c is '"' or '`' or '[')
       {
-        i = ScanQuoted(text, i, c, out var open);
+        i = ScanDelimited(text, i + 1, c, out var open);
         tokens.Add(new(SqlTokenKind.QuotedName, start, i, open));
-      }
-      else if (c == '[')
-      {
-        var close = text.IndexOf(']', i + 1);
-        i = close < 0 ? n : close + 1;
-        tokens.Add(new(SqlTokenKind.QuotedName, start, i, close < 0));
       }
       else if (char.IsAsciiDigit(c) || (c == '.' && char.IsAsciiDigit(next)))
       {
@@ -225,14 +294,20 @@ static class SqlScanner
         return true;
       if (line[i] is not ('\'' or '"' or '`'))
         return false;
-      i = ScanQuoted(line, i, line[i], out _);
+      i = ScanDelimited(line, i + 1, line[i], out _);
     }
     return false;
   }
 
-  static int ScanQuoted(string text, int i, char quote, out bool unterminated)
+  /// <summary>Scans from the first character inside a quote, bracketed name or block comment.</summary>
+  internal static int ScanDelimited(string text, int i, char quote, out bool unterminated)
   {
-    ++i;
+    if (quote is '/' or '[')
+    {
+      var close = quote == '/' ? text.IndexOf("*/", i, StringComparison.Ordinal) : text.IndexOf(']', i);
+      unterminated = close < 0;
+      return unterminated ? text.Length : close + (quote == '/' ? 2 : 1);
+    }
     while (i < text.Length)
     {
       if (text[i] == quote)
@@ -284,76 +359,14 @@ static class SqlScanner
     return i;
   }
 
-  /// <summary>
-  /// Splits a script into statements. A semicolon ends a statement except inside the
-  /// BEGIN ... END body of CREATE TRIGGER, where it ends the trigger's own statements.
-  /// </summary>
-  public static SqlScript Analyze(string text) => Analyze(text, Tokenize(text));
-
-  public static SqlScript Analyze(string text, List<SqlToken> tokens)
+  /// <summary>Splits the text with the same rules as the line-oriented script reader.</summary>
+  public static SqlScript Analyze(string text)
   {
     var script = new SqlScript();
-    var pending = false;
-    var start = 0;
-    var firstWordLength = 0;
-    var words = 0;
-    var create = false;
-    var trigger = false;
-    var body = false;
-    var depth = 0;
-    foreach (var t in tokens)
-    {
-      if (t.Unterminated)
-        script.HasUnterminatedToken = true;
-      if (t.IsTrivia)
-        continue;
-      if (t.Kind == SqlTokenKind.Semicolon)
-      {
-        if (!pending || (trigger && !(body && depth == 0)))
-          continue;
-        script.Statements.Add((start, t.Start, firstWordLength));
-        pending = false;
-        words = 0;
-        create = trigger = body = false;
-        depth = 0;
-        continue;
-      }
-      if (!pending)
-      {
-        pending = true;
-        start = t.Start;
-        firstWordLength = t.Kind == SqlTokenKind.Word ? t.Length : 0;
-      }
-      if (t.Kind != SqlTokenKind.Word)
-        continue;
-      var word = text.AsSpan(t.Start, t.Length);
-      if (words == 0)
-        create = word.Equals("CREATE", StringComparison.OrdinalIgnoreCase);
-      else if (create && words <= 2 && word.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase))
-        trigger = true;
-      ++words;
-      if (!trigger)
-        continue;
-      if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
-      {
-        body = true;
-        ++depth;
-      }
-      else if (body && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
-        ++depth;
-      else if (body && word.Equals("END", StringComparison.OrdinalIgnoreCase))
-        --depth;
-    }
-    if (pending)
-    {
-      script.HasIncompleteTail = true;
-      script.Statements.Add((start, text.Length, firstWordLength));
-    }
+    script.Append(text, 0);
+    script.Finish(text.Length);
     return script;
   }
-
-  /// <summary>Whether the text holds anything besides whitespace and comments.</summary>
-  public static bool HasStatements(string text) => Tokenize(text).Any(t => !t.IsTrivia);
 
   /// <summary>The first words of a statement, upper-cased: what kind of statement it is.</summary>
   public static List<string> LeadingWords(string text, int count)

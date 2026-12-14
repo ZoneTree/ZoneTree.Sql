@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace ZoneTree.Sql.Parsing;
 
@@ -313,12 +314,15 @@ internal static class SqlErrors
 /// </summary>
 internal static class Lexer
 {
-  public static List<Token> Tokenize(string sql, List<Token> tokens = null)
+  internal const int ReusableTokenCapacity = 512;
+
+  public static List<Token> Tokenize(string sql, List<Token> tokens = null, int offset = 0)
   {
-    tokens ??= new List<Token>(Math.Max(16, sql.Length / 4));
+    // A long literal or comment can occupy most of the text. Grow with the actual token count.
+    tokens ??= new List<Token>(Math.Clamp((sql.Length - offset) / 4, 16, ReusableTokenCapacity));
     tokens.Clear();
     var n = sql.Length;
-    var i = 0;
+    var i = offset;
     while (i < n)
     {
       var c = sql[i];
@@ -648,6 +652,22 @@ internal static class Lexer
   {
     var inner = sql.AsSpan(token.Start + 1, token.Length - 2);
     return inner.Contains('\'') ? inner.ToString().Replace("''", "'") : inner.ToString();
+  }
+
+  /// <summary>Encodes the literal directly into the stored UTF-8 bytes, collapsing doubled quotes.</summary>
+  public static byte[] UnquoteStringUtf8(ReadOnlySpan<char> inner)
+  {
+    // The lexer has already checked that every interior quote is paired.
+    var bytes = new byte[Encoding.UTF8.GetByteCount(inner) - inner.Count('\'') / 2];
+    var written = 0;
+    int quote;
+    while ((quote = inner.IndexOf('\'')) >= 0)
+    {
+      written += Encoding.UTF8.GetBytes(inner[..(quote + 1)], bytes.AsSpan(written));
+      inner = inner[(quote + 2)..];
+    }
+    Encoding.UTF8.GetBytes(inner, bytes.AsSpan(written));
+    return bytes;
   }
 
   /// <summary>The name of a quoted identifier.</summary>

@@ -23,7 +23,8 @@ internal static class Conversions
   static decimal RealToDecimal(double d) =>
       decimal.TryParse(d.ToString("G15", Invariant), NumberStyles.Float, Invariant, out var m) ? m : (decimal)d;
 
-  static readonly string[] DateFormats = ["yyyy-MM-dd"];
+  internal static bool TryParseDate(ReadOnlySpan<char> text, out DateOnly value) =>
+      DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", Invariant, DateTimeStyles.None, out value);
 
   static readonly string[] TimeFormats = ["HH:mm", "HH:mm:ss", "HH:mm:ss.FFFFFFF"];
 
@@ -190,7 +191,7 @@ internal static class Conversions
         }
         break;
       case SqlType.Date:
-        if (source == SqlType.Text && DateOnly.TryParseExact(value.TextValue.Trim(), DateFormats, Invariant, DateTimeStyles.None, out var date))
+        if (source == SqlType.Text && TryParseDate(value.TextValue, out var date))
         {
           result = SqlValue.Date(date);
           return true;
@@ -237,7 +238,7 @@ internal static class Conversions
     return false;
   }
 
-  public static bool TryParseTimestamp(string text, out DateTime value)
+  public static bool TryParseTimestamp(ReadOnlySpan<char> text, out DateTime value)
   {
     text = text.Trim();
     const DateTimeStyles styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;

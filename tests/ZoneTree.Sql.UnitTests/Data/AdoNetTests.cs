@@ -21,6 +21,26 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public void OverlappingCommandsWithTheSameSqlHaveIndependentBindings()
+  {
+    using var c = Memory();
+    const string sql = "SELECT @value";
+    using (var first = c.CreateCommand())
+    using (var second = c.CreateCommand())
+    {
+      first.CommandText = second.CommandText = sql;
+      first.Parameters.AddWithValue("@value", 1L);
+      second.Parameters.AddWithValue("@value", 2L);
+      using var reader = first.ExecuteReader();
+      Assert.That(second.ExecuteScalar(), Is.EqualTo(2L));
+      Assert.That(reader.Read(), Is.True);
+      Assert.That(reader.GetInt64(0), Is.EqualTo(1L));
+    }
+    Assert.That(c.NativeSession.ExecuteScalar(sql), Is.Null);
+    Assert.That(c.NativeSession.ExecuteScalar(sql, 3L), Is.EqualTo(3L));
+  }
+
+  [Test]
   public void ASyntaxErrorIsADbExceptionWithItsPosition()
   {
     using var c = Memory();

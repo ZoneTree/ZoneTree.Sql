@@ -4,6 +4,46 @@ namespace ZoneTree.Sql.UnitTests.Parsing;
 
 public sealed class ExpressionParserTests
 {
+  [Test]
+  public void TokenBufferGrowsWithTokenCountEvenWhenOneLiteralIsLarge()
+  {
+    var sql = "SELECT '" + new string('a', 1 << 20) + "'";
+    var tokens = Lexer.Tokenize(sql);
+    Assert.That(tokens, Has.Count.EqualTo(3));
+    Assert.That(tokens.Capacity, Is.LessThanOrEqualTo(Lexer.ReusableTokenCapacity));
+    Assert.That(tokens[1].End, Is.EqualTo(sql.Length));
+
+    var many = "SELECT " + string.Join(",", Enumerable.Repeat("1", 1024));
+    Assert.That(Lexer.Tokenize(many, tokens), Has.Count.EqualTo(2049));
+    Assert.That(tokens[^1].Kind, Is.EqualTo(TokenKind.End));
+  }
+
+  [Test]
+  public void SingleTokenListItemsPreserveNamesParametersAndOperators()
+  {
+    const string sql = "INSERT INTO t VALUES (?, :p, NULL, col, [NULL], TRUE, FALSE, :p + ?, t.col, NOT FALSE, :p)";
+    var row = P.One<InsertStatement>(sql).Values[0];
+    Assert.That(row.Select(ExprPrinter.Print), Is.EqualTo(new[]
+    {
+      "?#1", ":p#2", "NULL", "col", "NULL", "TRUE", "FALSE", "(:p#2 + ?#3)", "t.col", "(NOT FALSE)", ":p#2",
+    }));
+    Assert.That(row[2], Is.TypeOf<LiteralExpr>());
+    Assert.That(row[4], Is.TypeOf<ColumnExpr>());
+    Assert.That(sql[row[4].Start..row[4].End], Is.EqualTo("[NULL]"));
+  }
+
+  [TestCase("")]
+  [TestCase("plain text")]
+  [TestCase("''")]
+  [TestCase("'café''東京'🐈'")]
+  public void Utf8LiteralMatchesParsedText(string text)
+  {
+    var sql = "'" + text.Replace("'", "''") + "'";
+    var token = Lexer.Tokenize(sql)[0];
+    var bytes = Lexer.UnquoteStringUtf8(sql.AsSpan(token.Start + 1, token.Length - 2));
+    Assert.That(bytes, Is.EqualTo(System.Text.Encoding.UTF8.GetBytes(text)));
+  }
+
   [TestCase("1 + 2 * 3", "(1 + (2 * 3))")]
   [TestCase("1 * 2 + 3", "((1 * 2) + 3)")]
   [TestCase("1 - 2 - 3", "((1 - 2) - 3)")]

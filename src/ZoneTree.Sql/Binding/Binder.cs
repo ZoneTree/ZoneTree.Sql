@@ -2450,6 +2450,46 @@ internal sealed class Binder
     return Fold(new BoundCast { Operand = e, Type = SqlType.Text });
   }
 
+  /// <summary>Bind a single dump literal directly to a parameter. Return false when the
+  /// full parser and BindConstant must handle the literal or report a conversion error.</summary>
+  internal static bool TryBindToken(string sql, Token token, SqlType type, out SqlValue value)
+  {
+    var text = sql.AsSpan(token.Start, token.Length);
+    switch (token.Kind)
+    {
+      case TokenKind.Integer when long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n):
+        return Conversions.TryConvertImplicit(SqlValue.Integer(n), type, out value);
+      case TokenKind.Real when type == SqlType.Real &&
+          double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d):
+        value = SqlValue.Real(d);
+        return true;
+      case TokenKind.Identifier when token.Keyword == Keyword.Null:
+        value = SqlValue.NullOf(type);
+        return true;
+      case TokenKind.String:
+        var inner = text[1..^1];
+        if (type == SqlType.Date && Conversions.TryParseDate(inner, out var date))
+        {
+          value = SqlValue.Date(date);
+          return true;
+        }
+        if (type == SqlType.Timestamp && Conversions.TryParseTimestamp(inner, out var timestamp))
+        {
+          value = SqlValue.Timestamp(timestamp);
+          return true;
+        }
+        if (type == SqlType.Text)
+        {
+          value = SqlValue.Text(Lexer.UnquoteStringUtf8(inner));
+          return true;
+        }
+        break;
+    }
+    // Other forms, including exact DECIMAL literals, use the normal parser and binder.
+    value = default;
+    return false;
+  }
+
   /// <summary>Binds a constant literal of a VALUES row to its target column.</summary>
   internal static BoundConstant BindConstant(LiteralExpr literal, SqlType target) =>
       CoerceConstant((BoundConstant)BindLiteral(literal), target);

@@ -19,6 +19,20 @@ public sealed class StatementParserTests
   }
 
   [Test]
+  public void InsertValuesKeepsQueryClausesAndSourceSpans()
+  {
+    const string sql = "INSERT INTO t VALUES (1), (2) ORDER BY 1 LIMIT 1 RETURNING *";
+    var insert = P.One<InsertStatement>(sql);
+    Assert.That(insert.Values, Is.Null);
+    var query = insert.Select;
+    var body = (ValuesBody)query.Body;
+    Assert.That(body.Rows, Has.Count.EqualTo(2));
+    Assert.That(sql[body.Start..body.End], Is.EqualTo("VALUES (1), (2)"));
+    Assert.That(sql[query.Start..query.End], Is.EqualTo("VALUES (1), (2) ORDER BY 1 LIMIT 1"));
+    Assert.That(insert.Returning, Has.Count.EqualTo(1));
+  }
+
+  [Test]
   public void InsertSelectDefaultValuesAndOrActions()
   {
     var insert = P.One<InsertStatement>("INSERT OR IGNORE INTO t SELECT * FROM u WHERE x > 1");
@@ -367,11 +381,25 @@ public sealed class StatementParserTests
   }
 
   [Test]
+  public void ScriptKeepsParameterOccurrencesSeparateAndNumberingShared()
+  {
+    var script = SqlParser.Parse("SELECT :n, ?3; SELECT 1; INSERT INTO t VALUES (?, :n); SELECT ?;");
+    Assert.That(script[0].Parameters.Select(p => p.Index), Is.EqualTo(new[] { 1, 3 }));
+    Assert.That(script[1].Parameters, Is.Empty);
+    Assert.That(script[2].Parameters.Select(p => p.Index), Is.EqualTo(new[] { 4, 1 }));
+    Assert.That(script[3].Parameters.Single().Index, Is.EqualTo(5));
+    Assert.That(script[2].Parameters[0], Is.SameAs(((InsertStatement)script[2]).Values[0][0]));
+  }
+
+  [Test]
   public void ParseOneRequiresExactlyOneStatement()
   {
     var e = Assert.Throws<SqlSyntaxException>(() => SqlParser.ParseOne("SELECT 1; SELECT 2"));
     Assert.That(e.Position, Is.EqualTo(10));
     Assert.Throws<SqlSyntaxException>(() => SqlParser.ParseOne(" ; "));
+    Assert.That(SqlParser.ParseOne(";;SELECT ?;;").Parameters.Single().Index, Is.EqualTo(1));
+    var syntax = Assert.Throws<SqlSyntaxException>(() => SqlParser.ParseOne("SELECT 1; SELECT 2; SELECT FROM"));
+    Assert.That(syntax.Message, Does.Contain("near \"FROM\""));
   }
 
   [Test]

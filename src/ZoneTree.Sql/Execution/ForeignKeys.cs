@@ -62,7 +62,7 @@ internal sealed class ForeignKeyEnforcer
     var binder = new Binder(catalog, text, null, false);
     var bound = binder.Bind(statement);
     var built = new Planner(database, catalog).Build(bound);
-    plan = (built, statement.Parameters.Count == 0 ? 0 : statement.Parameters.Max(p => p.Index));
+    plan = (built, statement.ParameterSpan.IsEmpty ? 0 : statement.Parameters.Max(p => p.Index));
     plans[(table, fk, kind)] = plan;
     return plan;
   }

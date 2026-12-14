@@ -223,7 +223,8 @@ internal sealed class Transaction : IDisposable
   public bool TryAdd(in StoreKey key, byte[] value, out byte[] existing)
   {
     EnsureWritable();
-    if (behind != null)
+    // A table with only a composite primary key can use TryAdd for every row, without a Put.
+    if (behind != null || (AllowWriteBehind && directWrites >= WriteBehindThreshold && StartWriteBehind()))
     {
       if (TryGetForInsert(in key, out existing))
         return false;

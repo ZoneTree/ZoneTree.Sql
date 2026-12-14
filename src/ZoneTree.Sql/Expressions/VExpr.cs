@@ -117,6 +117,9 @@ internal sealed class VParameter : VExpr
     Type = type;
   }
 
+  public override SqlValue EvaluateRow(DataChunk input, int row, ExecContext context) =>
+      context.Parameters[index].Type == Type ? context.Parameters[index] : base.EvaluateRow(input, row, context);
+
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {
     var v = ConstantResult();

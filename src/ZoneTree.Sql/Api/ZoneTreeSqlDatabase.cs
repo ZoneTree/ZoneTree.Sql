@@ -373,7 +373,11 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
         return statements;
       var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated + 2L * sql.Length + 24;
       if (bytes > ParseCacheBytes / 16)
+      {
+        foreach (var statement in statements)
+          statement.SkipSessionCache = statement is not InsertStatement { IsLiteralRow: true };
         return statements;
+      }
       cached = new ParsedText(statements, bytes);
     }
     if (newer.Texts.TryAdd(sql, cached) && newer.Fills(cached))

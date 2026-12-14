@@ -62,6 +62,28 @@ public class ShellTests
   }
 
   [Test]
+  public void MultilineCommentsAndStringsKeepCommandsAndInsertsInsideSql()
+  {
+    var result = Run(null, """
+        .mode list
+        .headers off
+        CREATE TABLE t (x INTEGER);
+        /* open
+        .quit
+        INSERT INTO t VALUES (1);
+        */
+        INSERT INTO t VALUES (2);
+        SELECT 'a;
+        .quit
+        b'; SELECT
+        sum(x) FROM t
+        """, "--memory");
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Code, Is.Zero);
+    Assert.That(result.Out, Is.EqualTo("a;\n.quit\nb\n2\n"));
+  }
+
+  [Test]
   public void ScriptKeepsStatementBoundariesAndReportsTheFailingRow()
   {
     var result = Run(null, """
@@ -101,6 +123,116 @@ public class ShellTests
     var script = "SELECT 1;\nSELECT * FROM nope;\nSELECT 2;\n";
     Assert.That(Run(null, script, "--memory", "--csv", "--no-header").Out, Is.EqualTo("1\n2\n"));
     Assert.That(Run(null, script, "--memory", "--csv", "--no-header", "--bail").Out, Is.EqualTo("1\n"));
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void InsertBatchesMatchSequentialExecutionIncludingErrors(bool bail)
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "dump.sql");
+    var rows = Enumerable.Range(1, 300).Select(i => $"INSERT INTO t VALUES ({i}, '2020-02-29');");
+    var script = """
+        CREATE TABLE t (id INTEGER PRIMARY KEY, d DATE);
+        CREATE TABLE seen (id INTEGER);
+        CREATE TRIGGER remember AFTER INSERT ON t BEGIN INSERT INTO seen VALUES (new.id); END;
+        BEGIN;
+        """ + "\n" + string.Join("\n", rows) + "\n" + """
+        INSERT INTO t VALUES (301, 'bad-date');
+        INSERT INTO t VALUES (300, '2020-02-29');
+        INSERT INTO t VALUES (302, '2020-03-01') RETURNING id;
+        INSERT INTO t (d, id) VALUES ('2020-03-02', 303);
+        INSERT INTO seen SELECT max(id) + 1 FROM t;
+        COMMIT;
+        SELECT count(*), max(d) FROM t;
+        SELECT count(*), max(id) FROM seen;
+        """;
+    File.WriteAllText(file, script);
+    string[] args = bail ? ["--memory", "--csv", "--no-header", "--bail"] : ["--memory", "--csv", "--no-header"];
+    var result = Run(null, null, [.. args, "-f", file]);
+    Assert.That(result, Is.EqualTo(Run(null, script, args)));
+    Assert.That(result.Error, Does.Contain("bad-date"));
+    Assert.That(result.Out, Is.EqualTo(bail ? "" : "302\n302,2020-03-02\n303,304\n"));
+  }
+
+  [Test]
+  public void RepeatedInsertsPreserveTypesAndColumnOrderAcrossBatches()
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "rows.sql");
+    const string Prefix = "INSERT INTO \"my table\" (s,id,d,ts,n) VALUES (";
+    var rows = Enumerable.Range(1, 520).Select(i => i % 2 == 0
+        ? $"{Prefix}'it''s; café {i}',{i},' 2024-02-29 ','2024-02-29T12:34:56.123',1.25e2);"
+        : $"{Prefix}NULL,{i},NULL,NULL,NULL);");
+    var script = """
+        CREATE TABLE "my table" (id INTEGER PRIMARY KEY, s TEXT, d DATE, ts TIMESTAMP, n REAL);
+        BEGIN;
+        """ + "\n" + string.Join("\n", rows) + "\n" + """
+        COMMIT;
+        SELECT id,s,d,ts,n FROM "my table" ORDER BY id;
+        """;
+    File.WriteAllText(file, script);
+    string[] args = ["--memory", "--csv", "--no-header"];
+    var result = Run(null, null, [.. args, "-f", file]);
+    Assert.That(result, Is.EqualTo(Run(null, script, args)));
+    Assert.That(result.Code, Is.Zero, result.Error);
+    Assert.That(result.Out, Does.Contain("256,it's; café 256,2024-02-29").And.Contain("257,,,,\n"));
+  }
+
+  [Test]
+  public void InsertBatchKeepsExactDecimalsAndLiteralSemantics()
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "literals.sql");
+    var rows = Enumerable.Range(1, 40).Select(i =>
+        $"INSERT INTO t VALUES({i}, 123456789012345.6789, X'0AFF', '2024-06-01');");
+    var script = """
+        CREATE TABLE t (id INTEGER PRIMARY KEY, amount DECIMAL(20,4), b BLOB, d DATE);
+        BEGIN;
+        """ + "\n" + string.Join("\n", rows) + "\n" + """
+        INSERT INTO t VALUES(0x29, 1.2345, X'00', NULL);
+        INSERT INTO t (id,amount,b,d) VALUES(42, 0.1, NULL, '2024-06-02');
+        COMMIT;
+        SELECT id,amount,hex(b),d FROM t ORDER BY id;
+        """;
+    File.WriteAllText(file, script);
+    string[] args = ["--memory", "--csv", "--no-header"];
+    var result = Run(null, null, [.. args, "-f", file]);
+    Assert.That(result, Is.EqualTo(Run(null, script, args)));
+    Assert.That(result.Code, Is.Zero, result.Error);
+    Assert.That(result.Out, Does.Contain("123456789012345.6789").And.Contain("41,1.2345,00,"));
+  }
+
+  [Test]
+  public void MixedInsertBatchFallsBackWithoutSkippingErrorsOrReplayingRows()
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "mixed.sql");
+    var rows = Enumerable.Range(1, 40).Select(i => $"INSERT INTO t VALUES({i},'2024-01-01');");
+    var script = """
+        CREATE TABLE t (id INTEGER PRIMARY KEY, d DATE);
+        CREATE TABLE u (id INTEGER, d TEXT);
+        BEGIN;
+        """ + "\n" + string.Join("\n", rows) + "\n" + """
+        INSERT INTO t VALUES(41,'2023-02-29');
+        INSERT INTO t VALUES(42,'2024-01-02') RETURNING id;
+        INSERT INTO t VALUES(43,'2024-01-03'),(44,'2024-01-04');
+        INSERT INTO t VALUES(45+1,'2024-01-05');
+        INSERT INTO t VALUES(47 '2024-01-06');
+        INSERT INTO t VALUES(48,'2024-01-07');
+        INSERT INTO t VALUES(48,'2024-01-08');
+        INSERT INTO u VALUES(49,'not a date');
+        INSERT INTO t VALUES(50,'2024-01-09');
+        COMMIT;
+        SELECT count(*), max(id), max(d) FROM t;
+        SELECT * FROM u;
+        """;
+    File.WriteAllText(file, script);
+    string[] args = ["--memory", "--csv", "--no-header"];
+    var result = Run(null, null, [.. args, "-f", file]);
+    Assert.That(result, Is.EqualTo(Run(null, script, args)));
+    Assert.That(result.Error, Does.Contain("2023-02-29").And.Contain("Syntax error").And.Contain("UNIQUE constraint failed"));
+    Assert.That(result.Out, Is.EqualTo("42\n46,50,2024-01-09\n49,not a date\n"));
   }
 
   [Test]

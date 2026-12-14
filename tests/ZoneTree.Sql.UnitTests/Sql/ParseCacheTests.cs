@@ -5,6 +5,44 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// <summary>The database's parse cache, which keeps the statements of the texts its sessions parsed.</summary>
 public sealed class ParseCacheTests
 {
+  [Test]
+  public void StatementsFromOneScriptAreReusedIndependently()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    const string sql = "SELECT ?; SELECT ?;";
+    var syntax = db.Parse(sql);
+    var first = session.RentStatement(sql, syntax[0]);
+    session.ReturnStatement(first);
+    var second = session.RentStatement(sql, syntax[1]);
+    session.ReturnStatement(second);
+
+    Assert.That(session.ExecuteScalar(sql, 1L, 2L), Is.EqualTo(2L));
+    Assert.That(session.ExecuteScalar(sql, 3L, 4L), Is.EqualTo(4L));
+    using var again = session.RentStatement(sql, syntax[0]);
+    using var other = session.RentStatement(sql, syntax[1]);
+    Assert.That(again, Is.SameAs(first));
+    Assert.That(other, Is.SameAs(second));
+  }
+
+  [Test]
+  public void PlansFromOneScriptCanBeTakenInAnyOrder()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    const string sql = "SELECT 1; SELECT 2;";
+    foreach (var statement in session.PrepareScript(sql))
+    {
+      using (statement)
+        statement.Execute();
+    }
+    foreach (var syntax in db.Parse(sql))
+    {
+      Assert.That(session.TakePlan(syntax)?.Syntax, Is.SameAs(syntax));
+      Assert.That(session.TakePlan(syntax), Is.Null);
+    }
+  }
+
   /// <summary>
   /// The cache is bounded by the bytes its texts hold as well as by their number, and past either it goes on
   /// caching: it drops the texts no session took again, so the texts in use stay and later texts are kept too.
@@ -52,5 +90,12 @@ public sealed class ParseCacheTests
     var huge = string.Concat(Enumerable.Repeat("SELECT ?1, :a;", 15_000));
     var parsed = db.Parse(huge);
     Assert.That(db.Parse(huge), Is.Not.SameAs(parsed));
+    using var session = db.OpenSession();
+    var first = session.RentStatement(huge, parsed[0]);
+    first.Execute();
+    session.ReturnStatement(first);
+    using var next = session.RentStatement(huge, parsed[0]);
+    Assert.That(next, Is.Not.SameAs(first));
+    Assert.That(session.TakePlan(parsed[0]), Is.Null);
   }
 }

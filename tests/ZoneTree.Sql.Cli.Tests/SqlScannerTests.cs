@@ -41,6 +41,30 @@ public class SqlScannerTests
     Assert.That(SqlScanner.Analyze("CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM c; END;").IsComplete, Is.True);
   }
 
+  [TestCase("CREATE TEMP\nTRIGGER t AFTER INSERT ON a BEGIN\nUPDATE b SET x = CASE\nWHEN 1 THEN 2 END;\nDELETE FROM c;\nEND; SELECT 1;")]
+  [TestCase("SELECT 'a;\n''b;\n\nc'; /* ;\n.foo\n*/ SELECT 2")]
+  [TestCase("SELECT [a;\nb], `c;\n``d`, \"e;\n\"\"f\", X'AB\nCD';")]
+  [TestCase("SELECT 1; -- ;\n SELECT 2; /* open\n;")]
+  [TestCase("SELECT 1; SELECT 'open;\n'';")]
+  [TestCase("/* a;\n*/\nSELECT 1; SELECT\n 2; SELECT 3")]
+  public void LineScanningMatchesTheWholeScript(string text)
+  {
+    var script = new SqlScript();
+    var tokens = new List<SqlToken>();
+    var offset = 0;
+    foreach (var line in text.Split('\n'))
+    {
+      script.Append(line, offset, tokens);
+      offset += line.Length;
+      var prefix = SqlScanner.Analyze(text[..offset]);
+      Assert.That(script.HasIncompleteTail, Is.EqualTo(prefix.HasIncompleteTail));
+      Assert.That(script.HasUnterminatedToken, Is.EqualTo(prefix.HasUnterminatedToken));
+      ++offset;
+    }
+    script.Finish(text.Length);
+    Assert.That(script.Statements, Is.EqualTo(SqlScanner.Analyze(text).Statements));
+  }
+
   [TestCase("SELECT 1", false)]
   [TestCase("SELECT 1;", true)]
   [TestCase("SELECT 1; SELECT", false)]
