@@ -41,16 +41,15 @@ SQLite led on all three workloads.
 Each time is the **median per execution**. ZT means ZoneTree.Sql.
 The row count gives the result size, including the minimum and maximum when inputs
 vary. The underlying [reports](#reports) include p95 and throughput.
-Small differences may reflect run-to-run variation. The warm and allocation
-measurements include focused runs of joins, salary scans and grouped
-aggregates. To reproduce the focused Sakila joins and salary scans, run
+Small differences may reflect run-to-run variation. To reproduce the focused
+warm runs of joins, salary scans and grouped aggregates, run
 
 ```bash
 python3 scripts/bench-query.py --phase warm --only S7
 python3 scripts/bench-query.py --phase warm --only S8
 python3 scripts/bench-query.py --phase warm --only E4
 python3 scripts/bench-query.py --phase warm --only E5,E7,E8
-python3 scripts/bench-query.py --phase warm --only N7,E6
+python3 scripts/bench-query.py --phase warm --only N6,N7,E6
 ```
 
 ### Sakila
@@ -105,15 +104,15 @@ through `idx_fk_customer_id`.
 | N3 | Lines for one order | 3–77 | 4.842 µs | 11.06 µs | 5.045 µs | 12.35 µs |
 | N4 | Order with customer, lines and products | 3–77 | 21.49 µs | 21.35 µs | 22.40 µs | 25.82 µs |
 | N5 | Orders placed in 2016 | 1,506 | 664.49 µs | 966.29 µs | 653.43 µs | 961.78 µs |
-| N6 | Quantity by product | 77 | 28.72 ms | 180.15 ms | 28.93 ms | 177.14 ms |
-| N7 | Gross amount by order | 16,282 | 69.99 ms | 85.57 ms | 70.35 ms | 84.86 ms |
+| N6 | Quantity by product | 77 | 29.33 ms | 169.96 ms | 29.32 ms | 170.73 ms |
+| N7 | Gross amount by order | 16,282 | 57.86 ms | 84.28 ms | 57.68 ms | 84.53 ms |
 | N8 | Top 10 customers by net revenue | 10 | 160.05 ms | 166.52 ms | 160.60 ms | 167.34 ms |
 
 For N6, ZoneTree.Sql groups 609,283 order lines into 77 hash groups.
-SQLite builds a temporary B-tree for the grouping. The prepared medians
-were 29 ms and 180 ms. For N7 both engines use the order ID prefix of
-the primary key to group consecutive order lines. N8 took about 160 ms for ZoneTree.Sql and
-167 ms for SQLite with prepared statements.
+SQLite builds a temporary B-tree for the grouping. For N7 both engines use
+the order ID prefix of the primary key to group consecutive order lines.
+ZoneTree.Sql reuses the buffers for group IDs and decimal totals on repeated executions.
+N8 took about 160 ms for ZoneTree.Sql and 167 ms for SQLite with prepared statements.
 
 ### Employees
 
@@ -124,7 +123,7 @@ the primary key to group consecutive order lines. N8 took about 160 ms for ZoneT
 | E3 | Latest salary by employee ID | 1 | 0.591 µs | 1.640 µs | 0.686 µs | 2.995 µs |
 | E4 | Mean of all 2,844,047 salaries | 1 | 70.90 ms | 43.32 ms | 70.85 ms | 43.23 ms |
 | E5 | Current salaries above 100,000 | 17,497 | 79.22 ms | 89.16 ms | 78.70 ms | 89.21 ms |
-| E6 | Highest salary per employee | 300,024 | 112.07 ms | 159.76 ms | 112.26 ms | 159.63 ms |
+| E6 | Highest salary per employee | 300,024 | 116.56 ms | 158.72 ms | 116.13 ms | 158.84 ms |
 | E7 | 100 highest salary records | 100 | 74.27 ms | 79.12 ms | 74.27 ms | 79.03 ms |
 | E8 | Current mean salary by department | 9 | 116.83 ms | 232.43 ms | 116.99 ms | 232.33 ms |
 
@@ -221,24 +220,24 @@ measures total or peak resident memory.
 | S4 | 177 | 0 | 701 | 0 |
 | S5 | 235 | 0 | 700 | 0 |
 | S6 | 216 | 0 | 776 | 0 |
-| S7 | 9,282 | 0 | 9,850 | 2,640 |
-| S8 | 9,312 | 0 | 9,848 | 0 |
+| S7 | 814 | 0 | 1,374 | 2,640 |
+| S8 | 1,072 | 0 | 1,632 | 0 |
 | N1 | 67.5 | 0 | 592 | 0 |
 | N2 | 1.9 | 0 | 560 | 0 |
 | N3 | 173 | 0 | 733 | 0 |
-| N4 | 495 | 0 | 1,013 | 4,344 |
+| N4 | 431 | 0 | 949 | 4,344 |
 | N5 | 56.0 | 0 | 616 | 0 |
-| N6 | 31,992 | 14,622,944 | 32,552 | 14,622,944 |
-| N7 | 1,214,808 | 0 | 1,215,296 | 0 |
-| N8 | 959,816 | 26,605,576 | 960,376 | 26,614,040 |
+| N6 | 22,872 | 14,622,944 | 23,432 | 14,622,944 |
+| N7 | 8,568 | 0 | 9,128 | 0 |
+| N8 | 950,684 | 26,605,576 | 945,184 | 26,614,040 |
 | E1 | 3.5 | 0 | 560 | 0 |
 | E2 | 136 | 0 | 696 | 0 |
 | E3 | 61.0 | 0 | 621 | 0 |
-| E4 | 73,136 | 0 | 76,768 | 0 |
+| E4 | 64,584 | 0 | 68,448 | 0 |
 | E5 | 64,368 | 0 | 68,072 | 0 |
-| E6 | 72,808 | 0 | 73,368 | 0 |
-| E7 | 66,400 | 20,160 | 70,104 | 20,160 |
-| E8 | 233,728 | 8,535,312 | 234,288 | 8,543,048 |
+| E6 | 64,592 | 0 | 65,152 | 0 |
+| E7 | 66,400 | 20,160 | 66,960 | 20,160 |
+| E8 | 225,056 | 8,535,312 | 225,616 | 8,543,048 |
 
 The allocation pass runs whole input cycles after warm-up, up to 512
 executions per case and mode. The largest scans use two executions.

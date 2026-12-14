@@ -46,8 +46,8 @@ internal abstract class AggregateState
 
   protected abstract void Grow(int capacity);
 
-  /// <summary>Clears the previous execution's results if this state can reuse its buffers.</summary>
-  public virtual bool TryReset() => false;
+  /// <summary>Clears a reusable state and returns its retained array bytes, or -1 for a state that must be replaced.</summary>
+  public virtual long ResetForReuse() => -1;
 
   /// <summary>Adds rows [0, count) of the argument vectors to their groups. NULL arguments are skipped by callers that need it.</summary>
   public abstract void Update(int[] groups, Vector[] arguments, int count);
@@ -195,10 +195,10 @@ sealed class CountState(bool star) : AggregateState
 {
   long[] counts = [];
 
-  public override bool TryReset()
+  public override long ResetForReuse()
   {
     Array.Clear(counts);
-    return true;
+    return sizeof(long) * (long)counts.Length;
   }
 
   protected override void Grow(int capacity)
@@ -252,6 +252,13 @@ sealed class SumIntegerState : AggregateState
   long[] sums = [];
 
   bool[] seen = [];
+
+  public override long ResetForReuse()
+  {
+    Array.Clear(sums);
+    Array.Clear(seen);
+    return (sizeof(long) + sizeof(bool)) * (long)sums.Length;
+  }
 
   protected override void Grow(int capacity)
   {
@@ -335,6 +342,14 @@ sealed class SumRealState(bool total) : AggregateState
 
   bool[] seen = [];
 
+  public override long ResetForReuse()
+  {
+    Array.Clear(sums);
+    Array.Clear(compensation);
+    Array.Clear(seen);
+    return (2 * sizeof(double) + sizeof(bool)) * (long)sums.Length;
+  }
+
   protected override void Grow(int capacity)
   {
     Array.Resize(ref sums, capacity);
@@ -402,11 +417,11 @@ sealed class SumDecimalState(bool average) : AggregateState
 
   long[] counts = [];
 
-  public override bool TryReset()
+  public override long ResetForReuse()
   {
     Array.Clear(sums);
     Array.Clear(counts);
-    return true;
+    return (sizeof(decimal) + sizeof(long)) * (long)sums.Length;
   }
 
   protected override void Grow(int capacity)
@@ -458,6 +473,14 @@ sealed class AvgState : AggregateState
   double[] compensation = [];
 
   long[] counts = [];
+
+  public override long ResetForReuse()
+  {
+    Array.Clear(sums);
+    Array.Clear(compensation);
+    Array.Clear(counts);
+    return (2 * sizeof(double) + sizeof(long)) * (long)sums.Length;
+  }
 
   protected override void Grow(int capacity)
   {
@@ -526,10 +549,10 @@ sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
 
   bool[] seen = [];
 
-  public override bool TryReset()
+  public override long ResetForReuse()
   {
     Array.Clear(seen);
-    return true;
+    return (sizeof(long) + sizeof(bool)) * (long)values.Length;
   }
 
   protected override void Grow(int capacity)
@@ -600,10 +623,10 @@ sealed class MinMaxRealState(bool isMax) : AggregateState
 
   bool[] seen = [];
 
-  public override bool TryReset()
+  public override long ResetForReuse()
   {
     Array.Clear(seen);
-    return true;
+    return (sizeof(double) + sizeof(bool)) * (long)values.Length;
   }
 
   protected override void Grow(int capacity)

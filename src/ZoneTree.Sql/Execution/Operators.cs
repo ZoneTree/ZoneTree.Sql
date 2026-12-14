@@ -749,6 +749,16 @@ internal sealed partial class GroupTable
     Keys = new ColumnStore(keyTypes);
   }
 
+  // Only integer keys (or no key) hold no references to input rows or encoded keys.
+  public long ResetForReuse()
+  {
+    if (keyTypes.Length != 0 && !singleInt64)
+      return -1;
+    Clear();
+    // Key and null vectors, plus an estimate for dictionary entries and buckets.
+    return singleInt64 ? 9L * Keys.Columns[0].Capacity + 32L * longGroups.EnsureCapacity(0) : 0;
+  }
+
   public void Clear()
   {
     longGroups.Clear();
@@ -934,18 +944,19 @@ internal sealed partial class HashAggregateOp : Operator
     return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray(), a.ArgumentCollations) : s;
   }).ToArray();
 
-  /// <summary>Aggregates the input, opened for one range, into new groups and states.</summary>
-  public Partial AggregatePartial(ExecContext context)
+  /// <summary>Aggregates one range into its own partial, optionally cleared after the last execution.</summary>
+  public Partial AggregatePartial(ExecContext context, Partial partial)
   {
     var start = Stopwatch.GetTimestamp();
     input.Open(context);
     try
     {
-      groups = NewGroupTable();
-      states = NewStates();
+      partial ??= new Partial { Groups = NewGroupTable(), States = NewStates() };
+      groups = partial.Groups;
+      states = partial.States;
       Consume(context);
       // The partial, its spill and what it reserved belong to the caller now.
-      var partial = new Partial { Groups = groups, States = states, Spill = spill };
+      partial.Spill = spill;
       spill = null;
       chargedMemory = null;
       charged = 0;
@@ -993,7 +1004,7 @@ internal sealed partial class HashAggregateOp : Operator
     ResetSpill();
     groups ??= NewGroupTable();
     groups.Clear();
-    if (context.Memory != null || states == null || !Array.TrueForAll(states, static s => s.TryReset()))
+    if (context.Memory != null || states == null || !Array.TrueForAll(states, static s => s.ResetForReuse() >= 0))
       states = NewStates();
     Consume(context);
     position = 0;
@@ -1001,6 +1012,9 @@ internal sealed partial class HashAggregateOp : Operator
 
   /// <summary>Copies of constant arguments expanded to a chunk's rows, by aggregate and argument.</summary>
   Vector[][] expanded;
+
+  // Each worker owns a pipeline. Its temporary row-to-group mapping never escapes Consume.
+  int[] groupIds;
 
   void Consume(ExecContext context)
   {
@@ -1010,7 +1024,7 @@ internal sealed partial class HashAggregateOp : Operator
       ConsumeBudgeted(context, memory);
       return;
     }
-    var groupIds = new int[DataChunk.DefaultCapacity];
+    groupIds ??= new int[DataChunk.DefaultCapacity];
     var keyVectors = new Vector[groupBy.Length];
     var argumentVectors = aggregates.Select(a => new Vector[a.Arguments.Length]).ToArray();
     int[] filteredGroups = null;

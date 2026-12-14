@@ -362,6 +362,14 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   readonly List<HashAggregateOp> pipelines = [];
 
+  // A worker can process several partitions, all live together until the merge
+  // and result reads finish. Only Close makes their buffers available again.
+  HashAggregateOp.Partial[] completed;
+
+  HashAggregateOp.Partial[] reusable;
+
+  long reuseLimit;
+
   bool useSerial;
 
   List<(GroupTable Groups, AggregateState[] States)> results;
@@ -388,6 +396,9 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    completed = null;
+    var previous = reusable;
+    reusable = null;
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
     useSerial = partitions == null;
     if (useSerial)
@@ -416,14 +427,15 @@ internal sealed partial class ParallelAggregateOp : Operator
       serial.Open(context);
       return;
     }
-    var partials = new HashAggregateOp.Partial[partitions.Count];
+    var partials = context.Memory == null && previous?.Length == partitions.Count
+        ? previous : new HashAggregateOp.Partial[partitions.Count];
     try
     {
       ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
       {
         var op = pipelines[w];
         ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-        partials[p] = op.AggregatePartial(worker);
+        partials[p] = op.AggregatePartial(worker, partials[p]);
       }, sharedSubqueries);
     }
     finally
@@ -437,6 +449,11 @@ internal sealed partial class ParallelAggregateOp : Operator
         : serial.Ordered ? MergeOrdered(partials)
         : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
         : MergeGrouped(context, partials, workers);
+    if (context.Memory == null)
+    {
+      completed = partials;
+      reuseLimit = context.Database.Options.PlanBufferLimit;
+    }
     bucket = 0;
     position = 0;
   }
@@ -506,8 +523,14 @@ internal sealed partial class ParallelAggregateOp : Operator
     ParallelScan.ForEach(workers, buckets, b =>
     {
       var (table, states) = templates[b];
-      var keys = new DataChunk(keyTypes, DataChunk.DefaultCapacity);
-      var targets = new int[DataChunk.DefaultCapacity];
+      // One batch per bucket, sized for its largest input and reused across partitions.
+      var capacity = 0;
+      foreach (var lists in members)
+        capacity = Math.Max(capacity, lists[b].Count);
+      capacity = Math.Min(capacity, DataChunk.DefaultCapacity);
+      var keys = new DataChunk(keyTypes, capacity);
+      var sources = new int[capacity];
+      var targets = new int[capacity];
       for (var p = 0; p < partials.Length; ++p)
       {
         var rows = members[p][b];
@@ -515,8 +538,8 @@ internal sealed partial class ParallelAggregateOp : Operator
         for (var start = 0; start < rows.Count; start += DataChunk.DefaultCapacity)
         {
           var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - start);
-          var sources = rows.GetRange(start, n).ToArray();
-          partial.Groups.Keys.Gather(sources, keys, keyTypes.Length);
+          rows.CopyTo(start, sources, 0, n);
+          partial.Groups.Keys.Gather(sources.AsSpan(0, n), keys, keyTypes.Length);
           table.Assign(keys.Columns, n, targets);
           for (var a = 0; a < states.Length; ++a)
           {
@@ -567,6 +590,35 @@ internal sealed partial class ParallelAggregateOp : Operator
     if (useSerial)
       serial.Close();
     results = null;
+    if (completed != null)
+    {
+      var partials = completed;
+      completed = null;
+      if (ResetPartials(partials, reuseLimit))
+        reusable = partials;
+    }
+  }
+
+  static bool ResetPartials(HashAggregateOp.Partial[] partials, long limit)
+  {
+    long bytes = 0;
+    foreach (var partial in partials)
+    {
+      var keys = partial.Groups.ResetForReuse();
+      if (keys < 0)
+        return false;
+      bytes += keys;
+      foreach (var state in partial.States)
+      {
+        var retained = state.ResetForReuse();
+        if (retained < 0)
+          return false;
+        bytes += retained;
+      }
+      if (limit > 0 && bytes > limit)
+        return false;
+    }
+    return true;
   }
 
   public override string Describe() => serial.Describe();

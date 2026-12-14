@@ -113,6 +113,70 @@ public sealed class ParallelAggregateTests
   }
 
   [Test]
+  public void RepeatedOrderedAggregatesResetMergedPartitionsAfterPartialReads()
+  {
+    using var db = Open(true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE lines (order_id INTEGER, seq INTEGER, amount DECIMAL(10,2), PRIMARY KEY(order_id, seq))");
+    s.Execute("INSERT INTO lines SELECT 1, value, 1.25 FROM generate_series(1,18000)");
+    s.Execute("INSERT INTO lines VALUES (2,1,3.75)");
+    using var q = s.Prepare("SELECT order_id, count(amount), sum(amount) FROM lines GROUP BY order_id ORDER BY order_id");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetDecimal(2), Is.EqualTo(22500m));
+    q.Reset();
+    s.Execute("UPDATE lines SET amount = NULL WHERE seq = 1");
+
+    // Reuse the same partitions, switch to budgeted grouping, then return to ordered grouping.
+    foreach (var limit in new[] { 0, 0, 1024 * 1024, 0, 0 })
+    {
+      s.QueryMemoryLimit = limit;
+      Assert.That(q.Step(), Is.True);
+      Assert.That(q.GetInt64(0), Is.EqualTo(1));
+      Assert.That(q.GetInt64(1), Is.EqualTo(17999));
+      Assert.That(q.GetDecimal(2), Is.EqualTo(22498.75m));
+      Assert.That(q.Step(), Is.True);
+      Assert.That(q.GetInt64(0), Is.EqualTo(2));
+      Assert.That(q.GetInt64(1), Is.Zero);
+      Assert.That(q.GetValue(2).IsNull, Is.True);
+      Assert.That(q.Step(), Is.False);
+      q.Reset();
+    }
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void RepeatedHashAggregatesForgetNullKeysAndNumericValues(bool parallel)
+  {
+    using var db = Open(parallel);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE lines (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER, r REAL)");
+    s.Execute("INSERT INTO lines SELECT value, NULL, 3, 0.5 FROM generate_series(1,2000)");
+    using var q = s.Prepare("SELECT g, sum(v), sum(r), total(r), avg(r) FROM lines GROUP BY g");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(0).IsNull, Is.True);
+    Assert.That(q.GetInt64(1), Is.EqualTo(6000));
+    Assert.That(q.GetDouble(2), Is.EqualTo(1000));
+    q.Reset();
+    s.Execute("UPDATE lines SET g = 7, v = -1, r = -0.25");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(7));
+    Assert.That(q.GetInt64(1), Is.EqualTo(-2000));
+    Assert.That(q.GetDouble(2), Is.EqualTo(-500));
+    Assert.That(q.GetDouble(3), Is.EqualTo(-500));
+    Assert.That(q.GetDouble(4), Is.EqualTo(-0.25));
+    Assert.That(q.Step(), Is.False);
+    q.Reset();
+    s.Execute("UPDATE lines SET g = NULL, v = NULL, r = NULL");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(0).IsNull, Is.True);
+    Assert.That(q.GetValue(1).IsNull, Is.True);
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.GetDouble(3), Is.Zero);
+    Assert.That(q.GetValue(4).IsNull, Is.True);
+    Assert.That(q.Step(), Is.False);
+  }
+
+  [Test]
   public void PreparedExtremaForgetPreviousValuesAndEmptyGroups()
   {
     using var db = Open(false);

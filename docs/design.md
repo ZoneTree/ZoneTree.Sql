@@ -1041,8 +1041,17 @@ limit, the operator uses hash grouping to support spilling (§9.5).
 
 **Hash aggregation** can also reuse one lookup for a run of equal integer keys in a batch
 without nulls. The hash table retains earlier groups, so the same key can recur anywhere
-in the input. Repeated serial executions of decimal sums and averages clear and reuse
-the arrays of group totals and counts.
+in the input. Each parallel merge bucket sizes its temporary key and row buffers to
+its largest input, up to one batch.
+
+**Aggregate buffer reuse** keeps a row-to-group mapping per worker. Each partition
+has its own keys and totals because a worker can process several partitions before
+the merge. When the result closes, the operator clears and retains the partition
+buffers for the same partition count if there is no grouping key or a single key
+with 64-bit integer storage, and every aggregate can reset its numeric state.
+The operator discards the set if the estimated array and dictionary storage exceeds
+`PlanBufferLimit` (zero disables this check). Executions with a query memory limit
+use fresh partials so the normal memory accounting and spill rules apply.
 
 ### 9.5 Memory and spilling
 
