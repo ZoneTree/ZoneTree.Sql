@@ -162,6 +162,7 @@ public sealed class SpillTests
     "SELECT t.id, u.id FROM t FULL JOIN u ON u.k = t.g",
     "SELECT t.id, u.id FROM t JOIN u ON u.k = t.g AND u.x < t.v",
     "SELECT t.id, u.id FROM t LEFT JOIN u ON u.k = t.g AND u.x < t.v",
+    "SELECT t.id, u.w FROM t LEFT JOIN u ON u.k = t.g AND u.x > 0 AND length(u.w) < t.v",
     "SELECT t.id, u.id FROM t FULL JOIN u ON u.k = t.g AND u.x > t.v",
     "SELECT t.id, u.id FROM t JOIN u ON u.w = t.s",
     "SELECT t.id, u.id FROM t JOIN u ON u.w = t.s COLLATE NOCASE AND u.k % 3 = t.g % 3",

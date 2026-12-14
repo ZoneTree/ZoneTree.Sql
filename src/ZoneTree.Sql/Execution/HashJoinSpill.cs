@@ -257,8 +257,6 @@ internal sealed partial class HashJoinOp
 
     readonly bool outerLeft;
 
-    readonly int rightWidth;
-
     readonly int[] pairLeft = new int[DataChunk.DefaultCapacity];
 
     readonly int[] pairRight = new int[DataChunk.DefaultCapacity];
@@ -298,7 +296,6 @@ internal sealed partial class HashJoinOp
       this.keyOffset = keyOffset;
       this.bitmap = bitmap;
       outerLeft = op.kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full;
-      rightWidth = op.right.Types.Length;
       keys = new Vector[op.leftKeys.Length];
     }
 
@@ -407,13 +404,8 @@ internal sealed partial class HashJoinOp
       context.CheckCancellation();
       var c = pairs ??= new DataChunk(op.Types);
       RunMerger.ResetNulls(c);
-      var leftWidth = op.leftWidth;
-      for (var p = 0; p < count; ++p)
-      {
-        for (var col = 0; col < leftWidth; ++col)
-          c.Columns[col].CopyRow(chunk.Columns[col], pairLeft[p], p);
-        table.Rows.CopyRowTo(pairRight[p], c, p, leftWidth, rightWidth);
-      }
+      GatherMatches(op.left, chunk.Columns, pairLeft.AsSpan(0, count), c, 0);
+      GatherMatches(op.right, table.Rows.Columns, pairRight.AsSpan(0, count), c, op.leftWidth, op.buildColumns);
       c.Count = count;
       if (op.residual == null)
       {

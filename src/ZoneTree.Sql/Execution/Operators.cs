@@ -1236,6 +1236,21 @@ internal sealed partial class HashJoinOp : Operator
 
   readonly int leftWidth;
 
+  // The build key expressions use the projected positions. Restore the original
+  // positions before evaluating the residual or passing matches to the parent.
+  readonly int[] buildColumns;
+
+  public sealed class BuildProjection(SqlType[] types, int[] columns)
+  {
+    public readonly SqlType[] OriginalTypes = types;
+    public readonly int[] Columns = columns;
+
+    readonly SqlType[] projected = columns.Select(i => types[i]).ToArray();
+    readonly VColumn[] expressions = columns.Select(i => new VColumn(i) { Type = types[i] }).ToArray();
+
+    public Operator Apply(Operator input) => new ProjectOp(input, expressions, projected);
+  }
+
   ColumnStore build;
 
   Dictionary<long, int> longHeads = [];
@@ -1322,7 +1337,8 @@ internal sealed partial class HashJoinOp : Operator
 
   bool unmatchedEmitted;
 
-  public HashJoinOp(Operator left, Operator right, VExpr[] leftKeys, VExpr[] rightKeys, Collation[] keyCollations, VExpr residual, Parsing.JoinKind kind)
+  public HashJoinOp(Operator left, Operator right, VExpr[] leftKeys, VExpr[] rightKeys, Collation[] keyCollations, VExpr residual, Parsing.JoinKind kind,
+      BuildProjection projection = null)
   {
     this.left = left;
     this.right = right;
@@ -1332,7 +1348,8 @@ internal sealed partial class HashJoinOp : Operator
     this.residual = residual;
     this.kind = kind;
     leftWidth = left.Types.Length;
-    Types = [.. left.Types, .. right.Types];
+    buildColumns = projection?.Columns;
+    Types = [.. left.Types, .. projection?.OriginalTypes ?? right.Types];
     singleInt64 = leftKeys.Length == 1 && leftKeys[0].Type.Physical() == PhysicalType.Int64 && rightKeys[0].Type.Physical() == PhysicalType.Int64;
   }
 
@@ -1503,8 +1520,14 @@ internal sealed partial class HashJoinOp : Operator
 
   // Scans and index joins keep the original column numbering even when
   // they only populate a few columns.
-  static void GatherMatches(Operator source, Vector[] columns, ReadOnlySpan<int> rows, DataChunk output, int offset)
+  static void GatherMatches(Operator source, Vector[] columns, ReadOnlySpan<int> rows, DataChunk output, int offset, int[] positions = null)
   {
+    if (positions != null)
+    {
+      for (var i = 0; i < positions.Length; ++i)
+        output.Columns[offset + positions[i]].Gather(columns[i], rows);
+      return;
+    }
     var needed = source.Needed;
     for (var col = 0; col < source.Types.Length; ++col)
       if (needed == null || needed[col])
@@ -1532,7 +1555,7 @@ internal sealed partial class HashJoinOp : Operator
       var leftRows = pairLeft.AsSpan(0, count);
       var rightRows = pairRight.AsSpan(0, count);
       GatherMatches(left, chunk.Columns, leftRows, c, 0);
-      GatherMatches(right, build.Columns, rightRows, c, leftWidth);
+      GatherMatches(right, build.Columns, rightRows, c, leftWidth, buildColumns);
       c.Count = count;
       if (residual != null)
       {

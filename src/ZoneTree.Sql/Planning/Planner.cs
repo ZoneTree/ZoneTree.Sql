@@ -136,6 +136,9 @@ internal sealed partial class Planner
 
   readonly Dictionary<LogicalScan, bool[]> needed = [];
 
+  // Columns read above a left join, before adding the ON predicate's inputs.
+  Dictionary<LogicalJoin, HashSet<int>> joinOutputs;
+
   readonly HashSet<LogicalScan> rowRefScans = [];
 
   /// <summary>Scans that may leave out-of-row values as references, by the columns they may (docs/design.md §3.1).</summary>
@@ -263,6 +266,13 @@ internal sealed partial class Planner
         }
       case LogicalJoin j:
         {
+          if (j.Kind == JoinKind.Left && j.Right is LogicalScan)
+          {
+            joinOutputs ??= [];
+            if (!joinOutputs.TryGetValue(j, out var outputs))
+              joinOutputs[j] = outputs = [];
+            outputs.UnionWith(required);
+          }
           var all = new HashSet<int>(required);
           ColumnsWithOuter(j.Condition, all);
           RequireSubqueries(j.Condition);
@@ -708,8 +718,10 @@ internal sealed partial class Planner
   /// enough to split; built holds the side, already planned once. Whether it is read in
   /// parallel is decided per execution, by the session's degree (ParallelScan.Partitions).
   /// </summary>
-  internal Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built)
+  internal Operator GatherBuildSide(LogicalNode node, List<BoundExpr> predicates, Operator built, HashJoinOp.BuildProjection projection = null)
   {
+    Operator Project(Operator input) => projection?.Apply(input) ?? input;
+    built = Project(built);
     if (database == null || !predicates.TrueForAll(RowLocal) || !IsParallelPipeline(node))
       return built;
     var scan = node;
@@ -727,7 +739,7 @@ internal sealed partial class Planner
         first = null;
         return op;
       }
-      return BuildPartition(() => BuildSide(node, predicates), shared);
+      return BuildPartition(() => Project(BuildSide(node, predicates)), shared);
     }, shared);
   }
 
@@ -1851,7 +1863,6 @@ internal sealed partial class Planner
           joinConjuncts.Count == 0 ? null : Compile(joinConjuncts.Aggregate(BoundExprs.And)));
       return above.Count == 0 ? applied : Filter(applied, above.Aggregate(BoundExprs.And));
     }
-    var right = GatherBuildSide(join.Right, rightOnly, BuildSide(join.Right, rightOnly));
     // Equality conjuncts with one side's columns on each side become hash keys.
     var leftKeys = new List<BoundExpr>();
     var rightKeys = new List<BoundExpr>();
@@ -1881,6 +1892,8 @@ internal sealed partial class Planner
       residual.Add(c);
     }
     var residualExpr = residual.Count == 0 ? null : residual.Aggregate(BoundExprs.And);
+    var projection = ProjectBuildSide(join, rightKeys, residualExpr, above);
+    var right = GatherBuildSide(join.Right, rightOnly, BuildSide(join.Right, rightOnly), projection);
     Operator op;
     if (leftKeys.Count > 0)
     {
@@ -1889,13 +1902,40 @@ internal sealed partial class Planner
           rightKeys.Select(Compile).ToArray(),
           [.. collations],
           residualExpr == null ? null : Compile(residualExpr),
-          kind);
+          kind, projection);
     }
     else
       op = new NestedLoopJoinOp(left, right, residualExpr == null ? null : Compile(residualExpr), kind);
     if (above.Count > 0)
       op = Filter(op, above.Aggregate(BoundExprs.And));
     return op;
+  }
+
+  // A right-only ON filter runs before the gather. Keep its inputs out of both
+  // the partition buffers and hash table unless the join itself or a parent reads
+  // them. Only the build keys read the packed row. Residuals and parents see
+  // the original join ordinals, including references from correlated subqueries.
+  HashJoinOp.BuildProjection ProjectBuildSide(LogicalJoin join, List<BoundExpr> rightKeys, BoundExpr residual, List<BoundExpr> above)
+  {
+    if (rightKeys.Count == 0 || joinOutputs == null || !joinOutputs.TryGetValue(join, out var outputs))
+      return null;
+    var joined = new HashSet<int>(outputs);
+    ColumnsWithOuter(residual, joined);
+    foreach (var filter in above)
+      ColumnsWithOuter(filter, joined);
+    var width = join.Left.Columns.Count;
+    var keep = new HashSet<int>(joined.Where(i => i >= width).Select(i => i - width));
+    foreach (var key in rightKeys)
+      ColumnsWithOuter(key, keep);
+    if (keep.Count == join.Right.Columns.Count)
+      return null;
+    var columns = keep.Order().ToArray();
+    var position = new Dictionary<int, int>(columns.Length);
+    for (var i = 0; i < columns.Length; ++i)
+      position.Add(columns[i], i);
+    for (var i = 0; i < rightKeys.Count; ++i)
+      rightKeys[i] = Remap(rightKeys[i], position);
+    return new HashJoinOp.BuildProjection(join.Right.Types, columns);
   }
 
   Operator BuildSide(LogicalNode node, List<BoundExpr> predicates)

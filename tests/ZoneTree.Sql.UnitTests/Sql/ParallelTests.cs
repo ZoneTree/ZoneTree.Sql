@@ -456,6 +456,51 @@ public sealed class AnalyzedJoinTests
     return string.Join("\n", lines);
   }
 
+  [TestCase(1)]
+  [TestCase(4)]
+  public void LeftJoinFiltersBeforeProjectingTheBuildRows(int workers)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    {
+      InMemory = true, MaxDegreeOfParallelism = workers, ForceParallelPartitions = 3, ParallelScanThreshold = 0,
+    });
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE customers (id INTEGER PRIMARY KEY)");
+    s.Execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, unused REAL, customer INTEGER, note TEXT)");
+    s.Execute("INSERT INTO customers VALUES (1), (2), (3)");
+    s.Execute("INSERT INTO orders VALUES (1, 0, 1, 'a'), (2, 0, 1, 'b'), (3, 0, 2, 'special requests'), (4, 0, NULL, 'c')");
+    s.Execute("ANALYZE");
+    const string sql = """
+        SELECT n, count(*) FROM (
+          SELECT c.id, count(o.id) AS n FROM customers c LEFT JOIN orders o
+          ON c.id = o.customer AND o.note NOT LIKE '%special%requests%'
+          GROUP BY c.id
+        ) counts GROUP BY n ORDER BY n
+        """;
+    Assert.That(Plan(s, sql), Does.Contain("PROJECT (2 columns)\nFILTER\nSCAN orders"));
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "0|2", "2|1" }));
+    s.Execute("UPDATE orders SET note = 'allowed' WHERE id = 3");
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "0|1", "1|1", "2|1" }));
+  }
+
+  [Test]
+  public void LeftJoinPreservesBuildOrdinalsForPredicatesAndOuterReferences()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE a (id INTEGER PRIMARY KEY, label TEXT, limit_value INTEGER)");
+    s.Execute("CREATE TABLE b (unused TEXT, k INTEGER, label TEXT, v INTEGER, active INTEGER, flag INTEGER, ref INTEGER)");
+    s.Execute("INSERT INTO a VALUES (1,'one',5), (2,'two',8), (3,'three',1)");
+    s.Execute("INSERT INTO b VALUES ('a',0,'ONE',6,1,1,3), ('b',0,'ONE',4,1,1,1), ('c',1,'TWO',9,1,0,2)");
+    const string sql = """
+        SELECT a.id, (SELECT x.label FROM a x WHERE x.id = b.ref)
+        FROM a LEFT JOIN b ON a.id = b.k + 1 AND a.label = lower(b.label)
+          AND b.v > a.limit_value AND b.active = 1
+        WHERE b.flag = 1 OR b.flag IS NULL ORDER BY a.id
+        """;
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "1|three", "3|NULL" }));
+  }
+
   [TestCase(false)]
   [TestCase(true)]
   public void AnalyzedJoinsMatch(bool parallel)
