@@ -204,6 +204,34 @@ public class ShellTests
   }
 
   [Test]
+  public void SignedInsertBatchMatchesOrdinaryRoundingAndOverflowErrors()
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "signed.sql");
+    var rows = Enumerable.Range(1, 40).Select(i => $"INSERT INTO t VALUES(-{i}, -1.005, +.5e-2);");
+    var script = """
+        CREATE TABLE t(i INTEGER, d DECIMAL(5,2), r REAL);
+        BEGIN;
+        """ + "\n" + string.Join("\n", rows) + "\n" + """
+        INSERT INTO t VALUES(-9223372036854775808, + 1.005, -1.25);
+        INSERT INTO t VALUES(41, -999.995, 1);
+        INSERT INTO t VALUES(+9223372036854775808, 1, 1);
+        INSERT INTO t VALUES(-9223372036854775809, 1, 1);
+        INSERT INTO t VALUES(+42, -1e90, 1);
+        INSERT INTO t VALUES(43, -1.5 + 2, - -2);
+        INSERT INTO t VALUES(44, -2.555, +3);
+        COMMIT;
+        SELECT i,d,r FROM t ORDER BY i;
+        """;
+    File.WriteAllText(file, script);
+    string[] args = ["--memory", "--csv", "--no-header"];
+    var result = Run(null, null, [.. args, "-f", file]);
+    Assert.That(result, Is.EqualTo(Run(null, script, args)));
+    Assert.That(result.Code, Is.EqualTo(1));
+    Assert.That(result.Out, Does.Contain("-9223372036854775808,1.01,").And.Contain("-1,-1.01,").And.Contain("44,-2.56,"));
+  }
+
+  [Test]
   public void MixedInsertBatchFallsBackWithoutSkippingErrorsOrReplayingRows()
   {
     Directory.CreateDirectory(directory);

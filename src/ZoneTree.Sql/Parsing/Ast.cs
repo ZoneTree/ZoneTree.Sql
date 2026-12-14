@@ -53,12 +53,14 @@ public sealed class SelectStatement : Statement
 
 public sealed class InsertStatement : Statement
 {
+  internal bool IsSimpleValuesRow =>
+      With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && ParameterSpan.IsEmpty &&
+      Upserts.Count == 0 && Returning == null && Values is [_];
+
   /// <summary>A single row of constants, as written by a SQL dump. Its values can be bound
   /// afresh without planning the table's defaults, generated columns and checks again.</summary>
   internal bool IsLiteralRow =>
-      With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && ParameterSpan.IsEmpty &&
-      Upserts.Count == 0 && Returning == null && Values is [var row] &&
-      row.TrueForAll(static e => e is LiteralExpr { Kind: LiteralKind.Null or LiteralKind.Integer or
+      IsSimpleValuesRow && Values[0].TrueForAll(static e => e is LiteralExpr { Kind: LiteralKind.Null or LiteralKind.Integer or
           LiteralKind.Real or LiteralKind.String or LiteralKind.Blob or LiteralKind.True or LiteralKind.False });
 
   internal bool SameTarget(InsertStatement other) =>

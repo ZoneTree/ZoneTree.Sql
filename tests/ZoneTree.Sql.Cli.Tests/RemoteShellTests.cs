@@ -265,6 +265,24 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void StreamedSignedValuesAndExpressionsMatchSequentialExecution()
+  {
+    var file = Path.Combine(directory, "signed.sql");
+    var sql = new StringBuilder("CREATE TABLE t(i INTEGER PRIMARY KEY, d DECIMAL(20,4));\nBEGIN;\n");
+    for (var i = 1; i <= 512; ++i)
+      sql.AppendLine(i == 257
+          ? "INSERT INTO t VALUES(-257, -2 + 5);"
+          : $"INSERT INTO t VALUES(-{i}, -123456789012345.6789);");
+    sql.AppendLine("COMMIT;\nSELECT i,d FROM t ORDER BY i;");
+    File.WriteAllText(file, sql.ToString());
+    var expected = Run(sql.ToString(), null, "--memory", "--csv", "--no-header");
+    var result = RunAsAdmin(null, "--csv", "--no-header", "-f", file);
+    Assert.That(result, Is.EqualTo(expected));
+    Assert.That(result.Code, Is.Zero, result.Error);
+    Assert.That(result.Out, Does.Contain("-256,-123456789012345.6789").And.Contain("-257,3.0000"));
+  }
+
+  [Test]
   public void InsertStreamsStopAtCommandsResultsAndTransactionBoundaries()
   {
     var file = Path.Combine(directory, "stream.sql");

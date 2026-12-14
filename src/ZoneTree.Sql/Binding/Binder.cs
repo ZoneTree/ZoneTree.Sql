@@ -1503,7 +1503,7 @@ internal sealed class Binder
           var sized = target == SqlType.Decimal && precision >= 0;
           // A numeric literal becomes an exact DECIMAL, as in PostgreSQL, rather than its nearest double.
           if (target == SqlType.Decimal && operand is BoundConstant { NumericText: { } digits }
-              && decimal.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
+              && TryDecimalLiteral(digits, out var exact))
             operand = BoundExprs.Constant(SqlValue.Decimal(exact));
           if (operand.Type == target && !sized)
             return operand;
@@ -2450,18 +2450,27 @@ internal sealed class Binder
     return Fold(new BoundCast { Operand = e, Type = SqlType.Text });
   }
 
+  // Read the original digits for DECIMAL, before any rounding through a double.
+  static bool TryDecimalLiteral(ReadOnlySpan<char> digits, out decimal value) =>
+      decimal.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
   /// <summary>Bind a single dump literal directly to a parameter. Return false when the
   /// full parser and BindConstant must handle the literal or report a conversion error.</summary>
-  internal static bool TryBindToken(string sql, Token token, SqlType type, out SqlValue value)
+  internal static bool TryBindToken(string sql, Token token, SqlType type, bool negative, out SqlValue value)
   {
     var text = sql.AsSpan(token.Start, token.Length);
     switch (token.Kind)
     {
       case TokenKind.Integer when long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n):
-        return Conversions.TryConvertImplicit(SqlValue.Integer(n), type, out value);
+        return Conversions.TryConvertImplicit(SqlValue.Integer(negative ? -n : n), type, out value);
+      case TokenKind.Integer when negative && text.SequenceEqual(Parser.MinInt64Magnitude):
+        return Conversions.TryConvertImplicit(SqlValue.Integer(long.MinValue), type, out value);
+      case TokenKind.Real when type == SqlType.Decimal && TryDecimalLiteral(text, out var exact):
+        value = SqlValue.Decimal(negative ? -exact : exact);
+        return true;
       case TokenKind.Real when type == SqlType.Real &&
           double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d):
-        value = SqlValue.Real(d);
+        value = SqlValue.Real(negative ? -d : d);
         return true;
       case TokenKind.Identifier when token.Keyword == Keyword.Null:
         value = SqlValue.NullOf(type);
@@ -2485,7 +2494,7 @@ internal sealed class Binder
         }
         break;
     }
-    // Other forms, including exact DECIMAL literals, use the normal parser and binder.
+    // Other forms and out-of-range numbers use the normal parser and binder.
     value = default;
     return false;
   }
@@ -2500,8 +2509,7 @@ internal sealed class Binder
       return c;
     if (c.Value.IsNull)
       return BoundExprs.Constant(SqlValue.NullOf(target));
-    if (target == SqlType.Decimal && c.NumericText != null
-        && decimal.TryParse(c.NumericText, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact))
+    if (target == SqlType.Decimal && c.NumericText != null && TryDecimalLiteral(c.NumericText, out var exact))
       return BoundExprs.Constant(SqlValue.Decimal(exact));
     if (Conversions.TryConvertImplicit(c.Value, target, out var converted))
       return BoundExprs.Constant(converted);

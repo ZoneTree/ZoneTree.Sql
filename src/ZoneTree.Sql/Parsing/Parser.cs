@@ -45,14 +45,7 @@ public static class SqlParser
           script.Add(statement);
         return null;
       }
-      var first = parser.NextStatement() ?? throw SqlErrors.Create(sql, "incomplete input", sql.Length);
-      if (parser.NextStatement() is { } second)
-      {
-        // As with Parse, syntax errors anywhere in the script take precedence.
-        while (parser.NextStatement() != null) { }
-        throw SqlErrors.Create(sql, "expected exactly one statement", second.Start);
-      }
-      return first;
+      return parser.ParseOne();
     }
     finally
     {
@@ -67,6 +60,9 @@ public static class SqlParser
 /// </summary>
 internal sealed class Parser
 {
+  // The only decimal integer magnitude that fits Int64 exclusively with a minus sign.
+  internal const string MinInt64Magnitude = "9223372036854775808";
+
   readonly string sql;
 
   readonly List<Token> tokens;
@@ -253,6 +249,18 @@ internal sealed class Parser
       PeekIs(offset, Keyword.Select) || PeekIs(offset, Keyword.Values) || PeekIs(offset, Keyword.With);
 
   // ───────────────────────────── Scripts and statements ─────────────────────────────
+
+  public Statement ParseOne()
+  {
+    var first = NextStatement() ?? throw SqlErrors.Create(sql, "incomplete input", sql.Length);
+    if (NextStatement() is { } second)
+    {
+      // As with Parse, syntax errors anywhere in the script take precedence.
+      while (NextStatement() != null) { }
+      throw SqlErrors.Create(sql, "expected exactly one statement", second.Start);
+    }
+    return first;
+  }
 
   // Numbering and names span the script. Only the occurrences belong to one statement.
   List<ParameterExpr> parameters;
@@ -1418,7 +1426,7 @@ internal sealed class Parser
     }
     else if (literal.Kind == LiteralKind.Real)
     {
-      if (literal.Text == "9223372036854775808")
+      if (literal.Text == MinInt64Magnitude)
       {
         literal.Kind = LiteralKind.Integer;
         literal.Integer = long.MinValue;
@@ -2458,14 +2466,14 @@ internal sealed class Parser
           ++position;
           var next = Current;
           if (next.Kind == TokenKind.Integer &&
-              sql.AsSpan(next.Start, next.Length).SequenceEqual("9223372036854775808"))
+              sql.AsSpan(next.Start, next.Length).SequenceEqual(MinInt64Magnitude))
           {
             ++position;
             return Node(new LiteralExpr
             {
               Kind = LiteralKind.Integer,
               Integer = long.MinValue,
-              Text = "-9223372036854775808",
+              Text = "-" + MinInt64Magnitude,
             }, t.Start);
           }
           op = UnaryOperator.Negate;

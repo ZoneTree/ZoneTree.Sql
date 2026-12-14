@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
@@ -21,6 +22,7 @@ internal sealed class InsertBatch : IDisposable
   public readonly Row[] Rows = new Row[Capacity];
   readonly SqlValue[][] buffers = new SqlValue[Capacity][];
   readonly List<Token>[] tokens = new List<Token>[Math.Min(4, Environment.ProcessorCount)];
+  readonly List<Token> prefixTokens = [];
   public int Count;
   int chars;
 
@@ -50,8 +52,8 @@ internal sealed class InsertBatch : IDisposable
     Count = chars = 0;
   }
 
-  // Let the parser establish the target, column order and single VALUES row once.
-  // Require the identical prefix through '(' and exactly one token per value below.
+  // The first row establishes the target and column order. Its expressions need
+  // not be literals (a leading sign is a unary expression). Check each row below.
   ZoneTreeSqlStatement Prepare(ZoneTreeSqlSession session, out string prefix, out SqlType[] types)
   {
     prefix = null;
@@ -62,7 +64,9 @@ internal sealed class InsertBatch : IDisposable
     try
     {
       var sql = Rows[0].Sql;
-      if (SqlParser.Parse(sql) is not [InsertStatement { IsLiteralRow: true } insert])
+      Lexer.Tokenize(sql, prefixTokens);
+      var insert = Rows[0].Syntax = new Parser(sql, prefixTokens).ParseOne() as InsertStatement;
+      if (insert is not { IsSimpleValuesRow: true })
         return null;
       var row = insert.Values[0];
       var head = sql.AsSpan(0, row[0].Start).TrimEnd();
@@ -76,7 +80,14 @@ internal sealed class InsertBatch : IDisposable
         statement.Dispose();
         return null;
       }
-      types = statement.InsertParameterTypes();
+      var parameterTypes = statement.InsertParameterTypes();
+      var first = 0;
+      while (prefixTokens[first].Start < start.Length)
+        ++first;
+      if (TryReadRow(0, CollectionsMarshal.AsSpan(prefixTokens)[first..], parameterTypes))
+        Rows[0].Parameters = buffers[0];
+      prefixTokens.RemoveRange(first, prefixTokens.Count - first);
+      types = parameterTypes;
       prefix = start;
       return statement;
     }
@@ -94,22 +105,32 @@ internal sealed class InsertBatch : IDisposable
     return buffers[i];
   }
 
-  bool TryReadRow(int index, int offset, List<Token> tokens, SqlType[] types)
+  bool TryReadRow(int index, ReadOnlySpan<Token> tokens, SqlType[] types)
   {
     var sql = Rows[index].Sql;
-    Lexer.Tokenize(sql, tokens, offset);
-    if (types.Length == 0 || tokens.Count != 2 * types.Length + 2 || tokens[^3].Kind != TokenKind.RightParen ||
+    // Each value is one token, optionally preceded by a sign. The last three
+    // tokens are the closing parenthesis, semicolon and end of input.
+    if (types.Length == 0 || tokens.Length < 2 * types.Length + 2 || tokens[^3].Kind != TokenKind.RightParen ||
         tokens[^2].Kind != TokenKind.Semicolon)
       return false;
     var buffer = Buffer(index, types.Length);
+    var position = 0;
     for (var i = 0; i < types.Length; ++i)
     {
-      if (i > 0 && tokens[2 * i - 1].Kind != TokenKind.Comma)
+      if (i > 0 && tokens[position++].Kind != TokenKind.Comma)
         return false;
-      if (!Binder.TryBindToken(sql, tokens[2 * i], types[i], out buffer[i]))
+      var token = tokens[position++];
+      var negative = token.Kind == TokenKind.Minus;
+      if (negative || token.Kind == TokenKind.Plus)
+      {
+        token = tokens[position++];
+        if (token.Kind is not (TokenKind.Integer or TokenKind.Real))
+          return false;
+      }
+      if (!Binder.TryBindToken(sql, token, types[i], negative, out buffer[i]))
         return false;
     }
-    return true;
+    return position == tokens.Length - 3;
   }
 
   void Parse(InsertStatement target, string prefix, SqlType[] types, int degree)
@@ -126,18 +147,36 @@ internal sealed class InsertBatch : IDisposable
         ref var row = ref Rows[i];
         try
         {
-          if (prefix != null && row.Sql.StartsWith(prefix, StringComparison.Ordinal) &&
-              TryReadRow(i, prefix.Length, scratch, types))
+          if (row.Parameters != null)
+            continue;
+          if (row.Syntax == null)
           {
-            row.Parameters = buffers[i];
+            if (prefix != null && row.Sql.StartsWith(prefix, StringComparison.Ordinal))
+            {
+              Lexer.Tokenize(row.Sql, scratch, prefix.Length);
+              if (TryReadRow(i, CollectionsMarshal.AsSpan(scratch), types))
+              {
+                row.Parameters = buffers[i];
+                continue;
+              }
+              // The prefix is identical, so all token offsets still refer to this SQL.
+              scratch.InsertRange(0, prefixTokens);
+              row.Syntax = new Parser(row.Sql, scratch).ParseOne() as InsertStatement;
+            }
+            else
+              row.Syntax = SqlParser.ParseOne(row.Sql) as InsertStatement;
+          }
+          if (row.Syntax is not { } insert)
+            continue;
+          if (!insert.IsLiteralRow)
+          {
+            // This syntax belongs to one row and cannot hit the session's identity cache.
+            insert.SkipSessionCache = true;
             continue;
           }
-          if (SqlParser.Parse(row.Sql) is not [InsertStatement { IsLiteralRow: true } insert])
-            continue;
-          row.Syntax = insert;
           if (target == null || !insert.SameTarget(target) || insert.Values[0].Count != types.Length)
             continue;
-          // Same target with different spacing or more complex literals (e.g. DECIMAL).
+          // Same target with different spacing or more complex literals (e.g. blobs).
           var values = Buffer(i, types.Length);
           for (var j = 0; j < types.Length; j++)
             values[j] = Binder.BindConstant((LiteralExpr)insert.Values[0][j], types[j]).Value;
