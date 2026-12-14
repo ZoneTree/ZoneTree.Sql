@@ -17,7 +17,7 @@ Your application can process orders while a report totals sales across millions 
 to give readers consistent snapshots while independent writers work in parallel.
 ACID transactions use **serializable isolation by default**.
 
-[Quick start](#quick-start) · [Benchmarks](#performance) · [SQL](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell) · [Server](https://github.com/ZoneTree/ZoneTree.Sql.Server)
+[Quick start](#quick-start) · [SQL docs](https://zonetree.dev/docs/sql/) · [Server docs](https://zonetree.dev/docs/server/) · [Benchmarks](#performance) · [SQL features](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell)
 
 [![Native throughput compared with SQLite. ZoneTree.Sql handled 5.67× as many primary key lookups, 16.63× as many individually committed inserts and 14.19× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
 
@@ -340,10 +340,11 @@ Use `VACUUM INTO` to write a compacted copy.
 
 ## Documentation
 
+- [ZoneTree.Sql documentation](https://zonetree.dev/docs/sql/) covers the embedded database and its APIs.
+- [ZoneTree.Sql.Server documentation](https://zonetree.dev/docs/server/) covers deployment, client APIs, authentication and administration.
 - [Engine design](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/design.md) explains the storage layout, MVCC, planner and vectorized execution.
 - [Differences from SQLite](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/differences.md) covers typing, constraints, transaction semantics and SQL behavior.
 - [SQL dump compatibility](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/compatibility.md) lists accepted aliases and migration examples.
-- [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) covers deployment, client APIs, authentication and administration.
 
 ## Building from source
 
