@@ -671,6 +671,22 @@ sealed partial class Shell
         Flush();
       }
     }
+    // MAX(id) misses deleted rows. Scope the replacement to each exported
+    // table so loading a partial dump into SQLite leaves other sequences alone.
+    using (var sequences = session.Prepare("PRAGMA sequence_list"))
+    {
+      while (sequences.Step())
+      {
+        var name = sequences.GetValue(0).TextValue;
+        if (!names.Contains(name))
+          continue;
+        var literal = Expressions.UnicodeLiterals.Quote(name);
+        var value = sequences.GetValue(1).Int64.ToString(CultureInfo.InvariantCulture);
+        sb.Append(Sql($"DELETE FROM sqlite_sequence WHERE name = {literal};")).Append('\n');
+        sb.Append(Sql($"INSERT INTO sqlite_sequence VALUES({literal},{value});")).Append('\n');
+        Flush();
+      }
+    }
     foreach (var r in rows.Where(r => r[0] == "index" && r[3] != null && names.Contains(r[2])))
       sb.Append(Sql(r[3] + ";")).Append('\n');
     if (table == null)

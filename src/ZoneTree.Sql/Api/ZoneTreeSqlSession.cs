@@ -31,7 +31,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   bool holdsWriterGate;
 
-  readonly List<(string Name, int Mark, bool Started, (int Count, bool Accepting)? Sequences)> savepoints = [];
+  readonly List<(string Name, int Mark, bool Started, SequenceRestore.RestorePoint? Sequences)> savepoints = [];
 
   // The database shares each parsed statement. Its identity distinguishes statements
   // in the same script without hashing the entire script for every lookup.
@@ -1214,6 +1214,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   internal void CloseSequenceRestore() => explicitTx?.Sequences?.Close();
+
+  internal long SequenceValue(TableDef table) =>
+      Math.Max(Database.Runtime(table).Current(Database, table), explicitTx?.Sequences?.Minimum(table) ?? 0);
 
   void ApplySequences(Transaction tx)
   {

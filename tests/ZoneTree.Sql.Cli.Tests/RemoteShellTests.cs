@@ -352,6 +352,25 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void ServerDumpRestoresTheLastDeletedIdOnAnotherDatabase()
+  {
+    var dump = RunAsAdmin(null, "--bail", "-c", """
+        CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO t VALUES(301);
+        DELETE FROM t;
+        """, "-c", ".dump");
+    Assert.That(dump.Error, Is.Empty);
+    Assert.That(dump.Out, Does.Contain("INSERT INTO sqlite_sequence VALUES('t',301);"));
+
+    var file = Path.Combine(directory, "dump.sql");
+    File.WriteAllText(file, dump.Out + "INSERT INTO t DEFAULT VALUES RETURNING id;\n");
+    var result = Run(null, new Answers(AdminPassword), Address(database: "spare"),
+        "--bail", "-m", "list", "--no-header", "-f", file);
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("302\n"));
+  }
+
+  [Test]
   public void ImportsAndDumpsThroughTheServer()
   {
     var csv = Path.Combine(directory, "people.csv");

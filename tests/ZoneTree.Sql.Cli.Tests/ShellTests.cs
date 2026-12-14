@@ -320,6 +320,72 @@ public class ShellTests
   }
 
   [Test]
+  public void DumpPreservesDeletedIdsForPopulatedAndEmptyTables()
+  {
+    var dump = Run(null, null, "--memory", "--bail", "-c", """
+        CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO t VALUES(1),(900);
+        DELETE FROM t WHERE id=900;
+        CREATE TABLE "O'Brien"(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO "O'Brien" VALUES(99);
+        DELETE FROM "O'Brien";
+        CREATE TABLE ordinary(id INTEGER PRIMARY KEY);
+        """, "-c", ".dump");
+    Assert.That(dump.Error, Is.Empty);
+    Assert.That(dump.Out, Does.Contain("INSERT INTO sqlite_sequence VALUES('t',900);")
+        .And.Contain("INSERT INTO sqlite_sequence VALUES('O''Brien',99);")
+        .And.Not.Contain("VALUES('ordinary',"));
+    var result = Run(null, dump.Out + """
+        INSERT INTO t DEFAULT VALUES RETURNING id;
+        INSERT INTO "O'Brien" DEFAULT VALUES RETURNING id;
+        """, "--memory", "--bail", "--csv", "--no-header");
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("901\n100\n"));
+  }
+
+  [Test]
+  public void ReadOnlyDumpAfterReopeningUsesThePersistedSequence()
+  {
+    var create = Run(directory, null, "--bail", "-c", """
+        CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO t DEFAULT VALUES;
+        DELETE FROM t;
+        """);
+    Assert.That(create.Error, Is.Empty);
+    var dump = Run(directory, null, "-r", "--bail", "-c", ".dump");
+    Assert.That(dump.Error, Is.Empty);
+    const string next = "INSERT INTO t DEFAULT VALUES RETURNING id;";
+    var copy = Run(null, dump.Out + next, "--memory", "--bail", "--csv", "--no-header");
+    var source = Run(directory, null, "--bail", "--csv", "--no-header", next);
+    Assert.That(copy.Error, Is.Empty);
+    Assert.That(source.Error, Is.Empty);
+    Assert.That(long.Parse(source.Out), Is.GreaterThan(1));
+    Assert.That(copy.Out, Is.EqualTo(source.Out));
+  }
+
+  [Test]
+  public void PartialDumpLeavesOtherSequencesAlone()
+  {
+    var dump = Run(null, null, "--memory", "--bail", "-c", """
+        CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE other(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO other VALUES(1000);
+        BEGIN;
+        DELETE FROM sqlite_sequence;
+        INSERT INTO sqlite_sequence VALUES('t',77);
+        COMMIT;
+        """, "-c", ".dump T");
+    Assert.That(dump.Error, Is.Empty);
+    Assert.That(dump.Out, Does.Contain("DELETE FROM sqlite_sequence WHERE name = 't';")
+        .And.Not.Contain("DELETE FROM sqlite_sequence;").And.Not.Contain("other"));
+    var result = Run(null, "CREATE TABLE other(id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO other VALUES(41);\n" +
+        dump.Out + "INSERT INTO t DEFAULT VALUES RETURNING id; INSERT INTO other DEFAULT VALUES RETURNING id;",
+        "--memory", "--bail", "--csv", "--no-header");
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("78\n42\n"));
+  }
+
+  [Test]
   public void DumpRebuildsTheDatabase()
   {
     Run(directory, null, "-c", """
@@ -333,6 +399,7 @@ public class ShellTests
         """);
     var dump = Run(directory, null, "-c", ".dump").Out;
     Assert.That(dump, Does.Contain("PRAGMA foreign_keys = OFF;").And.Contain("INSERT INTO p (id, name) VALUES (2, 'it''s');"));
+    Assert.That(dump, Does.Not.Contain("sqlite_sequence"));
 
     var copy = directory + "-copy";
     try

@@ -110,12 +110,39 @@ SELECT unistr_quote('A'||char(10)||'B');  -- unistr('A\u000aB')
 SELECT left('a🎈b', 2), right('abc', -1); -- a🎈 and bc
 ```
 
-## Restoring AUTOINCREMENT
+## Preserving AUTOINCREMENT values
 
 SQLite's [`sqlite_sequence`](https://sqlite.org/fileformat2.html#seqtab)
 records IDs that can exceed the largest row still present. For example,
 deleting order 900 leaves its ID reserved. Loading only the surviving rows
 could cause the destination to issue order 900 again.
+
+### Exporting from ZoneTree.Sql
+
+The local and remote `.dump` commands preserve the counter for each
+persistent AUTOINCREMENT table, even when every row has been deleted.
+Use the read-only `PRAGMA sequence_list` to see the table names (`name`)
+and current counters (`seq`). A new table starts at zero. Reading the
+list consumes no IDs.
+
+The counter reflects the current session's pending sequence imports and
+the IDs allocated by the database. While the database is open, it excludes
+unused IDs reserved ahead of time. After reopening, the counter starts at
+the greater of the persisted reservation and the largest remaining ID.
+Gaps are therefore possible after a restart.
+
+For example, if the counter is 900, `.dump orders` writes these statements
+after the table and its rows, inside the dump transaction.
+
+```sql
+DELETE FROM sqlite_sequence WHERE name = 'orders';
+INSERT INTO sqlite_sequence VALUES('orders',900);
+```
+
+Each pair affects one table. Loading a single-table dump into ZoneTree.Sql
+or SQLite leaves the counters for other tables intact.
+
+### Loading a SQLite dump
 
 ZoneTree.Sql recognizes the following block in an explicit writable
 transaction. The target table must already exist and have an
@@ -138,7 +165,9 @@ INSERT INTO orders(description) VALUES('next') RETURNING id; -- 901 in this sess
   stays protected. Reading the pragma returns `0`. The exact `CREATE TABLE
   IF NOT EXISTS` above creates no user table.
 - `DELETE FROM sqlite_sequence` starts restoration. Older dumps can omit
-  the pragmas and the `CREATE`. The delete never resets local counters.
+  the pragmas and the `CREATE`. The optional `WHERE name = 'orders'` form
+  restricts restoration to the named table. The delete never resets local
+  counters.
 - Each `INSERT` supplies one literal table name and one nonnegative signed
   64-bit integer. An explicit `(name,seq)` column list and a table name
   escaped by `unistr(...)` are accepted. Missing, temporary and ordinary
@@ -152,11 +181,6 @@ INSERT INTO orders(description) VALUES('next') RETURNING id; -- 901 in this sess
   After reopening, the next ID can exceed the imported value plus one
   because ZoneTree.Sql reserves IDs in blocks. Exhausting the signed
   64-bit range raises `Full`.
-
-This restoration applies when loading a SQLite dump. The `ztsql .dump`
-command exports the rows and their IDs. It omits the counter for IDs
-whose rows have been deleted. Keep the original sequence block if you
-need to preserve those IDs across another export.
 
 ## What still needs review
 

@@ -13,6 +13,7 @@ internal sealed class SequenceRestore
 {
   readonly List<(TableDef Table, long Value)> entries = [];
   bool accepting;
+  TableDef onlyTable;
 
   static bool Named(string name, string expected) => string.Equals(name, expected, StringComparison.OrdinalIgnoreCase);
 
@@ -28,6 +29,15 @@ internal sealed class SequenceRestore
     } when Named(name, "unistr") => UnicodeLiterals.Decode(literal.Text),
     _ => throw ZoneTreeSqlException.Error("expected a literal table name in sqlite_sequence"),
   };
+
+  static TableDef ResolveTable(ZoneTreeSqlSession session, Expr expression)
+  {
+    var name = TableName(expression);
+    var table = session.Catalog.FindTable(name);
+    if (table is not { AutoIncrement: true, Temporary: false })
+      throw ZoneTreeSqlException.Error($"sqlite_sequence requires an AUTOINCREMENT table: {name}");
+    return table;
+  }
 
   public static bool TargetsSequence(Statement statement)
   {
@@ -55,9 +65,21 @@ internal sealed class SequenceRestore
           Columns: [{ Name: var first, Type: null, Constraints: [] }, { Name: var second, Type: null, Constraints: [] }]
         } when Named(first, "name") && Named(second, "seq"):
         return;
-      case DeleteStatement { With: null, Alias: null, Where: null, OrderBy: null, Limit: null, Offset: null, Returning: null }:
-        // Older sqlite3 versions omit both the CREATE and the writable_schema pragmas.
-        (tx.Sequences ??= new SequenceRestore()).accepting = true;
+      case DeleteStatement { With: null, Alias: null, Where: var where, OrderBy: null, Limit: null, Offset: null, Returning: null }:
+        // sqlite3 clears every entry. ztsql scopes each pair to the exported table
+        // so that a partial dump also preserves other counters when read by SQLite.
+        var only = where switch
+        {
+          null => null,
+          BinaryExpr
+          {
+            Operator: BinaryOperator.Equal, Left: ColumnExpr { Schema: null, Table: null, Column: var column }, Right: var value
+          } when Named(column, "name") => ResolveTable(session, value),
+          _ => throw ZoneTreeSqlException.Error("expected WHERE name = a literal table name in sqlite_sequence"),
+        };
+        var restore = tx.Sequences ??= new SequenceRestore();
+        restore.onlyTable = only;
+        restore.accepting = true;
         session.Changes = 0;
         return;
       case InsertStatement
@@ -66,10 +88,9 @@ internal sealed class SequenceRestore
           Values: [[var target, LiteralExpr { Kind: LiteralKind.Integer, Integer: >= 0 } id]]
         } when tx.Sequences is { accepting: true } &&
             (columns == null || columns is [var n, var s] && Named(n, "name") && Named(s, "seq")):
-        var name = TableName(target);
-        var table = session.Catalog.FindTable(name);
-        if (table is not { AutoIncrement: true, Temporary: false })
-          throw ZoneTreeSqlException.Error($"sqlite_sequence requires an AUTOINCREMENT table: {name}");
+        var table = ResolveTable(session, target);
+        if (tx.Sequences.onlyTable is { } expected && expected.StorageId != table.StorageId)
+          throw ZoneTreeSqlException.Error($"expected a sqlite_sequence entry for {expected.Name}");
         tx.Sequences.entries.Add((table, id.Integer));
         session.Changes = 1;
         ++session.TotalChanges;
@@ -81,12 +102,15 @@ internal sealed class SequenceRestore
 
   public void Close() => accepting = false;
 
-  public (int Count, bool Accepting) Mark => (entries.Count, accepting);
+  public readonly record struct RestorePoint(int Count, bool Accepting, TableDef OnlyTable);
 
-  public void UndoTo((int Count, bool Accepting) mark)
+  public RestorePoint Mark => new(entries.Count, accepting, onlyTable);
+
+  public void UndoTo(RestorePoint mark)
   {
     entries.RemoveRange(mark.Count, entries.Count - mark.Count);
     accepting = mark.Accepting;
+    onlyTable = mark.OnlyTable;
   }
 
   public long Minimum(TableDef table)

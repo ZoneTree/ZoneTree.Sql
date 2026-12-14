@@ -43,6 +43,15 @@ internal sealed class TableRuntime
     }
   }
 
+  /// <summary>The current counter, without allocating an id. After reopening,
+  /// initialization accounts for the persisted reservation and existing rows.</summary>
+  public long Current(ZoneTreeSqlDatabase database, TableDef table)
+  {
+    if (!initialized)
+      Initialize(database, table);
+    return Volatile.Read(ref next);
+  }
+
   public long Allocate(ZoneTreeSqlDatabase database, TableDef table)
   {
     if (!initialized)

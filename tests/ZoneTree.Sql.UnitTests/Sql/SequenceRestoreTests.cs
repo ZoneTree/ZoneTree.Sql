@@ -7,6 +7,52 @@ public sealed class SequenceRestoreTests : SqlTestBase
   const string Next = "INSERT INTO t(s) VALUES('next') RETURNING id";
 
   [Test]
+  public void SequenceListReadsLiveCountersWithoutAllocatingIds()
+  {
+    Exec(Table);
+    Exec("""
+        CREATE TABLE plain(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE tmp(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TABLE fresh(id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO t VALUES (1,'a'),(900,'b');
+        DELETE FROM t WHERE id=900;
+        """);
+    using var reader = Database.OpenSession();
+    reader.ReadOnly = true;
+    Assert.That(reader.ExecuteScalar("PRAGMA sequence_list"), Is.EqualTo("fresh"));
+    Assert.That(Query("PRAGMA sequence_list"), Is.EqualTo("fresh|0\nt|900"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("PRAGMA sequence_list=1"));
+    Assert.That(Query(Next), Is.EqualTo("901"));
+    Exec("DELETE FROM t");
+    Assert.That(Query("PRAGMA sequence_list"), Is.EqualTo("fresh|0\nt|901"));
+    Assert.That(Query(Next), Is.EqualTo("902"));
+  }
+
+  [Test]
+  public void ScopedRestorationRespectsSavepointsAndIsVisibleOnlyInTheImportingSession()
+  {
+    Exec(Table);
+    Exec("CREATE TABLE u(id INTEGER PRIMARY KEY AUTOINCREMENT)");
+    Exec("""
+        BEGIN;
+        DELETE FROM sqlite_sequence WHERE name='t';
+        INSERT INTO sqlite_sequence VALUES('t',900);
+        SAVEPOINT before_u;
+        DELETE FROM sqlite_sequence WHERE name='u';
+        INSERT INTO sqlite_sequence VALUES('u',300);
+        """);
+    Assert.That(Query("PRAGMA sequence_list"), Is.EqualTo("t|900\nu|300"));
+    using var other = Database.OpenSession();
+    Assert.That(other.ExecuteScalar(Next), Is.EqualTo(1L));
+    Exec("ROLLBACK TO before_u");
+    Assert.That(Query("PRAGMA sequence_list"), Is.EqualTo("t|900\nu|0"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO sqlite_sequence VALUES('u',400)"));
+    Exec("INSERT INTO sqlite_sequence VALUES('t',901); COMMIT");
+    Assert.That(Query(Next), Is.EqualTo("902"));
+    Assert.That(Query("INSERT INTO u DEFAULT VALUES RETURNING id"), Is.EqualTo("1"));
+  }
+
+  [Test]
   public void RestoresCurrentSqliteDumpWithoutOpeningTheCatalog()
   {
     Exec("""
@@ -109,7 +155,10 @@ public sealed class SequenceRestoreTests : SqlTestBase
       "CREATE TABLE IF NOT EXISTS sqlite_sequence(seq,name)",
       "CREATE TABLE sqlite_sequence(name,seq)",
       "DELETE FROM sqlite_master", "DELETE FROM sqlite_schema",
-      "DELETE FROM sqlite_sequence WHERE 1", "INSERT INTO sqlite_sequence VALUES ('t', 2)"
+      "DELETE FROM sqlite_sequence WHERE 1", "DELETE FROM sqlite_sequence WHERE seq=4",
+      "DELETE FROM sqlite_sequence WHERE name=lower('T')", "DELETE FROM sqlite_sequence WHERE name='missing'",
+      "DELETE FROM sqlite_sequence WHERE name='plain'", "DELETE FROM sqlite_sequence WHERE name='t' OR 1",
+      "INSERT INTO sqlite_sequence VALUES ('t', 2)"
     })
       Assert.Throws<ZoneTreeSqlException>(() => Exec(sql), sql);
     Exec("DELETE FROM sqlite_sequence");
@@ -166,7 +215,10 @@ public sealed class SequenceRestoreTests : SqlTestBase
         session.Execute($"BEGIN; {Table}; DELETE FROM sqlite_sequence; INSERT INTO sqlite_sequence VALUES('t',9876); COMMIT");
       using (var db = ZoneTreeSqlDatabase.Open(path))
       using (var session = db.OpenSession())
+      {
+        Assert.That(session.ExecuteScalar("PRAGMA sequence_list"), Is.EqualTo("t"));
         Assert.That(session.ExecuteScalar(Next), Is.EqualTo(9877L));
+      }
     }
     finally
     {
