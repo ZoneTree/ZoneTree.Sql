@@ -1032,6 +1032,16 @@ Only rows that pass need their keys decoded. The regular filter remains in the p
 written under older layouts go through the full decoder. The scan's row count in `EXPLAIN ANALYZE`
 counts rows passed to the next operator.
 
+**Join output** keeps column positions stable across a chain of index lookups.
+Each index join combines the outer input's required columns with the inner
+table's, including columns used by later filters and join keys. A following
+index or hash join can skip copying unused columns. If the input supplies no
+column mask, the join keeps every column from that input.
+
+Index joins and in-memory hash joins allocate output batches for at least 64
+rows or the number needed by the probe, whichever is larger. They reuse these
+batches and grow them on demand up to 2,048 rows. Larger results span batches.
+
 **Ordered aggregation** applies when a forward table scan feeds a single grouping column
 that leads the primary key and uses 64-bit integer storage. The operator compares each key
 with the previous one, including across chunk boundaries. It retains one result per group

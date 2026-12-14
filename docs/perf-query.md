@@ -28,8 +28,8 @@ own with `--phase first` or `--phase readers`.
 
 ## Warm queries
 
-**ZoneTree.Sql had the lower median on 22 of 24 prepared queries and
-23 of 24 ad hoc queries.** These counts exclude the two wider projections.
+**ZoneTree.Sql had the lower median on 23 of 24 queries in both prepared
+and ad hoc modes.** These counts exclude the two wider projections.
 Both engines used one thread per query. On Employees, SQLite led on
 the overall mean salary (E4). ZoneTree.Sql led on the other seven queries.
 
@@ -102,11 +102,20 @@ through `idx_fk_customer_id`.
 | N1 | Customer by text ID | 1 | 0.216 µs | 1.617 µs | 0.265 µs | 2.597 µs |
 | N2 | Order line by both key columns | 1 | 0.224 µs | 1.671 µs | 0.281 µs | 2.919 µs |
 | N3 | Lines for one order | 3–77 | 4.842 µs | 11.06 µs | 5.045 µs | 12.35 µs |
-| N4 | Order with customer, lines and products | 3–77 | 21.49 µs | 21.35 µs | 22.40 µs | 25.82 µs |
+| N4 | Order with customer, lines and products | 3–77 | 15.19 µs | 22.29 µs | 15.65 µs | 25.87 µs |
 | N5 | Orders placed in 2016 | 1,506 | 664.49 µs | 966.29 µs | 653.43 µs | 961.78 µs |
 | N6 | Quantity by product | 77 | 29.33 ms | 169.96 ms | 29.32 ms | 170.73 ms |
 | N7 | Gross amount by order | 16,282 | 57.86 ms | 84.28 ms | 57.68 ms | 84.53 ms |
 | N8 | Top 10 customers by net revenue | 10 | 160.05 ms | 166.52 ms | 160.60 ms | 167.34 ms |
+
+For N4, ZoneTree.Sql looks up one order by primary key, uses index joins
+for the customer and order lines, then joins the products by hash. The
+joins copy only the columns needed by the query and grow their output
+buffers as needed. To reproduce all N4 measurements, run
+
+```bash
+python3 scripts/bench-query.py --only N4
+```
 
 For N6, ZoneTree.Sql groups 609,283 order lines into 77 hash groups.
 SQLite builds a temporary B-tree for the grouping. For N7 both engines use
@@ -167,7 +176,7 @@ engine caches than the warm workloads.
 | ID | ZT median | SQLite median | ZT p95 | SQLite p95 |
 | --- | ---: | ---: | ---: | ---: |
 | S3 | 48.64 | 13.88 | 79.51 | 18.19 |
-| N4 | 9,256.32 | 56.05 | 12,397.26 | 72.24 |
+| N4 | 9,546.29 | 51.93 | 14,595.69 | 62.52 |
 | E1 | 7,073.87 | 10.24 | 14,201.84 | 13.52 |
 
 SQLite led on all three. Even after compaction and with database open
@@ -186,17 +195,17 @@ through the last completion. Each reader makes 12,000 S3 range reads,
 
 | Readers | S3 ZT | S3 SQLite | N4 ZT | N4 SQLite | E1 ZT | E1 SQLite |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 253,741 | 200,599 | 39,643 | 47,099 | 4,079,441 | 568,202 |
-| 2 | 478,226 | 391,416 | 79,329 | 94,453 | 7,282,027 | 1,014,274 |
-| 4 | 940,775 | 773,891 | 154,345 | 195,832 | 14,092,332 | 1,949,246 |
-| 8 | 1,800,028 | 1,483,499 | 297,792 | 370,165 | 25,565,831 | 2,790,072 |
-| 16 | 3,421,769 | 2,345,593 | 561,444 | 725,890 | 27,284,995 | 2,432,463 |
-| 20 | 4,249,646 | 2,278,487 | 696,573 | 893,118 | 28,243,486 | 2,393,918 |
+| 1 | 253,741 | 200,599 | 60,283 | 49,286 | 4,079,441 | 568,202 |
+| 2 | 478,226 | 391,416 | 122,690 | 95,613 | 7,282,027 | 1,014,274 |
+| 4 | 940,775 | 773,891 | 233,557 | 192,026 | 14,092,332 | 1,949,246 |
+| 8 | 1,800,028 | 1,483,499 | 464,542 | 373,278 | 25,565,831 | 2,790,072 |
+| 16 | 3,421,769 | 2,345,593 | 817,296 | 716,804 | 27,284,995 | 2,432,463 |
+| 20 | 4,249,646 | 2,278,487 | 1,046,479 | 893,526 | 28,243,486 | 2,393,918 |
 
 At 20 readers ZoneTree.Sql handled 28.2 million E1 lookups per second
-across the same 16 employee IDs. SQLite handled 2.39 million. SQLite
-led at every reader count for N4, the four-table order lookup. These
-are read-only workloads with hot keys.
+across the same 16 employee IDs. SQLite handled 2.39 million. For N4,
+ZoneTree.Sql led at every tested reader count and completed 17% more
+queries per second at 20 readers. These are read-only workloads with hot keys.
 
 ## Allocations per warm execution
 
@@ -225,7 +234,7 @@ measures total or peak resident memory.
 | N1 | 67.5 | 0 | 592 | 0 |
 | N2 | 1.9 | 0 | 560 | 0 |
 | N3 | 173 | 0 | 733 | 0 |
-| N4 | 431 | 0 | 949 | 4,344 |
+| N4 | 431 | 0 | 950 | 4,344 |
 | N5 | 56.0 | 0 | 616 | 0 |
 | N6 | 22,872 | 14,622,944 | 23,432 | 14,622,944 |
 | N7 | 8,568 | 0 | 9,128 | 0 |

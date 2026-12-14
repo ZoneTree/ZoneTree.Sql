@@ -443,7 +443,7 @@ internal sealed class TableScanOp : Operator
       vector.Guids[n] = row.GetGuid(slot);
   }
 
-  public bool[] Needed => needed;
+  public override bool[] Needed => needed;
 
   public TableDef Table => table;
 
@@ -835,7 +835,7 @@ internal sealed class IndexScanOp : Operator
 
   public IndexDef Index => index;
 
-  public bool[] Needed => needed;
+  public override bool[] Needed => needed;
 
   protected override void OpenCore(ExecContext context)
   {
@@ -990,6 +990,8 @@ internal sealed class PointGetOp : Operator
       types.Add(SqlType.Integer);
     Types = [.. types];
   }
+
+  public override bool[] Needed => needed;
 
   readonly bool singleKey;
 

@@ -79,6 +79,52 @@ public sealed class JoinOrderTests
   }
 
   [Test]
+  public void ChainedIndexJoinsPreserveSparseColumnsAsBatchesGrow()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = Digits(db);
+    s.Execute("CREATE TABLE requests (id INTEGER PRIMARY KEY, unused TEXT, account INTEGER)");
+    s.Execute("INSERT INTO requests VALUES (1,'a',11), (2,'b',12), (3,'c',13)");
+    s.Execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, unused TEXT, tag TEXT, team INTEGER)");
+    s.Execute("INSERT INTO accounts SELECT value, 'x', 'active', value + 100 FROM generate_series(1,1000)");
+    s.Execute("UPDATE accounts SET tag = NULL WHERE id = 11");
+    s.Execute("CREATE TABLE items (team INTEGER, seq INTEGER, unused TEXT, digit INTEGER, PRIMARY KEY(team,seq))");
+    s.Execute("INSERT INTO items SELECT value + 100, 1, 'y', 1 FROM generate_series(1,1000)");
+    s.Execute("INSERT INTO items SELECT 112, value, 'y', value % 10 FROM generate_series(2,77)");
+    s.Execute("INSERT INTO items SELECT 113, value, 'y', value % 10 FROM generate_series(2,2100)");
+    s.Execute("ANALYZE");
+    const string sql = """
+        SELECT r.id, a.tag, i.seq, d.n
+        FROM requests r JOIN accounts a ON r.account = a.id
+        JOIN items i ON i.team = a.team
+        JOIN digits d ON d.n = i.digit
+        WHERE r.id = ? ORDER BY i.seq
+        """;
+    var plan = Leaves(s, sql);
+    Assert.That(plan, Has.Some.StartsWith("INDEX JOIN accounts"), string.Join("\n", plan));
+    Assert.That(plan, Has.Some.StartsWith("INDEX JOIN items"), string.Join("\n", plan));
+    using var q = s.Prepare(sql);
+    foreach (var (id, count) in new[] { (1, 1), (2, 77), (3, 2100), (1, 1), (2, 77) })
+    {
+      q.Bind(1, id);
+      var seq = 0;
+      while (q.Step())
+      {
+        ++seq;
+        Assert.That(q.GetInt64(0), Is.EqualTo(id));
+        if (id == 1)
+          Assert.That(q.GetValue(1).IsNull, Is.True);
+        else
+          Assert.That(q.GetString(1), Is.EqualTo("active"));
+        Assert.That(q.GetInt64(2), Is.EqualTo(seq));
+        Assert.That(q.GetInt64(3), Is.EqualTo(seq % 10));
+      }
+      Assert.That(seq, Is.EqualTo(count));
+      q.Reset();
+    }
+  }
+
+  [Test]
   public void CountOnlyIndexJoinPreservesNullsGapsAndDuplicateProbes()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();

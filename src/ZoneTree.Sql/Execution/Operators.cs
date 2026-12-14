@@ -15,6 +15,9 @@ internal abstract class Operator
 {
   public SqlType[] Types { get; protected set; }
 
+  /// <summary>Output columns read by the plan, in their original slots. Null means keep all columns.</summary>
+  public virtual bool[] Needed => null;
+
   /// <summary>
   /// What EXPLAIN ANALYZE measured of the operator, while it runs a plan with
   /// <see cref="ExecContext.Profiling"/>; null otherwise, and for an operator it never opened.
@@ -126,6 +129,19 @@ internal abstract class Operator
   public virtual IEnumerable<Operator> Children => [];
 
   protected static DataChunk NewChunk(SqlType[] types, int capacity = DataChunk.DefaultCapacity) => new(types, capacity);
+
+  /// <summary>Reuses a join batch, growing all columns together when a later probe finds more rows.</summary>
+  protected DataChunk RentJoinOutput(Stack<DataChunk> free, int rows)
+  {
+    if (!free.TryPop(out var chunk))
+      return NewChunk(Types, Math.Max(64, rows));
+    // The old batch is consumed. Grow without copying its rows.
+    if (chunk.Columns.Length > 0 && chunk.Columns[0].Capacity < rows)
+      return NewChunk(Types, Math.Max(rows, Math.Min(chunk.Columns[0].Capacity * 2, DataChunk.DefaultCapacity)));
+    ResetNulls(chunk);
+    chunk.Count = 0;
+    return chunk;
+  }
 
   protected static void ResetNulls(DataChunk chunk)
   {
@@ -1434,14 +1450,6 @@ internal sealed partial class HashJoinOp : Operator
     table.Next = next;
   }
 
-  DataChunk Rent()
-  {
-    var c = free.Count > 0 ? free.Pop() : NewChunk(Types);
-    ResetNulls(c);
-    c.Count = 0;
-    return c;
-  }
-
   void Flush(ref DataChunk current)
   {
     if (current != null && current.Count > 0)
@@ -1493,16 +1501,11 @@ internal sealed partial class HashJoinOp : Operator
 
   int[] selection;
 
-  // Scans keep the original column numbering even when they decode only a
-  // few columns. Skip the unused vectors when gathering the matching pairs.
+  // Scans and index joins keep the original column numbering even when
+  // they only populate a few columns.
   static void GatherMatches(Operator source, Vector[] columns, ReadOnlySpan<int> rows, DataChunk output, int offset)
   {
-    var needed = source switch
-    {
-      TableScanOp scan => scan.Needed,
-      IndexScanOp scan => scan.Needed,
-      _ => null,
-    };
+    var needed = source.Needed;
     for (var col = 0; col < source.Types.Length; ++col)
       if (needed == null || needed[col])
         output.Columns[offset + col].Gather(columns[col], rows);
@@ -1525,7 +1528,7 @@ internal sealed partial class HashJoinOp : Operator
       if (count == 0)
         return;
       context.CheckCancellation();
-      var c = Rent();
+      var c = RentJoinOutput(free, count);
       var leftRows = pairLeft.AsSpan(0, count);
       var rightRows = pairRight.AsSpan(0, count);
       GatherMatches(left, chunk.Columns, leftRows, c, 0);
@@ -1546,7 +1549,7 @@ internal sealed partial class HashJoinOp : Operator
         }
         if (kept < count)
         {
-          var filtered = Rent();
+          var filtered = RentJoinOutput(free, kept);
           var sel = selection.AsSpan(0, kept);
           for (var col = 0; col < Types.Length; ++col)
             filtered.Columns[col].Gather(c.Columns[col], sel);
@@ -1601,7 +1604,7 @@ internal sealed partial class HashJoinOp : Operator
       {
         if (leftMatched[r])
           continue;
-        current ??= Rent();
+        current ??= RentJoinOutput(free, Math.Min(n - r, DataChunk.DefaultCapacity));
         var p = current.Count;
         for (var col = 0; col < leftWidth; ++col)
           current.Columns[col].CopyRow(chunk.Columns[col], r, p);
@@ -1622,7 +1625,7 @@ internal sealed partial class HashJoinOp : Operator
     {
       if (rightMatched[r])
         continue;
-      current ??= Rent();
+      current ??= RentJoinOutput(free, Math.Min(build.Count - r, DataChunk.DefaultCapacity));
       var p = current.Count;
       for (var col = 0; col < leftWidth; ++col)
         current.Columns[col].SetNull(p);

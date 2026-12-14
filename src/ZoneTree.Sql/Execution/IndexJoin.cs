@@ -38,7 +38,13 @@ internal sealed class IndexJoinOp : Operator
 
   readonly int outerWidth;
 
-  readonly bool[] needed;
+  readonly bool[] innerNeeded;
+
+  readonly bool[] outputNeeded;
+
+  readonly int[] outerColumns;
+
+  readonly int[] innerColumns;
 
   readonly bool covering;
 
@@ -92,10 +98,22 @@ internal sealed class IndexJoinOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     innerTypes = [.. types];
-    this.needed = needed;
+    innerNeeded = needed;
     this.covering = covering;
     Types = [.. outer.Types, .. innerTypes];
+    // Chained joins keep their input ordinals. Copy only populated slots,
+    // including the keys and filters needed by later joins.
+    outputNeeded = new bool[Types.Length];
+    if (outer.Needed is { } outerNeeded)
+      outerNeeded.CopyTo(outputNeeded, 0);
+    else
+      Array.Fill(outputNeeded, true, 0, outerWidth);
+    innerNeeded.CopyTo(outputNeeded, outerWidth);
+    outerColumns = Enumerable.Range(0, outerWidth).Where(c => outputNeeded[c]).ToArray();
+    innerColumns = Enumerable.Range(0, innerTypes.Length).Where(c => innerNeeded[c]).ToArray();
   }
+
+  public override bool[] Needed => countBatch == null ? outputNeeded : [];
 
   public Operator Outer => outer;
 
@@ -262,7 +280,7 @@ internal sealed class IndexJoinOp : Operator
   void Add(DataChunk chunk, int outerRow, in StoreKey key, byte[] value, ref int m, ExecContext context)
   {
     if (covering)
-      codec.DecodeCovering(index, in key, value, inner, m, needed);
+      codec.DecodeCovering(index, in key, value, inner, m, innerNeeded);
     else
     {
       var rowKey = key;
@@ -272,7 +290,7 @@ internal sealed class IndexJoinOp : Operator
         if (!context.Transaction.TryGet(in rowKey, out value))
           return;
       }
-      codec.DecodeInto(in rowKey, value, inner, m, needed, true, context.Transaction);
+      codec.DecodeInto(in rowKey, value, inner, m, innerNeeded, true, context.Transaction);
     }
     outerRowOf[m] = outerRow;
     if (++m == DataChunk.DefaultCapacity)
@@ -290,19 +308,17 @@ internal sealed class IndexJoinOp : Operator
       return;
     inner.Count = m;
     Vector mask = filter?.Evaluate(inner, context);
-    var output = free.Count > 0 ? free.Pop() : NewChunk(Types);
-    ResetNulls(output);
+    var output = RentJoinOutput(free, m);
     var n = 0;
     for (var i = 0; i < m; ++i)
     {
       if (mask != null && (mask.IsNull(i) || mask.I64[mask.IsConstant ? 0 : i] == 0))
         continue;
       var o = outerRowOf[i];
-      for (var c = 0; c < outerWidth; ++c)
+      foreach (var c in outerColumns)
         output.Columns[c].CopyRow(chunk.Columns[c], o, n);
-      for (var c = 0; c < innerTypes.Length; ++c)
-        if (needed[c])
-          output.Columns[outerWidth + c].CopyRow(inner.Columns[c], i, n);
+      foreach (var c in innerColumns)
+        output.Columns[outerWidth + c].CopyRow(inner.Columns[c], i, n);
       ++n;
     }
     output.Count = n;
