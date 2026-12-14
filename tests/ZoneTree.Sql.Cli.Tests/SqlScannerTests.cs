@@ -16,7 +16,20 @@ public class SqlScannerTests
   [TestCase("INSERT INTO t VALUES (4) -- ;", false)]
   [TestCase("INSERT INTO t VALUES (5)", false)]
   public void RecognizesOnlyCompleteInsertLines(string sql, bool expected) =>
-      Assert.That(SqlScanner.IsInsertLine(sql), Is.EqualTo(expected));
+      Assert.That(SqlScanner.IsInsertLine(sql, out _), Is.EqualTo(expected));
+
+  [TestCase("INSERT INTO t VALUES (1)ReTuRnInG id;", true)]
+  [TestCase("INSERT INTO t VALUES (';''RETURNING'),('a') RETURNING*;", true)]
+  [TestCase("INSERT INTO t VALUES (';''RETURNING', 'returning');", false)]
+  [TestCase("INSERT INTO [returning] (\"returning\", `RETURNING`) VALUES (1, 2);", false)]
+  [TestCase("INSERT INTO returning_ids (xreturning, returning2) VALUES (1, 2);", false)]
+  [TestCase("INSERT INTO t SELECT ?1RETURNING id;", true)]
+  [TestCase("INSERT INTO t VALUES (:returning, @returning, $returning);", false)]
+  public void FindsReturningOnlyAsASeparateToken(string sql, bool expected)
+  {
+    Assert.That(SqlScanner.IsInsertLine(sql, out var returning), Is.True);
+    Assert.That(returning, Is.EqualTo(expected));
+  }
 
   [Test]
   public void SplitsOnSemicolonsOutsideStringsAndComments()

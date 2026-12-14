@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Storage;
@@ -30,7 +31,6 @@ internal sealed class WriteBehind
     // Sized for a full generation: growing it would rehash on the statement thread.
     public readonly Dictionary<StoreKey, byte[]> Values = new(GenerationSize, StoreKeyEquality.Instance);
     public int Outstanding;
-    public bool Sealed;
   }
 
   readonly struct Write(StoreKey key, byte[] value, Generation generation)
@@ -40,9 +40,8 @@ internal sealed class WriteBehind
     public readonly Generation Generation = generation;
   }
 
-  sealed class Batch(ITransaction<StoreKey, byte[]> writer, WriteBehind owner, Write[] items, int count)
+  readonly struct Batch(WriteBehind owner, Write[] items, int count)
   {
-    public readonly ITransaction<StoreKey, byte[]> Writer = writer;
     public readonly WriteBehind Owner = owner;
     public readonly Write[] Items = items;
     public readonly int Count = count;
@@ -97,6 +96,7 @@ internal sealed class WriteBehind
   readonly int[] fill = new int[workers];
 
   readonly List<Generation> live = [];
+  readonly Stack<Generation> spare = new();
 
   Generation current = new();
 
@@ -116,12 +116,7 @@ internal sealed class WriteBehind
     }
   }
 
-  public WriteBehind(ITransaction<StoreKey, byte[]> writer)
-  {
-    this.writer = writer;
-    for (var i = 0; i < workers; ++i)
-      buffers[i] = new Write[BatchSize];
-  }
+  public WriteBehind(ITransaction<StoreKey, byte[]> writer) => this.writer = writer;
 
   static void Work(Worker worker)
   {
@@ -187,9 +182,9 @@ internal sealed class WriteBehind
         try
         {
           if (upserts > 0)
-            batch.Writer.UpsertMany(keys.AsSpan(0, upserts), values.AsSpan(0, upserts));
+            owner.writer.UpsertMany(keys.AsSpan(0, upserts), values.AsSpan(0, upserts));
           if (deletes > 0)
-            batch.Writer.DeleteMany(deleted.AsSpan(0, deletes));
+            owner.writer.DeleteMany(deleted.AsSpan(0, deletes));
         }
         finally
         {
@@ -220,6 +215,8 @@ internal sealed class WriteBehind
       ++applied;
     }
     Interlocked.Add(ref generation.Outstanding, -applied);
+    // The worker is the last reader, including when a previous batch failed.
+    ArrayPool<Write>.Shared.Return(batch.Items, clearArray: true);
     Interlocked.Add(ref owner.outstanding, -count);
   }
 
@@ -237,7 +234,7 @@ internal sealed class WriteBehind
     current.Values[key] = value;
     Interlocked.Increment(ref current.Outstanding);
     var w = Route(in key);
-    var buffer = buffers[w];
+    var buffer = buffers[w] ??= ArrayPool<Write>.Shared.Rent(BatchSize);
     buffer[fill[w]++] = new Write(key, value, current);
     if (fill[w] == BatchSize)
       Flush(w);
@@ -252,18 +249,16 @@ internal sealed class WriteBehind
       return;
     Interlocked.Add(ref outstanding, n);
     var worker = queues[w];
-    worker.Queue.Enqueue(new Batch(writer, this, buffers[w], n));
+    worker.Queue.Enqueue(new Batch(this, buffers[w], n));
+    buffers[w] = null;
+    fill[w] = 0;
     if (Volatile.Read(ref worker.Sleeping) == 1 && Interlocked.Exchange(ref worker.Sleeping, 0) == 1)
       worker.Signal.Release();
-    buffers[w] = new Write[BatchSize];
-    fill[w] = 0;
   }
 
   void Seal()
   {
-    current.Sealed = true;
     live.Add(current);
-    current = new Generation();
     Prune();
     // Backpressure: the workers are behind; wait for the oldest generation.
     while (live.Count > MaximumLiveGenerations)
@@ -275,12 +270,20 @@ internal sealed class WriteBehind
         spin.SpinOnce();
       Prune();
     }
+    current = spare.TryPop(out var next) ? next : new Generation();
   }
 
   void Prune()
   {
     while (live.Count > 0 && Volatile.Read(ref live[0].Outstanding) == 0)
+    {
+      // Only the transaction thread touches the maps. A sealed generation
+      // cannot receive more writes, and every worker has finished with it.
+      var generation = live[0];
       live.RemoveAt(0);
+      generation.Values.Clear();
+      spare.Push(generation);
+    }
   }
 
   /// <summary>
@@ -319,7 +322,7 @@ internal sealed class WriteBehind
     var spin = new SpinWait();
     while (Volatile.Read(ref outstanding) > 0)
       spin.SpinOnce();
-    live.Clear();
+    Prune();
     // No worker still owns a write. Reuse the pending map across scans and
     // index batches instead of allocating 16,384 slots on every drain.
     current.Values.Clear();

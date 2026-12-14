@@ -2456,9 +2456,9 @@ internal sealed class Binder
 
   /// <summary>Bind a single dump literal directly to a parameter. Return false when the
   /// full parser and BindConstant must handle the literal or report a conversion error.</summary>
-  internal static bool TryBindToken(string sql, Token token, SqlType type, bool negative, out SqlValue value)
+  internal static bool TryBindToken(ReadOnlySpan<char> sql, Token token, SqlType type, bool negative, out SqlValue value)
   {
-    var text = sql.AsSpan(token.Start, token.Length);
+    var text = sql.Slice(token.Start, token.Length);
     switch (token.Kind)
     {
       case TokenKind.Integer when long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n):

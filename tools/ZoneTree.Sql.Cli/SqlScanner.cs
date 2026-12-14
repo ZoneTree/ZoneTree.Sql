@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Cli;
 
@@ -278,20 +279,30 @@ static class SqlScanner
     return tokens;
   }
 
-  static readonly SearchValues<char> Boundaries = SearchValues.Create(";'\"`[-/");
+  static readonly SearchValues<char> Boundaries = SearchValues.Create(";'\"`[-/rR");
 
-  /// <summary>A common dump line can be split by looking only for quotes, comments
-  /// and terminators. Leave uncertain boundaries to the full script scanner.</summary>
-  public static bool IsInsertLine(string line)
+  /// <summary>Find the statement boundary and any RETURNING clause in one pass.
+  /// Leave uncertain boundaries to the full script scanner.</summary>
+  public static bool IsInsertLine(ReadOnlySpan<char> line, out bool returning)
   {
-    if (!line.EndsWith(';') || !line.StartsWith("INSERT ", StringComparison.OrdinalIgnoreCase))
+    returning = false;
+    if (line.IsEmpty || line[^1] != ';' || !line.StartsWith("INSERT ", StringComparison.OrdinalIgnoreCase))
       return false;
     var i = "INSERT ".Length;
     while (i < line.Length)
     {
-      i += line.AsSpan(i).IndexOfAny(Boundaries);
+      i += line[i..].IndexOfAny(Boundaries);
       if (i == line.Length - 1)
         return true;
+      if (line[i] is 'r' or 'R')
+      {
+        const string keyword = "RETURNING";
+        if (line[i..].StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
+            !Lexer.IsIdentifierPart(line[i + keyword.Length]) && StartsWord(line, i))
+          returning = true;
+        ++i;
+        continue;
+      }
       if (line[i] is '-' or '/')
       {
         if (line[i + 1] == (line[i] == '-' ? '-' : '*'))
@@ -306,14 +317,26 @@ static class SqlScanner
     return false;
   }
 
+  static bool StartsWord(ReadOnlySpan<char> line, int i)
+  {
+    // A numbered parameter ends at its last digit, even without whitespace.
+    if (char.IsAsciiDigit(line[i - 1]))
+    {
+      while (i > 0 && char.IsAsciiDigit(line[i - 1]))
+        --i;
+      return i > 0 && line[i - 1] == '?';
+    }
+    return line[i - 1] is not (':' or '@') && !Lexer.IsIdentifierPart(line[i - 1]);
+  }
+
   /// <summary>Scans from the first character inside a quote, bracketed name or block comment.</summary>
-  internal static int ScanDelimited(string text, int i, char quote, out bool unterminated)
+  internal static int ScanDelimited(ReadOnlySpan<char> text, int i, char quote, out bool unterminated)
   {
     if (quote is '/' or '[')
     {
-      var close = quote == '/' ? text.IndexOf("*/", i, StringComparison.Ordinal) : text.IndexOf(']', i);
+      var close = quote == '/' ? text[i..].IndexOf("*/", StringComparison.Ordinal) : text[i..].IndexOf(']');
       unterminated = close < 0;
-      return unterminated ? text.Length : close + (quote == '/' ? 2 : 1);
+      return unterminated ? text.Length : i + close + (quote == '/' ? 2 : 1);
     }
     while (i < text.Length)
     {

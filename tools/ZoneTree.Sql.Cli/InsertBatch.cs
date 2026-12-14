@@ -4,44 +4,30 @@ namespace ZoneTree.Sql.Cli;
 
 sealed partial class Shell
 {
-  // Keep the response path for statements that could produce rows.
-  static bool CanStreamInsert(string line) =>
-      !line.Contains("RETURNING", StringComparison.OrdinalIgnoreCase);
-
-  sealed class InsertRun(StreamReader file, string first)
+  sealed class InsertRun(ScriptFile file, ReadOnlyMemory<char> first)
   {
-    public string Lookahead { get; private set; }
+    public ReadOnlyMemory<char>? Lookahead { get; private set; }
 
-    public string Next()
+    public ReadOnlyMemory<char>? Next()
     {
-      if (first != null)
+      if (!first.IsEmpty)
       {
         var line = first;
-        first = null;
+        first = default;
         return line;
       }
       var next = file.ReadLine();
-      if (next != null && CanStreamInsert(next) && SqlScanner.IsInsertLine(next))
+      if (next.HasValue && SqlScanner.IsInsertLine(next.Value.Span, out var returning) && !returning)
         return next;
       Lookahead = next;
       return null;
-    }
-
-    public string Reposition(long lineNumber)
-    {
-      file.DiscardBufferedData();
-      file.BaseStream.Seek(0, SeekOrigin.Begin);
-      for (long i = 1; i < lineNumber; ++i)
-        if (file.ReadLine() == null)
-          throw new EndOfStreamException();
-      return file.ReadLine();
     }
   }
 
   bool RunInserts(InsertBatch batch, ref long statements)
   {
     var local = ((EmbeddedSession)session).Session;
-    using var insert = batch.Prepare(local);
+    var insert = batch.PrepareStreamBatch(local);
     var shared = insert == null ? null : new EmbeddedStatement(insert);
     for (var i = 0; i < batch.Count; i++)
     {
@@ -51,13 +37,13 @@ sealed partial class Shell
       ++statements;
       if (local.InTransaction && batch.TryBind(i, insert))
       {
-        if (!RunStatement(row.Sql, "INSERT", true, false, shared) && bail)
+        if (!RunStatement(row.Text, "INSERT", true, false, shared) && bail)
           return false;
         continue;
       }
       using var prepared = row.Syntax == null ? null :
           new EmbeddedStatement(new ZoneTreeSqlStatement(local, row.Sql, row.Syntax));
-      var sql = prepared == null ? row.Sql[..^1].TrimEnd() : row.Sql;
+      var sql = prepared == null ? row.Text[..^1].TrimEnd() : row.Text;
       if (!RunStatement(sql, "INSERT", true, false, prepared) && bail)
         return false;
     }

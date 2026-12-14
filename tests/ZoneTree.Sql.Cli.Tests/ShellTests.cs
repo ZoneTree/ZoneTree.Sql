@@ -155,6 +155,40 @@ public class ShellTests
     Assert.That(result.Out, Is.EqualTo(bail ? "" : "302\n302,2020-03-02\n303,304\n"));
   }
 
+  [TestCase(1)]
+  [TestCase(4)]
+  [TestCase(7)]
+  [TestCase(32)]
+  public void ScriptFilePreservesLineEndingsAndCanRewindAfterReadAhead(int bufferSize)
+  {
+    const string text = "abc\r\n\r\n短い\rxyz\n\nlong line 🎈 with no final newline";
+    using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+    using var reader = new StreamReader(stream);
+    var file = new ScriptFile(reader, bufferSize);
+    using var expected = new StringReader(text);
+    while (expected.ReadLine() is { } line)
+      Assert.That(file.ReadLine()?.ToString(), Is.EqualTo(line));
+    Assert.That(file.ReadLine(), Is.Null);
+    Assert.That(file.Reposition(3), Is.EqualTo("短い"));
+    Assert.That(file.ReadLine()?.ToString(), Is.EqualTo("xyz"));
+  }
+
+  [Test]
+  public void InsertTemplateIsReleasedBeforeSchemaChanges()
+  {
+    Directory.CreateDirectory(directory);
+    var file = Path.Combine(directory, "schema.sql");
+    const string prefix = "INSERT INTO t VALUES (";
+    File.WriteAllLines(file, new[] { "BEGIN;", "CREATE TABLE t(v INTEGER);" }
+        .Concat(Enumerable.Repeat(prefix + "42);", 512))
+        .Concat(["DROP TABLE t;", "CREATE TABLE t(v TEXT);"])
+        .Concat(Enumerable.Repeat(prefix + "'new');", 256))
+        .Concat(["COMMIT;", "SELECT count(*),min(v) FROM t;"]));
+    var result = Run(null, null, "--memory", "--csv", "--no-header", "--bail", "-f", file);
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("256,new\n"));
+  }
+
   [Test]
   public void RepeatedInsertsPreserveTypesAndColumnOrderAcrossBatches()
   {

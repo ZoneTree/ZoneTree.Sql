@@ -384,22 +384,24 @@ sealed partial class Shell : IDisposable, ILineEditorHost
           theme.Paint(theme.Muted, $" {glyphs.Dot} {Terminal.Count(statements, "statement")} {glyphs.Dot} {Terminal.FormatElapsed(elapsed)}");
     }, delay: 500);
     scriptStatus = status;
+    InsertBatch batch = null;
     try
     {
-      InsertBatch batch = null;
-      var file = fraction != null ? reader as StreamReader : null;
-      var streamInserts = file?.BaseStream.CanSeek == true;
+      var file = fraction != null && reader is StreamReader { BaseStream.CanSeek: true } stream
+          ? new ScriptFile(stream) : null;
+      var streamInserts = file != null;
       long lineNumber = 0;
-      string lookahead = null;
+      ReadOnlyMemory<char>? lookahead = null;
       while (exitCode == null && !stop.IsCancellationRequested)
       {
-        var line = lookahead ?? reader.ReadLine();
+        var input = lookahead ?? (file == null ? reader.ReadLine()?.AsMemory() : file.ReadLine());
         lookahead = null;
         ++lineNumber;
-        var insert = line != null && pending.Length == 0 && SqlScanner.IsInsertLine(line);
-        if (insert && streamInserts && !echo && session is RemoteSession { InTransaction: true } remote && CanStreamInsert(line))
+        var returning = false;
+        var insert = input.HasValue && pending.Length == 0 && SqlScanner.IsInsertLine(input.Value.Span, out returning);
+        if (insert && streamInserts && !returning && !echo && session is RemoteSession { InTransaction: true } remote)
         {
-          var run = new InsertRun(file, line);
+          var run = new InsertRun(file, input.Value);
           (long Completed, ZoneTreeSqlException Error) result;
           try
           {
@@ -425,7 +427,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
           streamInserts = false;
           lineNumber += result.Completed;
           ++statements;
-          var failedSql = !bail || result.Error is SqlSyntaxException ? run.Reposition(lineNumber) : null;
+          var failedSql = !bail || result.Error is SqlSyntaxException ? file.Reposition(lineNumber) : null;
           CloseOnce();
           ReportError(result.Error, failedSql, false);
           if (bail)
@@ -433,30 +435,32 @@ sealed partial class Shell : IDisposable, ILineEditorHost
           continue;
         }
         // Only read ahead in files. A caller on stdin may be waiting for this statement.
-        if (insert && fraction != null && session is EmbeddedSession { InTransaction: true } && !echo)
+        if (insert && file != null && session is EmbeddedSession { InTransaction: true } && !echo)
         {
           batch ??= new InsertBatch();
-          batch.Add(line);
+          batch.Add(input.Value);
           if (batch.Full && !RunInserts(batch, ref statements))
             return false;
           continue;
         }
         if (batch is { Count: > 0 } && !RunInserts(batch, ref statements))
           return false;
-        if (line == null)
+        batch?.EndRun();
+        if (!input.HasValue)
           break;
+        if (insert)
+        {
+          ++statements;
+          if (!RunStatement(input.Value[..^1].TrimEnd(), "INSERT", quiet, false) && bail)
+            return false;
+          continue;
+        }
+        var line = input.Value.ToString();
         if (pending.Length == 0 && IsCommandLine(line))
         {
           status.Stop();
           RunCommand(line.Trim());
           if (lastFailed && bail)
-            return false;
-          continue;
-        }
-        if (insert)
-        {
-          ++statements;
-          if (!RunStatement(line[..^1].TrimEnd(), "INSERT", quiet, false) && bail)
             return false;
           continue;
         }
@@ -485,6 +489,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     }
     finally
     {
+      batch?.Dispose();
       status.Dispose();
       scriptStatus = previousStatus;
       stdout.Flush();
@@ -517,7 +522,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       var (start, end, firstWordLength) = script.Statements[i];
       var sql = text[start..end].TrimEnd();
       ++executed;
-      if (!RunStatement(sql, sql[..firstWordLength].ToUpperInvariant(), fromScript, script.Statements.Count > 1))
+      if (!RunStatement(sql.AsMemory(), sql[..firstWordLength].ToUpperInvariant(), fromScript, script.Statements.Count > 1))
       {
         var skipped = script.Statements.Count - i - 1;
         if (skipped > 0 && decorate)
@@ -530,12 +535,12 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   static readonly HashSet<string> ReadOnlyStatements = new(StringComparer.Ordinal) { "SELECT", "VALUES", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE" };
 
-  bool RunStatement(string sql, string first, bool fromScript, bool inBatch, ShellStatement prepared = null)
+  bool RunStatement(ReadOnlyMemory<char> sql, string first, bool fromScript, bool inBatch, ShellStatement prepared = null)
   {
     if (echo)
     {
       scriptStatus?.Stop();
-      stdout.Write(SqlScanner.Highlight(sql, theme) + ";\n");
+      stdout.Write(SqlScanner.Highlight(sql.ToString(), theme) + ";\n");
     }
     var start = decorate ? Stopwatch.GetTimestamp() : 0;
     using var status = decorate && scriptStatus is not { IsRunning: true }
@@ -546,7 +551,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     {
       // ExecuteSql has already separated the statements, including trigger bodies.
       // The batch owns its prepared statement and binds it again for the next row.
-      using var owned = prepared == null ? session.Prepare(sql) : null;
+      using var owned = prepared == null ? session.Prepare(sql.ToString()) : null;
       var statement = prepared ?? owned;
       var hasRow = statement.Step();
       if (statement.ColumnCount > 0)
@@ -558,7 +563,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       {
         var elapsed = Stopwatch.GetElapsedTime(start);
         status?.Stop();
-        Status(SqlScanner.LeadingWords(sql, 6), session.Changes, elapsed);
+        Status(SqlScanner.LeadingWords(sql.ToString(), 6), session.Changes, elapsed);
       }
       lastFailed = false;
       return true;
@@ -567,7 +572,7 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     {
       status?.Stop();
       CloseOnce();
-      ReportError(e, sql, inBatch);
+      ReportError(e, sql.ToString(), inBatch);
       return false;
     }
     finally

@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
@@ -11,13 +13,18 @@ internal sealed class InsertBatch : IDisposable
 {
   public struct Row
   {
-    public string Sql;
+    public ReadOnlyMemory<char> Text;
+    string sql;
+    // The full parser and error reporting need owned text. Literal rows use the slice.
+    public string Sql => sql ??= Text.ToString();
     public SqlValue[] Parameters;
     public InsertStatement Syntax;
   }
 
   const int Capacity = 256;
   const int MinimumParallelRows = 32;
+  const int MaxBatchChars = 256 * 1024;
+  static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
   public readonly Row[] Rows = new Row[Capacity];
   readonly SqlValue[][] buffers = new SqlValue[Capacity][];
@@ -25,22 +32,70 @@ internal sealed class InsertBatch : IDisposable
   readonly List<Token> prefixTokens = [];
   public int Count;
   int chars;
+  char[] textBuffer;
 
   ZoneTreeSqlStatement template;
   string templatePrefix;
   SqlType[] templateTypes;
 
-  public void Dispose() => template?.Dispose();
+  public void Dispose() => EndRun();
+
+  // A command between runs can change the schema, transaction or session.
+  public void EndRun()
+  {
+    template?.Dispose();
+    template = null;
+    templatePrefix = null;
+    templateTypes = null;
+  }
 
   static bool CanFallBack(Exception e) => e is ZoneTreeSqlException or IOException or UnauthorizedAccessException
       or FormatException or NotSupportedException or InvalidOperationException or ArgumentException or OverflowException;
 
-  public bool Full => Count == Rows.Length || chars >= 256 * 1024;
+  public bool Full => Count == Rows.Length || chars >= MaxBatchChars;
+
+  // The reader can reuse its input as soon as Add returns. Earlier slices keep
+  // their original array alive through Clear, even if the buffer grows mid-batch.
+  Memory<char> Reserve(int length)
+  {
+    var required = chars + length;
+    if (textBuffer == null || textBuffer.Length < required)
+      textBuffer = new char[Math.Max(32 * 1024, (int)BitOperations.RoundUpToPowerOf2((uint)required))];
+    return textBuffer.AsMemory(chars, length);
+  }
 
   public void Add(string sql)
   {
-    Rows[Count++].Sql = sql;
+    Rows[Count++].Text = sql.AsMemory();
     chars += sql.Length;
+  }
+
+  public void Add(ReadOnlyMemory<char> sql)
+  {
+    // ScriptFile already owns a string for a line longer than its read buffer.
+    if (sql.Length > MaxBatchChars - chars || MemoryMarshal.TryGetString(sql, out _, out _, out _))
+    {
+      Add(sql.ToString());
+      return;
+    }
+    var text = Reserve(sql.Length);
+    sql.CopyTo(text);
+    Rows[Count++].Text = text;
+    chars += sql.Length;
+  }
+
+  public void AddUtf8(ReadOnlySpan<byte> sql)
+  {
+    if (sql.Length > MaxBatchChars - chars)
+    {
+      Add(StrictUtf8.GetString(sql));
+      return;
+    }
+    // UTF-8 needs at most one UTF-16 code unit per byte.
+    var text = Reserve(sql.Length);
+    var length = StrictUtf8.GetChars(sql, text.Span);
+    Rows[Count++].Text = text[..length];
+    chars += length;
   }
 
   public void Clear()
@@ -107,7 +162,7 @@ internal sealed class InsertBatch : IDisposable
 
   bool TryReadRow(int index, ReadOnlySpan<Token> tokens, SqlType[] types)
   {
-    var sql = Rows[index].Sql;
+    var sql = Rows[index].Text.Span;
     // Each value is one token, optionally preceded by a sign. The last three
     // tokens are the closing parenthesis, semicolon and end of input.
     if (types.Length == 0 || tokens.Length < 2 * types.Length + 2 || tokens[^3].Kind != TokenKind.RightParen ||
@@ -151,9 +206,9 @@ internal sealed class InsertBatch : IDisposable
             continue;
           if (row.Syntax == null)
           {
-            if (prefix != null && row.Sql.StartsWith(prefix, StringComparison.Ordinal))
+            if (prefix != null && row.Text.Span.StartsWith(prefix, StringComparison.Ordinal))
             {
-              Lexer.Tokenize(row.Sql, scratch, prefix.Length);
+              Lexer.Tokenize(row.Text.Span, scratch, prefix.Length);
               if (TryReadRow(i, CollectionsMarshal.AsSpan(scratch), types))
               {
                 row.Parameters = buffers[i];
@@ -190,29 +245,13 @@ internal sealed class InsertBatch : IDisposable
     });
   }
 
-  /// <summary>Parses in parallel. The session binds and executes each row in file order.</summary>
-  public ZoneTreeSqlStatement Prepare(ZoneTreeSqlSession session)
-  {
-    var statement = Prepare(session, out var prefix, out var types);
-    try
-    {
-      Parse((InsertStatement)statement?.Syntax, prefix, types, session.MaxDegreeOfParallelism);
-      return statement;
-    }
-    catch
-    {
-      statement?.Dispose();
-      throw;
-    }
-  }
-
-  // A server stream cannot contain DDL or switch sessions. Hold one template across
-  // its batches. Every individual row still has to match the prefix or parsed target.
+  // Consecutive INSERTs in a single transaction can share a template across
+  // batches. Every row still has to match the prefix or parsed target.
   public ZoneTreeSqlStatement PrepareStreamBatch(ZoneTreeSqlSession session)
   {
-    if (template == null || !Rows[0].Sql.StartsWith(templatePrefix, StringComparison.Ordinal))
+    if (template == null || !Rows[0].Text.Span.StartsWith(templatePrefix, StringComparison.Ordinal))
     {
-      template?.Dispose();
+      EndRun();
       template = Prepare(session, out templatePrefix, out templateTypes);
     }
     Parse((InsertStatement)template?.Syntax, templatePrefix, templateTypes, session.MaxDegreeOfParallelism);

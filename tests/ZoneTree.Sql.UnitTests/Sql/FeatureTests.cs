@@ -172,6 +172,25 @@ public sealed class WriteBehindTests : SqlTestBase
   }
 
   [Test]
+  public void RecycledGenerationsKeepTheLatestWriteAndRespectRollback()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
+    Exec("INSERT INTO t VALUES (0, 0)");
+    Exec("BEGIN");
+    for (var pass = 1; pass <= 4; ++pass)
+    {
+      var end = pass * 20000;
+      Exec($"INSERT INTO t SELECT value, value FROM generate_series({end - 19999}, {end})");
+      Exec("DELETE FROM t WHERE id = 0");
+      Exec($"INSERT INTO t VALUES (0, {pass})");
+      Assert.That(Query("SELECT v FROM t WHERE id = 0"), Is.EqualTo(pass.ToString()));
+    }
+    Assert.That(Query("SELECT count(*),sum(v) FROM t"), Is.EqualTo("80001|3200040004"));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("0|0"));
+  }
+
+  [Test]
   public void IndexBatchesBetweenLargeLoadsPreservePendingWritesAndUndo()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");

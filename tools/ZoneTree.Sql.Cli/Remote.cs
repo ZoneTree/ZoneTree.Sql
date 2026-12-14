@@ -301,8 +301,8 @@ sealed class RemoteSession(ZoneTreeSqlClientSession session, string database) : 
 
   public override bool InTransaction => session.InTransaction;
 
-  public (long Completed, ZoneTreeSqlException Error) ImportInserts(Func<string> readLine) =>
-      Remote.Wait(session.ImportInsertsAsync(readLine, Start()));
+  public (long Completed, ZoneTreeSqlException Error) ImportInserts(Func<ReadOnlyMemory<char>?> readLine) =>
+      Remote.Wait(session.ImportInsertLinesAsync(readLine, Start()));
 
   /// <summary>Asked of the server: the user's role or PRAGMA query_only may make the session read-only.</summary>
   public override bool ReadOnly

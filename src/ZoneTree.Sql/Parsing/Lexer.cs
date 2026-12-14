@@ -291,7 +291,7 @@ internal readonly struct Token
 
 internal static class SqlErrors
 {
-  public static SqlSyntaxException Create(string sql, string message, int position)
+  public static SqlSyntaxException Create(ReadOnlySpan<char> sql, string message, int position)
   {
     var line = 1;
     var lineStart = 0;
@@ -316,7 +316,7 @@ internal static class Lexer
 {
   internal const int ReusableTokenCapacity = 512;
 
-  public static List<Token> Tokenize(string sql, List<Token> tokens = null, int offset = 0)
+  public static List<Token> Tokenize(ReadOnlySpan<char> sql, List<Token> tokens = null, int offset = 0)
   {
     // A long literal or comment can occupy most of the text. Grow with the actual token count.
     tokens ??= new List<Token>(Math.Clamp((sql.Length - offset) / 4, 16, ReusableTokenCapacity));
@@ -363,8 +363,8 @@ internal static class Lexer
         case '/':
           if (i + 1 < n && sql[i + 1] == '*')
           {
-            var close = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
-            i = close < 0 ? n : close + 2;
+            var close = sql[(i + 2)..].IndexOf("*/", StringComparison.Ordinal);
+            i = close < 0 ? n : i + 4 + close;
             continue;
           }
           tokens.Add(new Token(TokenKind.Slash, Keyword.None, i, ++i));
@@ -501,9 +501,10 @@ internal static class Lexer
           }
         case '[':
           {
-            var close = sql.IndexOf(']', i + 1);
+            var close = sql[(i + 1)..].IndexOf(']');
             if (close < 0)
               throw Unrecognized(sql, i, n);
+            close += i + 1;
             tokens.Add(new Token(TokenKind.QuotedIdentifier, Keyword.None, i, close + 1));
             i = close + 1;
             continue;
@@ -538,7 +539,7 @@ internal static class Lexer
       {
         var end = Quoted(sql, i + 1, '\'');
         var hexLength = end - i - 3;
-        if (hexLength % 2 != 0 || !IsHex(sql.AsSpan(i + 2, hexLength)))
+        if (hexLength % 2 != 0 || !IsHex(sql.Slice(i + 2, hexLength)))
           throw Unrecognized(sql, i, end);
         tokens.Add(new Token(TokenKind.Blob, Keyword.None, i, end));
         i = end;
@@ -549,7 +550,7 @@ internal static class Lexer
         var start = i++;
         while (i < n && IsIdentifierPart(sql[i]))
           ++i;
-        var keyword = KeywordTable.Find(sql.AsSpan(start, i - start));
+        var keyword = KeywordTable.Find(sql.Slice(start, i - start));
         tokens.Add(new Token(TokenKind.Identifier, keyword, start, i));
         continue;
       }
@@ -559,7 +560,7 @@ internal static class Lexer
     return tokens;
   }
 
-  static SqlSyntaxException Unrecognized(string sql, int start, int end)
+  static SqlSyntaxException Unrecognized(ReadOnlySpan<char> sql, int start, int end)
   {
     end = Math.Min(end, sql.Length);
     return SqlErrors.Create(sql, $"unrecognized token: \"{sql[start..end]}\"", start);
@@ -569,7 +570,7 @@ internal static class Lexer
   static bool IsIdentifierStart(char c) => char.IsAsciiLetter(c) || c == '_' || c >= 0x80;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static bool IsIdentifierPart(char c) =>
+  internal static bool IsIdentifierPart(char c) =>
       char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$' || c >= 0x80;
 
   static bool IsHex(ReadOnlySpan<char> text)
@@ -583,14 +584,15 @@ internal static class Lexer
   }
 
   /// <summary>Returns the offset after the closing quote; a doubled quote is an escape.</summary>
-  static int Quoted(string sql, int start, char quote)
+  static int Quoted(ReadOnlySpan<char> sql, int start, char quote)
   {
     var i = start + 1;
     while (true)
     {
-      var close = sql.IndexOf(quote, i);
+      var close = sql[i..].IndexOf(quote);
       if (close < 0)
         throw Unrecognized(sql, start, sql.Length);
+      close += i;
       if (close + 1 < sql.Length && sql[close + 1] == quote)
       {
         i = close + 2;
@@ -600,7 +602,7 @@ internal static class Lexer
     }
   }
 
-  static int Number(string sql, int i, List<Token> tokens)
+  static int Number(ReadOnlySpan<char> sql, int i, List<Token> tokens)
   {
     var n = sql.Length;
     var start = i;
