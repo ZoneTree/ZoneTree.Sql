@@ -292,7 +292,14 @@ static class SqlScanner
       i += line.AsSpan(i).IndexOfAny(Boundaries);
       if (i == line.Length - 1)
         return true;
-      if (line[i] is not ('\'' or '"' or '`'))
+      if (line[i] is '-' or '/')
+      {
+        if (line[i + 1] == (line[i] == '-' ? '-' : '*'))
+          return false;
+        ++i;
+        continue;
+      }
+      if (line[i] is not ('\'' or '"' or '`' or '['))
         return false;
       i = ScanDelimited(line, i + 1, line[i], out _);
     }

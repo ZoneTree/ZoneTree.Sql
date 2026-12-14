@@ -8,6 +8,7 @@ public class SqlScannerTests
       SqlScanner.Analyze(text).Statements.Select(s => text[s.Start..s.End].Trim()).ToList();
 
   [TestCase("INSERT INTO t VALUES (1, 'a;''b');", true)]
+  [TestCase("INSERT INTO [t;1] VALUES (-1, 3/2, -1.0e-5);", true)]
   [TestCase("insert into \"t;1\" values (2, '/*;*/');", true)]
   [TestCase("INSERT INTO t VALUES (1); SELECT 2;", false)]
   [TestCase("INSERT INTO t VALUES ('still open;", false)]

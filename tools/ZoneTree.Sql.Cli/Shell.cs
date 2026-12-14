@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using ZoneTree.Sql.Client;
+using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Cli;
@@ -386,10 +387,51 @@ sealed partial class Shell : IDisposable, ILineEditorHost
     try
     {
       InsertBatch batch = null;
+      var file = fraction != null ? reader as StreamReader : null;
+      var streamInserts = file?.BaseStream.CanSeek == true;
+      long lineNumber = 0;
+      string lookahead = null;
       while (exitCode == null && !stop.IsCancellationRequested)
       {
-        var line = reader.ReadLine();
+        var line = lookahead ?? reader.ReadLine();
+        lookahead = null;
+        ++lineNumber;
         var insert = line != null && pending.Length == 0 && SqlScanner.IsInsertLine(line);
+        if (insert && streamInserts && !echo && session is RemoteSession { InTransaction: true } remote && CanStreamInsert(line))
+        {
+          var run = new InsertRun(file, line);
+          (long Completed, ZoneTreeSqlException Error) result;
+          try
+          {
+            result = remote.ImportInserts(run.Next);
+          }
+          catch (Exception e) when (IsReportable(e))
+          {
+            // An interrupted transport has no confirmed prefix. Never replay it or reach COMMIT.
+            stop.Cancel();
+            ReportError(e, null, false);
+            return false;
+          }
+          statements += result.Completed;
+          if (result.Error == null)
+          {
+            lineNumber += result.Completed - 1;
+            lookahead = run.Lookahead;
+            lastFailed = false;
+            continue;
+          }
+          // The producer can be far ahead of the failed statement. Reposition once
+          // on error, then use the ordinary path for the rest of this file.
+          streamInserts = false;
+          lineNumber += result.Completed;
+          ++statements;
+          var failedSql = !bail || result.Error is SqlSyntaxException ? run.Reposition(lineNumber) : null;
+          CloseOnce();
+          ReportError(result.Error, failedSql, false);
+          if (bail)
+            return false;
+          continue;
+        }
         // Only read ahead in files. A caller on stdin may be waiting for this statement.
         if (insert && fraction != null && session is EmbeddedSession { InTransaction: true } && !echo)
         {

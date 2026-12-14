@@ -265,6 +265,52 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void InsertStreamsStopAtCommandsResultsAndTransactionBoundaries()
+  {
+    var file = Path.Combine(directory, "stream.sql");
+    var sql = new StringBuilder("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT, d DATE);
+        CREATE TABLE log(id INTEGER);
+        CREATE TRIGGER log_row AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.id); END;
+        BEGIN;
+
+        """);
+    for (var i = 1; i <= 5000; ++i)
+      sql.AppendLine($"INSERT INTO t VALUES ({i},'café;''東京','2024-02-29');");
+    sql.AppendLine("""
+        .headers off
+        INSERT INTO t VALUES (5001,'end',NULL) RETURNING id;
+        INSERT INTO t VALUES (5002,'next',NULL);
+        SELECT count(*),sum(id) FROM log;
+        ROLLBACK;
+        SELECT count(*) FROM t;
+        """);
+    File.WriteAllText(file, sql.ToString());
+    var result = RunAsAdmin(null, "--bail", "-m", "list", "-f", file);
+    Assert.That(result.Error, Is.Empty);
+    Assert.That(result.Out, Is.EqualTo("5001\n5002|12512503\n0\n"));
+  }
+
+  [TestCase(true)]
+  [TestCase(false)]
+  public void FailedStreamKeepsTheExecutedPrefixAndHonorsBail(bool bail)
+  {
+    var file = Path.Combine(directory, "failure.sql");
+    var sql = new StringBuilder("CREATE TABLE t(id INTEGER PRIMARY KEY);\nBEGIN;\n");
+    for (var i = 1; i <= 512; ++i)
+      sql.AppendLine($"INSERT INTO t VALUES ({i});");
+    sql.AppendLine("INSERT INTO t VALUES (1);");
+    sql.AppendLine("INSERT INTO t VALUES (513);");
+    sql.AppendLine("COMMIT;");
+    File.WriteAllText(file, sql.ToString(), Encoding.Unicode);
+    var result = RunAsAdmin(null, "-c", bail ? ".bail on" : ".bail off", "-f", file);
+    Assert.That(result.Code, Is.EqualTo(1));
+    Assert.That(result.Error, Does.Contain("UNIQUE constraint failed"));
+    Assert.That(result.Error.Contains("rolled back"), Is.EqualTo(bail));
+    Assert.That(RunAsAdmin(null, "--csv", "--no-header", "SELECT count(*) FROM t").Out, Is.EqualTo(bail ? "0\n" : "513\n"));
+  }
+
+  [Test]
   public void ImportsAndDumpsThroughTheServer()
   {
     var csv = Path.Combine(directory, "people.csv");

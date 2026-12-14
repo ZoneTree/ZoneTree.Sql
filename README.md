@@ -197,6 +197,7 @@ same shell over the server's client:
 ```text
 ztsql zt://ada@db.example.com/shop              A database on a server (port 9663 by default)
 ztsql zt://ada@db.example.com:9700/shop "SELECT count(*) FROM orders"
+ztsql --bail zt://ada@db.example.com/shop -f dump.sql
 ztsql zt+unix://admin@/run/ztsqld/ztsqld.sock   A server's Unix socket, without a database
 ztsql "zt+unix:///run/ztsqld/ztsqld.sock?database=shop"
 ztsql --server "Server=db.example.com;Database=shop;User=ada;Tls=VerifyFull;Tls Root Certificate=ca.pem"
@@ -206,6 +207,12 @@ A user's password comes from `ZTSQL_PASSWORD`, or ztsql asks for it without echo
 Over a Unix socket, or with a client certificate, ztsql asks only when the server wants a password: a server's
 peer logins and certificate-only users need none.
 An address's query sets the client's connection string keys, such as `?tls=VerifyCA&tlsrootcertificate=ca.pem`.
+
+`-f dump.sql` and `.read dump.sql` stream consecutive single-line `INSERT` statements inside an explicit
+transaction. Long lines can span multiple network frames. The server executes the statements in order on the
+same session. The file stays on the client. The shell handles commands, transaction boundaries and `RETURNING`
+results as usual. Standard input and echo mode use ordinary statement execution.
+
 Statements, scripts, every output mode, `.tables`, `.schema`, `.describe`, `EXPLAIN`, transactions, `.import`
 (batches of inserts in one transaction), `.dump` and `.backup` work as they do on a file (a server places its
 backups and names them, `.backup [NAME]`), and Ctrl+C cancels the statement on the server. On a server, `.help` lists its commands, which an administrator runs:
