@@ -736,19 +736,18 @@ internal static class ParallelSort
   /// Sorts items[start, start + length) by compare, a total order: the result does not
   /// depend on the number of threads. Large ranges sort in chunks that then merge.
   /// </summary>
-  public static void Sort(int[] items, int start, int length, Func<int, int, int> compare, int degree)
+  public static void Sort(int[] items, int start, int length, Comparison<int> compare, int degree)
   {
-    var comparer = Comparer<int>.Create((a, b) => compare(a, b));
     var chunks = Math.Min(degree, length / ChunkRows);
     if (chunks < 2)
     {
-      Array.Sort(items, start, length, comparer);
+      items.AsSpan(start, length).Sort(compare);
       return;
     }
     var bounds = new int[chunks + 1];
     for (var c = 0; c <= chunks; ++c)
       bounds[c] = start + (int)((long)length * c / chunks);
-    ParallelScan.ForEach(degree, chunks, c => Array.Sort(items, bounds[c], bounds[c + 1] - bounds[c], comparer));
+    ParallelScan.ForEach(degree, chunks, c => items.AsSpan(bounds[c], bounds[c + 1] - bounds[c]).Sort(compare));
     // Merge the sorted chunks through a min-heap of their heads.
     var merged = new int[length];
     var heads = bounds[..chunks].ToArray();

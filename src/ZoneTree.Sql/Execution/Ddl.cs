@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
@@ -548,15 +548,16 @@ internal sealed class DdlExecutor
   /// are charged to it, a step of entries at a time; when it refuses a step, the entries are sorted and
   /// written to disk as a run, and gathering goes on (<see cref="Spill"/>).
   /// </summary>
-  sealed class IndexEntries
+  sealed class IndexEntries : IDisposable
   {
     /// <summary>The bytes of entries charged to the budget at once.</summary>
     const long ChargeStep = 32 * 1024;
 
     public readonly TableCodec Codec;
     public readonly SqlValue[] Row;
-    public readonly List<StoreKey> Keys = [];
-    public readonly List<byte[]> Values = [];
+    public StoreKey[] Keys { get; private set; } = [];
+    public byte[][] Values { get; private set; } = [];
+    public int Count { get; private set; }
 
     readonly QueryMemory memory;
 
@@ -577,13 +578,42 @@ internal sealed class DdlExecutor
       this.memory = memory;
     }
 
+    // Consecutive CREATE INDEX statements reuse buffers up to one write batch.
+    // Clear references on return so the pool never keeps the keys or rows alive.
+    static void Return<T>(T[] buffer)
+    {
+      if (buffer.Length is > 0 and <= BackfillBatchSize)
+        ArrayPool<T>.Shared.Return(buffer, clearArray: true);
+    }
+
+    static T[] Grow<T>(T[] buffer)
+    {
+      var length = buffer.Length == 0 ? 64 : checked(buffer.Length * 2);
+      var next = length <= BackfillBatchSize ? ArrayPool<T>.Shared.Rent(length) : new T[length];
+      buffer.CopyTo(next, 0);
+      Return(buffer);
+      return next;
+    }
+
+    public void Dispose()
+    {
+      Return(Keys);
+      Return(Values);
+      Keys = [];
+      Values = [];
+    }
+
     public void Add(StoreKey key, byte[] value)
     {
-      Keys.Add(key);
-      Values.Add(value);
+      if (Count == Keys.Length)
+        Keys = Grow(Keys);
+      if (Count == Values.Length)
+        Values = Grow(Values);
+      Keys[Count] = key;
+      Values[Count++] = value;
       if (memory == null)
         return;
-      // An entry in the lists, then in the arrays it is copied to with its slot in the sort's order.
+      // Allow for the gathered entries, a combined array for parallel scans and the sort order.
       pending += 2 * (Unsafe.SizeOf<StoreKey>() + 8) + 4 + (key.Long == null ? 0 : key.Long.Length + 24) + value.Length + 24;
       if (pending < ChargeStep)
         return;
@@ -599,11 +629,11 @@ internal sealed class DdlExecutor
     /// <summary>Sorts the entries held, writes them as the next run and lets go of them.</summary>
     public void Spill()
     {
-      var count = Keys.Count;
+      var count = Count;
       if (count == 0)
         return;
-      var keys = CollectionsMarshal.AsSpan(Keys);
-      var values = CollectionsMarshal.AsSpan(Values);
+      var keys = Keys.AsSpan(0, count);
+      var values = Values.AsSpan(0, count);
       keys.Sort(values, static (x, y) => StoreKey.Compare(in x, in y));
       Writer ??= new SpillWriter(memory, EntryTypes);
       var stream = Writer.NewStream();
@@ -628,8 +658,9 @@ internal sealed class DdlExecutor
         Writer.Write(stream, block.Columns, null, 0, n);
       }
       (Runs ??= []).Add(stream);
-      Keys.Clear();
-      Values.Clear();
+      keys.Clear();
+      values.Clear();
+      Count = 0;
       memory.Release(reserved);
       reserved = 0;
       pending = 0;
@@ -663,10 +694,12 @@ internal sealed class DdlExecutor
     prefix.AppendPrefixEnd();
     var upper = prefix.ToKey();
     using var memory = Session?.NewQueryMemory();
-    var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength, memory);
+    using var buffers = new Disposables();
+    var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength, memory, buffers);
     if (parts == null)
     {
       var entries = new IndexEntries(table, memory);
+      buffers.Add(entries);
       using (var it = tx.CreateIterator(false, 64, false))
         Gather(it, tx, index, lower, upper, prefixLength, entries);
       parts = [entries];
@@ -676,19 +709,31 @@ internal sealed class DdlExecutor
       WriteRuns(table, index, parts, memory);
       return;
     }
-    var count = 0;
-    foreach (var part in parts)
-      count += part.Keys.Count;
+    // One scan already has contiguous entries. Only parallel scans need a combined copy.
+    if (parts.Length == 1)
+    {
+      WriteEntries(table, index, parts[0].Keys, parts[0].Values, parts[0].Count);
+      return;
+    }
+    var count = parts.Sum(p => p.Count);
     var keys = new StoreKey[count];
     var values = new byte[count][];
     var filled = 0;
     foreach (var part in parts)
     {
-      part.Keys.CopyTo(keys, filled);
-      part.Values.CopyTo(values, filled);
-      filled += part.Keys.Count;
+      Array.Copy(part.Keys, 0, keys, filled, part.Count);
+      Array.Copy(part.Values, 0, values, filled, part.Count);
+      filled += part.Count;
     }
-    parts = null;
+    buffers.Dispose();
+    WriteEntries(table, index, keys, values, count);
+  }
+
+  // Sort positions so the keys and values only move once, into the next write batch.
+  void WriteEntries(TableDef table, IndexDef index, StoreKey[] keys, byte[][] values, int count)
+  {
+    if (count == 0)
+      return;
     var order = new int[count];
     for (var i = 0; i < count; ++i)
       order[i] = i;
@@ -705,18 +750,27 @@ internal sealed class DdlExecutor
     // The entries of a new index have new keys: a large backfill merges them into the disk segment.
     if (count >= tx.IngestMinimumKeys)
       tx.EnableIngest();
-    var batchKeys = new StoreKey[Math.Min(count, BackfillBatchSize)];
-    var batchValues = new byte[batchKeys.Length][];
-    for (var start = 0; start < count; start += batchKeys.Length)
+    var batchSize = Math.Min(count, BackfillBatchSize);
+    var batchKeys = ArrayPool<StoreKey>.Shared.Rent(batchSize);
+    var batchValues = ArrayPool<byte[]>.Shared.Rent(batchSize);
+    try
     {
-      var length = Math.Min(batchKeys.Length, count - start);
-      for (var i = 0; i < length; ++i)
+      for (var start = 0; start < count; start += batchSize)
       {
-        var entry = order[start + i];
-        batchKeys[i] = keys[entry];
-        batchValues[i] = values[entry];
+        var length = Math.Min(batchSize, count - start);
+        for (var i = 0; i < length; ++i)
+        {
+          var entry = order[start + i];
+          batchKeys[i] = keys[entry];
+          batchValues[i] = values[entry];
+        }
+        tx.PutMany(batchKeys.AsSpan(0, length), batchValues.AsSpan(0, length));
       }
-      tx.PutMany(batchKeys.AsSpan(0, length), batchValues.AsSpan(0, length));
+    }
+    finally
+    {
+      ArrayPool<StoreKey>.Shared.Return(batchKeys, clearArray: true);
+      ArrayPool<byte[]>.Shared.Return(batchValues, clearArray: true);
     }
   }
 
@@ -824,7 +878,7 @@ internal sealed class DdlExecutor
   /// transaction at this transaction's snapshot, which protects the range as its own scan would.
   /// Null when the table is small, parallelism is off, or a commit came after the snapshot.
   /// </summary>
-  IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength, QueryMemory memory)
+  IndexEntries[] GatherInParallel(TableDef table, IndexDef index, StoreKey lower, StoreKey upper, int prefixLength, QueryMemory memory, Disposables buffers)
   {
     var degree = Degree;
     if (degree <= 1 || ParallelScan.InWorker)
@@ -845,7 +899,10 @@ internal sealed class DdlExecutor
     bounds[^1] = upper;
     var parts = new IndexEntries[workers];
     for (var w = 0; w < workers; ++w)
+    {
       parts[w] = new IndexEntries(table, memory);
+      buffers.Add(parts[w]);
+    }
     ParallelScan.Run(context, transactions, splits.Count + 1, (w, p, worker) =>
     {
       using var it = worker.Transaction.CreateIterator(false, 64, false);

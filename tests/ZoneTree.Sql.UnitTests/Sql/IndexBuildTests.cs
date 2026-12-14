@@ -74,6 +74,29 @@ public sealed class IndexBuildTests
   }
 
   [Test]
+  public void ConsecutiveBuildsUseOnlyTheRowsOfEachIndex()
+  {
+    using var db = Open(false);
+    using var s = db.OpenSession();
+    // One row beyond a full write batch, then a short batch, then no entries.
+    // The unique index stores row keys in its values except for the NULLs.
+    s.Execute("""
+        CREATE TABLE t (id INTEGER PRIMARY KEY, label TEXT);
+        BEGIN;
+        INSERT INTO t SELECT value, CASE WHEN value <= 2 THEN NULL
+          ELSE 'long-index-key-' || (16386 - value) END FROM generate_series(1, 16385);
+        CREATE UNIQUE INDEX labels ON t (label);
+        CREATE INDEX few ON t (label DESC) WHERE id <= 67;
+        CREATE INDEX empty_idx ON t (id) WHERE id < 0;
+        COMMIT;
+        """);
+    Assert.That(Count(s, "SELECT id FROM t INDEXED BY labels WHERE label = 'long-index-key-1'"), Is.EqualTo(16385L));
+    Assert.That(Count(s, "SELECT count(*) FROM t INDEXED BY labels WHERE label IS NULL"), Is.EqualTo(2L));
+    Assert.That(Count(s, "SELECT count(*) FROM t INDEXED BY few WHERE id <= 67"), Is.EqualTo(67L));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void AnIndexLargerThanAWriteBatchIsBuiltAndChecked()
   {
     const int rows = 40_000;
