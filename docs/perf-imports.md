@@ -1,115 +1,160 @@
 # Importing SQL dumps with ztsql
 
-The edited Sakila and Northwind dumps use one transaction per file and one literal
-`INSERT` per row. Both start with `PRAGMA foreign_keys=OFF`. All ztsql timings
-use the embedded CLI published with .NET 11 Native AOT (Release, Linux x64,
-workstation GC). The machine has an Intel Core Ultra 7 265KF and NVMe storage.
-Each CLI used its default durability settings. The clock includes process
-startup, schema, data, indexes, commit and close. Neither CLI was asked to
-checkpoint.
+Both CLIs use **WAL with `synchronous=NORMAL`**. The times below are medians
+of nine imports into fresh databases. They include startup, database setup,
+schema, rows, indexes, commit and shutdown. Lower times are better.
 
-| Dump (SHA-256 prefix) | Rows | ztsql 1.0.2 | ztsql `254c01d` | Updated ztsql | sqlite3 3.53.4 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Sakila (`dc3d817aed5b`) | 46,273 | 1.178 s | 0.385 s | 0.273 s | 0.115 s |
-| Northwind (`97387c23b22d`) | 625,890 | 13.680 s | 1.887 s | 1.328 s | 1.134 s |
+| Dump | Rows | ztsql | sqlite3 | Extra time in ztsql |
+| --- | ---: | ---: | ---: | ---: |
+| Sakila | 46,273 | 235 ms | 127 ms | 108 ms (85%) |
+| Northwind | 625,890 | 1,309 ms | 1,188 ms | 121 ms (10%) |
 
-The table gives medians of three runs per engine. The script starts with a fresh
-database for every run and checks each table's row count against SQLite after
-the timer stops. Both updated databases also passed a separate
-`PRAGMA integrity_check`. Their `.dump` contents after the header matched
-1.0.2 byte for byte. To compare the installed release with a local build, set
-`dumps` to the directory containing the two edited files and run from the repo root.
-The dumps are external inputs.
+Sakila took almost twice as long in ztsql. On both dumps ztsql spent more
+time on startup, loading data and shutdown, and less on commit.
+
+## Import memory
+
+Each figure is the median of nine imports into fresh databases, in MiB.
+The benchmark runs timing, peak resident memory and allocation profiling
+separately. Only the allocation pass enables the profilers or forces a GC.
+
+| Metric | Sakila | Northwind |
+| --- | ---: | ---: |
+| ztsql peak RSS | 82.68 | 257.74 |
+| sqlite3 peak RSS | 8.12 | 6.65 |
+| ztsql cumulative managed allocations | 237.88 | 2,124.34 |
+| sqlite3 cumulative native heap allocations | 138.41 | 1,724.98 |
+| ztsql live managed heap after close and GC | 5.31 | 2.06 |
+| sqlite3 peak native heap | 3.18 | 2.22 |
+
+**Peak RSS** is the most useful comparison of process memory. It includes
+resident code, stacks, managed and native data through shutdown. On Northwind,
+ztsql reached about 39 times SQLite's peak RSS.
+
+**Cumulative allocations** count bytes over the life of each CLI, including
+memory allocated and freed repeatedly. The counters cover different heaps.
+ztsql uses [GC.GetTotalAllocatedBytes](https://learn.microsoft.com/en-us/dotnet/api/system.gc.gettotalallocatedbytes)
+across all managed threads. For sqlite3, glibc's
+[libmemusage](https://man7.org/linux/man-pages/man1/memusage.1.html) tracks
+native heap requests and peak outstanding heap bytes.
+
+After closing the database, ztsql records the allocation count, then requests
+a full collection with [GC.GetTotalMemory](https://learn.microsoft.com/en-us/dotnet/api/system.gc.gettotalmemory).
+The live heap includes runtime state and buffers still held by pools. This
+measurement cannot isolate the pool or predict how much memory a long-running
+server will retain.
+
+## Reproducing the measurements
+
+We built ztsql from the local ZoneTree.Sql and ZoneTree sources using
+.NET 11 Native AOT (Release, Linux x64, workstation GC). The machine had
+an Intel Core Ultra 7 265KF, NVMe storage and SQLite 3.53.4.
+
+Run from the repository root with ZoneTree checked out at `../ZoneTree`
+and `dumps` set to the directory containing the edited SQL files. Both files
+set `PRAGMA foreign_keys=OFF` and use one transaction per file with one
+literal `INSERT` per row. The commands below use the ZoneTree.Sql working
+tree and the latest committed local ZoneTree source in a temporary copy.
+`UsePackages` selects the packaged server client independently of the
+embedded storage engine.
 
 ```bash
-dotnet publish tools/ZoneTree.Sql.Cli -c Release -r linux-x64 -p:UsePackages=true -o .tmp/ztsql-final
-python3 scripts/bench-import.py --ztsql ztsql --ztsql .tmp/ztsql-final/ztsql \
+mkdir -p .tmp
+build=$(mktemp -d "$PWD/.tmp/import-XXXXXX")
+rsync -aR --exclude=bin --exclude=obj .editorconfig LICENSE README.md \
+  Directory.*.props src/ZoneTree.Sql tools/ZoneTree.Sql.Cli "$build/ZoneTree.Sql/"
+mkdir "$build/ZoneTree"
+git -C ../ZoneTree archive HEAD .editorconfig LICENSE README.md \
+  src/Directory.Packages.props src/ZoneTree | tar -xf - -C "$build/ZoneTree"
+sed -i 's|<PackageReference Include="ZoneTree" />|<ProjectReference Include="../../../ZoneTree/src/ZoneTree/ZoneTree.csproj" />|' \
+  "$build/ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj"
+dotnet publish "$build/ZoneTree.Sql/tools/ZoneTree.Sql.Cli" -c Release -r linux-x64 \
+  -p:UsePackages=true --disable-build-servers -p:UseSharedCompilation=false -o "$build/cli"
+python3 scripts/bench-import.py --runs 9 --ztsql "$build/cli/ztsql" \
   "$dumps/sakila.sql" "$dumps/northwind/northwind-clean.sql"
 ```
 
-## What changed
+By default, each memory pass uses the same run count as the timer.
+`--memory-runs` sets it independently. Use `--memory-runs 0` for timing
+alone. Peak RSS uses GNU or BusyBox `time` on Linux. Allocation profiling
+uses `ztsql --memory-stats` and glibc's `libmemusage.so` for sqlite3.
 
-In 1.0.2 even a single insert could allocate buffers for 2,048 rows. Changing
-the literals missed the SQL text cache, so the engine planned each row from
-scratch and cached thousands of single-use statements. The session now reuses
-the previous insert plan for literal rows with the same target and columns
-once the caller disposes the statement. Each row still goes through type
-conversion and the ordinary write path. The CLI also reuses the statement
-boundaries it found while reading the script.
+The script alternates engines and checks that each import connection reports
+`journal_mode=wal` and `synchronous=1`. After each process exits, it reopens
+the database and checks every table's row count against SQLite. All counts
+matched. Separate checks on both engines returned `ok` from
+`PRAGMA integrity_check` and matching names for the user-defined indexes,
+views and triggers.
 
-For the first 40,000 Northwind `Order Details` inserts, allocations fell from
-202,318 to 3,931 bytes per row by `254c01d`. This separate managed .NET 11
-probe prepared and executed each statement in one in-memory transaction and
-measured the calling thread with `GC.GetAllocatedBytesForCurrentThread`.
+## What the comparison measures
 
-The next round removed three more sources of work.
+Both engines import the same SQL in one atomic, serializable transaction.
+The times answer how long a user waits for each CLI to finish. A single
+session pays for concurrency control but cannot show how much work other
+sessions could do during the import.
 
-* **Finding the first rowid.** A reverse scan for the largest rowid of a new,
-  empty table could walk all 609,283 uncommitted rows in `Order Details`.
-  This happened on the first insert into five subsequent tables, costing
-  about 29 ms each. Skipping the scan for newly created storage brought each
-  below 0.3 ms. Reopened tables recover the largest rowid from storage, and
-  `AUTOINCREMENT` still respects its persisted high-water mark.
-* **Parsing each row.** The CLI recognizes complete one-line inserts and
-  leaves ambiguous boundaries to the script scanner. The parser reuses a
-  small token buffer and skips operator precedence checks for literals that
-  end a list item. Common timestamp formats are tried first.
-* **Building indexes.** After a batch of index writes, small catalog updates
-  run directly to avoid waking background workers and immediately waiting
-  for them. Plain indexes decode only the columns they need. That last
-  change alone reduced the median for Sakila's 24 indexes from 81 to 68 ms
-  over seven runs.
+* **ZoneTree.Sql** uses [optimistic MVCC](design.md#5-transactions) by default.
+  Readers can keep their snapshots while other sessions write. Writers can
+  work on unrelated data concurrently, while schema changes are serialized.
+  The import writes versioned rows and index entries to the WAL and tracks
+  the keys it changes. ZoneTree uses those keys for conflict detection and
+  to remove uncommitted versions on rollback. With no intervening commit
+  to check, ZoneTree skips the final conflict scan but still prepares the
+  sorted list of distinct keys.
+* **SQLite** [allows one writer at a time](https://www.sqlite.org/isolation.html).
+  In WAL mode readers can keep their snapshots while the writer appends
+  changed pages to the log. SQLite can [checkpoint automatically](https://www.sqlite.org/wal.html#automatic_checkpoint)
+  at commit or when the last connection closes. Both are inside the timer.
 
-## Where SQLite still leads
+The script leaves automatic checkpoints enabled. Neither dump triggered a
+ZoneTree segment merge. The engines also do different work when binding
+literals. For example, ZoneTree.Sql validates timestamps and stores typed
+values. SQLite stored Sakila's timestamp values as text.
 
-A separate diagnostic sent the scripts to each CLI over stdin in sections.
-Each section ended with a `SELECT 999` and the timer stopped when its result
-arrived. Startup includes the first such query. Close runs from EOF to process
-exit. The independent medians of three trials need not sum to the file timings.
+## Where the time goes
 
-| Section | Updated ztsql | sqlite3 |
+A separate diagnostic fed each dump to the CLI over stdin in sections.
+The timer for each section stopped when the CLI returned the result of a
+`SELECT 999` marker. Startup includes the first marker, and close runs from
+EOF to process exit. These are independent medians of five runs. The input
+method and marker queries differ from the file benchmark, so the sections
+need not add up to the totals above.
+
+| Section | ztsql | sqlite3 |
 | --- | ---: | ---: |
-| Northwind, startup | 35.5 ms | 1.4 ms |
-| Northwind, through the `Order Details` schema | 8.0 ms | 1.5 ms |
-| Northwind, 609,283 `Order Details` inserts | 1,187.7 ms | 1,111.8 ms |
-| Northwind, remaining tables starting with `Orders` | 58.2 ms | 36.9 ms |
-| Northwind, commit | 25.9 ms | 19.3 ms |
-| Northwind, close | 46.1 ms | 0.6 ms |
-| Sakila, startup | 33.2 ms | 1.4 ms |
-| Sakila, tables and rows | 126.4 ms | 82.7 ms |
-| Sakila, 24 indexes | 70.1 ms | 13.8 ms |
-| Sakila, commit | 10.4 ms | 8.8 ms |
-| Sakila, close | 30.2 ms | 0.5 ms |
+| Sakila, startup | 26.7 ms | 7.0 ms |
+| Sakila, tables, rows, views and triggers | 132.3 ms | 82.8 ms |
+| Sakila, 24 secondary indexes | 41.1 ms | 14.3 ms |
+| Sakila, commit | 10.3 ms | 11.5 ms |
+| Sakila, close | 28.9 ms | 0.7 ms |
+| Northwind, startup | 34.9 ms | 7.2 ms |
+| Northwind, through the `Order Details` schema | 8.1 ms | 1.7 ms |
+| Northwind, `Order Details` inserts | 1,180.9 ms | 1,089.6 ms |
+| Northwind, remaining tables starting with `Orders` | 64.0 ms | 36.5 ms |
+| Northwind, commit | 17.7 ms | 41.0 ms |
+| Northwind, close | 45.5 ms | 1.8 ms |
 
-On Northwind, startup and close together added about 80 ms, roughly as much
-as the extra time for the entire `Order Details` load. In a separate Linux
-`perf` profile of the native executable, 30% of main-thread CPU samples
-included statement preparation, 13% included rebinding the literal values
-and 28% included the transactional key check and write (`TryAdd`).
+On Sakila, startup and close together took about 48 ms longer in ztsql.
+Loading the tables, rows, views and triggers took about 49 ms longer.
+Building 123,568 secondary index entries took 27 ms longer. The index
+builder reuses buffers across statements and sorts the positions of the
+entries before writing them in batches.
 
-On Sakila the largest differences were startup and close (61 ms combined)
-and index creation (56 ms). Of the main-thread samples inside index creation,
-59% included writing the ordered batches, including time spent sorting and
-deduplicating transaction keys. Gathering index entries accounted for 24%.
-These samples identify where ztsql uses CPU. The section timings above
-measure the wall-clock differences against SQLite.
+Garbage collection can fall on either side of the last index statement.
+In a separate CPU profile of 23 Sakila imports, all 11 commits that took
+over 10 ms showed garbage collection during commit. The other 12 took
+under 3 ms. For that reason, consider index creation and commit together
+when evaluating changes to the index builder.
 
-File synchronization explains part of the cost even on NVMe. In three
-separate Sakila runs, ztsql made five `fsync` calls and two `msync` calls
-per run, taking 27 ms in total at the median. The first three flushed the
-shared WAL manifest and the metadata of the data and system trees. Even
-creating a fresh database and running only `SELECT 999` made the same seven
-calls, taking 15 ms at the median. These costs depend on the filesystem
-and storage device.
+On Northwind, startup and close together took about 71 ms longer in ztsql.
+The 609,283 single-row inserts into `Order Details` took 91 ms longer.
+Commit finished 23 ms sooner.
 
 ## Small queries after import
 
 The Sakila range workload varies the bounds in `SELECT * FROM film WHERE film_id
-BETWEEN 2 AND 51`. With a warm embedded session and a new statement for every
-range, the scan previously allocated a full batch even for 50 rows. Starting
-small and growing on demand cut allocations from 403 KB to 42 KB per query.
-Reusing a prepared statement with bound endpoints already avoided most of that
-cost. The measurement steps through all rows and reads the first column.
+BETWEEN 2 AND 51`. The scan starts with a small buffer and grows it
+on demand. The workload steps through all rows and reads the first column.
 
 The Sakila join exposes a separate plan choice. Run the following on the freshly
 imported database, using `EXPLAIN QUERY PLAN` for SQLite.

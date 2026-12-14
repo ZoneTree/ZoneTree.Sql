@@ -177,6 +177,16 @@ public class ShellTests
   }
 
   [Test]
+  public void MemoryStatsIsOptInAndKeepsTheDatabaseOnDisk()
+  {
+    Assert.That(Arguments.Parse(["./shop"], out _).MemoryStats, Is.False);
+    var options = Arguments.Parse(["--memory-stats", "./shop", "-f", "dump.sql"], out _);
+    Assert.That(options.MemoryStats, Is.True);
+    Assert.That(options.Directory, Is.EqualTo("./shop"));
+    Assert.That(options.Scripts, Is.EqualTo(new[] { (true, "dump.sql") }));
+  }
+
+  [Test]
   public void TakesSqlForADirectoryOnlyWhenItIsOne()
   {
     var e = Assert.Throws<ShellException>(() => Arguments.Parse(["SELECT 1 + 1"], out _));

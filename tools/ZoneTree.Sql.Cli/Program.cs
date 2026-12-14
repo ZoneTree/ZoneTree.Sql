@@ -41,18 +41,31 @@ var console = new ShellConsole
   ErrorIsTerminal = !Console.IsErrorRedirected,
   ReadPassword = Console.IsInputRedirected ? null : prompt => Terminal.ReadSecret(prompt, stderr),
 };
-using var shell = new Shell(options, console);
-try
+var exitCode = Run(options, console);
+if (options.MemoryStats)
 {
-  shell.Open();
+  // Count every managed thread through database close, before the diagnostic GC.
+  var allocated = GC.GetTotalAllocatedBytes(precise: true);
+  var live = GC.GetTotalMemory(forceFullCollection: true);
+  stderr.WriteLine(FormattableString.Invariant($"ztsql managed bytes allocated={allocated} live_after_gc={live}"));
 }
-catch (Exception e) when (e is ShellException or ZoneTreeSqlException or IOException or UnauthorizedAccessException)
+return exitCode;
+
+static int Run(ShellOptions options, ShellConsole console)
 {
-  var t = Terminal.WantsColors(Console.IsErrorRedirected) ? Theme.Colored : Theme.Plain;
-  stderr.Write(t.Paint(t.Error, "ztsql: " + e.Message) + "\n");
-  return 1;
+  using var shell = new Shell(options, console);
+  try
+  {
+    shell.Open();
+  }
+  catch (Exception e) when (e is ShellException or ZoneTreeSqlException or IOException or UnauthorizedAccessException)
+  {
+    var t = Terminal.WantsColors(Console.IsErrorRedirected) ? Theme.Colored : Theme.Plain;
+    console.Error.Write(t.Paint(t.Error, "ztsql: " + e.Message) + "\n");
+    return 1;
+  }
+  return shell.Run();
 }
-return shell.Run();
 
 namespace ZoneTree.Sql.Cli
 {
@@ -127,6 +140,9 @@ namespace ZoneTree.Sql.Cli
             break;
           case "--memory":
             memory = true;
+            break;
+          case "--memory-stats":
+            options.MemoryStats = true;
             break;
           case "--server":
             {
@@ -240,6 +256,7 @@ namespace ZoneTree.Sql.Cli
           {A("--csv, --json, ...")}   Shortcuts for --mode
           {A("-r, --readonly")}       Open the database read-only
           {A("--memory")}             Use an in-memory database
+          {A("--memory-stats")}       Report managed allocation and live bytes after a final GC on stderr
           {A("--server STRING")}      Connect to a server: Server=HOST;Database=NAME;User=NAME;Tls=MODE
           {A("--sync MODE")}          Commit durability: off, normal (default) or full
           {A("--bail")}               Stop at the first error

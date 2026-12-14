@@ -28,6 +28,8 @@ sealed class ShellOptions
 
   public bool Quiet { get; set; }
 
+  public bool MemoryStats { get; set; }
+
   public bool Bail { get; set; }
 
   public bool NoHeader { get; set; }
