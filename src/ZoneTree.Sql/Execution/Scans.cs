@@ -1,3 +1,4 @@
+using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Storage;
@@ -348,6 +349,12 @@ internal sealed class TableScanOp : Operator
 
   readonly bool expectLarge;
 
+  readonly int singleSlot = -1;
+
+  readonly int singleOrdinal;
+
+  readonly int leadingInteger = -1;
+
   /// <summary>
   /// Columns whose out-of-row values the scan may leave as references (Storage/Overflow.cs),
   /// or null; <see cref="OutOfRowReferences"/> says when.
@@ -396,11 +403,109 @@ internal sealed class TableScanOp : Operator
       types.Add(SqlType.Integer);
     Types = [.. types];
     anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
+    // A single stored numeric column, optionally with a leading integer key.
+    // Neither case needs to walk the remainder of the key or the row layout.
+    if (!emitRowRefs && anyStoredNeeded)
+    {
+      var first = table.Key[0];
+      if (first.Ordinal >= 0 && needed[first.Ordinal] && first.Collation == Collation.Binary &&
+          Types[first.Ordinal] == SqlType.Integer)
+        leadingInteger = first.Ordinal;
+      var ordinal = -1;
+      for (var i = 0; i < needed.Length; ++i)
+      {
+        if (!needed[i] || i == leadingInteger)
+          continue;
+        if (ordinal >= 0)
+        {
+          ordinal = -1;
+          break;
+        }
+        ordinal = i;
+      }
+      if (ordinal >= 0 && ordinal < table.Columns.Length && Types[ordinal].Physical() is PhysicalType.Int64 or PhysicalType.Double)
+      {
+        singleOrdinal = ordinal;
+        singleSlot = table.LayoutPositionOfOrdinal[ordinal];
+      }
+    }
   }
 
   public TableDef Table => table;
 
+  public bool Forward => !reverse;
+
   public SeekSpec Seek => seek;
+
+  // Only test predicates early when that can save decoding a key. Writes
+  // that need the original row keep the normal scan path.
+  public bool CanFilterBeforeKey => !emitRowRefs && (table.IsRowidTable
+      ? needed[table.Columns.Length] || table.RowidColumn >= 0 && needed[table.RowidColumn]
+      : table.Key.Any(k => needed[k.Ordinal]));
+
+  /// <summary>A necessary comparison on a stored column, tested before decoding the key.</summary>
+  internal struct StoredComparison(int slot, BinaryOp op, VExpr operand)
+  {
+    long bound;
+    bool isNull;
+
+    public void Bind(ExecContext context)
+    {
+      var value = operand.EvaluateRow(DataChunk.OneRow, 0, context);
+      bound = value.Int64;
+      isNull = value.IsNull;
+    }
+
+    public readonly bool Matches(in RowReader row)
+    {
+      if (isNull || row.IsNull(slot))
+        return false;
+      var value = row.GetInt64(slot);
+      return op switch
+      {
+        BinaryOp.Equal => value == bound,
+        BinaryOp.NotEqual => value != bound,
+        BinaryOp.Less => value < bound,
+        BinaryOp.LessOrEqual => value <= bound,
+        BinaryOp.Greater => value > bound,
+        BinaryOp.GreaterOrEqual => value >= bound,
+        _ => true,
+      };
+    }
+  }
+
+  public StoredComparison[] Comparisons { get; set; }
+
+  int topSlot;
+
+  long topBound;
+
+  bool topDescending;
+
+  /// <summary>The worst first key retained by a full top-N heap. It can only improve.</summary>
+  public void SetTopBound(int slot, long bound, bool descending)
+  {
+    topSlot = slot;
+    topBound = bound;
+    topDescending = descending;
+  }
+
+  bool SkipRow(byte[] value)
+  {
+    // The usual filter and sort still apply, including on older row layouts.
+    var layout = table.Layout;
+    if (RowLayout.ReadVersion(value, out var header) != layout.Version)
+      return false;
+    var row = new RowReader(value, layout, header);
+    if (Comparisons != null)
+      foreach (ref readonly var comparison in Comparisons.AsSpan())
+        if (!comparison.Matches(in row))
+          return true;
+    if (topSlot < 0 || row.IsNull(topSlot))
+      return false;
+    var key = row.GetInt64(topSlot);
+    return topDescending ? key < topBound : key > topBound;
+  }
 
   bool hasRestrictLower, hasRestrictUpper;
 
@@ -424,6 +529,10 @@ internal sealed class TableScanOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    topSlot = -1;
+    if (Comparisons != null)
+      foreach (ref var comparison in Comparisons.AsSpan())
+        comparison.Bind(context);
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
@@ -514,6 +623,9 @@ internal sealed class TableScanOp : Operator
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
     var keys = buffer.Keys;
     var values = buffer.Values;
+    var single = singleSlot < 0 ? null : output.Columns[singleOrdinal];
+    var leading = single != null && leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
+    var canSkip = topSlot >= 0 || Comparisons != null;
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -540,6 +652,24 @@ internal sealed class TableScanOp : Operator
       {
         ref readonly var key = ref keys[i];
         var value = values[i];
+        if (iteratorContributes)
+          cachedBytes += value.Length + 16;
+        if (canSkip && SkipRow(value))
+          continue;
+        if (single != null && RowLayout.ReadVersion(value, out var header) == table.Layout.Version)
+        {
+          if (leading != null)
+            leading[n] = codec.LeadingInteger(in key);
+          var row = new RowReader(value, table.Layout, header);
+          if (row.IsNull(singleSlot))
+            single.SetNull(n);
+          else if (single.I64 != null)
+            single.I64[n] = row.GetInt64(singleSlot);
+          else
+            single.F64[n] = row.GetDouble(singleSlot);
+          ++n;
+          continue;
+        }
         codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded, tx, activeReferences);
         if (emitRowRefs)
         {
@@ -547,8 +677,6 @@ internal sealed class TableScanOp : Operator
           output.RowValues[n] = value;
         }
         ++n;
-        if (iteratorContributes)
-          cachedBytes += value.Length + 16;
       }
       // A short read ended the range.
       var rangeEnded = read < wanted;
@@ -561,6 +689,13 @@ internal sealed class TableScanOp : Operator
       }
       if (rangeEnded)
         NextRange();
+      if (canSkip)
+      {
+        context.CheckCancellation();
+        // Avoid tiny reads when few rows pass and let a top-N heap tighten its bound.
+        if (n > 0)
+          break;
+      }
     }
     output.Count = n;
     if (n == 0)
@@ -595,8 +730,11 @@ internal sealed class TableScanOp : Operator
 
   public override void Close() => ReturnIterator();
 
-  public override string Describe() =>
-      seek.IsFullScan ? $"SCAN {table.Name}" : $"SEARCH {table.Name} USING PRIMARY KEY ({seek.Columns.Count} columns)";
+  public override string Describe()
+  {
+    var access = seek.IsFullScan ? $"SCAN {table.Name}" : $"SEARCH {table.Name} USING PRIMARY KEY ({seek.Columns.Count} columns)";
+    return Comparisons == null ? access : access + " WITH EARLY FILTER";
+  }
 }
 
 /// <summary>
@@ -730,7 +868,7 @@ internal sealed class IndexScanOp : Operator
         var entryValue = values[i];
         if (covering)
         {
-          DecodeCovering(in key, entryValue, n);
+          codec.DecodeCovering(index, in key, entryValue, output, n, needed);
           ++n;
           continue;
         }
@@ -755,65 +893,6 @@ internal sealed class IndexScanOp : Operator
     if ((n & 0x3FF) == 0)
       context.CheckCancellation();
     return output;
-  }
-
-  /// <summary>Decodes the index columns and the row key columns from an entry.</summary>
-  void DecodeCovering(in StoreKey key, byte[] entryValue, int row)
-  {
-    var output = buffer.Output;
-    var bytes = codec.KeyBytes(in key, out var length);
-    var shortKey = key.Long == null;
-    var reader = new KeyReader(bytes, 0, length);
-    reader.Skip();
-    foreach (var c in index.Columns)
-    {
-      if (c.IsExpression || c.Ordinal == codec.RowidSlot || !needed[c.Ordinal])
-      {
-        reader.Skip();
-        continue;
-      }
-      var type = table.Columns[c.Ordinal].Type;
-      var v = reader.Read(type);
-      if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
-        v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
-      else if (type == SqlType.Decimal)
-        v = DecimalScale.Restore(in v, codec.DecimalScales[c.Ordinal]);
-      output.Columns[c.Ordinal].Set(row, in v);
-    }
-    // The row key's columns follow in the key, or sit in the value of a unique entry.
-    KeyReader suffix;
-    var suffixShort = shortKey;
-    if (entryValue.Length > 1)
-    {
-      suffix = new KeyReader(entryValue, 1, entryValue.Length - 1);
-      suffixShort = false;
-    }
-    else
-      suffix = reader;
-    if (table.IsRowidTable)
-    {
-      var rowid = suffix.ReadInt64();
-      if (needed[codec.RowidSlot])
-        output.Columns[codec.RowidSlot].I64[row] = rowid;
-      if (table.RowidColumn >= 0 && needed[table.RowidColumn])
-        output.Columns[table.RowidColumn].I64[row] = rowid;
-      return;
-    }
-    foreach (var k in table.Key)
-    {
-      if (!needed[k.Ordinal] || k.Collation != Collation.Binary)
-      {
-        suffix.Skip();
-        continue;
-      }
-      var type = table.Columns[k.Ordinal].Type;
-      var v = suffix.Read(type);
-      if (suffixShort && type is SqlType.Text or SqlType.Blob && !v.IsNull)
-        v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
-      else if (type == SqlType.Decimal)
-        v = DecimalScale.Restore(in v, codec.DecimalScales[k.Ordinal]);
-      output.Columns[k.Ordinal].Set(row, in v);
-    }
   }
 
   void NextRange()

@@ -143,6 +143,90 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void SingleStoredColumnReadsNullsAndOlderLayouts()
+  {
+    Exec("CREATE TABLE readings (id INTEGER, day DATE, v REAL, PRIMARY KEY (id, day))");
+    Exec("INSERT INTO readings VALUES (1, '2022-01-01', 2.5), (2, '2022-01-02', NULL)");
+    Exec("ALTER TABLE readings ADD COLUMN score INTEGER DEFAULT 10");
+    Exec("INSERT INTO readings VALUES (3, '2022-01-03', NULL, 4), (4, '2022-01-04', -1.5, NULL)");
+    Assert.That(Query("SELECT v FROM readings"), Is.EqualTo("2.5\nNULL\nNULL\n-1.5"));
+    Assert.That(Query("SELECT score FROM readings"), Is.EqualTo("10\n10\n4\nNULL"));
+    Assert.That(Query("SELECT avg(score) FROM readings"), Is.EqualTo("8"));
+    Assert.That(Query("SELECT id FROM readings WHERE score >= 5"), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
+  public void StoredComparisonsRebindAndSkipEmptyBatches()
+  {
+    Exec("CREATE TABLE readings (id INTEGER PRIMARY KEY, day DATE, score INTEGER)");
+    Exec("INSERT INTO readings SELECT value, '2022-01-01', value FROM generate_series(1,6000)");
+    Exec("INSERT INTO readings VALUES (6001, NULL, 6100), (6002, '2022-01-01', NULL), (6003, '2022-01-02', 6200)");
+    using var q = Session.Prepare("SELECT id FROM readings WHERE day = ? AND ? < score ORDER BY id DESC");
+    long[] Read(string day, long? cutoff)
+    {
+      q.Bind(1, day);
+      if (cutoff.HasValue)
+        q.Bind(2, cutoff.Value);
+      else
+        q.BindNull(2);
+      var ids = new List<long>();
+      while (q.Step())
+        ids.Add(q.GetInt64(0));
+      q.Reset();
+      return ids.ToArray();
+    }
+
+    Assert.That(Read("2022-01-01", 5998), Is.EqualTo(new long[] { 6000, 5999 }));
+    Assert.That(Read("2022-01-01", null), Is.Empty);
+    Assert.That(Read("2022-01-02", 6000), Is.EqualTo(new long[] { 6003 }));
+    Assert.That(Query("SELECT id FROM readings WHERE score <> 0 AND 3 >= score"), Is.EqualTo("1\n2\n3"));
+  }
+
+  [Test]
+  public void TopNMatchesStableSortAcrossBatchesAndLayoutChanges()
+  {
+    Exec("CREATE TABLE scores (id INTEGER PRIMARY KEY, score INTEGER, name TEXT)");
+    Exec("INSERT INTO scores SELECT value, value % 10, 'A' FROM generate_series(1,3000)");
+    Exec("ALTER TABLE scores ADD COLUMN bonus INTEGER DEFAULT 1");
+    Exec("""
+      INSERT INTO scores SELECT value, CASE WHEN value % 197 = 0 THEN NULL ELSE value % 10 END,
+          CASE WHEN value % 2 = 0 THEN 'a' ELSE 'B' END, 2 FROM generate_series(3001,8500)
+      """);
+    foreach (var order in new[]
+    {
+      "score DESC NULLS LAST, id DESC",
+      "score ASC NULLS FIRST, id DESC",
+      "score DESC NULLS FIRST, name COLLATE NOCASE",
+      "name COLLATE NOCASE, score DESC",
+      "bonus, id DESC",
+      "score",
+    })
+    {
+      var sql = "SELECT id, name FROM scores ORDER BY " + order;
+      var sorted = Query(sql).Split('\n');
+      Assert.That(Query(sql + " LIMIT 55 OFFSET 9"), Is.EqualTo(string.Join('\n', sorted.Skip(9).Take(55))), order);
+    }
+  }
+
+  [Test]
+  public void TopNClearsTheCutoffWhenAStatementRunsAgain()
+  {
+    Exec("CREATE TABLE scores (id INTEGER PRIMARY KEY, score INTEGER)");
+    Exec("INSERT INTO scores SELECT value, value FROM generate_series(1,5000)");
+    using var q = Session.Prepare("SELECT id FROM scores ORDER BY score DESC LIMIT ?");
+    q.Bind(1, 1);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(5000L));
+    q.Reset();
+    Exec("UPDATE scores SET score = -id");
+    q.Bind(1, 3);
+    var ids = new List<long>();
+    while (q.Step())
+      ids.Add(q.GetInt64(0));
+    Assert.That(ids, Is.EqualTo(new long[] { 1, 2, 3 }));
+  }
+
+  [Test]
   public void Transactions()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");

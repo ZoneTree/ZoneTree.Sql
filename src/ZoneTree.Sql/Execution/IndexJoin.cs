@@ -38,6 +38,8 @@ internal sealed class IndexJoinOp : Operator
 
   readonly bool[] needed;
 
+  readonly bool covering;
+
   readonly SqlType[] innerTypes;
 
   TableCodec codec;
@@ -66,7 +68,9 @@ internal sealed class IndexJoinOp : Operator
   /// <param name="keys">Values over outer rows for the access's leading key columns.</param>
   /// <param name="unique">The keys cover a unique key: a lookup finds at most one row.</param>
   /// <param name="filter">The inner table's own conditions, over its rows, or null.</param>
-  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter)
+  /// <param name="needed">Inner columns read by the plan, including filters and join keys.</param>
+  /// <param name="covering">The index entry supplies all needed columns.</param>
+  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter, bool[] needed, bool covering)
   {
     this.outer = outer;
     this.table = table;
@@ -81,7 +85,8 @@ internal sealed class IndexJoinOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     innerTypes = [.. types];
-    needed = Enumerable.Repeat(true, innerTypes.Length).ToArray();
+    this.needed = needed;
+    this.covering = covering;
     Types = [.. outer.Types, .. innerTypes];
   }
 
@@ -147,22 +152,11 @@ internal sealed class IndexJoinOp : Operator
     {
       if (!WritePrefix(values, r))
         continue;
-      if (rowidKey && unique || index == null && unique)
-      {
-        var rowKey = builder.ToKey();
-        if (tx.TryGet(in rowKey, out var row))
-          Add(chunk, r, in rowKey, row, ref m, context);
-        continue;
-      }
-      if (index != null && unique && index.Unique)
+      if (unique && (index == null || index.Unique))
       {
         var entryKey = builder.ToKey();
         if (tx.TryGet(in entryKey, out var entry))
-        {
-          var rowKey = codec.RowKeyFromIndexEntry(index, in entryKey, entry, rowKeys);
-          if (tx.TryGet(in rowKey, out var row))
-            Add(chunk, r, in rowKey, row, ref m, context);
-        }
+          Add(chunk, r, in entryKey, entry, ref m, context);
         continue;
       }
       var lower = builder.ToKey();
@@ -174,14 +168,7 @@ internal sealed class IndexJoinOp : Operator
       while (it.Next())
       {
         var key = it.CurrentKey;
-        if (index == null)
-        {
-          Add(chunk, r, in key, it.CurrentValue, ref m, context);
-          continue;
-        }
-        var rowKey = codec.RowKeyFromIndexEntry(index, in key, it.CurrentValue, rowKeys);
-        if (tx.TryGet(in rowKey, out var row))
-          Add(chunk, r, in rowKey, row, ref m, context);
+        Add(chunk, r, in key, it.CurrentValue, ref m, context);
       }
     }
     Emit(chunk, m, context);
@@ -209,9 +196,21 @@ internal sealed class IndexJoinOp : Operator
     return true;
   }
 
-  void Add(DataChunk chunk, int outerRow, in StoreKey rowKey, byte[] row, ref int m, ExecContext context)
+  void Add(DataChunk chunk, int outerRow, in StoreKey key, byte[] value, ref int m, ExecContext context)
   {
-    codec.DecodeInto(in rowKey, row, inner, m, needed, true, context.Transaction);
+    if (covering)
+      codec.DecodeCovering(index, in key, value, inner, m, needed);
+    else
+    {
+      var rowKey = key;
+      if (index != null)
+      {
+        rowKey = codec.RowKeyFromIndexEntry(index, in key, value, rowKeys);
+        if (!context.Transaction.TryGet(in rowKey, out value))
+          return;
+      }
+      codec.DecodeInto(in rowKey, value, inner, m, needed, true, context.Transaction);
+    }
     outerRowOf[m] = outerRow;
     if (++m == DataChunk.DefaultCapacity)
     {
@@ -239,7 +238,8 @@ internal sealed class IndexJoinOp : Operator
       for (var c = 0; c < outerWidth; ++c)
         output.Columns[c].CopyRow(chunk.Columns[c], o, n);
       for (var c = 0; c < innerTypes.Length; ++c)
-        output.Columns[outerWidth + c].CopyRow(inner.Columns[c], i, n);
+        if (needed[c])
+          output.Columns[outerWidth + c].CopyRow(inner.Columns[c], i, n);
       ++n;
     }
     output.Count = n;
@@ -256,5 +256,5 @@ internal sealed class IndexJoinOp : Operator
   }
 
   public override string Describe() =>
-      $"INDEX JOIN {table.Name} USING {(index == null ? "PRIMARY KEY" : "INDEX " + index.Name)} ({keys.Length} columns)";
+      $"INDEX JOIN {table.Name} USING {(index == null ? "PRIMARY KEY" : (covering ? "COVERING INDEX " : "INDEX ") + index.Name)} ({keys.Length} columns)";
 }

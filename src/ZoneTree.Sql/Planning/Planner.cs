@@ -971,12 +971,39 @@ internal sealed partial class Planner
     var cheap = conjuncts.Where(c => !HasSubquery(c)).ToList();
     var op = input;
     if (cheap.Count > 0)
+    {
+      if (input is TableScanOp scan && scan.CanFilterBeforeKey)
+        scan.Comparisons = StoredComparisons(scan.Table, cheap);
       op = new FilterOp(op, Compile(cheap.Aggregate(BoundExprs.And)));
+    }
     foreach (var c in conjuncts.Where(c => HasSubquery(c) && !Correlated(c)))
       op = new FilterOp(op, Compile(c));
     foreach (var c in conjuncts.Where(Correlated))
       op = new FilterOp(op, Compile(c));
     return op;
+  }
+
+  // Only plain comparisons can run early. Skipping a row must not suppress a
+  // function call, conversion error or any other observable expression.
+  TableScanOp.StoredComparison[] StoredComparisons(TableDef table, List<BoundExpr> terms)
+  {
+    var tests = new TableScanOp.StoredComparison[terms.Count];
+    for (var i = 0; i < terms.Count; ++i)
+    {
+      if (terms[i] is not BoundBinary b || !b.Op.IsComparison() || b.Op is BinaryOp.Is or BinaryOp.IsNot)
+        return null;
+      var column = b.Left as BoundColumn ?? b.Right as BoundColumn;
+      var other = column == b.Left ? b.Right : b.Left;
+      if (column == null || column.Index >= table.Columns.Length ||
+          column.Type.Physical() != PhysicalType.Int64 || other.Type != column.Type ||
+          other is not (BoundConstant or BoundParameter))
+        return null;
+      var slot = table.LayoutPositionOfOrdinal[column.Index];
+      if (slot < 0)
+        return null;
+      tests[i] = new(slot, column == b.Left ? b.Op : b.Op.Flip(), Compile(other));
+    }
+    return tests;
   }
 
   Operator BuildFilter(LogicalFilter f)
@@ -1436,6 +1463,7 @@ internal sealed partial class Planner
         }
       }
     }
+    AddJoinRanges(conjuncts, pending, relations);
     // Pending conjuncts read several relations (or none): they apply once all are joined.
     var pendingMasks = masks.Where((m, i) => true).ToList();
     var remaining = new List<int>(Enumerable.Range(0, relations.Count));
@@ -1601,6 +1629,53 @@ internal sealed partial class Planner
 
   static bool IsEquality(BoundExpr e) => e is BoundBinary { Op: BinaryOp.Equal };
 
+  // For a.x = b.y AND a.x >= ? the same lower bound can start an index scan
+  // on b.y. Keep the original conditions. Only copy simple bounds from the
+  // original inner-join conjuncts, never re-evaluate a function or a subquery.
+  static void AddJoinRanges(List<BoundExpr> conjuncts, List<BoundExpr> pending, List<Relation> relations)
+  {
+    foreach (var term in conjuncts)
+    {
+      if (term is not BoundBinary { Op: BinaryOp.Less or BinaryOp.LessOrEqual or BinaryOp.Greater or BinaryOp.GreaterOrEqual } range)
+        continue;
+      var source = range.Left as BoundColumn ?? range.Right as BoundColumn;
+      if (source == null)
+        continue;
+      var bound = source == range.Left ? range.Right : range.Left;
+      if (bound is not (BoundConstant or BoundParameter))
+        continue;
+      foreach (var condition in pending)
+      {
+        if (condition is not BoundBinary { Op: BinaryOp.Equal, Left: BoundColumn a, Right: BoundColumn b } join ||
+            a.Type != b.Type || join.Collation != range.Collation)
+          continue;
+        var target = a.Index == source.Index ? b : b.Index == source.Index ? a : null;
+        if (target == null)
+          continue;
+        var relation = relations.Find(r => target.Index >= r.Offset && target.Index < r.Offset + r.Width);
+        if (relation?.Node is not LogicalScan scan)
+          continue;
+        var column = Shift(target, relation.Offset);
+        var ordinal = ScanOrdinal(scan, column.Index);
+        var table = scan.Table;
+        bool Matches(KeyColumn key) => key.Ordinal == ordinal &&
+            (column.Type != SqlType.Text || key.Collation == range.Collation);
+        var primary = table.IsRowidTable
+            ? ordinal == table.RowidColumn || ordinal == table.Columns.Length
+            : Matches(table.Key[0]);
+        if (!primary && !table.Indexes.Exists(i => i.Where == null && Matches(i.Columns[0])))
+          continue;
+        var implied = new BoundBinary
+        {
+          Left = column, Right = bound, Op = source == range.Left ? range.Op : range.Op.Flip(),
+          Type = SqlType.Boolean, Collation = range.Collation,
+        };
+        if (!relation.Local.Exists(c => c.Collation == implied.Collation && Binder.ExprEquals(c, implied)))
+          relation.Local.Add(implied);
+      }
+    }
+  }
+
   /// <summary>
   /// The OR, over an OR's branches, of each branch's terms that read only relation r; null
   /// when some branch has none. It is implied by the OR, so it can filter r alone.
@@ -1642,7 +1717,8 @@ internal sealed partial class Planner
   {
     result = null;
     unused = [];
-    var table = ((LogicalScan)rel.Node).Table;
+    var scan = (LogicalScan)rel.Node;
+    var table = scan.Table;
     var keyColumns = lookup.Index?.Columns ?? (table.IsRowidTable ? null : table.Key);
     var used = new bool[leftKeys.Count];
     var keys = new VExpr[lookup.Ordinals.Length];
@@ -1680,7 +1756,9 @@ internal sealed partial class Planner
       });
     }
     var filter = rel.Local.Count == 0 ? null : Compile(rel.Local.Aggregate(BoundExprs.And));
-    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter);
+    var flags = NeededOf(scan);
+    var covering = lookup.Index != null && Covers(table, lookup.Index, flags);
+    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter, flags, covering);
     return true;
   }
 
@@ -1824,7 +1902,7 @@ internal sealed partial class Planner
     return BuildFilter(new LogicalFilter { Input = node, Predicate = predicate, Columns = node.Columns });
   }
 
-  static BoundExpr Shift(BoundColumn c, int offset) =>
+  static BoundColumn Shift(BoundColumn c, int offset) =>
       new BoundColumn { Index = c.Index - offset, Type = c.Type, Name = c.Name, Source = c.Source, Collation = c.Collation };
 
   /// <summary>0: no columns or both sides; 1: left only; 2: right only.</summary>

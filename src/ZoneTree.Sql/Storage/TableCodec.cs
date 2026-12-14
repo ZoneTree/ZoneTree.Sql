@@ -191,6 +191,15 @@ internal sealed class TableCodec
     return keyScratch;
   }
 
+  /// <summary>Reads just the first integer after the table's storage id.</summary>
+  public long LeadingInteger(in StoreKey key)
+  {
+    var bytes = KeyBytes(in key, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    return reader.ReadInt64();
+  }
+
   // ───────────────────────────── Rows ─────────────────────────────
 
   /// <summary>
@@ -432,6 +441,51 @@ internal sealed class TableCodec
       else if (column.Type == SqlType.Decimal)
         v = DecimalScale.Restore(in v, DecimalScales[ordinal]);
       row[ordinal] = v;
+    }
+  }
+
+  /// <summary>Reads the needed index and primary key columns directly from a covering index entry.</summary>
+  public void DecodeCovering(IndexDef index, in StoreKey key, byte[] value, DataChunk output, int row, bool[] needed)
+  {
+    var bytes = KeyBytes(in key, out var length);
+    var reader = new KeyReader(bytes, 0, length);
+    reader.Skip();
+    var shortKey = key.Long == null;
+    DecodeKeyColumns(ref reader, index.Columns, shortKey, output, row, needed);
+    // Unique entries keep the row key in the value. Otherwise it follows the index columns.
+    if (value.Length > 1)
+    {
+      reader = new KeyReader(value, 1, value.Length - 1);
+      shortKey = false;
+    }
+    if (Table.IsRowidTable)
+    {
+      var rowid = reader.ReadInt64();
+      if (needed[RowidSlot])
+        output.Columns[RowidSlot].I64[row] = rowid;
+      if (Table.RowidColumn >= 0 && needed[Table.RowidColumn])
+        output.Columns[Table.RowidColumn].I64[row] = rowid;
+    }
+    else
+      DecodeKeyColumns(ref reader, Table.Key, shortKey, output, row, needed);
+  }
+
+  void DecodeKeyColumns(ref KeyReader reader, KeyColumn[] columns, bool shortKey, DataChunk output, int row, bool[] needed)
+  {
+    foreach (var c in columns)
+    {
+      if (c.IsExpression || c.Ordinal == RowidSlot || !needed[c.Ordinal] || c.Collation != Collation.Binary)
+      {
+        reader.Skip();
+        continue;
+      }
+      var type = Table.Columns[c.Ordinal].Type;
+      var v = reader.Read(type);
+      if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
+        v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
+      else if (type == SqlType.Decimal)
+        v = DecimalScale.Restore(in v, DecimalScales[c.Ordinal]);
+      output.Columns[c.Ordinal].Set(row, in v);
     }
   }
 

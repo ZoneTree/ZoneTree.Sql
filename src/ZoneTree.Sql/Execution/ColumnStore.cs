@@ -116,12 +116,6 @@ internal sealed class ColumnStore
     }
   }
 
-  public void CopyStoredRow(int from, int to)
-  {
-    foreach (var c in Columns)
-      c.CopyRow(c, from, to);
-  }
-
   /// <summary>Copies stored rows by index into a chunk's first columns.</summary>
   public void Gather(ReadOnlySpan<int> rows, DataChunk target, int columnCount)
   {
@@ -159,12 +153,17 @@ internal sealed class RowComparer
     this.collations = collations;
   }
 
-  public int Compare(int a, int b)
+  public int Compare(int a, int b) => Compare(keys, a, b);
+
+  /// <summary>Compares a row of incoming sort keys with a row already in the store.</summary>
+  public int Compare(Vector[] input, int row, int b)
   {
     for (var k = 0; k < keys.Length; ++k)
     {
+      var source = input[k];
+      var a = source.IsConstant ? 0 : row;
       var v = keys[k];
-      var an = v.HasNulls && v.Nulls[a] != 0;
+      var an = source.HasNulls && source.Nulls[a] != 0;
       var bn = v.HasNulls && v.Nulls[b] != 0;
       int c;
       if (an || bn)
@@ -178,21 +177,21 @@ internal sealed class RowComparer
       switch (v.Type.Physical())
       {
         case PhysicalType.Int64:
-          c = v.I64[a].CompareTo(v.I64[b]);
+          c = source.I64[a].CompareTo(v.I64[b]);
           break;
         case PhysicalType.Double:
-          c = v.F64[a].CompareTo(v.F64[b]);
+          c = source.F64[a].CompareTo(v.F64[b]);
           break;
         case PhysicalType.Decimal:
-          c = v.Dec[a].CompareTo(v.Dec[b]);
+          c = source.Dec[a].CompareTo(v.Dec[b]);
           break;
         case PhysicalType.Guid:
-          c = Comparison.CompareGuid(v.Guids[a], v.Guids[b]);
+          c = Comparison.CompareGuid(source.Guids[a], v.Guids[b]);
           break;
         default:
           c = v.Type == SqlType.Text
-              ? Comparison.CompareText(v.Bytes[a].Span, v.Bytes[b].Span, collations[k])
-              : v.Bytes[a].Span.SequenceCompareTo(v.Bytes[b].Span);
+              ? Comparison.CompareText(source.Bytes[a].Span, v.Bytes[b].Span, collations[k])
+              : source.Bytes[a].Span.SequenceCompareTo(v.Bytes[b].Span);
           break;
       }
       if (c != 0)

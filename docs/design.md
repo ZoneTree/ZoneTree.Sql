@@ -829,7 +829,11 @@ each entry.
   - Automatic analysis runs in the background, on a read-only snapshot, after 10% of a table's rows plus
     1,000 have changed.
 - **Without statistics,** SQLite-like defaults apply: one row for equality on a unique index, a fixed
-  fraction for ranges.
+  fraction for ranges. When estimating join costs, the planner keeps the scan's row count for equality
+  on an unindexed column with no table statistics. A common value can match most of the scan. Use
+  `ANALYZE` to give the planner distinct counts for selective filters.
+- For a join on a single-column foreign key, the estimated number of distinct child keys is capped by
+  the parent table's row count. The executor still checks the join condition.
 - **Cost units:** a seek, a row scanned from memory, a row scanned from disk, and per-operator CPU per row.
   Phase 5 calibrates them from the benchmark suite.
 
@@ -849,14 +853,19 @@ phase 5.
 
 ### 8.4 Joins
 
+- For an inner join on `a.x = b.y`, the planner can also apply a range on `a.x` to an indexed
+  `b.y` before choosing the join order. The columns must have the same type and the comparisons
+  must use the same collation. Only literal and parameter bounds are copied. The original predicates stay.
 - **Order:** dynamic programming over left-deep orders up to 10 relations whose sizes are known, greedy
   otherwise. An order within 1% of the best cost keeps the FROM clause's order: the model sees such orders
   as equal, though they are not, for one in the order of their rows. A cross join of small tables whose
   FROM order makes the inserted keys ascend writes about 40% faster than one that interleaves them.
 - **Algorithms:**
   - index nested loop when the inner side has an index on the join key and the outer side is small (most
-    OLTP joins). Seeks are batched per chunk.
-  - hash join otherwise, building the smaller side. Its Bloom filter is pushed into the probe-side scan.
+    OLTP joins). A covering index supplies the inner columns directly when it covers every key,
+    filter and result column needed from that table.
+  - hash join otherwise, building the smaller side. The in-memory join reuses two arrays of row
+    positions for matching pairs and gathers each output column in batches.
   - merge join when both inputs arrive ordered on the key, which ordered LSM scans make cheap.
   - nested loop for joins without an equality.
 
@@ -877,7 +886,9 @@ reverse direction is verified, a write driven by a reverse scan always spools.
 
 - **Per session:** a statement keeps its plan, and a disposed one leaves it to its session, keyed by SQL text,
   for the next statement of the same SQL. The session's own methods and the ADO.NET provider take their
-  statements from a cache of the session, which keeps no bindings.
+  statements from a cache of the session, which keeps no bindings. The session keeps up to 256 idle
+  statements and 64 reusable plans. When either cache fills, a new entry replaces the one that has
+  been idle the longest. Statements in use stay outside the caches.
 - **An entry** holds the physical plan, the descriptors it used, and the parameter types it assumed. Each
   execution takes a state object, pooled per statement.
 - **Effect:** Dapper creates a new command for every call, so the cache matters most there. From the second
@@ -986,8 +997,8 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 | `TableScan`, `IndexScan`, `IndexOnlyScan` | Bounds and direction. Decodes only the referenced columns, and filters on key bytes and early columns before decoding the rest (late materialization). Uses `DiskSegmentPrefetchSize`. Large scans do not contribute to the block cache; OLTP reads do. |
 | `PointGet`, `BatchPointGet`, `IndexPointGet` | Direct paths (§9.1) |
 | `Filter`, `Project` | Selection vectors; no copying |
-| `HashAggregate`, `StreamingAggregate`, `UngroupedAggregate` | Open addressing with linear probing and in-house hash functions. Streaming when the input is ordered by the group keys. |
-| `Sort`, `TopN` | Normalized sort keys from the key codec, compared with `memcmp`. A heap for `ORDER BY ... LIMIT`. |
+| `HashAggregate`, `ParallelAggregate` | Group by adjacent keys when the scan supplies the required order, or by hash. Ungrouped aggregates share one group. |
+| `Sort`, `TopN` | Compare typed sort keys with the requested direction, NULL placement and collation. A bounded heap keeps the best rows for small limits. |
 | `HashJoin` | Inner, left, right, full, semi, anti and mark joins; Bloom filter pushdown |
 | `IndexNestedLoopJoin` | Batched seeks per chunk |
 | `MergeJoin`, `NestedLoopJoin` | §8.4 |
@@ -996,6 +1007,25 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 | `Limit`, `Offset` | Termination propagates upstream and stops the scans |
 | `Spool`, `Materialize`, `RecursiveCte` | CTE reuse, Halloween protection (§8.5), the working table of a recursive CTE |
 | `Insert`, `Update`, `Delete` sinks | Constraints (§5.3), index maintenance (§2.5), the undo log (§5.2), `RETURNING` |
+
+**Table scans** can read a single stored integer, boolean, date, time, timestamp or real column
+directly into its result vector. For example, `AVG(salary)` needs neither component of a primary
+key on `(emp_id, from_date)`. If the query also needs the leading integer key, the scan
+reads `emp_id` and skips `from_date`.
+
+When a scan needs the key, `WITH EARLY FILTER` in the plan means the scan first checks simple
+comparisons on stored integer, boolean or temporal columns. Each comparison uses a literal or
+parameter of the same type after binding. The scan reads parameter values on every execution.
+Only rows that pass need their keys decoded. The regular filter remains in the plan because rows
+written under older layouts go through the full decoder. The scan's row count in `EXPLAIN ANALYZE`
+counts rows passed to the next operator.
+
+**Ordered aggregation** applies when a forward table scan feeds a single grouping column
+that leads the primary key and uses 64-bit integer storage. The operator compares each key
+with the previous one, including across chunk boundaries. It retains one result per group
+until the scan finishes. Parallel workers scan consecutive key ranges, so only the last
+group of one range and the first group of the next can need merging. With a query memory
+limit, the operator uses hash grouping to support spilling (§9.5).
 
 ### 9.5 Memory and spilling
 
@@ -1021,7 +1051,7 @@ applications that must bound a statement's memory.
     rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
     grow inside groups that stay in memory: their growth counts against the budget, and when it does not
     fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
-    (`LIMIT` up to 100,000 rows) keeps its heap in memory and reserves it.
+    (`LIMIT` plus `OFFSET` up to 100,000 rows) keeps its heap in memory and reserves it.
   - A statement that fails this way fails as any failed statement does (§5.2).
   - The statement's own execution takes the limit, and so do the query of `CREATE TABLE ... AS SELECT`,
     which spills as a query does, and the entries `CREATE INDEX` sorts (below). Queries the engine runs for
@@ -1032,6 +1062,12 @@ applications that must bound a statement's memory.
   included. With more runs than one merge reads at once (a block buffer each, within a quarter of the
   budget), consecutive runs merge into longer ones first. A parallel sort merges every partition's runs the
   same way, partitions in key order. `OFFSET` and `LIMIT` apply to the merged rows.
+- **Top-N** compares incoming sort keys directly against the worst row in the full heap. It copies only
+  rows that enter the heap. Earlier rows win exact ties. For a table scan with only direct column
+  projections and sort keys, the heap can also give the scan a cutoff on the first key when that key
+  is a stored integer, boolean, date, time or timestamp. The scan inspects every visible record and
+  skips decoding the remaining columns only for strictly worse values. Ties, NULLs and older row layouts
+  follow the normal sort path. Each parallel partition starts with an empty heap and its own cutoff.
 - **Index build:** `CREATE INDEX` gathers the new index's entries, on several threads for a large table,
   and charges them to the budget. Past it, a thread's entries are sorted and written as a run, and gathering
   goes on; then the runs merge k ways in key order into the batches the in-memory build writes, equal

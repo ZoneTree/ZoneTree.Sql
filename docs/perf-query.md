@@ -28,10 +28,10 @@ own with `--phase first` or `--phase readers`.
 
 ## Warm queries
 
-**ZoneTree.Sql had the lower median on 16 of 24 prepared queries and
-15 of 24 ad hoc queries.** These counts exclude the two wider projections.
-Both engines used one thread per query. SQLite led on all five Employees
-queries that aggregate, filter or sort large inputs.
+**ZoneTree.Sql had the lower median on 20 of 24 prepared queries and
+21 of 24 ad hoc queries.** These counts exclude the two wider projections.
+Both engines used one thread per query. On Employees, SQLite led on
+the overall mean salary (E4). ZoneTree.Sql led on the other seven queries.
 
 The employee lookup shows how much the state of the database matters.
 ZoneTree.Sql took 0.181 µs versus 1.553 µs for a warm prepared lookup.
@@ -41,30 +41,35 @@ SQLite led on all three workloads.
 Each time is the **median per execution**. ZT means ZoneTree.Sql.
 The row count gives the result size, including the minimum and maximum when inputs
 vary. The underlying [reports](#reports) include p95 and throughput.
-Small differences may reflect run-to-run variation.
+Small differences may reflect run-to-run variation. The warm and allocation
+measurements include focused runs of joins, salary scans and grouped
+aggregates. To reproduce the two groups of scan measurements, run
+
+```bash
+python3 scripts/bench-query.py --phase warm --only E4,E5,E7,E8
+python3 scripts/bench-query.py --phase warm --only N7,E6
+```
 
 ### Sakila
 
 | ID | Query | Rows | Prepared ZT | Prepared SQLite | Ad hoc ZT | Ad hoc SQLite |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film by ID, title | 1 | 0.175 µs | 1.603 µs | 0.260 µs | 2.480 µs |
-| S1w | Film by ID, all 13 columns | 1 | 0.437 µs | 2.179 µs | 0.514 µs | 4.797 µs |
-| S2 | Missing film ID | 0 | 0.299 µs | 1.373 µs | 0.367 µs | 2.224 µs |
-| S3 | 50 films, IDs only | 50 | 3.326 µs | 4.563 µs | 3.481 µs | 5.915 µs |
-| S3w | 50 films, all 13 columns | 50 | 16.12 µs | 32.33 µs | 22.42 µs | 35.48 µs |
-| S4 | Customer by last name | 1 | 0.706 µs | 1.691 µs | 4.082 µs | 2.935 µs |
-| S5 | Rentals by customer | 19–36 | 3.696 µs | 7.146 µs | 7.647 µs | 8.554 µs |
-| S6 | Latest 20 rentals | 20 | 2.463 µs | 4.875 µs | 6.133 µs | 6.801 µs |
-| S7 | Rentals for a film ID range | 1 | 1.458 ms | 0.102 ms | 1.660 ms | 0.106 ms |
-| S8 | Total payments per customer | 599 | 1.583 ms | 0.843 ms | 1.679 ms | 0.845 ms |
+| S1 | Film by ID, title | 1 | 0.224 µs | 1.589 µs | 0.265 µs | 2.475 µs |
+| S1w | Film by ID, all 13 columns | 1 | 0.439 µs | 2.170 µs | 0.527 µs | 4.793 µs |
+| S2 | Missing film ID | 0 | 0.299 µs | 1.364 µs | 0.357 µs | 2.216 µs |
+| S3 | 50 films, IDs only | 50 | 3.291 µs | 4.535 µs | 3.436 µs | 5.892 µs |
+| S3w | 50 films, all 13 columns | 50 | 15.72 µs | 32.40 µs | 16.02 µs | 35.65 µs |
+| S4 | Customer by last name | 1 | 0.721 µs | 1.672 µs | 0.756 µs | 2.921 µs |
+| S5 | Rentals by customer | 19–36 | 3.618 µs | 7.151 µs | 3.765 µs | 8.620 µs |
+| S6 | Latest 20 rentals | 20 | 2.497 µs | 4.808 µs | 2.617 µs | 6.758 µs |
+| S7 | Rentals for a film ID range | 1 | 0.289 ms | 0.102 ms | 0.293 ms | 0.106 ms |
+| S8 | Total payments per customer | 599 | 1.042 ms | 0.845 ms | 1.061 ms | 0.850 ms |
 
 S1w and S3w repeat S1 and S3 with `SELECT *`. For S3, SQLite can read
 the IDs from the primary key index alone. Both engines have to retrieve
 the other columns for S3w. The first range covers film IDs 2 through 51.
 
-**S7 showed the largest relative gap.** ZoneTree.Sql took 1.46 ms
-versus SQLite's 0.10 ms for the prepared join. The first input returns
-a count of 1,580 on both engines.
+**S7** returns a count of 1,580 on both engines for the first input.
 
 ```sql
 SELECT COUNT(*)
@@ -74,11 +79,11 @@ JOIN film f ON i.film_id = f.film_id
 WHERE f.film_id BETWEEN 100 AND 200;
 ```
 
-ZoneTree.Sql scans rentals and inventory for a hash join before joining
-the filtered films. SQLite uses the film range on `idx_fk_film_id` and
-probes `idx_rental_fk_inventory_id`. The benchmark keeps the predicate
-on `f.film_id` alone. Propagating the range to `i.film_id` through the
-inner join is a planner opportunity.
+ZoneTree.Sql applies the film range to `i.film_id` through the inner
+join. It reads `idx_fk_film_id`, joins the matching inventory entries to
+the filtered films and probes `idx_rental_fk_inventory_id`. Both engines
+can count rentals from that index without fetching rental rows. SQLite
+still leads on this join by about 2.8× in prepared mode.
 
 ### Northwind
 
@@ -87,17 +92,17 @@ inner join is a planner opportunity.
 | N1 | Customer by text ID | 1 | 0.216 µs | 1.617 µs | 0.265 µs | 2.597 µs |
 | N2 | Order line by both key columns | 1 | 0.224 µs | 1.671 µs | 0.281 µs | 2.919 µs |
 | N3 | Lines for one order | 3–77 | 4.842 µs | 11.06 µs | 5.045 µs | 12.35 µs |
-| N4 | Order with customer, lines and products | 3–77 | 26.36 µs | 21.40 µs | 27.33 µs | 25.74 µs |
+| N4 | Order with customer, lines and products | 3–77 | 21.49 µs | 21.35 µs | 22.40 µs | 25.82 µs |
 | N5 | Orders placed in 2016 | 1,506 | 664.49 µs | 966.29 µs | 653.43 µs | 961.78 µs |
 | N6 | Quantity by product | 77 | 28.72 ms | 180.15 ms | 28.93 ms | 177.14 ms |
-| N7 | Gross amount by order | 16,282 | 69.06 ms | 84.36 ms | 68.73 ms | 84.03 ms |
-| N8 | Top 10 customers by net revenue | 10 | 169.12 ms | 173.26 ms | 168.53 ms | 173.90 ms |
+| N7 | Gross amount by order | 16,282 | 69.99 ms | 85.57 ms | 70.35 ms | 84.86 ms |
+| N8 | Top 10 customers by net revenue | 10 | 160.05 ms | 166.52 ms | 160.60 ms | 167.34 ms |
 
 For N6, ZoneTree.Sql groups 609,283 order lines into 77 hash groups.
 SQLite builds a temporary B-tree for the grouping. The prepared medians
-were 29 ms and 180 ms. For N7 SQLite can use the order ID prefix of
-the primary key index. N8 took about 169 ms for ZoneTree.Sql and
-173 ms for SQLite with prepared statements.
+were 29 ms and 180 ms. For N7 both engines use the order ID prefix of
+the primary key to group consecutive order lines. N8 took about 160 ms for ZoneTree.Sql and
+167 ms for SQLite with prepared statements.
 
 ### Employees
 
@@ -106,16 +111,38 @@ the primary key index. N8 took about 169 ms for ZoneTree.Sql and
 | E1 | Employee name by ID | 1 | 0.181 µs | 1.553 µs | 0.265 µs | 2.474 µs |
 | E2 | One employee’s salary history | 2–17 | 1.808 µs | 3.831 µs | 1.966 µs | 5.192 µs |
 | E3 | Latest salary by employee ID | 1 | 0.591 µs | 1.640 µs | 0.686 µs | 2.995 µs |
-| E4 | Mean of all 2,844,047 salaries | 1 | 115.05 ms | 42.80 ms | 114.98 ms | 43.09 ms |
-| E5 | Current salaries above 100,000 | 17,497 | 142.04 ms | 89.20 ms | 147.84 ms | 88.96 ms |
-| E6 | Highest salary per employee | 300,024 | 168.18 ms | 158.83 ms | 168.04 ms | 158.54 ms |
-| E7 | 100 highest salary records | 100 | 210.57 ms | 79.11 ms | 208.65 ms | 79.57 ms |
-| E8 | Current mean salary by department | 9 | 422.80 ms | 241.12 ms | 393.82 ms | 231.62 ms |
+| E4 | Mean of all 2,844,047 salaries | 1 | 75.39 ms | 42.84 ms | 75.33 ms | 42.62 ms |
+| E5 | Current salaries above 100,000 | 17,497 | 79.22 ms | 89.16 ms | 78.70 ms | 89.21 ms |
+| E6 | Highest salary per employee | 300,024 | 112.07 ms | 159.76 ms | 112.26 ms | 159.63 ms |
+| E7 | 100 highest salary records | 100 | 74.27 ms | 79.12 ms | 74.27 ms | 79.03 ms |
+| E8 | Current mean salary by department | 9 | 116.83 ms | 232.43 ms | 116.99 ms | 232.33 ms |
 
-The E4 plans both scan the salaries table. E6 produces 300,024 rows,
-so it includes getting all 600,048 output values through the two APIs.
+Both engines scan all 2,844,047 salaries for E4. ZoneTree.Sql reads the
+salary column without decoding the composite primary key. SQLite still
+finishes this single-threaded average in about 57% of the time.
+
+E5 checks the end date and salary before decoding the employee ID.
+The plan shows `SCAN salaries WITH EARLY FILTER`. The scan inspects
+every record and passes 17,497 rows to the next operator.
+
+For E6 the primary key `(emp_id, from_date)` keeps each employee's
+salaries together. ZoneTree.Sql reads the employee ID and salary, skips
+the date and starts a new group when the ID changes. The plan shows
+`ORDERED AGGREGATE`. Repeated executions reuse the arrays holding the
+maxima. The timings include reading all 600,048 output values through
+each engine's API.
+
+E7 orders by `salary DESC, emp_id, from_date`. ZoneTree.Sql inspects all
+2,844,047 records. Once the heap holds 100 rows, the scan can skip decoding
+the other columns for salaries below the current cutoff. Equal salaries still
+need the remaining sort keys. In a single-threaded `EXPLAIN ANALYZE`, the
+scan passed 2,927 rows to the sort.
+
 E8 joins current department assignments to current salaries. The
-`to_date = '9999-01-01'` predicate identifies current records.
+`to_date = '9999-01-01'` predicate matches 240,124 rows in each table.
+With one thread, ZoneTree.Sql checks the end date in both scans before
+decoding the keys. It then uses hash joins to match salaries to assignments
+and departments.
 
 ## First query after reopening
 
@@ -177,28 +204,28 @@ measures total or peak resident memory.
 | S1w | 0 | 0 | 560 | 3,640 |
 | S2 | 67.0 | 0 | 627 | 0 |
 | S3 | 148 | 0 | 708 | 0 |
-| S3w | 148 | 0 | 27,582 | 3,696 |
-| S4 | 177 | 0 | 25,289 | 0 |
-| S5 | 235 | 0 | 22,116 | 0 |
-| S6 | 216 | 0 | 18,672 | 0 |
-| S7 | 311,558 | 0 | 2,814,710 | 2,640 |
-| S8 | 302,880 | 0 | 1,506,616 | 0 |
+| S3w | 148 | 0 | 708 | 3,696 |
+| S4 | 177 | 0 | 701 | 0 |
+| S5 | 235 | 0 | 700 | 0 |
+| S6 | 216 | 0 | 776 | 0 |
+| S7 | 35,318 | 0 | 35,886 | 2,640 |
+| S8 | 36,640 | 0 | 37,200 | 0 |
 | N1 | 67.5 | 0 | 592 | 0 |
 | N2 | 1.9 | 0 | 560 | 0 |
 | N3 | 173 | 0 | 733 | 0 |
-| N4 | 343 | 0 | 861 | 4,344 |
+| N4 | 495 | 0 | 1,013 | 4,344 |
 | N5 | 56.0 | 0 | 616 | 0 |
 | N6 | 31,992 | 14,622,944 | 32,552 | 14,622,944 |
-| N7 | 1,229,040 | 0 | 1,229,600 | 0 |
-| N8 | 1,225,928 | 26,605,576 | 1,226,488 | 26,614,040 |
+| N7 | 1,214,808 | 0 | 1,215,296 | 0 |
+| N8 | 959,816 | 26,605,576 | 960,376 | 26,614,040 |
 | E1 | 3.5 | 0 | 560 | 0 |
 | E2 | 136 | 0 | 696 | 0 |
 | E3 | 61.0 | 0 | 621 | 0 |
-| E4 | 73,064 | 0 | 73,624 | 0 |
-| E5 | 64,368 | 0 | 64,928 | 0 |
-| E6 | 8,137,744 | 0 | 8,138,304 | 0 |
-| E7 | 123,176 | 20,160 | 123,736 | 20,160 |
-| E8 | 13,585,652 | 8,535,312 | 13,576,072 | 8,543,048 |
+| E4 | 73,112 | 0 | 76,768 | 0 |
+| E5 | 64,368 | 0 | 68,072 | 0 |
+| E6 | 72,808 | 0 | 73,368 | 0 |
+| E7 | 66,400 | 20,160 | 70,104 | 20,160 |
+| E8 | 233,728 | 8,535,312 | 234,288 | 8,543,048 |
 
 The allocation pass runs whole input cycles after warm-up, up to 512
 executions per case and mode. The largest scans use two executions.

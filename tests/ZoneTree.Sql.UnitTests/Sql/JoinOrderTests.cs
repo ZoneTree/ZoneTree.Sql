@@ -22,10 +22,122 @@ public sealed class JoinOrderTests
     while (q.Step())
     {
       var line = q.GetValue(3).ToString();
-      if (line.Contains("SCAN ") || line.Contains("SEARCH "))
+      if (line.Contains("SCAN ") || line.Contains("SEARCH ") || line.Contains("INDEX JOIN "))
         leaves.Add(line.TrimStart(' ', '│', '├', '└', '─'));
     }
     return leaves;
+  }
+
+  [Test]
+  public void InnerJoinPropagatesBothRangeBoundsToAnIndexedColumn()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = Digits(db);
+    s.Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, digit INTEGER)");
+    s.Execute("CREATE INDEX item_digit ON items(digit)");
+    s.Execute("INSERT INTO items SELECT value, value % 10 FROM generate_series(1,100)");
+    s.Execute("INSERT INTO items VALUES (101, NULL)");
+    const string sql = "SELECT count(*) FROM items i JOIN digits d ON i.digit = d.n WHERE d.n BETWEEN ? AND ?";
+    var leaves = Leaves(s, "SELECT count(*) FROM items i JOIN digits d ON i.digit = d.n WHERE d.n BETWEEN 2 AND 5");
+    Assert.That(leaves, Has.Some.StartsWith("SEARCH items USING COVERING INDEX item_digit"), string.Join("\n", leaves));
+    Assert.That(s.ExecuteScalar(sql, 2, 5), Is.EqualTo(40L));
+    Assert.That(s.ExecuteScalar(sql, 8, 8), Is.EqualTo(10L));
+    Assert.That(s.ExecuteScalar(sql, 7, 6), Is.EqualTo(0L));
+    Assert.That(s.ExecuteScalar(sql, null, 5), Is.EqualTo(0L));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM digits d JOIN items i ON d.n = i.digit WHERE 2 < d.n AND 6 >= d.n"), Is.EqualTo(40L));
+  }
+
+  [Test]
+  public void JoinRangeRequiresMatchingCollations()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE a (k TEXT PRIMARY KEY)");
+    s.Execute("CREATE TABLE b (k TEXT PRIMARY KEY)");
+    s.Execute("INSERT INTO a VALUES ('A')");
+    s.Execute("INSERT INTO b VALUES ('a')");
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM a JOIN b ON a.k COLLATE NOCASE = b.k WHERE b.k > 'Z'"), Is.EqualTo(1L));
+  }
+
+  [Test]
+  public void IndexJoinUsesTheEntryOnlyWhenItCoversFiltersAndResults()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = Digits(db);
+    s.Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, digit INTEGER, payload INTEGER)");
+    s.Execute("CREATE INDEX item_digit ON items(digit)");
+    s.Execute("INSERT INTO items SELECT value, value % 1000, value * 2 FROM generate_series(1,5000)");
+    s.Execute("ANALYZE");
+    const string join = " FROM digits d JOIN items i ON d.n = i.digit WHERE d.n = 3";
+    const string covered = "SELECT sum(i.id)" + join + " AND i.id > 3";
+    const string fetch = "SELECT sum(i.payload)" + join + " AND i.payload > 6";
+    var plan = Leaves(s, covered);
+    Assert.That(plan, Has.Some.StartsWith("INDEX JOIN items USING COVERING INDEX item_digit"), string.Join("\n", plan));
+    Assert.That(s.ExecuteScalar(covered), Is.EqualTo(10012L));
+    Assert.That(s.ExecuteScalar(fetch), Is.EqualTo(20024L));
+    Assert.That(s.ExecuteScalar("SELECT count(*)" + join + " AND i.payload > 6"), Is.EqualTo(4L));
+  }
+
+  [Test]
+  public void UniqueIndexJoinReadsCompositePrimaryKeyFromTheEntryValue()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = Digits(db);
+    s.Execute("CREATE TABLE items (a INTEGER, b INTEGER, k INTEGER NOT NULL, PRIMARY KEY (a, b))");
+    s.Execute("CREATE UNIQUE INDEX item_key ON items(k)");
+    s.Execute("INSERT INTO items SELECT 1, value + 100, value FROM generate_series(1,1000)");
+    s.Execute("ANALYZE");
+    const string sql = "SELECT sum(i.a + i.b) FROM digits d JOIN items i ON i.k = d.n WHERE d.n = 3";
+    var plan = Leaves(s, sql);
+    Assert.That(plan, Has.Some.StartsWith("INDEX JOIN items USING COVERING INDEX item_key"), string.Join("\n", plan));
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(104L));
+  }
+
+  [Test]
+  public void ACommonUnindexedValueAndAForeignKeyJoinDoNotImplyAFewProbes()
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, MaxDegreeOfParallelism = 1 });
+    using var s = Digits(db);
+    s.Execute("CREATE TABLE members (id INTEGER PRIMARY KEY, digit INTEGER NOT NULL REFERENCES digits(n), flag INTEGER)");
+    s.Execute("CREATE TABLE events (member INTEGER, seq INTEGER, PRIMARY KEY (member, seq))");
+    s.Execute("INSERT INTO members SELECT value, value % 10, value % 2 FROM generate_series(1,2000)");
+    s.Execute("INSERT INTO events SELECT value / 10 + 1, value % 10 FROM generate_series(0,19999)");
+    const string join = "SELECT count(*) FROM digits d JOIN members m ON m.digit = d.n JOIN events e ON e.member = m.id";
+    const string common = join + " WHERE m.flag = 1";
+    var plan = Leaves(s, common);
+    Assert.That(plan, Has.Some.StartsWith("SCAN events"), string.Join("\n", plan));
+    Assert.That(s.ExecuteScalar(common), Is.EqualTo(10000L));
+
+    const string one = join + " WHERE m.id = 1";
+    Assert.That(Leaves(s, one), Has.Some.StartsWith("INDEX JOIN events"));
+    Assert.That(s.ExecuteScalar(one), Is.EqualTo(10L));
+
+    s.Execute("UPDATE members SET flag = id");
+    s.Execute("ANALYZE");
+    Assert.That(Leaves(s, common), Has.Some.StartsWith("INDEX JOIN events"));
+    Assert.That(s.ExecuteScalar(common), Is.EqualTo(10L));
+  }
+
+  [Test]
+  public void FullJoinTracksResidualMatchesAcrossMultipleBatches()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE a (k INTEGER, cutoff INTEGER)");
+    s.Execute("INSERT INTO a VALUES (1, 1500), (1, 5000), (NULL, 0)");
+    s.Execute("CREATE TABLE b (k INTEGER, id INTEGER)");
+    s.Execute("INSERT INTO b SELECT 1, value FROM generate_series(1,4500)");
+    const string sql = "SELECT count(*), count(a.cutoff), count(b.id) FROM a FULL JOIN b ON a.k = b.k AND b.id > a.cutoff";
+    // 3,000 matches, two unmatched left rows and 1,500 unmatched right rows.
+    using var q = s.Prepare(sql);
+    for (var i = 0; i < 2; ++i)
+    {
+      Assert.That(q.Step(), Is.True);
+      Assert.That(q.GetInt64(0), Is.EqualTo(4502L));
+      Assert.That(q.GetInt64(1), Is.EqualTo(3002L));
+      Assert.That(q.GetInt64(2), Is.EqualTo(4500L));
+      q.Reset();
+    }
   }
 
   [Test]

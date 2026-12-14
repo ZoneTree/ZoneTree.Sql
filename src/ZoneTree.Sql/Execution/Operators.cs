@@ -281,6 +281,15 @@ internal sealed class ProjectOp : Operator
     output = new DataChunk(new Vector[expressions.Length], 0);
   }
 
+  /// <summary>Maps a projected column to a scan only when skipping a row skips no expressions.</summary>
+  public TableScanOp DirectScan(ref int column)
+  {
+    if (input is not TableScanOp scan || expressions.Any(e => e is not VColumn))
+      return null;
+    column = ((VColumn)expressions[column]).Index;
+    return scan;
+  }
+
   public override IEnumerable<Operator> Children => [input];
 
   public override void SetLimitHint(long rows) => input.SetLimitHint(rows);
@@ -455,6 +464,10 @@ internal sealed partial class SortOp : Operator
 
   readonly VExpr offset;
 
+  readonly TableScanOp topScan;
+
+  readonly int topSlot;
+
   ColumnStore store;
 
   int[] order;
@@ -475,6 +488,19 @@ internal sealed partial class SortOp : Operator
     this.limit = limit;
     this.offset = offset;
     Types = input.Types;
+    // A direct column sort can reject rows on the first key before decoding
+    // the rest of the row. Each parallel run owns its own scan and heap.
+    if (limit != null && keys.Length > 0 && keys[0].Type.Physical() == PhysicalType.Int64 &&
+        keys.All(k => k is VColumn))
+    {
+      var column = ((VColumn)keys[0]).Index;
+      var scan = input is ProjectOp project ? project.DirectScan(ref column) : input as TableScanOp;
+      if (scan != null && column < scan.Table.Columns.Length && scan.Table.LayoutPositionOfOrdinal[column] >= 0)
+      {
+        topScan = scan;
+        topSlot = scan.Table.LayoutPositionOfOrdinal[column];
+      }
+    }
   }
 
   public override IEnumerable<Operator> Children => [input];
@@ -482,7 +508,8 @@ internal sealed partial class SortOp : Operator
   public Operator Input => input;
 
   /// <summary>The input's columns, then the sort keys: the layout of a sorted run.</summary>
-  public ColumnStore NewStore() => new([.. Types, .. keys.Select(k => k.Type)]);
+  public ColumnStore NewStore(long keep = long.MaxValue) =>
+      new([.. Types, .. keys.Select(k => k.Type)], (int)Math.Clamp(keep, 1, 1024));
 
   /// <summary>Compares rows of a store laid out as NewStore makes them, by the sort order.</summary>
   public RowComparer ComparerFor(ColumnStore rows) => new(rows.Columns[Types.Length..], descending, nullsFirst, collations);
@@ -511,7 +538,7 @@ internal sealed partial class SortOp : Operator
     input.Open(context);
     try
     {
-      store = NewStore();
+      store = NewStore(keep);
       ResetSpill();
       Fill(context, keep);
       // The run, its spill and what it reserved belong to the caller now.
@@ -534,9 +561,10 @@ internal sealed partial class SortOp : Operator
   {
     input.Open(context);
     var (take, skip) = Bounds(context);
-    store ??= NewStore();
+    var keep = take == long.MaxValue ? long.MaxValue : take + skip;
+    store ??= NewStore(keep);
     ResetSpill();
-    Fill(context, take == long.MaxValue ? long.MaxValue : take + skip);
+    Fill(context, keep);
     if (runs != null)
     {
       MergeRuns(context, context.Memory, skip, take);
@@ -586,15 +614,16 @@ internal sealed partial class SortOp : Operator
   void TopN(ExecContext context, int n, Vector[] keyVectors, RowComparer comparer)
   {
     // A max-heap over store slots by sort order: the worst kept row is at the top.
-    // Slot n is scratch for the incoming row. Sequence numbers keep the sort stable.
+    // Sequence numbers keep the sort stable among rows admitted to the heap.
     var heap = new List<int>(n);
-    var sequence = new List<long>();
+    var sequence = new List<long>(Math.Min(n, 1024));
     long seq = 0;
     int Cmp(int a, int b)
     {
       var c = comparer.Compare(a, b);
       return c != 0 ? c : sequence[a].CompareTo(sequence[b]);
     }
+    Comparison<int> compare = Cmp;
     DataChunk chunk;
     while ((chunk = input.Next(context)) != null)
     {
@@ -612,38 +641,31 @@ internal sealed partial class SortOp : Operator
           store.AppendRow(chunk, r, keyVectors);
           sequence.Add(seq++);
           heap.Add(slot);
-          SiftUp(heap, heap.Count - 1, Cmp);
+          SiftUp(heap, heap.Count - 1, compare);
           continue;
         }
-        // Compare the incoming row with the worst kept row through a scratch slot.
-        var scratch = n;
-        if (store.Count <= scratch)
-        {
-          store.AppendRow(chunk, r, keyVectors);
-          sequence.Add(seq++);
-        }
-        else
-        {
-          store.SetRow(scratch, chunk, r, keyVectors);
-          sequence[scratch] = seq++;
-        }
+        // A tie loses: the incoming row is later than every row already kept.
         var top = heap[0];
-        if (Cmp(scratch, top) < 0)
+        if (comparer.Compare(keyVectors, r, top) < 0)
         {
-          store.CopyStoredRow(scratch, top);
-          sequence[top] = sequence[scratch];
-          SiftDown(heap, 0, Cmp);
+          store.SetRow(top, chunk, r, keyVectors);
+          sequence[top] = seq++;
+          SiftDown(heap, 0, compare);
         }
+      }
+      if (topScan != null && n > 0 && heap.Count == n)
+      {
+        var firstKey = store.Columns[Types.Length];
+        if (!firstKey.IsNull(heap[0]))
+          topScan.SetTopBound(topSlot, firstKey.I64[heap[0]], descending[0]);
       }
       ChargeTopN(context, chunk);
     }
-    var kept = heap.ToArray();
-    Array.Sort(kept, (a, b) => Cmp(a, b));
-    // order indexes store slots; the scratch slot is not in it.
-    order = kept;
+    order = heap.ToArray();
+    Array.Sort(order, compare);
   }
 
-  static void SiftUp(List<int> heap, int i, Func<int, int, int> cmp)
+  static void SiftUp(List<int> heap, int i, Comparison<int> cmp)
   {
     while (i > 0)
     {
@@ -655,7 +677,7 @@ internal sealed partial class SortOp : Operator
     }
   }
 
-  static void SiftDown(List<int> heap, int i, Func<int, int, int> cmp)
+  static void SiftDown(List<int> heap, int i, Comparison<int> cmp)
   {
     var n = heap.Count;
     while (true)
@@ -731,6 +753,26 @@ internal sealed partial class GroupTable
     nullGroup = -1;
     Count = 0;
     Keys.Clear();
+  }
+
+  /// <summary>Consecutive equal, non-null primary key values form one group, even across chunks.</summary>
+  public void AssignOrdered(Vector column, int count, int[] groups)
+  {
+    var keys = Keys.Columns[0];
+    var g = Count - 1;
+    var last = g >= 0 ? keys.I64[g] : 0;
+    for (var i = 0; i < count; ++i)
+    {
+      var key = column.I64[i];
+      if (g < 0 || key != last)
+      {
+        ++g;
+        keys.EnsureCapacity(g + 1);
+        keys.I64[g] = last = key;
+      }
+      groups[i] = g;
+    }
+    Keys.Count = Count = g + 1;
   }
 
   /// <summary>Fills groups[i] with the group id of each row.</summary>
@@ -868,6 +910,13 @@ internal sealed partial class HashAggregateOp : Operator
 
   public bool Ungrouped => ungrouped;
 
+  readonly bool orderedKey;
+
+  public bool Ordered { get; private set; }
+
+  // A budgeted run may spill, which needs the hash table even for ordered keys.
+  public void SelectGrouping(ExecContext context) => Ordered = orderedKey && context.Memory == null;
+
   public GroupTable NewGroupTable() => new(groupTypes, groupCollations);
 
   public AggregateState[] NewStates() => aggregates.Select(a =>
@@ -922,6 +971,8 @@ internal sealed partial class HashAggregateOp : Operator
     Types = types;
     groupTypes = groupBy.Select(g => g.Type).ToArray();
     this.groupCollations = groupCollations;
+    Ordered = orderedKey = groupBy is [VColumn column] && column.Type.Physical() == PhysicalType.Int64 &&
+        input is TableScanOp { Forward: true } scan && scan.Table.Key[0].Ordinal == column.Index;
     groups = new GroupTable(groupTypes, groupCollations);
   }
 
@@ -933,7 +984,8 @@ internal sealed partial class HashAggregateOp : Operator
     ResetSpill();
     groups ??= NewGroupTable();
     groups.Clear();
-    states = NewStates();
+    if (context.Memory != null || states == null || !Array.TrueForAll(states, static s => s.TryReset()))
+      states = NewStates();
     Consume(context);
     position = 0;
   }
@@ -943,6 +995,7 @@ internal sealed partial class HashAggregateOp : Operator
 
   void Consume(ExecContext context)
   {
+    SelectGrouping(context);
     if (context.Memory is { } memory)
     {
       ConsumeBudgeted(context, memory);
@@ -969,7 +1022,10 @@ internal sealed partial class HashAggregateOp : Operator
         groupIds = new int[n];
       for (var k = 0; k < groupBy.Length; ++k)
         keyVectors[k] = groupBy[k].Evaluate(chunk, context);
-      groups.Assign(keyVectors, n, groupIds);
+      if (Ordered)
+        groups.AssignOrdered(keyVectors[0], n, groupIds);
+      else
+        groups.Assign(keyVectors, n, groupIds);
       for (var a = 0; a < aggregates.Length; ++a)
       {
         var spec = aggregates[a];
@@ -1045,7 +1101,8 @@ internal sealed partial class HashAggregateOp : Operator
 
   public override void Close() => input.Close();
 
-  public override string Describe() => ungrouped ? "AGGREGATE" : $"HASH AGGREGATE ({groupBy.Length} keys)";
+  public override string Describe() => ungrouped ? "AGGREGATE" :
+      Ordered ? "ORDERED AGGREGATE (1 key)" : $"HASH AGGREGATE ({groupBy.Length} keys)";
 }
 
 /// <summary>Removes duplicate rows, streaming the first occurrence of each.</summary>
@@ -1405,6 +1462,14 @@ internal sealed partial class HashJoinOp : Operator
     return output;
   }
 
+  // Only the output vectors escape Probe. Every batch can reuse the same
+  // row indices, including when a single probe has many batches of matches.
+  int[] pairLeft;
+
+  int[] pairRight;
+
+  int[] selection;
+
   void Probe(DataChunk chunk, ExecContext context)
   {
     var n = chunk.Count;
@@ -1414,68 +1479,61 @@ internal sealed partial class HashJoinOp : Operator
     var lookup = byteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
     var leftMatched = kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full ? new bool[n] : null;
     DataChunk current = null;
-    var pairLeft = new List<int>();
-    var pairRight = new List<int>();
+    pairLeft ??= new int[DataChunk.DefaultCapacity];
+    pairRight ??= new int[DataChunk.DefaultCapacity];
+    var count = 0;
     void EmitPairs()
     {
-      if (pairLeft.Count == 0)
+      if (count == 0)
         return;
       context.CheckCancellation();
       var c = Rent();
-      for (var p = 0; p < pairLeft.Count; ++p)
-      {
-        for (var col = 0; col < leftWidth; ++col)
-          c.Columns[col].CopyRow(chunk.Columns[col], pairLeft[p], p);
-        build.CopyRowTo(pairRight[p], c, p, leftWidth);
-      }
-      c.Count = pairLeft.Count;
+      var leftRows = pairLeft.AsSpan(0, count);
+      var rightRows = pairRight.AsSpan(0, count);
+      for (var col = 0; col < leftWidth; ++col)
+        c.Columns[col].Gather(chunk.Columns[col], leftRows);
+      for (var col = 0; col < right.Types.Length; ++col)
+        c.Columns[leftWidth + col].Gather(build.Columns[col], rightRows);
+      c.Count = count;
       if (residual != null)
       {
         var mask = residual.Evaluate(c, context);
-        var selection = new List<int>();
-        for (var p = 0; p < c.Count; ++p)
+        selection ??= new int[DataChunk.DefaultCapacity];
+        var kept = 0;
+        for (var p = 0; p < count; ++p)
         {
           if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
-            selection.Add(p);
+          {
+            selection[kept++] = p;
+            Mark(p);
+          }
         }
-        if (selection.Count < c.Count)
+        if (kept < count)
         {
           var filtered = Rent();
-          var sel = selection.ToArray();
+          var sel = selection.AsSpan(0, kept);
           for (var col = 0; col < Types.Length; ++col)
             filtered.Columns[col].Gather(c.Columns[col], sel);
-          filtered.Count = sel.Length;
-          foreach (var p in sel)
-          {
-            if (leftMatched != null)
-              leftMatched[pairLeft[p]] = true;
-            if (rightMatched != null)
-              rightMatched[pairRight[p]] = true;
-          }
+          filtered.Count = kept;
           free.Push(c);
           c = filtered;
         }
-        else
-          MarkAll();
       }
-      else
-        MarkAll();
+      else if (leftMatched != null || rightMatched != null)
+        for (var p = 0; p < count; ++p)
+          Mark(p);
       if (c.Count > 0)
         pending.Enqueue(c);
       else
         free.Push(c);
-      pairLeft.Clear();
-      pairRight.Clear();
+      count = 0;
 
-      void MarkAll()
+      void Mark(int p)
       {
-        for (var p = 0; p < pairLeft.Count; ++p)
-        {
-          if (leftMatched != null)
-            leftMatched[pairLeft[p]] = true;
-          if (rightMatched != null)
-            rightMatched[pairRight[p]] = true;
-        }
+        if (leftMatched != null)
+          leftMatched[pairLeft[p]] = true;
+        if (rightMatched != null)
+          rightMatched[pairRight[p]] = true;
       }
     }
     for (var r = 0; r < n; ++r)
@@ -1494,9 +1552,9 @@ internal sealed partial class HashJoinOp : Operator
       }
       for (var m = head; m >= 0; m = next[m])
       {
-        pairLeft.Add(r);
-        pairRight.Add(m);
-        if (pairLeft.Count == DataChunk.DefaultCapacity)
+        pairLeft[count] = r;
+        pairRight[count] = m;
+        if (++count == DataChunk.DefaultCapacity)
           EmitPairs();
       }
     }

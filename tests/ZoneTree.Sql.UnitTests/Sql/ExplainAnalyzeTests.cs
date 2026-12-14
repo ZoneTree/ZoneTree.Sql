@@ -76,6 +76,40 @@ public sealed partial class ExplainAnalyzeTests
   }
 
   [Test]
+  public void StoredComparisonsFilterBeforeKeyDecoding()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    var plan = Plan(s, "EXPLAIN ANALYZE SELECT id FROM t WHERE g = ? AND ? < v", 7, 800);
+    var matches = (long)s.ExecuteScalar("SELECT count(*) FROM t WHERE g = 7 AND v > 800");
+    Assert.That(Measure(Find(plan, "SCAN t WITH EARLY FILTER")).Rows, Is.EqualTo(matches));
+    Assert.That(Measure(plan[0]).Rows, Is.EqualTo(matches));
+
+    foreach (var filter in new[] { "g = 7 OR v > 800", "g = 7 AND v + 1 > 800", "g IS NOT 7" })
+    {
+      var ordinary = Plan(s, "EXPLAIN ANALYZE SELECT id FROM t WHERE " + filter);
+      Assert.That(Measure(Find(ordinary, "SCAN t")).Rows, Is.EqualTo(RowCount), filter);
+    }
+  }
+
+  [Test]
+  public void TopNPrunesOnlyDirectColumnScans()
+  {
+    using var db = Open(parallel: false);
+    using var s = Load(db);
+    var direct = Plan(s, "EXPLAIN ANALYZE SELECT id FROM t ORDER BY v DESC, id LIMIT 10");
+    Assert.That(Measure(Find(direct, "SCAN t")).Rows, Is.LessThan(RowCount));
+    Assert.That(Measure(direct[0]).Rows, Is.EqualTo(10));
+    // Computed results and secondary sort expressions must still run for every input.
+    foreach (var sql in new[]
+    {
+      "SELECT id + 1 FROM t ORDER BY v DESC LIMIT 10",
+      "SELECT id FROM t ORDER BY v DESC, g + 1 LIMIT 10",
+    })
+      Assert.That(Measure(Find(Plan(s, "EXPLAIN ANALYZE " + sql), "SCAN t")).Rows, Is.EqualTo(RowCount), sql);
+  }
+
+  [Test]
   public void ParallelWorkersAddUpUnderTheSerialPlan()
   {
     using var db = Open(parallel: true);

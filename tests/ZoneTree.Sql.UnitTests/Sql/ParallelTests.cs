@@ -90,6 +90,51 @@ public sealed class ParallelAggregateTests
     return rows;
   }
 
+  [TestCase(false)]
+  [TestCase(true)]
+  public void LeadingKeyGroupsSpanChunksAndPartitionBoundaries(bool parallel)
+  {
+    using var db = Open(parallel);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE history (account INTEGER, seq INTEGER, v INTEGER, PRIMARY KEY(account DESC, seq))");
+    s.Execute("INSERT INTO history SELECT 0, value, value FROM generate_series(1,18000)");
+    s.Execute("INSERT INTO history VALUES (-5,1,NULL), (9,1,7), (9,2,2), (-5,2,NULL)");
+    const string sql = "SELECT account, count(*), sum(v), min(v), max(v) FROM history GROUP BY account ORDER BY account";
+    string[] expected = ["-5|2|NULL|NULL|NULL", "0|18000|162009000|1|18000", "9|2|9|2|7"];
+    Assert.That(string.Join('\n', Rows(s, "EXPLAIN ANALYZE " + sql)), Does.Contain("ORDERED AGGREGATE"));
+    Assert.That(Rows(s, sql, false), Is.EqualTo(expected));
+    Assert.That(string.Join('\n', Rows(s, "EXPLAIN SELECT seq, max(v) FROM history GROUP BY seq")), Does.Contain("HASH AGGREGATE"));
+
+    s.QueryMemoryLimit = 1024 * 1024;
+    Assert.That(string.Join('\n', Rows(s, "EXPLAIN ANALYZE " + sql)), Does.Contain("HASH AGGREGATE"));
+    Assert.That(Rows(s, sql, false), Is.EqualTo(expected));
+    s.QueryMemoryLimit = 0;
+    Assert.That(Rows(s, sql, false), Is.EqualTo(expected));
+  }
+
+  [Test]
+  public void PreparedExtremaForgetPreviousValuesAndEmptyGroups()
+  {
+    using var db = Open(false);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE history (account INTEGER, seq INTEGER, v INTEGER, PRIMARY KEY(account, seq))");
+    s.Execute("INSERT INTO history VALUES (1,1,8),(1,2,3),(2,1,4)");
+    using var q = s.Prepare("SELECT account, count(v), max(v), min(CAST(v AS REAL)) FROM history GROUP BY account ORDER BY account");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(2).Int64, Is.EqualTo(8));
+    q.Reset();
+    s.Execute("UPDATE history SET v = NULL WHERE seq = 1");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(1).Int64, Is.EqualTo(1));
+    Assert.That(q.GetValue(2).Int64, Is.EqualTo(3));
+    Assert.That(q.GetValue(3).Double, Is.EqualTo(3));
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(1).Int64, Is.Zero);
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.GetValue(3).IsNull, Is.True);
+    Assert.That(q.Step(), Is.False);
+  }
+
   static readonly string[] WindowQueries =
   [
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v) FROM t",
@@ -129,6 +174,19 @@ public sealed class ParallelAggregateTests
     Fill(parallel);
     foreach (var sql in SortQueries)
       Assert.That(Rows(parallel, sql, sort: false), Is.EqualTo(Rows(serial, sql, sort: false)), sql);
+  }
+
+  [Test]
+  public void ParallelTopNPreservesTiesAcrossBatchesAndPartitions()
+  {
+    using var db = Open(true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE scores (id INTEGER PRIMARY KEY, score INTEGER)");
+    s.Execute("INSERT INTO scores SELECT value, value % 87 FROM generate_series(1,35000)");
+    const string sql = "SELECT id FROM scores ORDER BY score DESC, id DESC LIMIT 100 OFFSET 5";
+    var expected = Enumerable.Range(1, 35000).OrderByDescending(i => i % 87).ThenByDescending(i => i)
+        .Skip(5).Take(100).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
+    Assert.That(Rows(s, sql, sort: false), Is.EqualTo(expected));
   }
 
   [Test]

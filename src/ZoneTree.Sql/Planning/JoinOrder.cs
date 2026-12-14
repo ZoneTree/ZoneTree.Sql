@@ -64,6 +64,26 @@ internal sealed partial class Planner
   const double ProbeCost = 0.5;
   const double EmitCost = 0.2;
 
+  // A single-column foreign key cannot have more distinct non-null values
+  // than the referenced table has rows. This is a cost estimate only.
+  static bool References(TableDef child, int column, TableDef parent, int key)
+  {
+    foreach (var fk in child.ForeignKeys)
+    {
+      if (fk.Columns.Length != 1 || fk.Columns[0] != column ||
+          !string.Equals(fk.ParentTable, parent.Name, StringComparison.OrdinalIgnoreCase))
+        continue;
+      if (fk.ParentColumns == null)
+      {
+        if (parent.IsRowidTable ? key == parent.RowidColumn : parent.Key.Length == 1 && key == parent.Key[0].Ordinal)
+          return true;
+      }
+      else if (key < parent.Columns.Length && string.Equals(fk.ParentColumns[0], parent.Columns[key].Name, StringComparison.OrdinalIgnoreCase))
+        return true;
+    }
+    return false;
+  }
+
   /// <summary>The rows of a table: ANALYZE's count, else the stored records; -1 when unknown.</summary>
   double TableRows(TableDef table)
   {
@@ -87,11 +107,13 @@ internal sealed partial class Planner
     return Math.Max(rows / 10, 1);
   }
 
+  static bool Plain(BoundExpr x) =>
+      x is BoundConstant or BoundParameter or BoundOuterColumn or BoundCast { Operand: BoundConstant or BoundParameter };
+
   /// <summary>The fraction of a table's rows a predicate over them keeps.</summary>
   double Selectivity(BoundExpr e, TableDef table, double rows)
   {
     double Column(BoundExpr x) => x is BoundColumn c ? Distinct(table, c.Index, rows) : 10;
-    static bool Plain(BoundExpr x) => x is BoundConstant or BoundParameter or BoundOuterColumn || x is BoundCast { Operand: BoundConstant or BoundParameter };
     switch (e)
     {
       case BoundBinary { Op: BinaryOp.And } a:
@@ -158,6 +180,22 @@ internal sealed partial class Planner
     }
   }
 
+  // Distinct's fallback for an equality assumes ten matches regardless of table size.
+  // For an unindexed filter without statistics, cost the join at scan cardinality
+  // instead of assuming that only a handful of index probes will follow the scan.
+  double JoinSelectivity(BoundExpr predicate, TableDef table, double rows)
+  {
+    if (predicate is BoundBinary { Op: BinaryOp.Equal or BinaryOp.Is } eq)
+    {
+      var column = Plain(eq.Right) ? eq.Left : Plain(eq.Left) ? eq.Right : null;
+      if (column is BoundColumn c && c.Index < table.Columns.Length &&
+          !table.Columns[c.Index].IsPrimaryKey && database?.Statistics(table) == null &&
+          !table.Indexes.Exists(i => i.Where == null && i.Columns[0].Ordinal == c.Index))
+        return 1;
+    }
+    return Selectivity(predicate, table, rows);
+  }
+
   /// <summary>
   /// The best left-deep join order, with a method per step, or null when a relation's
   /// size is unknown: the greedy order is used then.
@@ -180,7 +218,7 @@ internal sealed partial class Planner
         return null;
       var s = 1.0;
       foreach (var c in relations[r].Local)
-        s *= Selectivity(c, scan.Table, baseRows[r]);
+        s *= JoinSelectivity(c, scan.Table, baseRows[r]);
       rows[r] = Math.Max(1, baseRows[r] * s);
     }
     // Equalities between two relations' columns; other conditions over several relations.
@@ -201,6 +239,10 @@ internal sealed partial class Planner
           var bo = rc.Index - relations[b].Offset;
           var da = Math.Min(Distinct(tables[a], ao, baseRows[a]), rows[a]);
           var db = Math.Min(Distinct(tables[b], bo, baseRows[b]), rows[b]);
+          if (da > baseRows[b] && References(tables[a], ao, tables[b], bo))
+            da = baseRows[b];
+          if (db > baseRows[a] && References(tables[b], bo, tables[a], ao))
+            db = baseRows[a];
           edges.Add(new Edge { A = a, AOrdinal = ao, B = b, BOrdinal = bo, Selectivity = 1 / Math.Max(Math.Max(da, db), 1) });
           continue;
         }

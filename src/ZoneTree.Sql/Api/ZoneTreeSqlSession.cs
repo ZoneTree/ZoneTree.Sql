@@ -35,8 +35,49 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   // The database shares each parsed statement. Its identity distinguishes statements
   // in the same script without hashing the entire script for every lookup.
-  // Overlapping commands rent separate statements and leave one idle copy per syntax.
-  readonly Dictionary<Statement, ZoneTreeSqlStatement> statementCache = new(ReferenceEqualityComparer.Instance);
+  // Only idle items are cached. Scan for the oldest return only on a full-cache
+  // miss, so renting and returning a hot item need no list nodes or allocations.
+  sealed class IdleCache<T>(int capacity) where T : class
+  {
+    readonly Dictionary<Statement, (T Item, long Returned)> entries = new(ReferenceEqualityComparer.Instance);
+    long clock;
+
+    public T Take(Statement syntax) => entries.Remove(syntax, out var entry) ? entry.Item : null;
+
+    // Return the item left outside the cache, including a duplicate when two
+    // commands of the same syntax were in use at once.
+    public T Put(Statement syntax, T item)
+    {
+      T displaced = null;
+      if (entries.Count == capacity)
+      {
+        if (entries.ContainsKey(syntax))
+          return item;
+        Statement oldest = null;
+        long first = long.MaxValue;
+        foreach (var (key, entry) in entries)
+        {
+          if (entry.Returned < first)
+          {
+            first = entry.Returned;
+            oldest = key;
+          }
+        }
+        displaced = Take(oldest);
+      }
+      return entries.TryAdd(syntax, (item, ++clock)) ? displaced : item;
+    }
+
+    public void Clear(Action<T> dispose = null)
+    {
+      if (dispose != null)
+        foreach (var entry in entries.Values)
+          dispose(entry.Item);
+      entries.Clear();
+    }
+  }
+
+  readonly IdleCache<ZoneTreeSqlStatement> statementCache = new(256);
 
   bool disposed;
 
@@ -778,11 +819,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>A prepared statement for this syntax from the session's cache, or a new one.</summary>
   internal ZoneTreeSqlStatement RentStatement(string sql, Statement statement) =>
-      !statement.SkipSessionCache && statementCache.Remove(statement, out var cached)
-          ? cached : new ZoneTreeSqlStatement(this, sql, statement);
+      (statement.SkipSessionCache ? null : statementCache.Take(statement)) ?? new ZoneTreeSqlStatement(this, sql, statement);
 
   /// <summary>Plans left by disposed statements for the next use of the same syntax.</summary>
-  readonly Dictionary<Statement, ZoneTreeSqlStatement.PlanState> planCache = new(ReferenceEqualityComparer.Instance);
+  readonly IdleCache<ZoneTreeSqlStatement.PlanState> planCache = new(64);
 
   // A dump writes the same INSERT with different literals for each row. Keep one such plan
   // apart from the cache keyed by syntax. Only a disposed statement gives it up.
@@ -797,8 +837,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       lastInsert = state;
       return;
     }
-    if (planCache.Count < 64)
-      planCache.TryAdd(state.Syntax, state);
+    planCache.Put(state.Syntax, state);
   }
 
   /// <summary>A plan a disposed statement left, for the same SQL or another literal row of the same INSERT.</summary>
@@ -811,7 +850,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       lastInsert = null;
       return state;
     }
-    return !syntax.SkipSessionCache && planCache.Remove(syntax, out var cached) ? cached : null;
+    return syntax.SkipSessionCache ? null : planCache.Take(syntax);
   }
 
   /// <summary>
@@ -823,9 +862,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     statement.Reset();
     statement.ClearBindings();
     statement.Timeout = TimeSpan.Zero;
-    if (disposed || statement.IsBroken || statement.Syntax.SkipSessionCache || statementCache.Count >= 256 ||
-        statement.Syntax is InsertStatement { IsLiteralRow: true } || !statementCache.TryAdd(statement.Syntax, statement))
+    if (disposed || statement.IsBroken || statement.Syntax.SkipSessionCache || statement.Syntax is InsertStatement { IsLiteralRow: true })
       statement.Dispose();
+    else
+      statementCache.Put(statement.Syntax, statement)?.Dispose();
   }
 
   // ───────────────────────────── Transactions ─────────────────────────────
@@ -1960,9 +2000,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       EndExplicit();
     }
     DropTemporary();
-    foreach (var statement in statementCache.Values)
-      statement.Dispose();
-    statementCache.Clear();
+    statementCache.Clear(static statement => statement.Dispose());
     planCache.Clear();
     lastInsert = null;
     ReleaseCachedSnapshot();

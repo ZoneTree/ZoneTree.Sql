@@ -46,6 +46,9 @@ internal abstract class AggregateState
 
   protected abstract void Grow(int capacity);
 
+  /// <summary>Clears the previous execution's results if this state can reuse its buffers.</summary>
+  public virtual bool TryReset() => false;
+
   /// <summary>Adds rows [0, count) of the argument vectors to their groups. NULL arguments are skipped by callers that need it.</summary>
   public abstract void Update(int[] groups, Vector[] arguments, int count);
 
@@ -191,6 +194,12 @@ internal static class Aggregates
 sealed class CountState(bool star) : AggregateState
 {
   long[] counts = [];
+
+  public override bool TryReset()
+  {
+    Array.Clear(counts);
+    return true;
+  }
 
   protected override void Grow(int capacity)
   {
@@ -510,6 +519,12 @@ sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
 
   bool[] seen = [];
 
+  public override bool TryReset()
+  {
+    Array.Clear(seen);
+    return true;
+  }
+
   protected override void Grow(int capacity)
   {
     Array.Resize(ref values, capacity);
@@ -577,6 +592,12 @@ sealed class MinMaxRealState(bool isMax) : AggregateState
   double[] values = [];
 
   bool[] seen = [];
+
+  public override bool TryReset()
+  {
+    Array.Clear(seen);
+    return true;
+  }
 
   protected override void Grow(int capacity)
   {

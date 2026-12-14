@@ -26,6 +26,55 @@ public sealed class ParseCacheTests
   }
 
   [Test]
+  public void AFullPlanCacheKeepsRecentAndNewPlans()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    void Run(int i)
+    {
+      using var q = session.Prepare($"SELECT {i}");
+      q.Execute();
+    }
+
+    for (var i = 0; i < 64; ++i)
+      Run(i);
+    Run(0);
+    Run(64);
+    Assert.That(session.TakePlan(db.Parse("SELECT 1")[0]), Is.Null);
+    Assert.That(session.TakePlan(db.Parse("SELECT 0")[0]), Is.Not.Null);
+    Assert.That(session.TakePlan(db.Parse("SELECT 64")[0]), Is.Not.Null);
+    Assert.That(session.TakePlan(db.Parse("SELECT 64")[0]), Is.Null);
+  }
+
+  [Test]
+  public void AFullStatementCacheKeepsRecentAndNewStatements()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    ZoneTreeSqlStatement Rent(int i)
+    {
+      var sql = $"SELECT {i}";
+      return session.RentStatement(sql, db.Parse(sql)[0]);
+    }
+
+    var first = Rent(0);
+    session.ReturnStatement(first);
+    var second = Rent(1);
+    session.ReturnStatement(second);
+    for (var i = 2; i < 256; ++i)
+      session.ReturnStatement(Rent(i));
+    session.ReturnStatement(Rent(0));
+    var latest = Rent(256);
+    session.ReturnStatement(latest);
+    using var hot = Rent(0);
+    using var cold = Rent(1);
+    using var recent = Rent(256);
+    Assert.That(hot, Is.SameAs(first));
+    Assert.That(cold, Is.Not.SameAs(second));
+    Assert.That(recent, Is.SameAs(latest));
+  }
+
+  [Test]
   public void PlansFromOneScriptCanBeTakenInAnyOrder()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();

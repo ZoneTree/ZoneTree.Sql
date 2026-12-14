@@ -366,6 +366,8 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   List<(GroupTable Groups, AggregateState[] States)> results;
 
+  int[] firstRows;
+
   int bucket;
 
   int position;
@@ -429,7 +431,10 @@ internal sealed partial class ParallelAggregateOp : Operator
       unshare();
       ParallelScan.MergeProfiles(context, serial, used);
     }
+    serial.SelectGrouping(context);
+    firstRows = null;
     results = serial.Ungrouped ? MergeUngrouped(partials)
+        : serial.Ordered ? MergeOrdered(partials)
         : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
         : MergeGrouped(context, partials, workers);
     bucket = 0;
@@ -437,6 +442,33 @@ internal sealed partial class ParallelAggregateOp : Operator
   }
 
   static readonly int[] Zero = [0];
+
+  // Partitions are consecutive key ranges. Only their boundary groups can
+  // overlap. Fold a group spanning several partitions into its first occurrence.
+  List<(GroupTable, AggregateState[])> MergeOrdered(HashAggregateOp.Partial[] partials)
+  {
+    var merged = new List<(GroupTable, AggregateState[])>(partials.Length);
+    firstRows = new int[partials.Length];
+    var target = new int[1];
+    HashAggregateOp.Partial previous = null;
+    foreach (var part in partials)
+    {
+      if (part.Groups.Count == 0)
+        continue;
+      if (previous != null && previous.Groups.Keys.Columns[0].I64[previous.Groups.Count - 1] == part.Groups.Keys.Columns[0].I64[0])
+      {
+        target[0] = previous.Groups.Count - 1;
+        for (var a = 0; a < part.States.Length; ++a)
+          previous.States[a].Merge(part.States[a], Zero, target, 1);
+        if (part.Groups.Count == 1)
+          continue;
+        firstRows[merged.Count] = 1;
+      }
+      merged.Add((part.Groups, part.States));
+      previous = part;
+    }
+    return merged;
+  }
 
   static List<(GroupTable, AggregateState[])> MergeUngrouped(HashAggregateOp.Partial[] partials)
   {
@@ -505,7 +537,7 @@ internal sealed partial class ParallelAggregateOp : Operator
     while (bucket < results.Count && position >= results[bucket].Groups.Count)
     {
       ++bucket;
-      position = 0;
+      position = firstRows != null && bucket < results.Count ? firstRows[bucket] : 0;
     }
     if (bucket >= results.Count)
       return spilledTail?.Next(context);
