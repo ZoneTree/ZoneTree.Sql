@@ -30,7 +30,8 @@ try
   Directory.CreateDirectory("results");
   using var report = new StreamWriter($"results/{phase}.csv") { AutoFlush = true };
   using var plans = phase == "check" ? new StreamWriter("results/plans.txt") : null;
-  Console.WriteLine($"{phase} / SQLite {raw.sqlite3_libversion().utf8_to_string()} / server GC {System.Runtime.GCSettings.IsServerGC}");
+  Console.WriteLine($"{phase} / SQLite {raw.sqlite3_libversion().utf8_to_string()} / server GC {System.Runtime.GCSettings.IsServerGC}" +
+    $" / ZoneTree.Sql default parallelism {new ZoneTreeSqlOptions().MaxDegreeOfParallelism}");
   void Write(string line)
   {
     Console.WriteLine(line);
@@ -48,7 +49,7 @@ try
     var sqlite = Path.Combine(path, "sqlite.db");
     ZoneTreeSqlDatabase Open() => ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
     {
-      DataDirectory = Path.Combine(path, "zt"), ReadOnly = true, MaxDegreeOfParallelism = 1
+      DataDirectory = Path.Combine(path, "zt"), ReadOnly = true
     });
     if (phase == "first")
     {

@@ -5,6 +5,7 @@ publish/
 obj/
 *.user
 .tmp/
+scripts/__pycache__/
 TestResults/
 BenchmarkDotNet.Artifacts/
 # Benchmark run output and data; curated reference results live under benchmarks/reference/.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare warm queries on compacted Sakila, Northwind and Employees databases.
+"""Compare queries on compacted Sakila, Northwind and Employees databases.
 
   python3 scripts/bench-query.py
   python3 scripts/bench-query.py --phase warm --only S1,S3w,S7
   python3 scripts/bench-query.py --phase check
+  python3 scripts/bench-query.py --phase charts
 """
 import argparse
 import hashlib
@@ -12,6 +13,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from query_charts import write_charts
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -73,13 +76,18 @@ def prepare(work, dump):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--phase", choices=["all", "check", "warm", "first", "readers"], default="all",
-                        help="Always check results and save plans first. Warm includes a separate allocation pass.")
+    parser.add_argument("--phase", choices=["all", "check", "warm", "first", "readers", "charts"], default="all",
+                        help="Check results before timing. Use warm to include allocations or charts to redraw SVGs from CSVs.")
     parser.add_argument("--only", help="Comma-separated query IDs, for example S1,S3w,N4,E1")
     parser.add_argument("--work", type=Path, default=REPO / ".tmp/query-bench", help="Build, database and report directory")
     parser.add_argument("--dumps", type=Path, default=REPO / ".tmp/import-bench/dumps", help="Verified sample dump cache")
     args = parser.parse_args()
     work = args.work.resolve()
+    if args.phase == "charts":
+        if args.only:
+            parser.error("--phase charts uses complete reports and cannot be combined with --only")
+        write_charts(work / "results")
+        return
     dumps = args.dumps.resolve()
     temp = work / "temp"
     temp.mkdir(parents=True, exist_ok=True)
@@ -106,6 +114,8 @@ def main():
             phases.append("readers")
     for phase in phases:
         subprocess.run([runner, phase, ",".join(ids)], cwd=work, check=True)
+    if not selected and args.phase == "all":
+        write_charts(work / "results")
     print(f"Reports: {work / 'results'}")
 
 
