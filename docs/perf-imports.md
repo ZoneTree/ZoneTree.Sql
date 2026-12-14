@@ -167,8 +167,9 @@ Peak total and file cache require Linux cgroup v2 with
 `memory.peak` and a working `systemd-run --user --scope`. Peak RSS uses
 GNU or BusyBox `time` on Linux. Allocation profiling uses
 `ztsql --memory-stats` and glibc's `libmemusage.so` for sqlite3. The
-runner reports unavailable metrics. The section timings and small
-queries below are separate diagnostics.
+runner reports unavailable metrics. The section timings below are a
+separate diagnostic. For reads on the same databases after compaction,
+see the [query benchmark](perf-query.md).
 
 After running the suite, repeat only the Employees peak-memory measurements
 from the repository root with the published CLI.
@@ -308,29 +309,3 @@ On Employees, ztsql saved about 1,052 ms on the 2,844,047 inserts into
 `salaries`, 419 ms on the first five tables and the `salaries` schema,
 and 153 ms at commit. Startup and close together took 377 ms longer.
 Closing the database took between 114 and 365 ms in ztsql.
-
-## Small queries after import
-
-The Sakila range workload varies the bounds in `SELECT * FROM film WHERE film_id
-BETWEEN 2 AND 51`. The scan starts with a small buffer and grows it
-on demand. The workload steps through all rows and reads the first column.
-With these bounds, both engines returned the same 50 film IDs.
-
-The Sakila join exposes a separate plan choice. Run the following on the freshly
-imported database, using `EXPLAIN QUERY PLAN` for SQLite.
-
-```sql
-EXPLAIN ANALYZE
-SELECT COUNT(*)
-FROM rental r
-JOIN inventory i ON r.inventory_id = i.inventory_id
-JOIN film f ON i.film_id = f.film_id
-WHERE f.film_id BETWEEN 100 AND 200;
-```
-
-ZoneTree.Sql joins 16,044 rentals to 4,581 inventory rows before applying the
-film restriction. SQLite starts with the range on `idx_fk_film_id`. Adding the
-equivalent predicate `AND i.film_id BETWEEN 100 AND 200` as a diagnostic makes
-ZoneTree.Sql seek 454 inventory entries and probe `idx_rental_fk_inventory_id`.
-Both plans return 1,580. Propagating the range through the inner join remains
-a planner opportunity.

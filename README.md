@@ -367,8 +367,10 @@ The peak memory is ZoneTree's memory segment, which holds up to 1M records by de
 (`MutableSegmentMaxItemCount`). After the data settles to disk, the database is smaller than SQLite's
 (102 MB against 178 MB).
 
-[perf.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md) has every benchmark, how it runs, and
-how to rerun it with `benchmarks/ZoneTree.Sql.Benchmarks`.
+[perf.md](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md) explains how to rerun these
+benchmarks. The [import](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md)
+and [query](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md) benchmarks
+use Sakila, Northwind and Employees.
 
 ## Documentation
 

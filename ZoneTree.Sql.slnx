@@ -5,6 +5,7 @@
   <Project Path="benchmarks/ZoneTree.Sql.Floor/ZoneTree.Sql.Floor.csproj" />
   <Project Path="benchmarks/ZoneTree.Sql.Benchmarks/ZoneTree.Sql.Benchmarks.csproj" />
   <Project Path="benchmarks/ZoneTree.Sql.FirstQuery/ZoneTree.Sql.FirstQuery.csproj" />
+  <Project Path="benchmarks/ZoneTree.Sql.Query/ZoneTree.Sql.Query.csproj" />
   <Project Path="tools/ZoneTree.Sql.Slt/ZoneTree.Sql.Slt.csproj" />
   <Project Path="tools/ZoneTree.Sql.Cli/ZoneTree.Sql.Cli.csproj" />
 </Solution>
