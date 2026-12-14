@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Time trusted SQL dumps with sqlite3 and one or more ztsql builds in WAL mode with synchronous=NORMAL.
 
-  python3 scripts/bench-import.py --ztsql ztsql --ztsql .tmp/new/ztsql dump.sql
+  python3 scripts/bench-import.py
+  python3 scripts/bench-import.py --ztsql ztsql dump.sql
 
-Use dumps that leave journal_mode and synchronous unchanged. Each process
-creates a fresh database under the current directory. The timer includes
+With no dump arguments, prepare the three samples and publish ztsql
+in Release Native AOT for Linux x64 unless --ztsql is supplied.
+Custom dumps should leave journal_mode and synchronous unchanged.
+Each process creates a fresh database. The timer includes
 startup, commit and close. Disk usage is measured after close, before
 reopening and checking the rows. Both checks are untimed.
 Allocation profiling and peak memory run separately, outside the timer.
@@ -153,8 +156,30 @@ def disk_usage(db):
     return sizes
 
 
-def trial(dump, ztsql, metric):
-    with tempfile.TemporaryDirectory(dir=".") as root:
+def prepare_samples(work, ztsql):
+    repo = Path(__file__).resolve().parents[1]
+    temp = work / "temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    os.environ["TMPDIR"] = str(temp)
+    try:
+        subprocess.run([sys.executable, repo / "scripts/fetch-import-dumps.py", work / "dumps"], check=True)
+        if not ztsql:
+            subprocess.run([
+                "dotnet", "publish", repo / "tools/ZoneTree.Sql.Cli", "-c", "Release", "-r", "linux-x64",
+                "--disable-build-servers", "-p:UseSharedCompilation=false",
+                "--artifacts-path", work / "artifacts", "-o", work / "cli",
+            ], cwd=work, check=True)
+            ztsql = [str(work / "cli/ztsql")]
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode) from error
+    except OSError as error:
+        raise SystemExit(f"Could not prepare the benchmark: {error}") from error
+    dumps = [work / "dumps" / name for name in ("sakila.sql", "northwind.sql", "employees.sql")]
+    return dumps, ztsql
+
+
+def trial(dump, ztsql, metric, work):
+    with tempfile.TemporaryDirectory(dir=work) as root:
         if metric == "footprint":
             dump = cold_copy(dump, root)
         db = Path(root) / "db"
@@ -188,14 +213,16 @@ def trial(dump, ztsql, metric):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dumps", type=Path, nargs="+")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dumps", type=Path, nargs="*", help="SQL files (default: Sakila, Northwind and Employees)")
     parser.add_argument("--ztsql", action="append", help="Path to ztsql, repeat to compare builds")
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, help="Trials per engine (default: 9 for the suite, 3 for custom dumps)")
     parser.add_argument("--memory-runs", type=int, help="Trials per memory metric (default: --runs, 0 for timing only)")
     parser.add_argument("--footprint-only", action="store_true",
                         help="Measure peak total memory, file cache and RSS only (requires Linux cgroup v2 and systemd --user)")
     args = parser.parse_args()
+    if args.runs is None:
+        args.runs = 3 if args.dumps else 9
     if args.runs < 1:
         parser.error("--runs must be positive")
     memory_runs = args.runs if args.memory_runs is None else args.memory_runs
@@ -205,6 +232,10 @@ def main():
     scope = memory_runs and has_memory_scope()
     if args.footprint_only and not scope:
         parser.error("--footprint-only requires a positive memory run count and a systemd user scope with memory.peak")
+    work = Path(".")
+    if not args.dumps:
+        work = Path(__file__).resolve().parents[1] / ".tmp/import-bench"
+        args.dumps, args.ztsql = prepare_samples(work, args.ztsql)
     native = not args.footprint_only and sys.platform == "linux" and find_library("memusage")
     if memory_runs and not rss:
         print("Peak RSS unavailable (requires Linux and GNU or BusyBox time).")
@@ -224,7 +255,7 @@ def main():
                 for engine, samples in results.items():
                     if metric == "alloc" and not engine and not native:
                         continue
-                    measurements, counts = trial(dump, engine, metric)
+                    measurements, counts = trial(dump, engine, metric, work)
                     if expected is None:
                         expected = counts
                         print(f"{dump}  {len(counts)} tables, {sum(counts.values()):,} rows", flush=True)

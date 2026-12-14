@@ -1,5 +1,25 @@
 # Importing SQL dumps with ztsql
 
+From the repository root, **download just the three SQL dumps** with Python
+3.10+ and the `sqlite3` CLI installed.
+
+```bash
+python3 scripts/fetch-import-dumps.py
+```
+
+Find `sakila.sql`, `northwind.sql` and `employees.sql` in
+`.tmp/import-bench/dumps/`. To choose another directory, pass it
+as the only argument.
+
+**Run the full benchmark** on Linux x64 with the [.NET 11 build prerequisites](#run-the-full-suite).
+This command also fetches the dumps if needed and publishes ztsql in Release Native AOT.
+
+```bash
+python3 scripts/bench-import.py
+```
+
+## Import times
+
 Both CLIs use **WAL with `synchronous=NORMAL`**. The times below are medians
 of nine imports into fresh databases. They include startup, database setup,
 schema, rows, indexes, commit and shutdown. The last column compares the
@@ -114,53 +134,79 @@ We built the matching client package locally from ZoneTree.Sql.Server.
 The machine had an Intel Core Ultra 7 265KF (20 cores), NVMe storage
 and SQLite 3.53.4.
 
-All three dumps set `PRAGMA foreign_keys=OFF` and use one transaction per
-file with one literal `INSERT` per row. We exported `employees.sql` with
-`sqlite3 -readonly employees.db .dump` from the [SQLite port of Employees](https://github.com/siara-cc/employee_db)
-([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). We used
-single quotes for the gender literals in the `CHECK` constraint and changed
-`salaries.salary` from `NUMBER` to `INTEGER` after verifying that all
-2,844,047 salaries were integers. The `DATE` columns are unchanged.
+### Run the full suite
 
-Run from the repository root with `dumps` set to the directory containing
-`sakila.sql`, `northwind.sql` and `employees.sql`. The build uses the ZoneTree
-package pinned in `Directory.Packages.props`. `UsePackages` selects the packaged
-server client. The benchmark creates fresh databases in its working directory.
+On Linux x64, install the .NET 11 SDK, Clang, the zlib development headers,
+Python 3.10+ and the `sqlite3` CLI. The build uses the ZoneTree package pinned
+in `Directory.Packages.props`. If you are testing an unreleased client,
+clone the matching [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server)
+beside this repository. The CLI automatically uses that checkout when
+present and the pinned client package otherwise.
+
+Run [bench-import.py](../scripts/bench-import.py) from the repository root
+on an idle machine. It downloads about 76 MiB on the first run, prepares
+the three dumps and publishes the native CLI under `.tmp/import-bench/`.
+Downloads, exports and compilation all finish before timing starts.
 
 ```bash
-repo=$PWD
-dumps=$(realpath "$dumps")
-mkdir -p .tmp/codex
-build=$(mktemp -d "$repo/.tmp/codex/import-XXXXXX")
-rsync -aR --exclude=bin --exclude=obj .editorconfig LICENSE README.md \
-  Directory.*.props src/ZoneTree.Sql tools/ZoneTree.Sql.Cli "$build/source/"
-(
-  set -e
-  cd "$build"
-  mkdir temp
-  export TMPDIR="$build/temp"
-  dotnet publish source/tools/ZoneTree.Sql.Cli -c Release -r linux-x64 \
-    -p:UsePackages=true --disable-build-servers -p:UseSharedCompilation=false -o "$build/cli"
-  python3 "$repo/scripts/bench-import.py" --runs 9 --ztsql "$build/cli/ztsql" \
-    "$dumps/sakila.sql" "$dumps/northwind.sql" "$dumps/employees.sql"
-)
+python3 scripts/bench-import.py
 ```
 
-The script reports disk usage for the timed imports. By default, each
-memory pass uses the same run count as the timer. `--memory-runs` sets it
-independently. Use `--memory-runs 0` to skip both memory passes.
+The runner prints the individual times, medians and disk usage, then
+reports peak memory and allocations in separate passes. Each pass runs
+nine times per engine per dump, with a fresh database for every import.
+For a single timing and disk check per engine and dump, run
+
+```bash
+python3 scripts/bench-import.py --runs 1 --memory-runs 0
+```
+
+Set `--memory-runs` to a positive number to control the memory passes independently.
+
 Peak total and file cache require Linux cgroup v2 with
 `memory.peak` and a working `systemd-run --user --scope`. Peak RSS uses
 GNU or BusyBox `time` on Linux. Allocation profiling uses
-`ztsql --memory-stats` and glibc's `libmemusage.so` for sqlite3.
+`ztsql --memory-stats` and glibc's `libmemusage.so` for sqlite3. The
+runner reports unavailable metrics. The section timings and small
+queries below are separate diagnostics.
 
-To repeat only the Employees peak-memory measurements, run the
-following in the build directory with the same variables as above.
+After running the suite, repeat only the Employees peak-memory measurements
+from the repository root with the published CLI.
 
 ```bash
-python3 "$repo/scripts/bench-import.py" --footprint-only --runs 9 \
-  --ztsql "$build/cli/ztsql" "$dumps/employees.sql"
+(
+  repo=$PWD
+  work="$repo/.tmp/import-bench"
+  cd "$work" || exit 1
+  TMPDIR="$work/temp" python3 "$repo/scripts/bench-import.py" --footprint-only \
+    --runs 9 --ztsql "$work/cli/ztsql" dumps/employees.sql
+)
 ```
+
+### Sample databases and preparation
+
+[fetch-import-dumps.py](../scripts/fetch-import-dumps.py) downloads pinned
+SQLite databases and checks the SHA-256 of each download and each generated
+SQL file. It reuses matching dumps and refuses to overwrite a different
+file. The three dumps occupy about 304 MiB under the ignored `.tmp/`
+directory. If an export checksum differs, check both `sqlite3 --version`
+and `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`. We used
+SQLite 3.53.4 for both.
+
+All three dumps set `PRAGMA foreign_keys=OFF` and use one transaction per
+file with one literal `INSERT` per row. The script reproduces the inputs
+used for the results above.
+
+| Source | Preparation |
+| --- | --- |
+| [Sakila, Bradley Grant](https://github.com/bradleygrant/sakila-sqlite3) ([license](https://github.com/bradleygrant/sakila-sqlite3/blob/main/LICENSE)) | Export with `sqlite3 .dump`. Compare the text column `cu.active` with `'1'` in the `customer_list` view. |
+| [Northwind, JP White](https://github.com/jpwhite3/northwind-SQLite3) ([license](https://github.com/jpwhite3/northwind-SQLite3/blob/main/LICENSE)) | Export the 13 user tables and their data with Python's `sqlite3.Connection.iterdump()`. Omit the 17 views and the `sqlite_sequence` restoration block. |
+| [Employees, siara-cc](https://github.com/siara-cc/employee_db) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) | Decompress and export with `sqlite3 .dump`. Single-quote the gender literals in the `CHECK` constraint and declare `salaries.salary` as `INTEGER`. All 2,844,047 salaries are integers. The `DATE` columns are unchanged. |
+
+The prepared Employees dump needs no `PRAGMA number_type`. For other dumps
+with bare `NUMBER` columns, see [choosing a type for NUMBER](compatibility.md#choosing-a-type-for-number).
+
+### Validation
 
 The script alternates engines and checks that each import connection reports
 `journal_mode=wal` and `synchronous=1`. After each process exits, it reopens
