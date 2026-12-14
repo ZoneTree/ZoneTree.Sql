@@ -26,6 +26,8 @@ internal sealed class IndexJoinOp : Operator
 
   readonly VExpr[] keys;
 
+  readonly Vector[] values;
+
   readonly KeyColumn[] keyColumns;
 
   readonly bool rowidKey;
@@ -54,13 +56,17 @@ internal sealed class IndexJoinOp : Operator
 
   DataChunk inner;
 
-  readonly int[] outerRowOf = new int[DataChunk.DefaultCapacity];
+  int[] outerRowOf;
 
   readonly Queue<DataChunk> pending = new();
 
   readonly Stack<DataChunk> free = new();
 
   DataChunk returned;
+
+  DataChunk countBatch;
+
+  long pendingMatches;
 
   /// <param name="outer">The operator whose rows drive the lookups.</param>
   /// <param name="table">The inner table.</param>
@@ -76,6 +82,7 @@ internal sealed class IndexJoinOp : Operator
     this.table = table;
     this.index = index;
     this.keys = keys;
+    values = new Vector[keys.Length];
     this.unique = unique;
     this.filter = filter;
     rowidKey = index == null && table.IsRowidTable;
@@ -92,6 +99,16 @@ internal sealed class IndexJoinOp : Operator
 
   public Operator Outer => outer;
 
+  /// <summary>For a plain COUNT(*), each visible entry contributes one row with no columns.</summary>
+  public bool TryCountOnly()
+  {
+    if (filter != null || index != null && !covering)
+      return false;
+    Types = [];
+    countBatch = NewChunk(Types);
+    return true;
+  }
+
   public override IEnumerable<Operator> Children => [outer];
 
   protected override void OpenCore(ExecContext context)
@@ -99,6 +116,7 @@ internal sealed class IndexJoinOp : Operator
     codec ??= new TableCodec(table);
     outer.Open(context);
     pending.Clear();
+    pendingMatches = 0;
     if (!unique || index != null && !index.Unique)
     {
       if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction))
@@ -126,7 +144,7 @@ internal sealed class IndexJoinOp : Operator
       free.Push(returned);
       returned = null;
     }
-    while (pending.Count == 0)
+    while (pending.Count == 0 && pendingMatches == 0)
     {
       var chunk = outer.Next(context);
       if (chunk == null)
@@ -134,37 +152,71 @@ internal sealed class IndexJoinOp : Operator
       if (chunk.Count > 0)
         Join(chunk, context);
     }
+    if (countBatch != null)
+    {
+      countBatch.Count = (int)Math.Min(pendingMatches, DataChunk.DefaultCapacity);
+      pendingMatches -= countBatch.Count;
+      return countBatch;
+    }
     returned = pending.Dequeue();
     return returned;
   }
 
-  /// <summary>Looks up every row of an outer chunk; queues the joined rows.</summary>
+  /// <summary>Probes one outer chunk and either counts matches or queues joined rows.</summary>
   void Join(DataChunk chunk, ExecContext context)
   {
     var tx = context.Transaction;
-    var values = new Vector[keys.Length];
     for (var k = 0; k < keys.Length; ++k)
       values[k] = keys[k].Evaluate(chunk, context);
-    inner ??= NewChunk(innerTypes);
-    ResetNulls(inner);
+    if (countBatch == null)
+    {
+      outerRowOf ??= new int[DataChunk.DefaultCapacity];
+      inner ??= NewChunk(innerTypes);
+      ResetNulls(inner);
+    }
     var m = 0;
     for (var r = 0; r < chunk.Count; ++r)
     {
-      if (!WritePrefix(values, r))
+      if (!WritePrefix(r))
         continue;
       if (unique && (index == null || index.Unique))
       {
         var entryKey = builder.ToKey();
         if (tx.TryGet(in entryKey, out var entry))
-          Add(chunk, r, in entryKey, entry, ref m, context);
+        {
+          if (countBatch != null)
+            ++pendingMatches;
+          else
+            Add(chunk, r, in entryKey, entry, ref m, context);
+        }
         continue;
       }
       var lower = builder.ToKey();
+      // Consecutive integer probes cover exactly one range. Only a count can
+      // combine them without tracking which outer row owns each match.
+      if (countBatch != null && keys.Length == 1 && keys[0].Type == SqlType.Integer)
+      {
+        var end = IntegerRunEnd(values[0], r, chunk.Count, keyColumns[0].Descending);
+        if (end != r)
+        {
+          r = end;
+          WritePrefix(r);
+        }
+      }
       builder.AppendPrefixEnd();
       var upper = builder.ToKey();
       var it = iterator;
       // The iterator ends at the prefix's end: it reads no entry past it.
       it.Seek(in lower, in upper, false);
+      if (countBatch != null)
+      {
+        while (it.Next())
+        {
+          if (++pendingMatches % DataChunk.DefaultCapacity == 0)
+            context.CheckCancellation();
+        }
+        continue;
+      }
       while (it.Next())
       {
         var key = it.CurrentKey;
@@ -174,8 +226,19 @@ internal sealed class IndexJoinOp : Operator
     Emit(chunk, m, context);
   }
 
+  static int IntegerRunEnd(Vector v, int row, int count, bool descending)
+  {
+    if (v.IsConstant)
+      return row;
+    var step = descending ? -1L : 1L;
+    var last = descending ? long.MinValue : long.MaxValue;
+    while (row + 1 < count && v.I64[row] != last && !v.IsNull(row + 1) && v.I64[row + 1] == v.I64[row] + step)
+      ++row;
+    return row;
+  }
+
   /// <summary>Writes the lookup key for outer row r; false when a key value is NULL, which matches nothing.</summary>
-  bool WritePrefix(Vector[] values, int r)
+  bool WritePrefix(int r)
   {
     builder.Clear();
     builder.WriteInt64(index?.StorageId ?? table.StorageId);
@@ -251,10 +314,12 @@ internal sealed class IndexJoinOp : Operator
 
   public override void Close()
   {
+    Array.Clear(values);
     outer.Close();
     ReturnIterator();
   }
 
   public override string Describe() =>
-      $"INDEX JOIN {table.Name} USING {(index == null ? "PRIMARY KEY" : (covering ? "COVERING INDEX " : "INDEX ") + index.Name)} ({keys.Length} columns)";
+      $"INDEX JOIN {table.Name} USING {(index == null ? "PRIMARY KEY" : (covering ? "COVERING INDEX " : "INDEX ") + index.Name)} ({keys.Length} columns)" +
+      (countBatch == null ? "" : " COUNT ONLY");
 }

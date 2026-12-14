@@ -281,6 +281,9 @@ internal sealed class ProjectOp : Operator
     output = new DataChunk(new Vector[expressions.Length], 0);
   }
 
+  /// <summary>A projection of column references can be skipped when only the row count matters.</summary>
+  public Operator ColumnSource => expressions.All(e => e is VColumn) ? input : null;
+
   /// <summary>Maps a projected column to a scan only when skipping a row skips no expressions.</summary>
   public TableScanOp DirectScan(ref int column)
   {
@@ -792,6 +795,7 @@ internal sealed partial class GroupTable
     if (singleInt64)
     {
       var v = keyVectors[0];
+      var flat = !v.HasNulls && !v.IsConstant;
       for (var i = 0; i < count; ++i)
       {
         if (v.IsNull(i))
@@ -812,6 +816,11 @@ internal sealed partial class GroupTable
           Keys.AppendRow(keyChunk, i);
         }
         groups[i] = g;
+        // Consecutive equal keys share the lookup even when the input as a
+        // whole is unordered. The dictionary still handles later runs.
+        if (flat)
+          while (i + 1 < count && v.I64[i + 1] == key)
+            groups[++i] = g;
       }
       return;
     }
@@ -1470,6 +1479,21 @@ internal sealed partial class HashJoinOp : Operator
 
   int[] selection;
 
+  // Scans keep the original column numbering even when they decode only a
+  // few columns. Skip the unused vectors when gathering the matching pairs.
+  static void GatherMatches(Operator source, Vector[] columns, ReadOnlySpan<int> rows, DataChunk output, int offset)
+  {
+    var needed = source switch
+    {
+      TableScanOp scan => scan.Needed,
+      IndexScanOp scan => scan.Needed,
+      _ => null,
+    };
+    for (var col = 0; col < source.Types.Length; ++col)
+      if (needed == null || needed[col])
+        output.Columns[offset + col].Gather(columns[col], rows);
+  }
+
   void Probe(DataChunk chunk, ExecContext context)
   {
     var n = chunk.Count;
@@ -1490,10 +1514,8 @@ internal sealed partial class HashJoinOp : Operator
       var c = Rent();
       var leftRows = pairLeft.AsSpan(0, count);
       var rightRows = pairRight.AsSpan(0, count);
-      for (var col = 0; col < leftWidth; ++col)
-        c.Columns[col].Gather(chunk.Columns[col], leftRows);
-      for (var col = 0; col < right.Types.Length; ++col)
-        c.Columns[leftWidth + col].Gather(build.Columns[col], rightRows);
+      GatherMatches(left, chunk.Columns, leftRows, c, 0);
+      GatherMatches(right, build.Columns, rightRows, c, leftWidth);
       c.Count = count;
       if (residual != null)
       {

@@ -668,6 +668,14 @@ internal sealed partial class Planner
   HashAggregateOp BuildHashAggregate(LogicalAggregate a)
   {
     var input = BuildOperator(a.Input);
+    // Join reordering can leave a projection that restores the original column order.
+    // COUNT(*) alone needs only the number of matches, including duplicate keys.
+    if (a.GroupBy.Count == 0 && a.Aggregates is [{ Function.IsCountStar: true, Distinct: false, Filter: null, OrderBy: null }])
+    {
+      var source = input is ProjectOp project ? project.ColumnSource : input;
+      if (source is IndexJoinOp join && join.TryCountOnly())
+        input = join;
+    }
     var specs = a.Aggregates.Select(x => new HashAggregateOp.AggregateSpec
     {
       Function = x.Function,

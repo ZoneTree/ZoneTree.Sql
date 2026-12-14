@@ -402,6 +402,13 @@ sealed class SumDecimalState(bool average) : AggregateState
 
   long[] counts = [];
 
+  public override bool TryReset()
+  {
+    Array.Clear(sums);
+    Array.Clear(counts);
+    return true;
+  }
+
   protected override void Grow(int capacity)
   {
     Array.Resize(ref sums, capacity);

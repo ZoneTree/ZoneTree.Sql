@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
@@ -349,9 +350,7 @@ internal sealed class TableScanOp : Operator
 
   readonly bool expectLarge;
 
-  readonly int singleSlot = -1;
-
-  readonly int singleOrdinal;
+  readonly (int Ordinal, int Slot)[] fixedColumns;
 
   readonly int leadingInteger = -1;
 
@@ -403,33 +402,48 @@ internal sealed class TableScanOp : Operator
       types.Add(SqlType.Integer);
     Types = [.. types];
     anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
-    // A single stored numeric column, optionally with a leading integer key.
-    // Neither case needs to walk the remainder of the key or the row layout.
+    // Resolve fixed-width fields once, optionally alongside a leading integer key.
     if (!emitRowRefs && anyStoredNeeded)
     {
       var first = table.Key[0];
       if (first.Ordinal >= 0 && needed[first.Ordinal] && first.Collation == Collation.Binary &&
           Types[first.Ordinal] == SqlType.Integer)
         leadingInteger = first.Ordinal;
-      var ordinal = -1;
-      for (var i = 0; i < needed.Length; ++i)
-      {
-        if (!needed[i] || i == leadingInteger)
-          continue;
-        if (ordinal >= 0)
-        {
-          ordinal = -1;
-          break;
-        }
-        ordinal = i;
-      }
-      if (ordinal >= 0 && ordinal < table.Columns.Length && Types[ordinal].Physical() is PhysicalType.Int64 or PhysicalType.Double)
-      {
-        singleOrdinal = ordinal;
-        singleSlot = table.LayoutPositionOfOrdinal[ordinal];
-      }
+      fixedColumns = FixedColumns();
     }
   }
+
+  (int Ordinal, int Slot)[] FixedColumns()
+  {
+    var columns = new List<(int, int)>();
+    for (var i = 0; i < needed.Length; ++i)
+    {
+      if (!needed[i] || i == leadingInteger)
+        continue;
+      // Rowids, other key components and variable-length fields need the full decoder.
+      if (i >= table.Columns.Length || table.LayoutPositionOfOrdinal[i] < 0 || Types[i].Physical() == PhysicalType.Bytes)
+        return null;
+      columns.Add((i, table.LayoutPositionOfOrdinal[i]));
+    }
+    return columns.Count == 0 ? null : [.. columns];
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  static void ReadFixed(in RowReader row, int slot, Vector vector, int n)
+  {
+    if (row.IsNull(slot))
+      vector.SetNull(n);
+    else if (vector.I64 != null)
+      vector.I64[n] = row.GetInt64(slot);
+    else if (vector.F64 != null)
+      vector.F64[n] = row.GetDouble(slot);
+    else if (vector.Dec != null)
+      vector.Dec[n] = row.GetDecimal(slot);
+    else
+      vector.Guids[n] = row.GetGuid(slot);
+  }
+
+  public bool[] Needed => needed;
 
   public TableDef Table => table;
 
@@ -623,9 +637,15 @@ internal sealed class TableScanOp : Operator
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
     var keys = buffer.Keys;
     var values = buffer.Values;
-    var single = singleSlot < 0 ? null : output.Columns[singleOrdinal];
-    var leading = single != null && leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
+    // Keep the first field in locals so a single-column scan needs no per-row lookup.
+    var firstSlot = fixedColumns == null ? -1 : fixedColumns[0].Slot;
+    var firstVector = fixedColumns == null ? null : output.Columns[fixedColumns[0].Ordinal];
+    var leading = fixedColumns != null && leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
     var canSkip = topSlot >= 0 || Comparisons != null;
+    // A finite cache budget needs the per-row byte accounting in the regular loop.
+    var readInt64 = !canSkip && leading == null && fixedColumns is { Length: 1 } &&
+        firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
+        cacheBudget is 0 or long.MaxValue;
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -647,6 +667,12 @@ internal sealed class TableScanOp : Operator
         if (StoreKey.Compare(in keys[0], in upper) >= 0)
           first = 1;
       }
+      if (readInt64)
+      {
+        var copied = table.Layout.ReadInt64Column(values.AsSpan(first, read - first), firstSlot, firstVector.I64.AsSpan(n));
+        first += copied;
+        n += copied;
+      }
       var tx = context.Transaction;
       for (var i = first; i < read; ++i)
       {
@@ -656,17 +682,17 @@ internal sealed class TableScanOp : Operator
           cachedBytes += value.Length + 16;
         if (canSkip && SkipRow(value))
           continue;
-        if (single != null && RowLayout.ReadVersion(value, out var header) == table.Layout.Version)
+        if (fixedColumns != null && RowLayout.ReadVersion(value, out var header) == table.Layout.Version)
         {
           if (leading != null)
             leading[n] = codec.LeadingInteger(in key);
           var row = new RowReader(value, table.Layout, header);
-          if (row.IsNull(singleSlot))
-            single.SetNull(n);
-          else if (single.I64 != null)
-            single.I64[n] = row.GetInt64(singleSlot);
-          else
-            single.F64[n] = row.GetDouble(singleSlot);
+          ReadFixed(in row, firstSlot, firstVector, n);
+          for (var c = 1; c < fixedColumns.Length; ++c)
+          {
+            var (ordinal, slot) = fixedColumns[c];
+            ReadFixed(in row, slot, output.Columns[ordinal], n);
+          }
           ++n;
           continue;
         }
@@ -808,6 +834,8 @@ internal sealed class IndexScanOp : Operator
   }
 
   public IndexDef Index => index;
+
+  public bool[] Needed => needed;
 
   protected override void OpenCore(ExecContext context)
   {

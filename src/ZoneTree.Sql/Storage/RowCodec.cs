@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Storage;
@@ -76,6 +77,31 @@ internal sealed class RowLayout
   }
 
   public int PositionOf(int columnId) => Array.IndexOf(ColumnIds, columnId);
+
+  /// <summary>
+  /// Copies a run of non-null INTEGER, TIME or TIMESTAMP values at one fixed offset.
+  /// The caller resumes normal decoding at the first row that needs a different layout,
+  /// an extra bitmap for out-of-row values, or a null flag in the result.
+  /// </summary>
+  public int ReadInt64Column(ReadOnlySpan<byte[]> rows, int slot, Span<long> output)
+  {
+    // The format byte and a single-byte schema version precede the null bitmap.
+    var version = Version;
+    if (version >= 128)
+      return 0;
+    const int header = 2;
+    var at = header + NullBytes + Slots[slot];
+    var nullByte = header + (slot >> 3);
+    var bit = 1 << (slot & 7);
+    for (var i = 0; i < rows.Length; ++i)
+    {
+      var row = rows[i];
+      if (row[1] != version || (row[0] & Overflow.RowFlag) != 0 || (row[nullByte] & bit) != 0)
+        return i;
+      output[i] = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(at));
+    }
+    return rows.Length;
+  }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static int VarIntLength(uint value)
@@ -364,7 +390,10 @@ internal readonly ref struct RowReader
 
   public decimal GetDecimal(int position)
   {
-    var at = row.AsSpan(fixedStart + layout.Slots[position]);
+    var at = row.AsSpan(fixedStart + layout.Slots[position], 16);
+    // The four stored words are already in the order the decimal constructor expects.
+    if (BitConverter.IsLittleEndian)
+      return new decimal(MemoryMarshal.Cast<byte, int>(at));
     Span<int> bits = stackalloc int[4];
     bits[0] = BinaryPrimitives.ReadInt32LittleEndian(at);
     bits[1] = BinaryPrimitives.ReadInt32LittleEndian(at[4..]);

@@ -79,6 +79,58 @@ public sealed class JoinOrderTests
   }
 
   [Test]
+  public void CountOnlyIndexJoinPreservesNullsGapsAndDuplicateProbes()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE probes (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("CREATE INDEX item_key ON items(k)");
+    s.Execute("INSERT INTO items SELECT value, value - 3000 FROM generate_series(1,6000)");
+    s.Execute("INSERT INTO items SELECT value, 1 FROM generate_series(6001,8100)");
+    s.Execute("INSERT INTO items VALUES (8101, ?), (8102, ?)", long.MaxValue, long.MinValue);
+    s.Execute("INSERT INTO probes VALUES (1,-2),(2,-1),(3,NULL),(4,0),(5,1),(6,1),(7,3),(8,7),(9,8),(10,?),(11,?),(12,100000)",
+        long.MaxValue, long.MinValue);
+    s.Execute("ANALYZE");
+    const string join = " FROM items i JOIN probes p ON i.k = p.k";
+    const string sql = "SELECT count(*)" + join;
+    var plan = Leaves(s, sql);
+    Assert.That(plan, Has.Some.EndsWith("COUNT ONLY"), string.Join("\n", plan));
+    // Ten matching probes, two of which each find 2,100 additional rows.
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(4210L));
+    s.Execute("BEGIN");
+    s.Execute("DELETE FROM items WHERE id = 3001");
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(4208L));
+    s.Execute("ROLLBACK");
+    s.QueryMemoryLimit = 1024 * 1024;
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(4210L));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FILTER (WHERE p.id = 5)" + join), Is.EqualTo(2101L));
+    Assert.That(s.ExecuteScalar(sql + " WHERE i.id > 8100"), Is.EqualTo(2L));
+    Assert.That(s.ExecuteScalar(sql + " WHERE i.id = p.id"), Is.EqualTo(0L));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM (SELECT i.k" + join + " GROUP BY i.k)"), Is.EqualTo(9L));
+  }
+
+  [Test]
+  public void CountOnlyIndexJoinFollowsDescendingKeyOrder()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE probes (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("INSERT INTO probes VALUES (1,9),(2,8),(3,7),(4,5),(5,?),(6,?)", long.MinValue, long.MaxValue);
+    s.Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, k INTEGER)");
+    s.Execute("CREATE INDEX item_key ON items(k DESC)");
+    s.Execute("INSERT INTO items SELECT value, value FROM generate_series(1,5000)");
+    s.Execute("INSERT INTO items VALUES (5001, ?), (5002, ?)", long.MinValue, long.MaxValue);
+    s.Execute("ANALYZE");
+    const string sql = "SELECT count(*) FROM probes p JOIN items i ON p.k = i.k";
+    var plan = Leaves(s, sql);
+    Assert.That(plan, Has.Some.EndsWith("COUNT ONLY"), string.Join("\n", plan));
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(6L));
+    s.Execute("DELETE FROM items WHERE id <= 9 OR id > 5000");
+    Assert.That(s.ExecuteScalar(sql), Is.EqualTo(0L));
+  }
+
+  [Test]
   public void UniqueIndexJoinReadsCompositePrimaryKeyFromTheEntryValue()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();
@@ -91,6 +143,10 @@ public sealed class JoinOrderTests
     var plan = Leaves(s, sql);
     Assert.That(plan, Has.Some.StartsWith("INDEX JOIN items USING COVERING INDEX item_key"), string.Join("\n", plan));
     Assert.That(s.ExecuteScalar(sql), Is.EqualTo(104L));
+    const string count = "SELECT count(*) FROM digits d JOIN items i ON i.k = d.n WHERE d.n = ?";
+    Assert.That(Leaves(s, count), Has.Some.EndsWith("COUNT ONLY"));
+    Assert.That(s.ExecuteScalar(count, 3), Is.EqualTo(1L));
+    Assert.That(s.ExecuteScalar(count, 0), Is.EqualTo(0L));
   }
 
   [Test]

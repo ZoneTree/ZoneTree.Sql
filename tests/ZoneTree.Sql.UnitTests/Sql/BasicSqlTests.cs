@@ -156,6 +156,100 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void SingleIntegerProjectionResumesAtNullOverflowAndOlderRows()
+  {
+    Exec("""
+      CREATE TABLE samples (id INTEGER PRIMARY KEY, note TEXT, a INTEGER, b INTEGER,
+          c INTEGER, d INTEGER, e INTEGER, f INTEGER, g INTEGER)
+      """);
+    Exec("INSERT INTO samples (id) VALUES (4098)");
+    // The projected column uses the second byte of the null bitmap.
+    Exec("ALTER TABLE samples ADD COLUMN reading INTEGER DEFAULT 93");
+    Exec("INSERT INTO samples (id, reading) SELECT value, -value FROM generate_series(1,4100) WHERE value <> 4098");
+    Exec("UPDATE samples SET reading = NULL WHERE id = 21");
+    Exec("UPDATE samples SET note = ? WHERE id = 2055", new string('x', 50000));
+    using var q = Session.Prepare("SELECT reading FROM samples");
+    for (var pass = 0; pass < 2; ++pass)
+    {
+      var id = 0;
+      while (q.Step())
+      {
+        ++id;
+        if (id == 21)
+          Assert.That(q.GetValue(0).IsNull, Is.True);
+        else
+          Assert.That(q.GetInt64(0), Is.EqualTo(id == 4098 ? 93 : -id));
+      }
+      Assert.That(id, Is.EqualTo(4100));
+      q.Reset();
+    }
+  }
+
+  [Test]
+  public void FixedWidthProjectionReadsMixedLayoutsAndPreservesDecimalBits()
+  {
+    Exec("CREATE TABLE readings (id INTEGER, seq INTEGER, note TEXT, amount DECIMAL, tag UUID, PRIMARY KEY (id, seq))");
+    Exec("INSERT INTO readings VALUES (1, 1, 'old', 1.25, NULL)");
+    Exec("ALTER TABLE readings ADD COLUMN factor REAL DEFAULT 2.5");
+    var tag = Guid.Parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+    const decimal amount = -123456789012345678901234.5670m;
+    Exec("INSERT INTO readings VALUES (2, 1, ?, ?, ?, NULL), (3, 1, NULL, NULL, NULL, 0.5)",
+        new string('x', 50000), amount, tag);
+    using var q = Session.Prepare("SELECT id, factor, tag, amount FROM readings ORDER BY id, seq");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetDouble(1), Is.EqualTo(2.5));
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.GetDecimal(3), Is.EqualTo(1.25m));
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(2));
+    Assert.That(q.GetValue(1).IsNull, Is.True);
+    Assert.That(q.GetValue(2).Guid, Is.EqualTo(tag));
+    Assert.That(decimal.GetBits(q.GetDecimal(3)), Is.EqualTo(decimal.GetBits(amount)));
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetDouble(1), Is.EqualTo(0.5));
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.GetValue(3).IsNull, Is.True);
+    Assert.That(q.Step(), Is.False);
+  }
+
+  [Test]
+  public void JoinedDecimalGroupsCombineSeparatedRunsAndResetBetweenExecutions()
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("CREATE TABLE accounts (id INTEGER PRIMARY KEY, label TEXT)");
+    Exec("INSERT INTO accounts VALUES (1,'a'),(2,'b'),(3,'c')");
+    Exec("CREATE TABLE payments (id INTEGER PRIMARY KEY, account INTEGER, note TEXT, amount DECIMAL(8,2))");
+    Exec("""
+      INSERT INTO payments VALUES (1,1,'a',1.25),(2,1,'b',2.50),(3,2,'c',NULL),
+        (4,1,'d',-0.75),(5,NULL,'e',100),(6,3,'f',5),(7,4,'g',50)
+      """);
+    using var q = Session.Prepare("""
+      SELECT a.id, SUM(p.amount), AVG(p.amount)
+      FROM accounts a JOIN payments p ON a.id = p.account GROUP BY a.id ORDER BY a.id
+      """);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(1));
+    Assert.That(q.GetDecimal(1), Is.EqualTo(3m));
+    Assert.That(q.GetDecimal(2), Is.EqualTo(1m));
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(2));
+    Assert.That(q.GetValue(1).IsNull, Is.True);
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetDecimal(1), Is.EqualTo(5m));
+    Assert.That(q.Step(), Is.False);
+    q.Reset();
+    Exec("UPDATE payments SET amount = NULL WHERE account = 1");
+    Exec("UPDATE payments SET amount = 0.25 WHERE account = 2");
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetValue(1).IsNull, Is.True);
+    Assert.That(q.GetValue(2).IsNull, Is.True);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetDecimal(1), Is.EqualTo(0.25m));
+    Assert.That(q.GetDecimal(2), Is.EqualTo(0.25m));
+  }
+
+  [Test]
   public void StoredComparisonsRebindAndSkipEmptyBatches()
   {
     Exec("CREATE TABLE readings (id INTEGER PRIMARY KEY, day DATE, score INTEGER)");

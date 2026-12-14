@@ -863,9 +863,14 @@ phase 5.
 - **Algorithms:**
   - index nested loop when the inner side has an index on the join key and the outer side is small (most
     OLTP joins). A covering index supplies the inner columns directly when it covers every key,
-    filter and result column needed from that table.
+    filter and result column needed from that table. For a plain `COUNT(*)`, the final index join
+    can count visible primary key or covering index entries without building joined rows. The plan
+    shows `COUNT ONLY` when no remaining predicate or expression needs those rows.
+    For a single integer lookup column, consecutive probes in index order share one bounded scan
+    within a batch. A gap, duplicate or null ends the run, so repeated keys retain their multiplicity.
   - hash join otherwise, building the smaller side. The in-memory join reuses two arrays of row
-    positions for matching pairs and gathers each output column in batches.
+    positions for matching pairs. When an input is a table or index scan, the join gathers
+    only the columns the scan was asked to read.
   - merge join when both inputs arrive ordered on the key, which ordered LSM scans make cheap.
   - nested loop for joins without an equality.
 
@@ -1008,10 +1013,17 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 | `Spool`, `Materialize`, `RecursiveCte` | CTE reuse, Halloween protection (§8.5), the working table of a recursive CTE |
 | `Insert`, `Update`, `Delete` sinks | Constraints (§5.3), index maintenance (§2.5), the undo log (§5.2), `RETURNING` |
 
-**Table scans** can read a single stored integer, boolean, date, time, timestamp or real column
-directly into its result vector. For example, `AVG(salary)` needs neither component of a primary
-key on `(emp_id, from_date)`. If the query also needs the leading integer key, the scan
-reads `emp_id` and skips `from_date`.
+**Table scans** resolve the positions of requested fixed-width fields once and read those fields
+directly into result vectors. For example, a scan of customer IDs and decimal payment amounts
+can skip the payment key and all other fields. If the query also needs the leading integer key
+of a primary key on `(emp_id, from_date)`, the scan reads `emp_id` and skips `from_date`.
+Older row layouts, variable-length projections and writes use the full row decoder.
+
+When a scan needs just one stored `INTEGER`, `TIME` or `TIMESTAMP`, it can copy values
+from the same byte offset across a batch. This requires a single-byte schema version,
+no early filter or sort cutoff, and a disabled or unlimited scan cache budget. The
+regular loop resumes at the first null, layout change or extra bitmap for out-of-row
+values. Both paths feed the same typed vector to the next operator.
 
 When a scan needs the key, `WITH EARLY FILTER` in the plan means the scan first checks simple
 comparisons on stored integer, boolean or temporal columns. Each comparison uses a literal or
@@ -1026,6 +1038,11 @@ with the previous one, including across chunk boundaries. It retains one result 
 until the scan finishes. Parallel workers scan consecutive key ranges, so only the last
 group of one range and the first group of the next can need merging. With a query memory
 limit, the operator uses hash grouping to support spilling (§9.5).
+
+**Hash aggregation** can also reuse one lookup for a run of equal integer keys in a batch
+without nulls. The hash table retains earlier groups, so the same key can recur anywhere
+in the input. Repeated serial executions of decimal sums and averages clear and reuse
+the arrays of group totals and counts.
 
 ### 9.5 Memory and spilling
 
