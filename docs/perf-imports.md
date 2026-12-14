@@ -7,13 +7,13 @@ unrounded median times, using sqlite3 as the baseline.
 
 | Dump | Rows | ztsql | sqlite3 | ztsql time vs. sqlite3 |
 | --- | ---: | ---: | ---: | ---: |
-| Sakila | 46,273 | 196 ms | 126 ms | 70 ms more (55.5%) |
-| Northwind | 625,890 | 886 ms | 1,169 ms | 284 ms less (24.3%) |
-| Employees | 3,919,015 | 4,309 ms | 5,530 ms | 1,221 ms less (22.1%) |
+| Sakila | 46,273 | 178 ms | 126 ms | 52 ms more (40.9%) |
+| Northwind | 625,890 | 738 ms | 1,170 ms | 431 ms less (36.9%) |
+| Employees | 3,919,015 | 4,055 ms | 5,524 ms | 1,468 ms less (26.6%) |
 
 ztsql finished sooner on Northwind and Employees. For both dumps,
 even the slowest ztsql run took less time than the fastest sqlite3 run.
-Across the full Employees import, ztsql processed about 910,000 rows
+Across the full Employees import, ztsql processed about 966,000 rows
 per second and sqlite3 processed 709,000. SQLite finished sooner on
 Sakila, the smallest dump.
 
@@ -26,7 +26,7 @@ Northwind it used 2.47× and 2.67× as much space as SQLite, respectively.
 | --- | ---: | ---: | ---: | ---: |
 | Sakila | 13.34 | 5.41 | 13.30 | 5.41 |
 | Northwind | 62.11 | 23.29 | 62.07 | 23.29 |
-| Employees | 159.89 | 238.40 | 159.83 | 238.39 |
+| Employees | 159.89 | 238.39 | 159.84 | 238.39 |
 
 Each value is the median of the nine timed imports. We measured after
 the CLI exited, outside the timer and before reopening the database.
@@ -45,7 +45,7 @@ occupied 124.20 MiB. We requested no extra compaction or checkpoint.
 
 ## Import memory
 
-On Employees, **peak total memory was 1.92× as high for ztsql as for
+On Employees, **peak total memory was 1.74× as high for ztsql as for
 sqlite3**. The process RSS figures alone miss most of SQLite's footprint.
 Linux also caches pages from the input, database and WAL files. These
 peaks include cache used during import, even for files removed at close.
@@ -53,11 +53,11 @@ Each value is the median of nine peak-memory trials through shutdown.
 
 | Dump | CLI | Peak total (MiB) | Peak file cache, sampled (MiB) | Peak process RSS (MiB) |
 | --- | --- | ---: | ---: | ---: |
-| Sakila | ztsql | 95.32 | 17.73 | 93.73 |
-| Sakila | sqlite3 | 19.84 | 15.30 | 8.10 |
-| Northwind | ztsql | 388.32 | 98.68 | 302.34 |
-| Northwind | sqlite3 | 88.23 | 83.36 | 6.66 |
-| Employees | ztsql | 1,460.20 | 511.88 | 954.27 |
+| Sakila | ztsql | 74.60 | 17.73 | 72.23 |
+| Sakila | sqlite3 | 19.84 | 15.30 | 8.09 |
+| Northwind | ztsql | 317.95 | 98.68 | 231.81 |
+| Northwind | sqlite3 | 88.24 | 83.36 | 6.68 |
+| Employees | ztsql | 1,319.52 | 512.14 | 813.51 |
 | Employees | sqlite3 | 758.99 | 741.73 | 6.95 |
 
 **Peak total** is the Linux [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
@@ -84,13 +84,17 @@ the allocation pass enables the profilers or forces a GC.
 
 | Metric | Sakila | Northwind | Employees |
 | --- | ---: | ---: | ---: |
-| ztsql cumulative managed allocations | 123.15 | 903.97 | 3,207.68 |
+| ztsql cumulative managed allocations | 77.41 | 327.44 | 2,473.26 |
 | sqlite3 cumulative native heap allocations | 138.41 | 1,724.98 | 2,230.89 |
-| ztsql live managed heap after close and GC | 5.25 | 2.10 | 1.70 |
+| ztsql live managed heap after close and GC | 5.48 | 2.72 | 4.52 |
 | sqlite3 peak native heap | 3.18 | 2.22 | 2.22 |
 
+Across the nine Employees trials, ztsql allocated between 2,228.28 and
+2,478.81 MiB. Its median was 10.9% higher than SQLite's. The two counters
+cover different heaps.
+
 **Cumulative allocations** count bytes over the life of each CLI, including
-memory allocated and freed repeatedly. The counters cover different heaps.
+memory allocated and freed repeatedly.
 ztsql uses [GC.GetTotalAllocatedBytes](https://learn.microsoft.com/en-us/dotnet/api/system.gc.gettotalallocatedbytes)
 across all managed threads. For sqlite3, glibc's
 [libmemusage](https://man7.org/linux/man-pages/man1/memusage.1.html) tracks
@@ -106,6 +110,7 @@ server will retain.
 
 We published ztsql from this repository with the ZoneTree 2.2.3 NuGet
 package using .NET 11 Native AOT (Release, Linux x64, workstation GC).
+We built the matching client package locally from ZoneTree.Sql.Server.
 The machine had an Intel Core Ultra 7 265KF (20 cores), NVMe storage
 and SQLite 3.53.4.
 
@@ -175,15 +180,18 @@ sessions could do during the import.
 For local SQL files, ztsql groups consecutive single-line `INSERT` statements
 inside an explicit transaction. A batch ends at 256 statements or 262,144
 characters. For batches of at least 32 statements, ztsql can prepare one
-parameterized `INSERT` and reuse it for rows with the same target and column
-order. Up to four workers read literals into reusable buffers. Common dates
-and timestamps are validated directly from the SQL text. More complex SQL
-goes through the full parser and binder.
+parameterized `INSERT` and reuse it across consecutive batches with the
+same target and column order. Up to four workers read literals directly
+from reusable text buffers. This avoids allocating a SQL string and a
+syntax tree for each typical dump row. Common dates and timestamps are
+validated directly from the SQL text. More complex SQL goes through the
+full parser and binder.
 
 The session executes statements in file order, preserving the order of
 constraint checks, triggers and errors. After 4,096 direct writes, the
 transaction can send storage writes to background workers, including
-inserts that check for an existing key.
+inserts that check for an existing key. The transaction reuses pending
+write dictionaries and pooled arrays once workers finish with them.
 
 * **ZoneTree.Sql** uses [optimistic MVCC](design.md#5-transactions) by default.
   Readers can keep their snapshots while other sessions write. Writers can
@@ -225,35 +233,35 @@ the rows need not add up to the full import time.
 
 | Section | ztsql | sqlite3 |
 | --- | ---: | ---: |
-| Sakila, startup | 34.6 ms | 7.3 ms |
-| Sakila, tables, rows, views and triggers | 72.7 ms | 82.2 ms |
-| Sakila, 24 secondary indexes | 50.4 ms | 14.2 ms |
-| Sakila, commit | 11.0 ms | 11.9 ms |
-| Sakila, close | 31.5 ms | 1.1 ms |
-| Northwind, startup | 35.3 ms | 7.3 ms |
-| Northwind, through the `Order Details` schema | 8.1 ms | 1.4 ms |
-| Northwind, `Order Details` inserts | 725.7 ms | 1,068.6 ms |
-| Northwind, remaining tables starting with `Orders` | 48.9 ms | 35.5 ms |
-| Northwind, commit | 15.4 ms | 40.5 ms |
+| Sakila, startup | 35.1 ms | 7.0 ms |
+| Sakila, tables, rows, views and triggers | 61.0 ms | 84.1 ms |
+| Sakila, 24 secondary indexes | 52.4 ms | 14.9 ms |
+| Sakila, commit | 12.9 ms | 11.9 ms |
+| Sakila, close | 31.6 ms | 1.1 ms |
+| Northwind, startup | 36.4 ms | 7.7 ms |
+| Northwind, through the `Order Details` schema | 9.1 ms | 1.5 ms |
+| Northwind, `Order Details` inserts | 615.6 ms | 1,101.2 ms |
+| Northwind, remaining tables starting with `Orders` | 52.3 ms | 36.7 ms |
+| Northwind, commit | 17.4 ms | 41.6 ms |
 | Northwind, close | 63.8 ms | 3.2 ms |
-| Employees, startup | 35.8 ms | 7.5 ms |
-| Employees, first five tables and `salaries` schema | 1,053.8 ms | 1,470.3 ms |
-| Employees, `salaries` inserts | 3,023.4 ms | 3,666.0 ms |
-| Employees, commit | 119.0 ms | 284.3 ms |
-| Employees, close | 264.4 ms | 15.6 ms |
+| Employees, startup | 35.9 ms | 7.5 ms |
+| Employees, first five tables and `salaries` schema | 1,055.7 ms | 1,474.6 ms |
+| Employees, `salaries` inserts | 2,693.1 ms | 3,744.7 ms |
+| Employees, commit | 118.5 ms | 271.5 ms |
+| Employees, close | 364.6 ms | 15.6 ms |
 
-On Sakila, ztsql loaded the tables, rows, views and triggers 9.5 ms
-sooner. Startup and close together took 58 ms longer, and building
-123,568 secondary index entries took 36 ms longer.
+On Sakila, ztsql loaded the tables, rows, views and triggers 23.1 ms
+sooner. Startup and close together took 58.6 ms longer, and building
+123,568 secondary index entries took 37.5 ms longer.
 
-On Northwind, ztsql saved 343 ms loading the 609,283 rows of
-`Order Details` and 25 ms at commit. Startup and close together took
-89 ms longer, and loading the rest of the dump took 20 ms longer.
+On Northwind, ztsql saved 486 ms loading the 609,283 rows of
+`Order Details` and 24 ms at commit. Startup and close together took
+89 ms longer. The other two loading stages took 23 ms longer in total.
 
-On Employees, ztsql saved about 643 ms on the 2,844,047 inserts into
-`salaries`, 417 ms on the first five tables and the `salaries` schema,
-and 165 ms at commit. Startup and close together took 277 ms longer.
-Closing the database took between 114 and 314 ms in ztsql.
+On Employees, ztsql saved about 1,052 ms on the 2,844,047 inserts into
+`salaries`, 419 ms on the first five tables and the `salaries` schema,
+and 153 ms at commit. Startup and close together took 377 ms longer.
+Closing the database took between 114 and 365 ms in ztsql.
 
 ## Small queries after import
 
