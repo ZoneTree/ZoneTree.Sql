@@ -320,6 +320,31 @@ public class ShellTests
   }
 
   [Test]
+  public void DumpMakesMixedNumberMappingsSelfContainedAfterReopening()
+  {
+    var create = Run(directory, null, "--bail", "-c", """
+        PRAGMA number_type = INTEGER;
+        CREATE TABLE t(id NUMBER, "number" NUMBER /* NUMBER */, PRIMARY KEY(id));
+        PRAGMA number_type = REAL;
+        ALTER TABLE t ADD COLUMN ratio NUMBER;
+        PRAGMA number_type = DECIMAL;
+        ALTER TABLE t ADD COLUMN amount NUMBER;
+        INSERT INTO t VALUES (1, 123, 2.5, 1.25);
+        """);
+    Assert.That(create.Error, Is.Empty);
+    var dump = Run(directory, null, "-r", "--bail", "-c", ".dump");
+    Assert.That(dump.Error, Is.Empty);
+    Assert.That(dump.Out, Does.Contain("id INT, \"number\" INTEGER").And.Contain("ratio REAL, amount DECIMAL")
+        .And.Contain("/* NUMBER */").And.Not.Contain("number_type"));
+    var reload = Run(null, dump.Out + """
+        PRAGMA number_type;
+        SELECT id, "number", typeof("number"), ratio, typeof(ratio), amount, typeof(amount) FROM t;
+        """, "--memory", "--bail", "-m", "list", "--no-header");
+    Assert.That(reload.Error, Is.Empty);
+    Assert.That(reload.Out, Is.EqualTo("DEFAULT\n1|123|integer|2.5|real|1.25|decimal\n"));
+  }
+
+  [Test]
   public void DumpPreservesDeletedIdsForPopulatedAndEmptyTables()
   {
     var dump = Run(null, null, "--memory", "--bail", "-c", """

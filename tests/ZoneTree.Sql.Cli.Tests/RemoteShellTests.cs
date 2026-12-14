@@ -329,6 +329,25 @@ public class RemoteShellTests
   }
 
   [Test]
+  public void NumberTypeAppliesToStreamedDdlAndStaysOnItsConnection()
+  {
+    var file = Path.Combine(directory, "salaries.sql");
+    File.WriteAllText(file, """
+        BEGIN;
+        CREATE TABLE salaries(salary NUMBER);
+        INSERT INTO salaries VALUES(91000);
+        COMMIT;
+        """);
+    var import = RunAsAdmin(null, "--bail", "-m", "list", "--no-header", "-c", "PRAGMA number_type = INTEGER",
+        "-f", file, "-c", "SELECT typeof(salary),salary FROM salaries");
+    Assert.That(import.Error, Is.Empty);
+    Assert.That(import.Out, Is.EqualTo("integer|91000\n"));
+    var fresh = RunAsAdmin(null, "--bail", "-m", "list", "--no-header", "-c", "PRAGMA number_type", "-c", ".dump");
+    Assert.That(fresh.Error, Is.Empty);
+    Assert.That(fresh.Out, Does.StartWith("DEFAULT\n").And.Contain("CREATE TABLE salaries(salary INTEGER);"));
+  }
+
+  [Test]
   public void StreamsEscapedRowsAndSqliteSequenceRestoration()
   {
     var file = Path.Combine(directory, "sqlite.sql");

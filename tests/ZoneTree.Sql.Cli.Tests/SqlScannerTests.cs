@@ -96,6 +96,14 @@ public class SqlScannerTests
       Assert.That(SqlScanner.LeadingWords("  create unique index i on t(x)", 6), Is.EqualTo(new[] { "CREATE", "UNIQUE", "INDEX", "I", "ON", "T" }));
 
   [Test]
+  public void DumpsPreviouslyStoredNumberColumnsAsDecimals()
+  {
+    const string sql = "CREATE TABLE t(number nUmBeR, x NUMBER(6), y TEXT DEFAULT 'NUMBER', CHECK(number > 0))";
+    Assert.That(SqlScanner.DumpTableSql(sql),
+        Is.EqualTo("CREATE TABLE t(number DECIMAL, x NUMBER(6), y TEXT DEFAULT 'NUMBER', CHECK(number > 0))"));
+  }
+
+  [Test]
   public void FindsGeneratedColumns()
   {
     var sql = "CREATE TABLE t (a INTEGER, \"b c\" INTEGER GENERATED ALWAYS AS (a * 2) STORED, d INTEGER AS (a + 1), " +

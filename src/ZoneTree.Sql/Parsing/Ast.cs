@@ -132,6 +132,8 @@ public sealed class DeleteStatement : Statement
 
 public sealed class TypeName : SqlNode
 {
+  internal bool IsBareNumber => Arguments.Count == 0 && Name.Equals("NUMBER", StringComparison.OrdinalIgnoreCase);
+
   /// <summary>The name as written, with multi-word names joined by one space, e.g. "DOUBLE PRECISION".</summary>
   public string Name { get; set; }
   /// <summary>The numbers in parentheses, e.g. 10 and 2 for DECIMAL(10, 2).</summary>

@@ -532,6 +532,17 @@ static class SqlScanner
     return name;
   }
 
+  /// <summary>Catalogs written before PRAGMA number_type kept the spelling
+  /// NUMBER for columns stored as DECIMAL. Make those dumps self-contained too.</summary>
+  public static string DumpTableSql(string createTable)
+  {
+    if (!createTable.Contains("NUMBER", StringComparison.OrdinalIgnoreCase))
+      return createTable;
+    var table = (CreateTableStatement)SqlParser.ParseOne(createTable);
+    return Execution.ColumnRenamer.Apply(createTable, table.Columns.Where(c => c.Type is { IsBareNumber: true })
+        .Select(c => (c.Type.Start, c.Type.End, "DECIMAL")));
+  }
+
   /// <summary>
   /// The generated columns of a CREATE TABLE statement, which an INSERT may not name: those
   /// whose definition has GENERATED, or AS followed by a parenthesis, outside parentheses.

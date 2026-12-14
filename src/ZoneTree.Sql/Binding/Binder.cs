@@ -2610,7 +2610,7 @@ internal sealed class Binder
     {
       // SQLite also accepts extra words, as in INT UNSIGNED.
       name = type.Name.Split(' ')[0];
-      if (!SqlTypes.TryParse(name, out t))
+      if (name.Equals("NUMBER", StringComparison.OrdinalIgnoreCase) || !SqlTypes.TryParse(name, out t))
         throw ZoneTreeSqlException.Error($"unknown datatype: {type.Name}");
     }
     if (t == SqlType.Decimal && type.Arguments.Count > 0)

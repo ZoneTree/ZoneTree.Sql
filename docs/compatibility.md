@@ -2,9 +2,9 @@
 
 ZoneTree.Sql accepts common type and function names from other databases so
 that a dump needs fewer edits. The embedded engine and ZoneTree.Sql.Server
-apply the same rules automatically. Columns keep a fixed type, and an
-incompatible value still fails. No new storage types or migration steps
-are required.
+apply the same rules. Columns keep a fixed type, and an incompatible
+value still fails. For a column declared as bare `NUMBER`, choose a
+[mapping for the import session](#choosing-a-type-for-number).
 
 | Source | What can stay in the SQL |
 | --- | --- |
@@ -33,8 +33,8 @@ and its `sqlite_sequence` block, even when an AUTOINCREMENT table is empty.
 ## Type names
 
 These names work in column declarations and `CAST`. The catalog keeps the
-declared spelling. The second column gives the type used for storage,
-comparisons, expression binding and `typeof()`.
+declared spelling except for bare `NUMBER` columns. The second column gives
+the type used for storage, comparisons, expression binding and `typeof()`.
 
 | Accepted names | ZoneTree.Sql type | What to expect |
 | --- | --- | --- |
@@ -43,26 +43,58 @@ comparisons, expression binding and `typeof()`.
 | `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT` | `TEXT` | All use the same text representation. |
 | `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `BYTEA`, `RAW`, `LONG RAW`, `IMAGE` | `BLOB` | Use SQL blob literals such as `X'00FF'`. A type alias does not decode a vendor's binary literal syntax. |
 | `FLOAT4`, `FLOAT8` | `REAL` | Both use 64-bit floating point. No rounding to 32 bits. |
-| `NUMBER`, `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL` | Exact decimal arithmetic within the .NET decimal range. See the limits below. |
+| `NUMBER` column | `INTEGER`, `REAL` or `DECIMAL` | Requires `PRAGMA number_type` or an explicit column type. |
+| `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL` | Always uses the declared precision and scale. |
 | `DATETIME2`, `SMALLDATETIME`, `DATETIME64` | `TIMESTAMP` | Date and time in 100 ns ticks. No stored time zone or minute rounding. |
 
-`NUMBER` alone uses the same range as an unconstrained `DECIMAL` (28 to 29
-significant digits). For `NUMBER(p,s)`, precision must be 1 through 28 and
+For `NUMBER(p,s)`, precision must be 1 through 28 and
 scale must be 0 through `p`. This ensures every value of the declared size
 fits. `NUMBER(p)` has scale zero. Assignments and casts round halfway values
 away from zero, then check for overflow. A declaration such as `NUMBER(38)`
 or `NUMBER(10,-2)` fails. Check the source range before changing it.
-
-For example, the original Employees database declares salaries as
-`NUMBER`. It can keep that spelling. The [import benchmark](perf-imports.md)
-uses `INTEGER` for those whole salaries, which takes 8 bytes per row slot
-instead of 16 for a decimal.
 
 `DATETIME2(n)` and `DATETIME64(n)` accept a single precision from 0 through
 7. The annotation does not round values. ZoneTree.Sql retains the fractional
 seconds supported by `TIMESTAMP`. Convert nanosecond values and named time
 zones explicitly before loading. Use a timestamp string such as
 `'2026-03-01 10:11:12.1234567'`.
+
+### Choosing a type for NUMBER
+
+Bare `NUMBER` gives no precision or scale. A new session rejects it in
+`CREATE TABLE` and `ALTER TABLE ... ADD COLUMN` until you choose a mapping.
+Check the source values before choosing. If two columns need different
+types, declare their types explicitly.
+
+| Setting | Use for |
+| --- | --- |
+| `PRAGMA number_type = INTEGER;` | Whole values in the signed 64-bit range |
+| `PRAGMA number_type = REAL;` | Approximate values in 64-bit floating point |
+| `PRAGMA number_type = DECIMAL;` | Exact values within the .NET decimal range, up to 28 or 29 significant digits |
+| `PRAGMA number_type = DEFAULT;` | Require an explicit choice again |
+
+`PRAGMA number_type;` returns the current setting. It lasts until you
+change it, reset the session or disconnect. Other sessions start at
+`DEFAULT`. The setting applies when the declaration executes. Existing
+columns, `NUMERIC`, `DECIMAL` and sized `NUMBER` declarations keep their
+types. `CAST(x AS NUMBER)` always uses `DECIMAL`, so stored expressions
+behave consistently across sessions.
+
+For example, the original Employees dump declares `salaries.salary` as
+`NUMBER`. All salaries are whole values. After fixing the gender check
+described [below](#what-still-needs-review), use the same integer storage
+as the [import benchmark](perf-imports.md) without editing the salary type.
+
+```sh
+ztsql --bail ./destination -c "PRAGMA number_type = INTEGER" -f employees.sql
+```
+
+The catalog and `.dump` record the resolved type, so restoring the dump
+requires no setting. When exporting an older database that stored bare
+`NUMBER` columns as decimals, `.dump` writes `DECIMAL` for those columns.
+A single-column `NUMBER PRIMARY KEY` mapped to integers is written as
+`INT PRIMARY KEY` to keep its key explicit. Use `INTEGER PRIMARY KEY`
+when you want automatic row IDs.
 
 ## Functions
 

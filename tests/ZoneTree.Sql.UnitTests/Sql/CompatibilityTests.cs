@@ -12,7 +12,7 @@ public sealed class CompatibilityTests : SqlTestBase
         "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT");
     Check("blob", "X'01F0'", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW(3)", "LONG RAW", "IMAGE");
     Check("real", "1.25", "FLOAT4", "float8");
-    Check("decimal", "42", "NUMBER", "number(12)", "NUMBER(18, 3)");
+    Check("decimal", "42", "number(12)", "NUMBER(18, 3)");
     Check("timestamp", "'2024-02-29 12:00:00.1234567'", "DATETIME2(7)", "SMALLDATETIME", "DateTime64(6)");
 
     void Check(string type, string literal, params string[] aliases)
@@ -32,6 +32,7 @@ public sealed class CompatibilityTests : SqlTestBase
   [TestCase("NUMBER(10,-1)")]
   [TestCase("NUMBER(5,6)")]
   [TestCase("NUMBER(1.5)")]
+  [TestCase("NUMBER UNSIGNED")]
   [TestCase("DATETIME2(-1)")]
   [TestCase("DATETIME2(8)")]
   [TestCase("DateTime64(9)")]
@@ -41,6 +42,81 @@ public sealed class CompatibilityTests : SqlTestBase
   {
     Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TABLE t(v {type})"));
     Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST(1 AS {type})"));
+  }
+
+  [Test]
+  public void BareNumberRequiresAnExplicitSessionChoice()
+  {
+    Assert.That(Query("PRAGMA number_type"), Is.EqualTo("DEFAULT"));
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE t(salary NuMbEr)"));
+    Assert.That(error.Message, Does.Contain("Ambiguous data type: NUMBER").And.Contain("t.salary")
+        .And.Contain("INTEGER, REAL or DECIMAL").And.Contain("-c \"PRAGMA number_type = INTEGER\" before -f"));
+    Exec("PRAGMA number_type = integer; CREATE TABLE t(salary NuMbEr)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("PRAGMA number_type = TEXT"));
+    Assert.That(Query("PRAGMA number_type"), Is.EqualTo("INTEGER"));
+    Exec("PRAGMA number_type = DEFAULT");
+    Assert.That(Query("PRAGMA number_type"), Is.EqualTo("DEFAULT"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN bonus NUMBER"));
+    Exec("INSERT INTO t VALUES(42)");
+    Assert.That(Query("SELECT typeof(salary) FROM t"), Is.EqualTo("integer"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(3.75)"));
+  }
+
+  [Test]
+  public void NumberTypeOnlyAffectsNewBareColumnDeclarations()
+  {
+    Exec("""
+        PRAGMA number_type = integer;
+        CREATE TABLE t(i NUMBER, p NUMBER(6), s NUMBER(8,2), n NUMERIC, d DECIMAL);
+        PRAGMA number_type = Real;
+        ALTER TABLE t ADD COLUMN r NUMBER;
+        PRAGMA number_type = DECIMAL;
+        ALTER TABLE t ADD COLUMN x NUMBER;
+        PRAGMA number_type = DEFAULT;
+        INSERT INTO t VALUES (7, 1.6, 1.005, 3, 4, 5.5, 123456789012345678.125);
+        """);
+    Assert.That(Query("SELECT typeof(i), p, s, typeof(n), typeof(d), typeof(r), typeof(x), x FROM t"),
+        Is.EqualTo("integer|2|1.01|decimal|decimal|real|decimal|123456789012345678.125"));
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name='t'"),
+        Is.EqualTo("CREATE TABLE t(i INTEGER, p NUMBER(6), s NUMBER(8,2), n NUMERIC, d DECIMAL, r REAL, x DECIMAL)"));
+    Exec("PRAGMA number_type=INTEGER");
+    Assert.That(Query("SELECT typeof(CAST(1 AS NUMBER)), CAST(1.005 AS NUMBER(5,2))"), Is.EqualTo("decimal|1.01"));
+  }
+
+  [Test]
+  public void PreparedDdlUsesTheExecutingSessionAndResetClearsTheChoice()
+  {
+    const string sql = "CREATE TEMP TABLE tmp(v NUMBER)";
+    using var other = Database.OpenSession();
+    using var create = Session.Prepare(sql);
+    Exec("PRAGMA number_type = INTEGER");
+    Assert.Throws<ZoneTreeSqlException>(() => other.Execute(sql));
+    other.Execute("PRAGMA number_type=REAL; " + sql + "; INSERT INTO tmp VALUES(2)");
+    create.Execute();
+    Exec("INSERT INTO tmp VALUES(1)");
+    Assert.That(Query("SELECT typeof(v) FROM tmp"), Is.EqualTo("integer"));
+    Assert.That(other.ExecuteScalar("SELECT typeof(v) FROM tmp"), Is.EqualTo("real"));
+    Session.Reset();
+    Assert.That(Query("PRAGMA number_type"), Is.EqualTo("DEFAULT"));
+    Assert.Throws<ZoneTreeSqlException>(() => create.Execute());
+    Exec("PRAGMA number_type=DECIMAL");
+    create.Execute();
+    Assert.That(Query("PRAGMA table_info(tmp)"), Is.EqualTo("0|v|DECIMAL|0|NULL|0"));
+  }
+
+  [TestCase("id NUMBER PRIMARY KEY")]
+  [TestCase("id NUMBER, PRIMARY KEY(id)")]
+  public void IntegerMappedNumberKeysRemainExplicit(string definition)
+  {
+    Exec($"PRAGMA number_type=INTEGER; CREATE TABLE k({definition})");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO k DEFAULT VALUES"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad(id NUMBER PRIMARY KEY AUTOINCREMENT)"));
+    var stored = Query("SELECT sql FROM sqlite_schema WHERE name='k'");
+    Assert.That(stored, Does.Contain("id INT").And.Not.Contain("INTEGER"));
+    Exec("DROP TABLE k; PRAGMA number_type=DEFAULT; " + stored);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO k DEFAULT VALUES"));
+    Exec("INSERT INTO k VALUES(42)");
+    Assert.That(Query("SELECT id, typeof(id) FROM k"), Is.EqualTo("42|integer"));
   }
 
   [Test]

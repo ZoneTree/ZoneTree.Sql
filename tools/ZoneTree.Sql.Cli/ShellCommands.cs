@@ -645,7 +645,7 @@ sealed partial class Shell
     sb.Append(Sql("BEGIN;")).Append('\n');
     foreach (var r in tables)
     {
-      sb.Append(Sql(r[3] + ";")).Append('\n');
+      sb.Append(Sql(SqlScanner.DumpTableSql(r[3]) + ";")).Append('\n');
       var quoted = SqlScanner.QuoteName(r[1]);
       // Generated columns are computed again on insert; naming them would be an error.
       var generated = SqlScanner.GeneratedColumns(r[3]);

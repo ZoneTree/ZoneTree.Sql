@@ -97,6 +97,19 @@ internal sealed class DdlExecutor
 
   string Text(SqlNode node) => sql[node.Start..node.End];
 
+  // Only rewrite column type spans. A shared parse tree, expressions, comments
+  // and identifiers named NUMBER must all keep their original meaning.
+  List<(TypeName Type, ColumnDef Column)> numberColumns;
+
+  string DefinitionSql(SqlNode definition)
+  {
+    var text = Text(definition);
+    if (numberColumns == null)
+      return text;
+    return ColumnRenamer.Apply(text, numberColumns.Select(c =>
+        (c.Type.Start - definition.Start, c.Type.End - definition.Start, c.Column.DeclaredType)));
+  }
+
   bool NameTaken(string name) =>
       catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name) || catalog.Triggers.ContainsKey(name);
 
@@ -169,7 +182,7 @@ internal sealed class DdlExecutor
     table.StorageId = NextStorageId();
     table.CreatedSinceOpen = true;
     table.OverflowStorageId = NextStorageId();
-    table.Sql = Text(s);
+    table.Sql = DefinitionSql(s);
     foreach (var index in table.Indexes)
     {
       index.ObjectId = NextObjectId();
@@ -291,10 +304,6 @@ internal sealed class DdlExecutor
     }
     else
     {
-      if (s.WithoutRowid == false && primaryKey.Count > 0)
-      {
-        // A declared PRIMARY KEY other than the rowid: the table is keyed by it.
-      }
       table.Key = [.. primaryKey];
       for (var i = 0; i < primaryKey.Count; ++i)
       {
@@ -302,6 +311,11 @@ internal sealed class DdlExecutor
         // Primary key columns are NOT NULL, as in WITHOUT ROWID and STRICT tables.
         table.Columns[primaryKey[i].Ordinal].NotNull = true;
       }
+      // Replaying INTEGER PRIMARY KEY would turn a mapped NUMBER key into
+      // a rowid alias. INT has the same storage and keeps explicit keys.
+      if (primaryKey.Count == 1 && string.Equals(primaryTypeName, "NUMBER", StringComparison.OrdinalIgnoreCase) &&
+          table.Columns[primaryKey[0].Ordinal] is { Type: SqlType.Integer } key)
+        key.DeclaredType = "INT";
     }
     if (s.WithoutRowid && table.IsRowidTable && table.RowidColumn < 0)
       throw ZoneTreeSqlException.Error($"PRIMARY KEY missing on table {table.Name}");
@@ -342,16 +356,26 @@ internal sealed class DdlExecutor
     if (cd.Type == null)
       throw ZoneTreeSqlException.Error($"missing datatype for {tableName}.{cd.Name}");
     var type = Binder.ParseType(cd.Type, out var precision, out var scale);
+    var bareNumber = cd.Type.IsBareNumber;
+    if (bareNumber)
+    {
+      type = Session.NumberType;
+      if (type == SqlType.Null)
+        throw ZoneTreeSqlException.Error($"Ambiguous data type: NUMBER for {tableName}.{cd.Name}. Set PRAGMA number_type to INTEGER, REAL or DECIMAL. " +
+            "For example, in ztsql use -c \"PRAGMA number_type = INTEGER\" before -f.");
+    }
     var column = new ColumnDef
     {
       Name = cd.Name,
       Ordinal = ordinal,
       ColumnId = ordinal,
       Type = type,
-      DeclaredType = Text(cd.Type),
+      DeclaredType = bareNumber ? type.DeclaredName() : Text(cd.Type),
       DecimalPrecision = precision,
       DecimalScale = scale,
     };
+    if (bareNumber)
+      (numberColumns ??= []).Add((cd.Type, column));
     foreach (var cc in cd.Constraints)
     {
       switch (cc.Kind)
@@ -1153,7 +1177,7 @@ internal sealed class DdlExecutor
           // The rowid's slot moved: expressions that read it bind again.
           foreach (var index in table.Indexes)
             index.Rebind();
-          table.Sql = AppendColumnSql(table.Sql, Text(cd));
+          table.Sql = AppendColumnSql(table.Sql, DefinitionSql(cd));
           WriteTable(table);
           break;
         }
@@ -1594,8 +1618,9 @@ internal sealed class DdlExecutor
   {
     if (createSql == null)
       return null;
-    var close = createSql.LastIndexOf(')');
-    return close < 0 ? createSql : createSql[..close] + ", " + columnSql + createSql[close..];
+    // Columns must precede any table constraints when the dump is replayed.
+    var create = (CreateTableStatement)SqlParser.ParseOne(createSql);
+    return create.Columns.Count == 0 ? createSql : createSql.Insert(create.Columns[^1].End, ", " + columnSql);
   }
 
   static string Quote(string name) =>

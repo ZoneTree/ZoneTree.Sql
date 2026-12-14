@@ -159,6 +159,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public bool CaseSensitiveLike { get; set; }
 
+  /// <summary>PRAGMA number_type for new columns declared as bare NUMBER.
+  /// Null means the importer must choose a type before creating the column.</summary>
+  internal SqlType NumberType { get; set; }
+
   /// <summary>
   /// PRAGMA foreign_keys: enforces foreign key constraints. Starts at
   /// <see cref="ZoneTreeSqlOptions.ForeignKeys"/>.
@@ -1884,7 +1888,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// the session's TEMP tables, indexes, views and triggers; restores the settings a new session
   /// starts with (<see cref="Synchronous"/>, <see cref="CaseSensitiveLike"/>, <see cref="ForeignKeys"/>,
   /// <see cref="DeferForeignKeys"/>, <see cref="BusyTimeout"/>, <see cref="QueryMemoryLimit"/>,
-  /// <see cref="ReadOnly"/> as PRAGMA query_only sets it, <see cref="MaxDegreeOfParallelism"/>); and
+  /// <see cref="ReadOnly"/> as PRAGMA query_only sets it, <see cref="MaxDegreeOfParallelism"/>, PRAGMA number_type); and
   /// clears <see cref="LastInsertRowid"/>, <see cref="Changes"/> and <see cref="TotalChanges"/>.
   /// </summary>
   /// <remarks>
@@ -1917,6 +1921,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     deferredKeys = null;
     Synchronous = Database.Options.Synchronous;
     CaseSensitiveLike = false;
+    NumberType = SqlType.Null;
     ForeignKeys = Database.Options.ForeignKeys;
     DeferForeignKeys = false;
     busyTimeout = WithinBusyTimeoutRange(Database.Options.BusyTimeout);

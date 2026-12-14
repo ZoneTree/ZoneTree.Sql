@@ -84,7 +84,7 @@ internal static class Pragmas
   /// with or without a mode, which would let any session keep the database merging), leaving a
   /// restricted read-only session (query_only = 0), and a memory limit or degree of parallelism past
   /// a cap (query_memory_limit, threads). The other pragmas read, set only the session's own settings (synchronous,
-  /// foreign_keys, defer_foreign_keys, case_sensitive_like, busy_timeout), or are accepted for
+  /// foreign_keys, defer_foreign_keys, case_sensitive_like, number_type, busy_timeout), or are accepted for
   /// compatibility and change nothing (user_version, application_id, cache_size, journal_mode and the
   /// like); none reads or writes a file. An argument that does not parse is left to fail when the
   /// pragma runs.
@@ -349,6 +349,24 @@ internal static class Pragmas
         return Boolean(session, argument, v => session.DeferForeignKeys = v, () => session.DeferForeignKeys, "defer_foreign_keys");
       case "query_only":
         return Boolean(session, argument, v => session.ReadOnly = v, () => session.ReadOnly, "query_only");
+      case "number_type":
+        {
+          if (argument != null)
+          {
+            session.NumberType = argument.ToUpperInvariant() switch
+            {
+              "INTEGER" => SqlType.Integer,
+              "REAL" => SqlType.Real,
+              "DECIMAL" => SqlType.Decimal,
+              "DEFAULT" => SqlType.Null,
+              _ => throw ZoneTreeSqlException.Error("PRAGMA number_type expects INTEGER, REAL, DECIMAL or DEFAULT"),
+            };
+            return ([], null);
+          }
+          var r = new Result((name, SqlType.Text));
+          r.Add(SqlValue.Text(session.NumberType == SqlType.Null ? "DEFAULT" : session.NumberType.DeclaredName()));
+          return (r.Columns, r.Rows);
+        }
       case "case_sensitive_like":
         return Boolean(session, argument, v => session.CaseSensitiveLike = v, () => session.CaseSensitiveLike, "case_sensitive_like");
       case "busy_timeout":
