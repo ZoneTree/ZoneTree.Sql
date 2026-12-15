@@ -45,6 +45,30 @@ public sealed class ConverterTests
 
   public sealed record Ids(IReadOnlyList<CustomerId?> Keys);
 
+  public readonly record struct Token<T>(int Key, T? Tag) : ISqlConverter<Token<T>, int>
+  {
+    public static Token<T> FromSql(int value) => new(value, default);
+    public static int ToSql(Token<T> value) => value.Key;
+  }
+
+  public record Filter(Token<string?> Id, Token<string?>[] Keys);
+  public record Entry(Token<string?> Id);
+
+  [Test]
+  public void GenericConvertersShareOverloadsAcrossNestedNullability()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var key = new Token<string?>(5, null);
+    var other = new Token<string>(6, "tag");
+    Assert.That(session.QuerySingle<Token<string?>>("SELECT ?1", key), Is.EqualTo(key));
+    Assert.That(session.QuerySingle<Token<string>>("SELECT ?1", other).Key, Is.EqualTo(6));
+    Assert.That(session.QuerySingle<bool>("SELECT 5 IN ?1", new[] { key }), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT 6 IN ?1", new[] { other }), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT @Id IN @Keys", new Filter(key, [key])), Is.True);
+    Assert.That(session.QuerySingle<Entry>("SELECT 5 AS Id").Id, Is.EqualTo(key));
+  }
+
   [Test]
   public async Task CollectionParametersWorkForNamedPositionalTupleAndBatchInputs()
   {

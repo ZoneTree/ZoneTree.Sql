@@ -2,6 +2,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
@@ -18,19 +19,48 @@ public sealed class MapperGenerator : IIncrementalGenerator
       static (node, _) => node is GenericNameSyntax name && IsQuery(name.Identifier.ValueText)
         || node is IdentifierNameSyntax { Identifier.ValueText: "QueryInto" or "QueryIntoAsync" or
           "ExecuteCommand" or "ExecuteCommandAsync" or "ExecuteMany" or "ExecuteManyAsync" },
-      static (ctx, token) => CallSite.Analyze(ctx, token)).Where(static site => site != null);
+      static (ctx, token) => CallSite.Analyze((SimpleNameSyntax)ctx.Node, ctx.SemanticModel, token))
+      .Where(static site => site != null).Select(static (site, _) => site!);
 
     // Keep the extension methods available to IntelliSense even before the first query is typed.
-    var hasClient = context.CompilationProvider.Select(static (c, _) =>
-      c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientSession") != null);
-    context.RegisterSourceOutput(sites.Collect().Combine(hasClient), static (ctx, input) =>
+    context.RegisterSourceOutput(sites.Collect().Combine(context.CompilationProvider), static (ctx, input) =>
     {
-      var (calls, client) = input;
+      var (sites, compilation) = input;
+      bool client = compilation.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientSession") != null;
+      var calls = ResolveInputs(sites, compilation, client, ctx.CancellationToken);
       foreach (var call in calls)
-        foreach (var diagnostic in call!.Diagnostics) ctx.ReportDiagnostic(diagnostic);
-      Emit(ctx, calls, server: false);
-      if (client) Emit(ctx, calls, server: true);
+        foreach (var diagnostic in call.Diagnostics) ctx.ReportDiagnostic(diagnostic);
+      ctx.AddSource("EmbeddedQueries.g.cs", SourceText.From(Render(calls, false, ctx.ReportDiagnostic), Encoding.UTF8));
+      if (client) ctx.AddSource("ServerQueries.g.cs", SourceText.From(Render(calls, true, ctx.ReportDiagnostic), Encoding.UTF8));
     });
+  }
+
+  // Generated queries are invisible to the initial semantic model. Let Roslyn
+  // infer dependent expressions (indexers, LINQ, foreach, etc.) with the known
+  // overloads in scope. Never settle for an unrelated base-type binder.
+  static ImmutableArray<CallSite> ResolveInputs(ImmutableArray<CallSite> calls, Compilation compilation,
+    bool client, CancellationToken token)
+  {
+    int previous = int.MaxValue;
+    while (true)
+    {
+      int pending = calls.Count(c => c.Pending != null);
+      if (pending == 0 || pending >= previous) return calls;
+      previous = pending;
+      var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
+      SyntaxTree Preview(bool server) => CSharpSyntaxTree.ParseText(Render(calls, server), options, cancellationToken: token);
+      var preview = compilation.AddSyntaxTrees(Preview(false));
+      if (client) preview = preview.AddSyntaxTrees(Preview(true));
+      var resolved = calls.ToBuilder();
+      SemanticModel? model = null;
+      for (int i = 0; i < calls.Length; ++i)
+      {
+        if (calls[i].Pending is not { } name) continue;
+        if (model?.SyntaxTree != name.SyntaxTree) model = preview.GetSemanticModel(name.SyntaxTree);
+        resolved[i] = CallSite.Analyze(name, model, token) ?? calls[i];
+      }
+      calls = resolved.ToImmutable();
+    }
   }
 
   static bool IsQuery(string name)
@@ -49,6 +79,16 @@ public sealed class MapperGenerator : IIncrementalGenerator
       ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type, nullable))) + ")"
       : symbol.ToDisplayString(nullable ? annotated : SymbolDisplayFormat.FullyQualifiedFormat);
 
+  static string Oblivious(string type) => $"\n#nullable disable annotations\n{type}\n#nullable enable annotations\n";
+
+  // Token<string> and Token<string?> share a converter and a single positional
+  // overload. Leave nested annotations open, keeping the outer NULL rule explicit.
+  internal static string ConverterType(ITypeSymbol type, ITypeSymbol? element = null)
+  {
+    var name = TypeName(type);
+    return RowReader.Underlying(element ?? type) is INamedTypeSymbol { IsGenericType: true } ? Oblivious(name) : name;
+  }
+
   static string Template(string name)
   {
     using var stream = typeof(MapperGenerator).Assembly.GetManifestResourceStream(name)!;
@@ -56,7 +96,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return template.ReadToEnd();
   }
 
-  static void Emit(SourceProductionContext context, ImmutableArray<CallSite?> calls, bool server)
+  static string Render(ImmutableArray<CallSite> calls, bool server, Action<Diagnostic>? report = null)
   {
     var models = new SortedDictionary<string, string>(StringComparer.Ordinal);
     var inputs = new SortedDictionary<string, Parameters>(StringComparer.Ordinal);
@@ -65,13 +105,13 @@ public sealed class MapperGenerator : IIncrementalGenerator
     var arities = new SortedSet<int> { 2 };
     foreach (var call in calls)
     {
-      if (call!.Server != server) continue;
+      if (call.Server != server) continue;
       foreach (var reader in call.Readers)
       {
         // Nullable reference annotations are erased by typeof(T). Never let
         // source order silently decide whether a tuple accepts NULL.
         if (models.TryGetValue(reader.Type, out var previous) && previous != reader.Reader)
-          context.ReportDiagnostic(Diagnostic.Create(CallSite.InvalidResult, reader.Location, reader.Type,
+          report?.Invoke(Diagnostic.Create(CallSite.InvalidResult, reader.Location, reader.Type,
             "use consistent nullability for this result type, or use distinct records"));
         else models[reader.Type] = reader.Reader;
       }
@@ -90,7 +130,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
       // C# cannot overload on nullability. If both annotations occur for one CLR
       // type, leave just that parameter oblivious so either can bind without a warning.
       var (method, arity, type) = entry.Key;
-      var signature = entry.Value ?? $"\n#nullable disable annotations\n{type}\n#nullable enable annotations\n";
+      var signature = entry.Value ?? Oblivious(type);
       overloads.Add(InputOverload(method, arity, signature));
     }
 
@@ -134,9 +174,8 @@ public sealed class MapperGenerator : IIncrementalGenerator
       code.Append(entry.Value);
       code.AppendLine("  }");
     }
-    var source = (server ? "#define MAPPER_SERVER\n" : "#undef MAPPER_SERVER\n") +
+    return (server ? "#define MAPPER_SERVER\n" : "#undef MAPPER_SERVER\n") +
       Template("Queries.cs").Replace("  // Generated methods and row readers", code.ToString());
-    context.AddSource(server ? "ServerQueries.g.cs" : "EmbeddedQueries.g.cs", SourceText.From(source, Encoding.UTF8));
   }
 
   static (string Args, string Result) MultipleTypes(int count)

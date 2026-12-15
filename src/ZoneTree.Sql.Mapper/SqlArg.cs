@@ -13,6 +13,11 @@ public readonly struct SqlArg
 
   SqlArg(SqlValue value, object? source = null) => (this.value, Source) = (value, source);
 
+  static class Element<T>
+  {
+    internal static readonly bool IsNullableEnum = Nullable.GetUnderlyingType(typeof(T))?.IsEnum == true;
+  }
+
   /// <summary>One collection for IN ? or NOT IN ?. A byte[] alone is still a scalar BLOB.</summary>
   public static SqlArg List<T>(IReadOnlyList<T> values)
   {
@@ -21,6 +26,9 @@ public readonly struct SqlArg
     // Normalize explicit enum lists before the native binder sees the array.
     if (typeof(T).IsEnum)
       return List(values, static item => Convert.ToInt64(item));
+    // Generic forwarding and explicit List<MyEnum?> calls bypass the constrained overload.
+    if (typeof(T).IsValueType && default(T) is null && Element<T>.IsNullableEnum)
+      return List(values, static item => item is null ? (long?)null : Convert.ToInt64(item));
     // Explicit List(bytes) requests integers. Ordinary byte[] arguments are blobs.
     if (values is byte[] bytes && typeof(T) == typeof(byte))
       return new(SqlValue.Null, Array.ConvertAll(bytes, static n => (long)n));
@@ -29,7 +37,7 @@ public readonly struct SqlArg
 
   /// <summary>Bind nullable enum values as checked integers, preserving NULL elements.</summary>
   public static SqlArg List<T>(IReadOnlyList<T?> values) where T : struct, Enum =>
-    List(values, static item => item.HasValue ? Convert.ToInt64(item.Value) : (long?)null);
+    List<T?>(values);
 
   /// <summary>Converts a collection to its SQL storage type once at binding time.</summary>
   public static SqlArg List<T, TStorage>(IReadOnlyList<T> values, Func<T, TStorage> convert)

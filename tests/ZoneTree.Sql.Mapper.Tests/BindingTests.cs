@@ -16,6 +16,8 @@ public class BindingTests
   const string Seed = "INSERT INTO t VALUES (-1, 'keep'), (4294967295, 'change')";
   const string Update = "UPDATE t SET label = 'changed' WHERE id IN ?1 RETURNING id";
 
+  static SqlArg Forward<T>(IReadOnlyList<T> values) => SqlArg.List(values);
+
   [Test]
   public void ExplicitEnumListsKeepTheirSignedness()
   {
@@ -32,6 +34,20 @@ public class BindingTests
     Assert.That(session.QuerySingle<bool?>("SELECT -1 IN ?1", SqlArg.List(new Key?[] { null, Key.High })), Is.Null);
     Assert.Throws<OverflowException>(() => SqlArg.List(new[] { WideKey.High }));
     Assert.Throws<OverflowException>(() => SqlArg.List(new WideKey?[] { WideKey.High }));
+  }
+
+  [Test]
+  public void GenericNullableEnumListsKeepNullsAndCheckOverflow()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var keys = new Key?[] { Key.High, null };
+    Assert.That(session.QuerySingle<bool>("SELECT 4294967295 IN ?1", SqlArg.List<Key?>(keys)), Is.True);
+    Assert.That(session.QuerySingle<bool?>("SELECT -1 IN ?1", Forward(keys)), Is.Null);
+    Assert.That(session.QuerySingle<bool>("SELECT 1 IN ?1", Forward(Array.Empty<Key?>())), Is.False);
+    Assert.Throws<OverflowException>(() => Forward(new WideKey?[] { null, WideKey.High }));
+    var numbers = new int?[] { 1, null };
+    Assert.That(Forward(numbers).Source, Is.SameAs(numbers));
   }
 
   [Test]
@@ -89,6 +105,12 @@ public class BindingTests
     public int Id { get; init; }
   }
 
+  public readonly record struct OptionalSecret([property: NotMapped] string Secret = null!)
+  {
+    public int Id { get; init; }
+    public bool Initialized { get; } = true;
+  }
+
   [Test]
   public void IgnoringAllConstructorParametersKeepsStructDefaults()
   {
@@ -96,6 +118,9 @@ public class BindingTests
     using var session = database.OpenSession();
     var row = session.QuerySingle<Options>("SELECT 7 AS Id, 5 AS LimitValue");
     Assert.That(row, Is.EqualTo(new Options(19, "default") { Id = 7 }));
+    var secret = session.QuerySingle<OptionalSecret>("SELECT 8 AS Id");
+    Assert.That(secret, Is.EqualTo(new OptionalSecret(null!) { Id = 8 }));
+    Assert.That(secret.Initialized, Is.True);
   }
 
   const string Nested = """SELECT (SELECT "@id" FROM (SELECT @id)) FROM (SELECT 99 AS "@id")""";
@@ -125,11 +150,52 @@ public class BindingTests
     session.ExecuteCommand(Create);
     session.ExecuteCommand(Seed);
     Assert.That(await session.QuerySingleAsync<long>(Update, SqlArg.List(new[] { Key.High })), Is.EqualTo((long)uint.MaxValue));
+    Assert.That(await session.QuerySingleAsync<long>(Update, Forward(new Key?[] { Key.High, null })), Is.EqualTo((long)uint.MaxValue));
     Assert.That(session.QuerySingle<string>("SELECT label FROM t WHERE id = -1"), Is.EqualTo("keep"));
     Assert.That(session.QuerySingle<string>("SELECT ?1", '1'), Is.EqualTo("1"));
     var (first, last) = await session.QueryMultipleAsync<int, int>(Nested + "; " + Bare, 22, 33);
     Assert.That(first.Single(), Is.EqualTo(22));
     Assert.That(last.Single(), Is.EqualTo(33));
+  });
+
+  public class ParentKey
+  {
+    public virtual int Id { get; init; }
+  }
+
+  public sealed class TenantKey : ParentKey
+  {
+    [Column("tenant_id")] public override int Id { get; init; }
+    [Column("Id")] public int LocalId { get; init; }
+  }
+
+  const string InsertParent = "INSERT INTO t VALUES (@Id, 'parent')";
+  const string InsertLocal = "INSERT INTO t VALUES (2, 'local')";
+  const string SelectKey = "SELECT 1 AS tenant_id, 2 AS Id";
+  const string DeleteKey = "DELETE FROM t WHERE id = @Id";
+
+  [Test]
+  public void IndexedResultUsesDerivedBinderEvenWhenBaseOverloadExists()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    session.ExecuteCommand(InsertParent, new ParentKey { Id = 1 });
+    session.ExecuteCommand(InsertLocal);
+    var keys = session.Query<TenantKey>(SelectKey);
+    Assert.That(session.ExecuteCommand(DeleteKey, keys[0]), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT id FROM t"), Is.EqualTo(1));
+  }
+
+  [Test]
+  public Task ServerLinqResultUsesDerivedBinderEvenWhenBaseOverloadExists() => MapperTests.WithServer(async session =>
+  {
+    session.ExecuteCommand(Create);
+    session.ExecuteCommand(InsertParent, new ParentKey { Id = 1 });
+    session.ExecuteCommand(InsertLocal);
+    var keys = await session.QueryAsync<TenantKey>(SelectKey);
+    Assert.That(session.ExecuteCommand(DeleteKey, keys.Single()), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT id FROM t"), Is.EqualTo(1));
   });
 
   [Test]
@@ -149,6 +215,13 @@ public class BindingTests
     session.ExecuteCommand("INSERT INTO t VALUES (?1, 'Cat')", key);
     var (first, second) = await session.QueryMultipleAsync<int, int>("SELECT 1; SELECT 103");
     Assert.That(session.QuerySingle<string>("SELECT label FROM t WHERE id IN ?1 AND id NOT IN ?2", second, first), Is.EqualTo("Cat"));
+    var more = session.Query<Item>("SELECT 4 AS Id, 'Dee' AS Name");
+    foreach (var item in more) session.ExecuteCommand(insert, item);
+    session.ExecuteMany(insert, session.Query<Item>("SELECT 5 AS Id, 'Eve' AS Name").ToArray());
+    var results = session.QueryMultiple<int, int>("SELECT 4; SELECT 5");
+    var combined = session.QueryInto("SELECT id FROM t WHERE id BETWEEN 4 AND 5", results.Item1);
+    Assert.That(session.QuerySingle<int>("SELECT count(*) FROM t WHERE id IN ?1", combined), Is.EqualTo(2));
+    Assert.That(session.QuerySingle<bool>("SELECT ?1 IN ?2", (more[0].Id, combined)), Is.True);
   }
 
   [Test]

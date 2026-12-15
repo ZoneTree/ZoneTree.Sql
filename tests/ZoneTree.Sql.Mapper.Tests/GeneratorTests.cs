@@ -9,6 +9,7 @@ public class GeneratorTests
 {
   [TestCase("session.Query<Two>(sql)", "ZTM001", "same column")]
   [TestCase("session.ExecuteCommand(sql, new Two())", "ZTM004", "more than one property")]
+  [TestCase("session.ExecuteCommand(sql, missing[0])", "ZTM004", "could not resolve the type")]
   [TestCase("session.Query<Excluded>(sql)", "ZTM001", "NotMapped")]
   [TestCase("session.Query<RequiredCtor>(sql)", "ZTM001", "SetsRequiredMembers")]
   [TestCase("session.Query<RequiredIgnored>(sql)", "ZTM001", "cannot be initialized")]

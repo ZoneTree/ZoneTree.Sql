@@ -106,9 +106,11 @@ in order. Element names in C# are for the caller. Use consistent nullability for
 same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
 
-You can pass a query result directly to another Mapper call, including through
-a `var` local. For example, the list returned by `Query` can supply an `IN` parameter
-or the rows for `ExecuteMany`.
+You can pass a query result directly to another Mapper call. The list returned by
+`Query` can supply an `IN` parameter or the rows for `ExecuteMany`. For a single
+row such as `rows[0]` or `rows.Single()`, Mapper uses the row's compile-time type
+to select the property mappings. If Mapper reports `ZTM004` because it cannot
+resolve that type, assign the result to a local with an explicit concrete type.
 
 ## Collection parameters
 

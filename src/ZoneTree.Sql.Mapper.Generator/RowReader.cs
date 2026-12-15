@@ -61,7 +61,7 @@ static class RowReader
 
   static string OptionalArgument(IParameterSymbol parameter)
   {
-    if (!parameter.HasExplicitDefaultValue || parameter.ExplicitDefaultValue == null) return "default";
+    if (!parameter.HasExplicitDefaultValue || parameter.ExplicitDefaultValue == null) return "default!";
     var value = parameter.ExplicitDefaultValue;
     string literal = value switch
     {

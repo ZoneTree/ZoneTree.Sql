@@ -65,10 +65,10 @@ sealed class Parameters
       throw new NotSupportedException("use a collection with a concrete accessible element type");
     if (element.IsReferenceType || !RowReader.CanName(type, compilation))
     {
-      var item = MapperGenerator.TypeName(element) + (element.IsReferenceType ? "?" : "");
+      var item = MapperGenerator.ConverterType(element) + (element.IsReferenceType ? "?" : "");
       return $"global::System.Collections.Generic.IReadOnlyList<{item}>?";
     }
-    return MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
+    return MapperGenerator.ConverterType(type, element) + (type.IsReferenceType ? "?" : "");
   }
 
   internal static string? Collection(ITypeSymbol type, string value, Compilation compilation)

@@ -8,7 +8,7 @@ namespace ZoneTree.Sql.Mapper.Generator;
 sealed class Converter(ITypeSymbol model, ITypeSymbol storage)
 {
   internal readonly ITypeSymbol Storage = storage;
-  readonly string types = $"<{MapperGenerator.TypeName(model)}, {MapperGenerator.TypeName(storage)}>";
+  readonly string types = $"<{MapperGenerator.ConverterType(model)}, {MapperGenerator.TypeName(storage)}>";
 
   internal static Converter? Find(ITypeSymbol symbol, Compilation compilation)
   {

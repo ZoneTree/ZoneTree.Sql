@@ -62,6 +62,7 @@ if (await remote.QuerySingleAsync<bool?>("SELECT 'Bob' IN ?1", default, names) !
 var selected = await remote.QueryAsync<int>("SELECT id FROM customers WHERE name = ?1", "Alice");
 if (!remote.QuerySingle<bool>("SELECT 1 IN ?1", selected) ||
     !remote.QuerySingle<bool>("SELECT 4294967295 IN ?1", SqlArg.List(new[] { Code.High })) ||
+    !remote.QuerySingle<bool>("SELECT 4294967295 IN ?1", SqlArg.List<Code?>([null, Code.High])) ||
     remote.QuerySingle<string>("SELECT ?1", '1') != "1")
   throw new InvalidOperationException("Inferred list, unsigned enum or character binding differs.");
 if (await remote.QuerySingleAsync<ulong>("SELECT ?1", default, new CustomerId(7)) != 7UL ||

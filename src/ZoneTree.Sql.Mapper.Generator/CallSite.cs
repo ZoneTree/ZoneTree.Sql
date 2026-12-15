@@ -58,80 +58,12 @@ sealed class CallSite(bool server, string method, int arity)
     return server || type is "ZoneTree.Sql.ZoneTreeSqlSession" or "ZoneTree.Sql.ZoneTreeSqlStatement";
   }
 
-  // Generated extensions aren't visible in the generator's semantic model.
-  // Recover the declared result type when a query feeds another Mapper call.
-  static ITypeSymbol? QueryResult(ExpressionSyntax expression, SemanticModel model, CancellationToken token)
-  {
-    bool awaited = false;
-    int part = -1;
-    while (true)
-    {
-      switch (expression)
-      {
-        case ParenthesizedExpressionSyntax parens:
-          expression = parens.Expression;
-          continue;
-        case PostfixUnaryExpressionSyntax suppress when suppress.IsKind(SyntaxKind.SuppressNullableWarningExpression):
-          expression = suppress.Operand;
-          continue;
-        case AwaitExpressionSyntax wait:
-          awaited = true;
-          expression = wait.Expression;
-          continue;
-        case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax
-          { Name.Identifier.ValueText: "ConfigureAwait" } configure } when awaited:
-          expression = configure.Expression;
-          continue;
-        case IdentifierNameSyntax id when model.GetSymbolInfo(id, token).Symbol is ILocalSymbol local:
-          var declaration = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token);
-          if (declaration is VariableDeclaratorSyntax { Initializer.Value: { } initializer } && initializer.Span.End <= id.SpanStart)
-          {
-            expression = initializer;
-            continue;
-          }
-          if (declaration is SingleVariableDesignationSyntax { Parent: ParenthesizedVariableDesignationSyntax tuple } item &&
-              tuple.Parent?.Parent is AssignmentExpressionSyntax assignment && assignment.Span.End <= id.SpanStart)
-          {
-            part = tuple.Variables.IndexOf(item);
-            expression = assignment.Right;
-            continue;
-          }
-          return null;
-      }
-      break;
-    }
-
-    if (expression is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax call } invocation) return null;
-    var receiver = model.GetTypeInfo(call.Expression, token).Type?.ToDisplayString().TrimEnd('?');
-    if (!IsReceiver(receiver, out _)) return null;
-    var name = call.Name.Identifier.ValueText;
-    if (awaited != name.EndsWith("Async", StringComparison.Ordinal)) return null;
-    if (awaited) name = name.Substring(0, name.Length - 5);
-    if ((part >= 0) != (name == "QueryMultiple")) return null;
-    ITypeSymbol? row;
-    if (call.Name is GenericNameSyntax method)
-    {
-      var argument = method.TypeArgumentList.Arguments.ElementAtOrDefault(Math.Max(part, 0));
-      row = argument == null ? null : model.GetTypeInfo(argument, token).Type;
-    }
-    else if (name == "QueryInto")
-    {
-      var args = invocation.ArgumentList.Arguments;
-      var destination = args.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == "destination")
-        ?? args.ElementAtOrDefault(receiver!.EndsWith("Session", StringComparison.Ordinal) ? 1 : 0);
-      if (destination == null) return null;
-      row = Element(model.Compilation, model.GetTypeInfo(destination.Expression, token).Type, false);
-    }
-    else return null;
-    if (row == null || row.TypeKind == TypeKind.Error) return null;
-    return name switch
-    {
-      "Query" or "QueryInto" or "QueryMultiple" =>
-        model.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")?.Construct(row),
-      "QuerySingle" or "QueryFirst" or "QuerySingleOrDefault" or "QueryFirstOrDefault" => row,
-      _ => null
-    };
-  }
+  // Roslyn can know the outer array or tuple type while an element still
+  // depends on a generated query. Rebind the entire call in that case.
+  internal SimpleNameSyntax? Pending;
+  static bool Unresolved(ITypeSymbol? type) => type is { TypeKind: TypeKind.Error } ||
+    type is IArrayTypeSymbol array && Unresolved(array.ElementType) ||
+    type is INamedTypeSymbol named && named.TypeArguments.Any(Unresolved);
 
   void Read(ITypeSymbol? symbol, ExpressionSyntax argument, Compilation compilation)
   {
@@ -147,9 +79,8 @@ sealed class CallSite(bool server, string method, int arity)
     }
   }
 
-  internal static CallSite? Analyze(GeneratorSyntaxContext context, CancellationToken token)
+  internal static CallSite? Analyze(SimpleNameSyntax name, SemanticModel model, CancellationToken token)
   {
-    var name = (SimpleNameSyntax)context.Node;
     var receiver = name.Parent switch
     {
       MemberAccessExpressionSyntax member when member.Name == name => member.Expression,
@@ -157,13 +88,7 @@ sealed class CallSite(bool server, string method, int arity)
       _ => null
     };
     if (receiver == null || name.Parent?.Parent is not InvocationExpressionSyntax invocation) return null;
-    var model = context.SemanticModel;
-    ITypeSymbol? Type(ExpressionSyntax node)
-    {
-      var type = model.GetTypeInfo(node, token).Type;
-      return type is { TypeKind: TypeKind.Error } ? QueryResult(node, model, token) ?? type : type;
-    }
-    var source = Type(receiver)?.ToDisplayString().TrimEnd('?');
+    var source = model.GetTypeInfo(receiver, token).Type?.ToDisplayString().TrimEnd('?');
     if (!IsReceiver(source, out bool server)) return null;
 
     bool session = source!.EndsWith("Session", StringComparison.Ordinal);
@@ -171,6 +96,18 @@ sealed class CallSite(bool server, string method, int arity)
     bool batch = method is "ExecuteMany" or "ExecuteManyAsync";
     bool into = method is "QueryInto" or "QueryIntoAsync";
     var result = new CallSite(server, method, name.Arity);
+    ITypeSymbol? Type(ExpressionSyntax node)
+    {
+      var type = model.GetTypeInfo(node, token).Type;
+      if (!Unresolved(type)) return type;
+      if (result.Pending == null)
+      {
+        result.Pending = name;
+        result.Diagnostics.Add(Diagnostic.Create(InvalidInput, node.GetLocation(), node.ToString(),
+          "could not resolve the type. Specify a concrete type explicitly"));
+      }
+      return null;
+    }
     var args = invocation.ArgumentList.Arguments;
     ExpressionSyntax? Argument(string key, int index) =>
       (args.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == key) ?? args.ElementAtOrDefault(index))?.Expression;
@@ -233,7 +170,7 @@ sealed class CallSite(bool server, string method, int arity)
           result.shapes[index] = Parameters.Shape(type, converter == null && value != null);
           if (value == null) continue;
           var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
-            MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
+            MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
           (converted ??= new())[index] = (declared, value);
         }
         catch (NotSupportedException error)
@@ -274,7 +211,7 @@ sealed class CallSite(bool server, string method, int arity)
             inputType = element;
           }
         }
-        if (inputType == null || inputType.TypeKind == TypeKind.Error)
+        if (result.Pending == null && (inputType == null || inputType.TypeKind == TypeKind.Error))
           result.Diagnostics.Add(Diagnostic.Create(InvalidInput, rows.GetLocation(), rows.ToString(),
             $"specify the row type explicitly with {method}<TRow>"));
       }
@@ -302,7 +239,7 @@ sealed class CallSite(bool server, string method, int arity)
     }
     // An explicit params array can have a length known only at execution.
     if (args.Any(a => a.NameColon?.Name.Identifier.ValueText == "args")) count = null;
-    if (model.GetConstantValue(text, token).Value is string sql)
+    if (result.Pending == null && model.GetConstantValue(text, token).Value is string sql)
       result.Validate(text.GetLocation(), sql, count, batch);
     return result;
   }
