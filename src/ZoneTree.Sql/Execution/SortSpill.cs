@@ -151,12 +151,7 @@ internal sealed partial class SortOp
     spill.Writer.Write(stream, store.Columns, sorted, 0, sorted.Length);
     spill.Runs.Add(stream);
     // References into input rows must not keep them alive once the rows are on disk.
-    foreach (var v in store.Columns)
-    {
-      if (v.Bytes != null)
-        Array.Clear(v.Bytes, 0, store.Count);
-    }
-    store.Clear();
+    store.Clear(clearReferences: true);
   }
 
   /// <summary>After a fill that spilled: the merge of its runs and the rows still in memory, bounded by OFFSET and LIMIT.</summary>
@@ -175,36 +170,36 @@ internal sealed partial class SortOp
   }
 }
 
-/// <summary>Merges parallel partitions' sorted runs under a memory limit, from memory and disk alike.</summary>
+/// <summary>Merges parallel partitions' sorted runs from memory and disk alike.</summary>
 internal sealed partial class ParallelSortOp
 {
-  MergedOutput spilled;
-
   /// <summary>
   /// The runs of every partition, merged without first copying them into one store:
   /// partition by partition in key order, each partition's runs in input order, so a merge
   /// that breaks ties by run is the serial stable sort.
   /// </summary>
-  void MergeBudgeted(ExecContext context, QueryMemory memory, SortOp.Run[] partitionRuns, long skip, long take)
+  MergedOutput MergeRuns(ExecContext context, SortOp.Run[] partitionRuns)
   {
-    var owned = new Disposables();
-    var sources = new List<MergeSource>();
+    Disposables owned = null;
+    var sources = new List<MergeSource>(partitionRuns.Length);
     foreach (var run in partitionRuns)
     {
       if (run.Spill != null)
       {
-        owned.Add(run.Spill);
+        (owned ??= new Disposables()).Add(run.Spill);
         foreach (var stream in run.Spill.Runs)
           sources.Add(new StreamSource(run.Spill.Writer, stream));
       }
       if (run.Count > 0)
         sources.Add(new StoreSource(run.Store, run.Order, run.Count));
     }
-    var writer = new SpillWriter(memory, serial.NewStore().Types);
-    owned.Add(writer);
     var order = serial.MergeOrder();
-    sources = RunMerger.Reduce(sources, order, writer, RunMerger.FanIn(memory, writer), context);
-    spilled = new MergedOutput(new RunMerger(sources, order), Types.Length, Types, owned);
-    spilled.Bound(skip, take);
+    if (context.Memory is { } memory)
+    {
+      var writer = new SpillWriter(memory, partitionRuns[0].Store.Types);
+      (owned ??= new Disposables()).Add(writer);
+      sources = RunMerger.Reduce(sources, order, writer, RunMerger.FanIn(memory, writer), context);
+    }
+    return new MergedOutput(new RunMerger(sources, order), Types.Length, Types, owned);
   }
 }

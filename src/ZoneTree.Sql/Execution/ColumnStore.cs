@@ -29,17 +29,19 @@ internal sealed class ColumnStore
       c.EnsureCapacity(count);
   }
 
-  public void Clear()
+  public void Clear(bool clearReferences = false)
   {
-    Count = 0;
     foreach (var c in Columns)
     {
+      if (clearReferences && c.Bytes != null)
+        Array.Clear(c.Bytes, 0, Count);
       if (c.HasNulls)
       {
         Array.Clear(c.Nulls);
         c.HasNulls = false;
       }
     }
+    Count = 0;
   }
 
   /// <summary>Appends the rows of a chunk; extra holds more vectors appended as further columns.</summary>

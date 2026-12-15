@@ -140,29 +140,40 @@ internal static class ParallelScan
     var joins = new List<List<HashJoinOp>>(pipelines.Count) { first };
     for (var i = 1; i < pipelines.Count; ++i)
       joins.Add(Joins(pipelines[i]));
-    var tables = new List<HashJoinOp.Table>();
+    var tables = new List<HashJoinOp.Table>(first.Count);
+    var limit = context.Database.Options.PlanBufferLimit;
     void Undo()
     {
       foreach (var list in joins)
       {
         foreach (var join in list)
-          join.Share(null);
+          join.Unshare();
       }
-      foreach (var t in tables)
-        t.Release();
+      var remaining = limit == 0 ? long.MaxValue : limit;
+      for (var j = 0; j < tables.Count; ++j)
+        first[j].ReturnTable(tables[j], ref remaining);
     }
-    for (var j = 0; j < joins[0].Count; ++j)
+    try
     {
-      var table = joins[0][j].BuildTable(context);
-      if (table == null)
+      foreach (var join in first)
       {
-        Undo();
-        return false;
+        var table = join.BuildTable(context);
+        if (table == null)
+        {
+          Undo();
+          return false;
+        }
+        tables.Add(table);
       }
-      tables.Add(table);
-      foreach (var list in joins)
-        list[j].Share(table);
     }
+    catch
+    {
+      Undo();
+      throw;
+    }
+    foreach (var list in joins)
+      for (var j = 0; j < tables.Count; ++j)
+        list[j].Share(tables[j]);
     unshare = Undo;
     return true;
   }
@@ -538,7 +549,7 @@ internal sealed partial class ParallelAggregateOp : Operator
       members[p] = lists;
     });
     var merged = new (GroupTable, AggregateState[])[buckets];
-    var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewGroupTable(), serial.NewStates())).ToArray();
+    var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewPartitionGroups(), serial.NewStates())).ToArray();
     var keyTypes = serial.Types.Take(serial.GroupByCount).ToArray();
     ParallelScan.ForEach(workers, buckets, b =>
     {
@@ -663,15 +674,7 @@ internal sealed partial class ParallelSortOp : Operator
 
   bool useSerial;
 
-  ColumnStore rows;
-
-  int[] merged;
-
-  int position;
-
-  int end;
-
-  DataChunk output;
+  MergedOutput merge;
 
   readonly List<Expressions.VSubquery> sharedSubqueries;
 
@@ -698,8 +701,8 @@ internal sealed partial class ParallelSortOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    spilled?.Dispose();
-    spilled = null;
+    merge?.Dispose();
+    merge = null;
     if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
     {
       useSerial = true;
@@ -731,101 +734,21 @@ internal sealed partial class ParallelSortOp : Operator
       unshare();
       ParallelScan.MergeProfiles(context, serial, used);
     }
-    if (context.Memory is { } memory)
-    {
-      MergeBudgeted(context, memory, runs, skip, take);
-      return;
-    }
-    // The runs, one after another in partition order, each in its sort order.
-    rows = serial.NewStore();
-    var starts = new int[runs.Length + 1];
-    var chunk = new DataChunk(rows.Types, DataChunk.DefaultCapacity);
-    for (var p = 0; p < runs.Length; ++p)
-    {
-      starts[p] = rows.Count;
-      var run = runs[p];
-      for (var i = 0; i < run.Count; i += DataChunk.DefaultCapacity)
-      {
-        var n = Math.Min(DataChunk.DefaultCapacity, run.Count - i);
-        run.Store.Gather(run.Order.AsSpan(i, n), chunk, rows.Types.Length);
-        rows.Append(chunk);
-      }
-      runs[p] = default;
-    }
-    starts[runs.Length] = rows.Count;
-    merged = Merge(serial.ComparerFor(rows), starts, (int)Math.Min(keep, rows.Count));
-    position = (int)Math.Min(skip, merged.Length);
-    end = take == long.MaxValue ? merged.Length : (int)Math.Min(merged.Length, position + take);
+    // Merge directly from the runs. In particular a small LIMIT only copies the
+    // requested rows, even if every partition filled its own top-N heap.
+    merge = MergeRuns(context, runs);
+    merge.Bound(skip, take);
   }
 
-  /// <summary>Merges the sorted runs [starts[r], starts[r + 1]) into the first count rows of the whole order.</summary>
-  static int[] Merge(RowComparer comparer, int[] starts, int count)
-  {
-    var runCount = starts.Length - 1;
-    var heads = new int[runCount];
-    var heap = new int[runCount];
-    var size = 0;
-    for (var r = 0; r < runCount; ++r)
-    {
-      heads[r] = starts[r];
-      if (starts[r] < starts[r + 1])
-        heap[size++] = r;
-    }
-    // A min-heap of runs by their head row; ties go to the earlier run, so the merge is stable.
-    bool Less(int a, int b)
-    {
-      var c = comparer.Compare(heads[a], heads[b]);
-      return c != 0 ? c < 0 : a < b;
-    }
-    void Down(int i)
-    {
-      while (true)
-      {
-        var l = 2 * i + 1;
-        if (l >= size)
-          return;
-        var m = l + 1 < size && Less(heap[l + 1], heap[l]) ? l + 1 : l;
-        if (!Less(heap[m], heap[i]))
-          return;
-        (heap[i], heap[m]) = (heap[m], heap[i]);
-        i = m;
-      }
-    }
-    for (var i = size / 2 - 1; i >= 0; --i)
-      Down(i);
-    var result = new int[count];
-    for (var n = 0; n < count && size > 0; ++n)
-    {
-      var r = heap[0];
-      result[n] = heads[r]++;
-      if (heads[r] == starts[r + 1])
-        heap[0] = heap[--size];
-      Down(0);
-    }
-    return result;
-  }
-
-  protected override DataChunk NextCore(ExecContext context)
-  {
-    if (useSerial)
-      return serial.Next(context);
-    if (spilled != null)
-      return spilled.Next(context);
-    if (position >= end)
-      return null;
-    var n = Math.Min(DataChunk.DefaultCapacity, end - position);
-    output ??= NewChunk(Types);
-    rows.Gather(merged.AsSpan(position, n), output, Types.Length);
-    position += n;
-    return output;
-  }
+  protected override DataChunk NextCore(ExecContext context) =>
+      useSerial ? serial.Next(context) : merge.Next(context);
 
   public override void Close()
   {
     if (useSerial)
       serial.Close();
-    rows = null;
-    merged = null;
+    merge?.Dispose();
+    merge = null;
   }
 
   public override string Describe() => serial.Describe();
@@ -1101,11 +1024,7 @@ internal sealed class ParallelGatherOp : Operator
         remaining -= width * rows.Columns[0].Capacity;
         if (remaining < 0)
           break;
-        // Text and blob slices would otherwise keep entire stored rows alive.
-        foreach (var column in rows.Columns)
-          if (column.Bytes != null)
-            Array.Clear(column.Bytes, 0, rows.Count);
-        rows.Clear();
+        rows.Clear(clearReferences: true);
       }
       if (remaining >= 0)
         reusable = results;

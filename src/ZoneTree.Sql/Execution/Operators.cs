@@ -538,11 +538,8 @@ internal sealed partial class SortOp : Operator
   public Operator Input => input;
 
   /// <summary>The input's columns, then the sort keys: the layout of a sorted run.</summary>
-  public ColumnStore NewStore(long keep = long.MaxValue) =>
+  ColumnStore NewStore(long keep) =>
       new([.. Types, .. keys.Select(k => k.Type)], (int)Math.Clamp(keep, 1, 1024));
-
-  /// <summary>Compares rows of a store laid out as NewStore makes them, by the sort order.</summary>
-  public RowComparer ComparerFor(ColumnStore rows) => new(rows.Columns[Types.Length..], descending, nullsFirst, collations);
 
   /// <summary>The rows LIMIT returns and OFFSET skips; take is long.MaxValue without a limit.</summary>
   public (long Take, long Skip) Bounds(ExecContext context)
@@ -768,12 +765,12 @@ internal sealed partial class GroupTable
 
   public int Count;
 
-  public GroupTable(SqlType[] keyTypes, Collation[] collations)
+  public GroupTable(SqlType[] keyTypes, Collation[] collations, int capacity = 1024)
   {
     this.keyTypes = keyTypes;
     this.collations = collations;
     singleInt64 = keyTypes.Length == 1 && keyTypes[0].Physical() == PhysicalType.Int64;
-    Keys = new ColumnStore(keyTypes);
+    Keys = new ColumnStore(keyTypes, capacity);
   }
 
   // Only integer keys (or no key) hold no references to input rows or encoded keys.
@@ -965,6 +962,10 @@ internal sealed partial class HashAggregateOp : Operator
 
   public GroupTable NewGroupTable() => new(groupTypes, groupCollations);
 
+  // A parallel hash aggregate needs a table per partition and per merge bucket.
+  // Most can start small. Ordered groups can have one key per input row.
+  public GroupTable NewPartitionGroups() => orderedKey ? NewGroupTable() : new(groupTypes, groupCollations, 16);
+
   public AggregateState[] NewStates() => aggregates.Select(a =>
   {
     var s = a.Function.CreateState(a.Collation);
@@ -978,7 +979,7 @@ internal sealed partial class HashAggregateOp : Operator
     input.Open(context);
     try
     {
-      partial ??= new Partial { Groups = NewGroupTable(), States = NewStates() };
+      partial ??= new Partial { Groups = NewPartitionGroups(), States = NewStates() };
       groups = partial.Groups;
       states = partial.States;
       Consume(context);
@@ -1281,14 +1282,24 @@ internal sealed partial class HashJoinOp : Operator
     public QueryMemory Memory;
     public long Charged;
 
-    public void Release()
+    // The vectors, hash entries and row links remain allocated after a reset.
+    // Clearing the keys and byte slices releases all references to stored rows.
+    public long BufferBytes =>
+        Rows.Columns.Sum(c => (long)c.Capacity * MemoryEstimate.Width(c.Type)) +
+        4L * Next.Length + 32L * LongHeads.EnsureCapacity(0) + 40L * ByteHeads.EnsureCapacity(0);
+
+    public void Clear()
     {
-      Memory?.Release(Charged);
-      Charged = 0;
+      Rows.Clear(clearReferences: true);
+      LongHeads.Clear();
+      ByteHeads.Clear();
     }
   }
 
   Table shared;
+
+  // Only the pipeline that builds a shared table may keep its empty buffers.
+  Table reusable;
 
   /// <summary>False while the fields hold a shared table, which this join must not change.</summary>
   bool ownsTable;
@@ -1299,6 +1310,33 @@ internal sealed partial class HashJoinOp : Operator
 
   /// <summary>Probes a table another join built, instead of building one: parallel probes share one.</summary>
   public void Share(Table table) => shared = table;
+
+  public void Unshare()
+  {
+    shared = null;
+    if (ownsTable)
+      return;
+    build = null;
+    longHeads = null;
+    byteHeads = null;
+    next = [];
+    prober = null;
+  }
+
+  public void ReturnTable(Table table, ref long remaining)
+  {
+    if (table.Memory != null)
+    {
+      table.Memory.Release(table.Charged);
+      return;
+    }
+    var bytes = table.BufferBytes;
+    if (bytes > remaining)
+      return;
+    remaining -= bytes;
+    table.Clear();
+    reusable = table;
+  }
 
   /// <summary>
   /// The right side reads no outer rows: re-opened in the same execution, while the
@@ -1315,15 +1353,11 @@ internal sealed partial class HashJoinOp : Operator
   /// <summary>Builds the right side's table, to share; null when a memory limit has no room for it.</summary>
   public Table BuildTable(ExecContext context)
   {
+    var table = reusable;
+    reusable = null;
     if (context.Memory is { } memory)
       return BuildTableBudgeted(context, memory);
-    var table = new Table
-    {
-      Rows = new ColumnStore(right.Types),
-      LongHeads = [],
-      ByteHeads = new(ByteKeyComparer.Instance),
-      Next = [],
-    };
+    table ??= NewTable(right.Types);
     Build(context, table);
     return table;
   }

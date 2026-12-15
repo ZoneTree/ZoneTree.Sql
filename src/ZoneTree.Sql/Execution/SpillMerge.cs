@@ -294,9 +294,10 @@ internal sealed class MergedOutput(RunMerger merger, int width, SqlType[] types,
     if (remaining <= 0)
       return null;
     context.CheckCancellation();
-    output ??= new DataChunk(types);
+    var count = (int)Math.Min(DataChunk.DefaultCapacity, remaining);
+    output ??= new DataChunk(types, count);
     RunMerger.ResetNulls(output);
-    var n = merger.Fill(output, width, (int)Math.Min(DataChunk.DefaultCapacity, remaining));
+    var n = merger.Fill(output, width, count);
     if (n == 0)
       return null;
     remaining -= n;

@@ -132,6 +132,67 @@ public sealed partial class SessionParallelismTests
   }
 
   [Test]
+  public void ParallelMergeResetsAfterPartialReadsAndChangingLimits()
+  {
+    const string Sql = "SELECT id FROM t ORDER BY id % 13 LIMIT ?1 OFFSET ?2";
+    Assert.That(ScanLoops("SELECT id FROM t ORDER BY id % 13 LIMIT 100"), Is.GreaterThan(1));
+    var sorted = Enumerable.Range(1, RowCount).OrderBy(id => id % 13).Select(id => (long)id).ToArray();
+    using var q = session.Prepare(Sql);
+    q.Bind(1, 5000);
+    q.Bind(2, 0);
+    Assert.That(q.Step(), Is.True);
+    q.Reset();
+    foreach (var (take, skip) in new[] { (1, 9), (0, 0), (4100, 100), (25, RowCount), (100, 0) })
+    {
+      q.Bind(1, take);
+      q.Bind(2, skip);
+      var ids = new List<long>();
+      while (q.Step())
+        ids.Add(q.GetInt64(0));
+      Assert.That(ids, Is.EqualTo(sorted.Skip(skip).Take(take)));
+      q.Reset();
+    }
+  }
+
+  [TestCase("INTEGER", "t.g")]
+  [TestCase("TEXT", "CAST(t.g AS TEXT)")]
+  public void SharedHashTablesRebuildKeysAndRowsAtEachSnapshot(string type, string key)
+  {
+    session.Execute($"CREATE TABLE labels (k {type}, note TEXT)");
+    session.Execute($"INSERT INTO labels VALUES (CAST(1 AS {type}), 'old'), (CAST(1 AS {type}), NULL), (NULL, 'missing')");
+    var sql = $"SELECT l.note, count(*), min(t.id) FROM t JOIN labels l ON {key} = l.k GROUP BY l.note";
+    Assert.That(ScanLoops(sql), Is.GreaterThan(1));
+    using var q = session.Prepare(sql);
+    Assert.That(q.Step(), Is.True);
+    q.Reset();
+    Assert.That(Rows(q), Is.EquivalentTo(new[] { "old|6667|1", "NULL|6667|1" }));
+
+    using var writer = db.OpenSession();
+    writer.Execute("DELETE FROM labels");
+    Assert.That(Rows(q), Is.Empty);
+    writer.Execute($"INSERT INTO labels VALUES (CAST(0 AS {type}), 'new')");
+    foreach (var limit in new[] { 0, 1024 * 1024, 0, 0 })
+    {
+      session.QueryMemoryLimit = limit;
+      Assert.That(Rows(q), Is.EqualTo(new[] { "new|6666|3" }));
+    }
+  }
+
+  [Test]
+  public void ParallelTextGroupsGrowAndShrinkAcrossExecutions()
+  {
+    const string Sql = "SELECT CAST(id % ?1 AS TEXT) AS k, count(*), min(id) FROM t GROUP BY k";
+    using var q = session.Prepare(Sql);
+    foreach (var groups in new[] { 9, 513, 1, 17 })
+    {
+      q.Bind(1, groups);
+      var expected = Enumerable.Range(1, RowCount).GroupBy(id => id % groups)
+          .Select(g => $"{g.Key}|{g.Count()}|{g.Min()}").ToArray();
+      Assert.That(Rows(q), Is.EquivalentTo(expected));
+    }
+  }
+
+  [Test]
   public void ReusedFilteredPartitionsForgetRowsAndNullsAfterPartialReads()
   {
     session.Execute("ALTER TABLE t ADD COLUMN note TEXT DEFAULT 'old'");
