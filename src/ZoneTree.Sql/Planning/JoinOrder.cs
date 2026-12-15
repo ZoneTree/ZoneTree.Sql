@@ -158,7 +158,8 @@ internal sealed partial class Planner
         return 1.0 / 3;
       case BoundInList i:
         {
-          var s = Math.Min(1, i.Values.Count / Column(i.Operand));
+          var count = i.ListIndex == 0 ? i.Values.Count : listCounts?[i.ListIndex - 1] ?? 1;
+          var s = Math.Min(1, count / Column(i.Operand));
           return i.Not ? 1 - s : s;
         }
       case BoundLike l:

@@ -73,8 +73,9 @@
 
   static void Set(Statement statement, int index, in SqlArg arg)
   {
-    if (arg.Text is string text) statement.Bind(index, text);
-    else statement.Bind(index, arg.Value);
+    if (arg.Source == null) statement.Bind(index, arg.Value);
+    else if (arg.Source is string text) statement.Bind(index, text);
+    else statement.Bind(index, arg.Source);
   }
 
   static Command BoundCommand<T>(Session session, string sql, T parameters)

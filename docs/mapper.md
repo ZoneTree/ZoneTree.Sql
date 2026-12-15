@@ -100,6 +100,52 @@ in order. Element names in C# are for the caller. Use consistent nullability for
 same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
 
+## Collection parameters
+
+Use `IN @Ids` or `NOT IN ?1` to bind a whole array or `IReadOnlyList<T>` as one typed
+parameter. The SQL text stays the same as the number of items changes. The same
+syntax works for queries, updates and deletes in embedded and server sessions.
+
+```csharp
+long[] ids = [1, 3, 5];
+var customers = session.Query<Customer>(
+    "SELECT * FROM customers WHERE id IN ?1 ORDER BY id", ids);
+
+var remaining = await session.QueryAsync<Customer>(
+    "SELECT * FROM customers WHERE id NOT IN @Ids", new CustomerFilter(ids));
+
+public readonly record struct CustomerFilter(long[] Ids);
+```
+
+Use a typed named model, a tuple or individual arguments as usual. `SqlArg.List(ids)`
+also works when assembling positional arguments explicitly. For a domain ID that
+implements `ISqlConverter<TSelf, TStorage>`, pass the typed array directly. The generator
+converts each non-null element once before binding and preserves NULL elements.
+
+- `IN (?1)` is a parenthesized list of one scalar. Use `IN ?1` for one collection.
+  A slot cannot be both a scalar and a collection in a statement.
+- The element SQL type must match the left operand, even for an empty list. Use
+  a typed empty array such as `Array.Empty<long>()` or cast the SQL operand explicitly.
+  Each native SQL scalar type has a collection form. `byte[]` binds a single BLOB,
+  `byte[][]` binds a collection of BLOBs, and `SqlArg.List(bytes)` binds byte values as integers.
+- Duplicates never multiply rows. An empty list makes `IN` false and `NOT IN` true,
+  even for a NULL operand. For a nonempty list a NULL operand gives NULL. A match
+  wins over any NULL element. Without a match, a NULL element makes both tests NULL.
+- The collection itself must be non-null. Keep the input and any nested byte arrays
+  unchanged until the call completes. With a prepared statement, keep them unchanged
+  until you replace or clear the binding or dispose the statement.
+- `ExecuteMany` still takes a sequence of rows. A row can have a collection property.
+
+The native API offers `statement.BindList(1, ids)` and `statement.BindList("Ids", ids)`.
+For ADO.NET, pass the collection directly to `command.Parameters.AddWithValue("@Ids", ids)`.
+Use `BindList` for reference-type arrays such as `string[]` when calling native code.
+C# can otherwise pass the elements individually to a `params object[]` method.
+
+The engine can use ordered, deduplicated index seeks or filter a scan. Crossing
+the estimated seek limit triggers replanning. Use `EXPLAIN ANALYZE` with the actual
+binding to inspect the choice. Large lists can require a hash set. The client
+sends the collection in one parameter within the usual request size limit.
+
 ## Custom scalar types
 
 Implement `ISqlConverter<TSelf, TStorage>` on a domain type to map it to one SQL
@@ -289,7 +335,7 @@ are checked at runtime.
 | `ZTM002` | Warning | Fix the SQL syntax at the reported line and column. |
 | `ZTM003` | Warning | Match the highest parameter slot. Pass `SqlArg.Null` for an intentional NULL. |
 | `ZTM004` | Error | Use a concrete input type with readable supported properties or specify the batch row type. |
-| `ZTM005` | Warning | Check statement kinds, result count and placeholder names against the selected method and model. |
+| `ZTM005` | Warning | Check statement kinds, result count, placeholder names and scalar or collection arguments. |
 
 Argument counts are checked when the generator can determine them. Arrays and spans
 of arguments supplied at runtime can have variable lengths. To fail builds on SQL

@@ -27,8 +27,9 @@ sealed class CallSite(bool server, string method, int arity)
   internal readonly List<Diagnostic> Diagnostics = new();
   internal Parameters? Input;
   internal string? Positional;
+  bool?[]? shapes;
 
-  static ITypeSymbol? Element(Compilation compilation, ITypeSymbol? type, bool batch)
+  internal static ITypeSymbol? Element(Compilation compilation, ITypeSymbol? type, bool batch)
   {
     if (batch && type is IArrayTypeSymbol array) return array.ElementType;
     var definition = compilation.GetTypeByMetadataName(batch
@@ -100,7 +101,8 @@ sealed class CallSite(bool server, string method, int arity)
     int? count = args.Count - start;
     if (!batch && count > 0)
     {
-      // Only a call containing domain scalars needs a new positional overload.
+      result.shapes = new bool?[count.Value];
+      // Domain scalars and collections need a typed positional overload.
       // Ordinary arguments still use the existing SqlArg conversions.
       Dictionary<int, (string Type, string Value)>? converted = null;
       for (int i = start; i < args.Count; ++i)
@@ -110,12 +112,19 @@ sealed class CallSite(bool server, string method, int arity)
         if (type == null) continue;
         try
         {
-          var converter = Converter.Find(type, model.Compilation);
-          if (converter == null) continue;
           var index = i - start;
           string parameter = count == 1 ? "parameters" : "arg" + index;
-          var declared = MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
-          (converted ??= new())[index] = (declared, converter.Write(type, parameter, index));
+          var converter = Converter.Find(type, model.Compilation);
+          var value = converter?.Write(type, parameter, index) ?? Parameters.Collection(type, parameter, model.Compilation);
+          result.shapes[index] = Parameters.Shape(type, converter == null && value != null);
+          if (value == null) continue;
+          var declared = MapperGenerator.TypeName(type);
+          // Both string[] and string?[] bind NULL elements. Generate a single
+          // signature accepting both, regardless of which call appeared first.
+          if (type is IArrayTypeSymbol { ElementType: { IsReferenceType: true } element })
+            declared = MapperGenerator.TypeName(element) + "?[]";
+          if (type.IsReferenceType) declared += "?";
+          (converted ??= new())[index] = (declared, value);
         }
         catch (NotSupportedException error)
         {
@@ -210,6 +219,9 @@ sealed class CallSite(bool server, string method, int arity)
         int slots = parameters.Select(p => p.Index).DefaultIfEmpty().Max();
         if (slots != values)
           Diagnostics.Add(Diagnostic.Create(ParameterCount, location, slots, values));
+        else if (shapes != null)
+          foreach (var p in parameters)
+            Parameters.ValidateShape(p, shapes[p.Index - 1]);
       }
     }
     catch (NotSupportedException e)

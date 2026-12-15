@@ -88,6 +88,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   SqlValue[] parameters;
 
+  // Allocated only for IN parameters. A scalar slot is null, an unbound
+  // collection slot holds default(SqlList), including after ClearBindings.
+  SqlList?[] lists;
+
   readonly Dictionary<string, int> names;
 
   CatalogSnapshot boundCatalog;
@@ -179,9 +183,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Vacuum)
       session.Restrictions?.Authorize(syntax);
     var count = 0;
+    var hasLists = false;
     foreach (var p in syntax.ParameterSpan)
     {
       count = Math.Max(count, p.Index);
+      hasLists |= p.IsList;
       if (p.Name != null)
       {
         names ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -191,6 +197,18 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     // A statement of a script numbers its parameters after the earlier statements': keep slots up to the largest.
     ParameterCount = count;
+    if (hasLists)
+    {
+      if (kind == ZoneTreeSqlStatementKind.Ddl)
+        throw ZoneTreeSqlException.Error("Collection parameters cannot be stored in schema definitions.");
+      lists = new SqlList?[count];
+      foreach (var p in syntax.ParameterSpan)
+        if (p.IsList)
+          lists[p.Index - 1] = default(SqlList);
+      foreach (var p in syntax.ParameterSpan)
+        if (!p.IsList && lists[p.Index - 1].HasValue)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch, $"Parameter {p.Index} cannot be both a scalar and a collection.");
+    }
     parameters = count == 0 ? [] : new SqlValue[count];
     for (var i = 0; i < count; ++i)
       parameters[i] = SqlValue.Null;
@@ -236,10 +254,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // ───────────────────────────── Binding ─────────────────────────────
 
+  ZoneTreeSqlException InvalidIndex(int index) =>
+      new(ZoneTreeSqlErrorCode.Range, $"parameter index {index} out of range 1..{ParameterCount}");
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   void CheckIndex(int index)
   {
-    if (index < 1 || index > ParameterCount)
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"parameter index {index} out of range 1..{ParameterCount}");
+    if ((uint)(index - 1) >= (uint)parameters.Length)
+      throw InvalidIndex(index);
     if (started)
       Reset();
   }
@@ -249,9 +271,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// fails with <see cref="ZoneTreeSqlErrorCode.Range"/>. Binding during an execution resets the
   /// statement first; other bindings stay.
   /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public void Bind(int index, in SqlValue value)
   {
     CheckIndex(index);
+    if (lists != null && lists[index - 1].HasValue)
+      throw ExpectedList(index);
     parameters[index - 1] = value;
   }
 
@@ -295,7 +320,43 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   public void BindNull(int index) => Bind(index, SqlValue.Null);
 
   /// <summary>Binds a .NET value, converted as <see cref="SqlValue.FromObject"/> converts it.</summary>
-  public void Bind(int index, object value) => Bind(index, SqlValue.FromObject(value));
+  public void Bind(int index, object value)
+  {
+    var scalar = SqlValue.FromParameter(value, out var list);
+    if (list == null)
+      Bind(index, in scalar);
+    else
+      BindList(index, SqlList.From(list));
+  }
+
+  static ZoneTreeSqlException ExpectedList(int index) =>
+      new(ZoneTreeSqlErrorCode.Mismatch, $"IN parameter {index} requires a typed collection. Use BindList or supply an array.");
+
+  /// <summary>
+  /// Binds an array or typed list to IN ? or NOT IN ?. Keep the input unchanged until
+  /// rebound or cleared. An empty list is valid. A null list is not a SQL NULL element.
+  /// </summary>
+  public void BindList<T>(int index, IReadOnlyList<T> values) => BindList(index, SqlList.From(values));
+
+  /// <summary>Binds a collection by parameter name.</summary>
+  public void BindList<T>(string name, IReadOnlyList<T> values) => BindList(ParameterIndex(name), values);
+
+  internal void BindList(int index, in SqlList list)
+  {
+    CheckIndex(index);
+    if (lists == null || !lists[index - 1].HasValue)
+    {
+      // Numbering spans a script. An earlier statement may own this slot.
+      foreach (var p in Syntax.ParameterSpan)
+        if (p.Index == index)
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch, $"Parameter {index} is scalar. Use IN ? or IN @name for a collection.");
+      return;
+    }
+    lists[index - 1] = list;
+    // The expression reads the collection separately. Its scalar slot only
+    // needs the element type, including when a cached plan is rebound.
+    parameters[index - 1] = SqlValue.NullOf(list.Type);
+  }
 
   /// <summary>
   /// Binds a .NET value to a named parameter: ":a", "@a", "$a" or just "a". A name the
@@ -318,15 +379,24 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       Bind(i + 1, values[i]);
   }
 
-  /// <summary>Binds NULL to every parameter, after resetting the statement when it is running.</summary>
+  internal void ClearLists()
+  {
+    if (lists != null)
+      for (var i = 0; i < lists.Length; ++i)
+        if (lists[i].HasValue)
+          lists[i] = default(SqlList);
+  }
+
+  /// <summary>Clears every binding. Collection parameters must be bound again before execution.</summary>
   public void ClearBindings()
   {
     if (started)
       Reset();
     for (var i = 0; i < parameters.Length; ++i)
       parameters[i] = SqlValue.Null;
+    ClearLists();
     // A cached statement must also release any text or blobs held by its last conversion.
-    if (converted is { Length: > 0 })
+    if (converted != null)
       Array.Clear(converted);
   }
 
@@ -744,7 +814,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       boundCatalog = catalog;
       columns = null;
       root = (plan as QueryPlan)?.Root;
-      converted = parameters.Length == 0 ? [] : new SqlValue[parameters.Length];
     }
     // A plan is valid for the schema, functions and LIKE case rule it was bound with, and its parameters' types.
     if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog)
@@ -752,7 +821,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return;
     var hints = new SqlType[parameters.Length];
     for (var i = 0; i < hints.Length; ++i)
-      hints[i] = parameters[i].IsNull ? SqlType.Null : parameters[i].Type;
+      hints[i] = parameters[i].IsNull ? lists?[i]?.Type ?? SqlType.Null : parameters[i].Type;
     boundFunctions = FunctionsVersion(catalog);
     var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
     try
@@ -769,12 +838,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     boundCaseSensitiveLike = binder.ReadsCaseSensitiveLike ? session.CaseSensitiveLike : null;
     // A query's rows go to the API, which reads an out-of-row value only when asked for it.
     var planner = new Planner(session.Database, catalog) { ResultReferences = kind == ZoneTreeSqlStatementKind.Query };
-    plan = planner.Build(bound);
+    plan = null;
+    plan = planner.Build(bound, lists);
     dml ??= new DmlExecutor(session.Database);
     boundCatalog = catalog;
     columns = null;
     root = (plan as QueryPlan)?.Root;
-    converted = parameters.Length == 0 ? [] : new SqlValue[parameters.Length];
   }
 
   int[] hinted;
@@ -783,36 +852,64 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     if (hinted == null)
       return true;
+    if (lists != null && !plan.ListSizesMatch(lists))
+      return false;
     foreach (var i in hinted)
     {
-      var v = parameters[i];
-      if (!v.IsNull && v.Type != boundHints[i])
+      ref readonly var v = ref parameters[i];
+      if (!v.IsNull)
+      {
+        if (v.Type != boundHints[i])
+          return false;
+      }
+      else if (lists != null && lists[i] is { } list && list.Type != boundHints[i])
         return false;
     }
     return true;
   }
 
-  void ConvertParameters()
+  // Execution reads bindings until Reset. Only a coercion (including a typed
+  // NULL) needs a separate buffer, since the original must survive replanning.
+  SqlValue[] ConvertParameters()
   {
+    if (lists != null)
+      for (var i = 0; i < lists.Length; ++i)
+        if (lists[i] is { Type: SqlType.Null })
+          throw ExpectedList(i + 1);
     var types = bound.ParameterTypes;
-    for (var i = 0; i < parameters.Length; ++i)
+    var count = Math.Min(parameters.Length, types.Length);
+    for (var i = 0; i < count; ++i)
+      if (types[i] != SqlType.Null && types[i] != parameters[i].Type)
+        return ConvertParameters(types, i, count);
+    // Release any large values from the previous, converted execution.
+    if (converted != null && context?.Parameters == converted)
+      Array.Clear(converted);
+    return parameters;
+  }
+
+  SqlValue[] ConvertParameters(SqlType[] types, int first, int count)
+  {
+    converted ??= new SqlValue[parameters.Length];
+    if (first > 0)
+      parameters.AsSpan(0, first).CopyTo(converted);
+    for (var i = first; i < parameters.Length; ++i)
     {
-      var v = parameters[i];
-      var target = i < types.Length ? types[i] : SqlType.Null;
-      if (target == SqlType.Null || (!v.IsNull && v.Type == target))
+      ref readonly var v = ref parameters[i];
+      var target = i < count ? types[i] : SqlType.Null;
+      if (target == SqlType.Null || v.Type == target)
         converted[i] = v;
-      else if (v.IsNull)
-        converted[i] = SqlValue.NullOf(target);
       else
-        converted[i] = Conversions.ConvertImplicit(in v, target);
+        converted[i] = v.IsNull ? SqlValue.NullOf(target) : Conversions.ConvertImplicit(in v, target);
     }
+    return converted;
   }
 
   ExecContext Context()
   {
-    context ??= new ExecContext { Database = session.Database, Session = session };
+    var values = ConvertParameters();
+    context ??= new ExecContext { Database = session.Database, Session = session, Lists = lists };
     context.NewExecution(session.Database.NextExecutionId());
-    context.Parameters = converted ?? [];
+    context.Parameters = values;
     context.Interruption = interruption;
     context.Profiling = analyzing;
     // A trigger that failed to compile leaves its level counted: each execution counts from none.
@@ -1304,7 +1401,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     for (var attempt = 0; ; ++attempt)
     {
       EnsurePlan();
-      ConvertParameters();
       var ctx = Context();
       var tx = session.ExplicitTransaction(write: false);
       if (tx == null)
@@ -1347,7 +1443,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     for (var attempt = 0; ; ++attempt)
     {
       EnsurePlan();
-      ConvertParameters();
       var ctx = Context();
       DmlResult result;
       try
@@ -1383,6 +1478,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       {
         plan = null;
         continue;
+      }
+      finally
+      {
+        // DML has finished even when RETURNING leaves buffered rows to read.
+        ctx.ListSets?.Clear();
       }
       session.Changes = result.Changes;
       session.TotalChanges += result.Changes;
@@ -1422,10 +1522,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   (List<OutputColumn>, ColumnStore) Explain(ExplainStatement explain)
   {
     var inner = explain.Statement;
-    var binder = new Binder(session.Catalog, Sql, null, session.CaseSensitiveLike);
+    var binder = new Binder(session.Catalog, Sql, lists?.Select(l => l?.Type ?? SqlType.Null).ToArray(), session.CaseSensitiveLike);
     var boundInner = binder.Bind(inner);
     var planner = new Planner(session.Database, session.Catalog);
-    var built = planner.Build(boundInner);
+    var built = planner.Build(boundInner, lists);
     return PlanRows(TopOperator(built), measured: false, []);
   }
 
@@ -1439,6 +1539,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     // The statement runs in this execution: its interrupt and timeout, and an async method's retries of its DML.
     using var inner = new ZoneTreeSqlStatement(session, Sql, explain.Statement) { analyzing = true, interruption = interruption, retries = retries };
     inner.parameters = (SqlValue[])parameters.Clone();
+    inner.lists = lists;
     var watch = Stopwatch.StartNew();
     inner.EnsurePlan();
     var planning = watch.Elapsed.TotalMilliseconds;
@@ -1568,6 +1669,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     EndOwnTransaction();
     EndMemory();
+    context?.ListSets?.Clear();
     done = true;
     chunk = null;
     // The part reads' last chunks go with the rows.

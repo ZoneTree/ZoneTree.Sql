@@ -11,6 +11,19 @@ internal abstract class ExecutablePlan
 {
   public BoundStatement Bound { get; init; }
 
+  // Replan only when a collection crosses an access path's seek/scan boundary.
+  // Never capture the caller's arrays in a cached plan.
+  internal List<(int Slot, int Limit, bool Seek)> ListChoices;
+
+  public bool ListSizesMatch(SqlList?[] lists)
+  {
+    if (ListChoices != null)
+      foreach (var (slot, limit, seek) in ListChoices)
+        if ((lists[slot].Value.Count <= limit) != seek)
+          return false;
+    return true;
+  }
+
   /// <summary>
   /// The memory its operators' batches take once they have run, estimated: a batch of 2,048 values for each column
   /// of each operator, each value its type's size and a null flag. A statement lets go of a plan past
@@ -167,8 +180,14 @@ internal sealed partial class Planner
 
   public VExpr Compile(BoundExpr e) => compiler.Compile(e);
 
-  public ExecutablePlan Build(BoundStatement statement)
+  int[] listCounts;
+  List<(int Slot, int Limit, bool Seek)> listChoices;
+
+  public ExecutablePlan Build(BoundStatement statement, SqlList?[] lists = null)
   {
+    listCounts = lists?.Select(l => l?.Count ?? 0).ToArray();
+    if (listCounts != null)
+      listChoices = [];
     ExecutablePlan plan;
     switch (statement)
     {
@@ -201,6 +220,9 @@ internal sealed partial class Planner
       _ => null,
     };
     plan.BufferBytes = BufferBytes(root);
+    plan.ListChoices = listChoices;
+    // A parallel plan builds worker copies lazily. Only the original records choices.
+    listChoices = null;
     return plan;
   }
 
@@ -1071,6 +1093,7 @@ internal sealed partial class Planner
     public BoundExpr Value;
     public List<BoundExpr> Values;
     public BoundSubquery Subquery;
+    public int ListIndex;
     public bool IsNull;
     public Collation Collation;
   }
@@ -1148,6 +1171,9 @@ internal sealed partial class Planner
               result.Add(new Sargable { Conjunct = c, Column = right, Op = b.Op.Flip(), Value = b.Left, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Left) });
             break;
           }
+        case BoundInList { Not: false, ListIndex: > 0 } i when KeyTerm(scan, i.Operand, keys) is { } term:
+          result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Equal, ListIndex = i.ListIndex, Collation = i.Collation });
+          break;
         case BoundInList { Not: false } i when i.Values.All(IsSeekValue) && KeyTerm(scan, i.Operand, keys) is { } term:
           result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Equal, Values = i.Values, Collation = i.Collation });
           break;
@@ -1174,6 +1200,17 @@ internal sealed partial class Planner
     var tableRows = TableRows(table);
     var values = EstimateLogicalRows(s.Plan);
     return tableRows >= 0 && values >= 0 && values * 20 < tableRows;
+  }
+
+  bool ListSeekPays(int slot, TableDef table)
+  {
+    // Use the same selectivity rule as IN (SELECT ...). Keep point results
+    // and encoded ranges within one chunk even without table statistics.
+    var rows = TableRows(table);
+    var limit = rows <= 0 ? DataChunk.DefaultCapacity : (int)Math.Clamp(rows / 20, 1, DataChunk.DefaultCapacity);
+    var seek = (listCounts?[slot] ?? 0) <= limit;
+    listChoices?.Add((slot, limit, seek));
+    return seek;
   }
 
   /// <summary>The rows a plan returns, estimated; -1 when unknown.</summary>
@@ -1227,6 +1264,8 @@ internal sealed partial class Planner
     public int Equalities;
     public bool HasRange;
     public bool IsPoint;
+    public bool MultiPoint;
+    public int ListColumn = -1;
     public bool Reverse;
     public bool ProvidesOrder;
     public int Score;
@@ -1237,7 +1276,6 @@ internal sealed partial class Planner
     var m = new PathMatch { Index = index, Key = key };
     var table = scan.Table;
     var k = 0;
-    var multiPoint = false;
     // A key column's term, as sargables name it, and its type.
     int Term(int position) => key[position].IsExpression ? keys.Id(index, position) : key[position].Ordinal;
     SqlType TypeAt(int position) => key[position].IsExpression ? index.KeyExpressions.Types[position]
@@ -1250,7 +1288,20 @@ internal sealed partial class Planner
       var eq = sargables.FirstOrDefault(s => s.Column == term && (s.Op == BinaryOp.Equal || s.Op == BinaryOp.Is) && CollationFits(s, column, type));
       if (eq == null)
         break;
-      if (eq.IsNull)
+      // Never multiply a runtime collection by another multi-value prefix.
+      // Keep later terms as residual predicates instead.
+      if (m.ListColumn >= 0 && (eq.Values is { Count: > 1 } || eq.Subquery != null))
+        break;
+      if (eq.ListIndex != 0)
+      {
+        if (m.MultiPoint || !ListSeekPays(eq.ListIndex - 1, table))
+          break;
+        m.Used.Add(eq.Conjunct);
+        m.ListColumn = k;
+        m.MultiPoint = true;
+        m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, ListIndex = eq.ListIndex });
+      }
+      else if (eq.IsNull)
       {
         // A rowid is never NULL: its IS NULL stays a residual filter, which is always false.
         if (index == null)
@@ -1263,7 +1314,7 @@ internal sealed partial class Planner
       else if (eq.Subquery != null)
       {
         m.Used.Add(eq.Conjunct);
-        multiPoint = true;
+        m.MultiPoint = true;
         var runner = compiler.CompileSubquery(new BoundSubquery { Kind = SubqueryKind.In, Plan = eq.Subquery.Plan, Type = eq.Subquery.Type, Collation = eq.Subquery.Collation });
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, ValuesFrom = runner });
       }
@@ -1271,7 +1322,7 @@ internal sealed partial class Planner
       {
         m.Used.Add(eq.Conjunct);
         var values = eq.Values ?? [eq.Value];
-        multiPoint |= values.Count > 1;
+        m.MultiPoint |= values.Count > 1;
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, Values = values.Select(Compile).ToArray() });
       }
       ++m.Equalities;
@@ -1305,7 +1356,7 @@ internal sealed partial class Planner
     m.IsPoint = unique && m.Equalities == key.Length && !m.HasRange;
     // Order: after the equality prefix, the key columns must match the wanted columns,
     // all in the key's direction or all reversed.
-    if (order != null && !multiPoint)
+    if (order != null && !m.MultiPoint)
     {
       var ok = true;
       bool? reverse = null;
@@ -1394,7 +1445,7 @@ internal sealed partial class Planner
     }
     var remaining = conjuncts.Where(c => !best.Used.Contains(c)).ToList();
     residual = remaining.Count == 0 ? null : remaining.Aggregate((a, b) => BoundExprs.And(a, b));
-    var seek = new SeekSpec { StorageId = best.Index?.StorageId ?? table.StorageId, Columns = best.Seek };
+    var seek = new SeekSpec(best.Index?.StorageId ?? table.StorageId, best.Seek, best.MultiPoint, best.ListColumn);
     Operator op;
     if (best.Index == null)
     {

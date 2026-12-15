@@ -1078,7 +1078,7 @@ internal sealed class Binder
           Collation = c.Collation,
         };
       case BoundInList i:
-        return new BoundInList { Operand = map(i.Operand), Values = i.Values.Select(map).ToList(), Not = i.Not, Type = i.Type };
+        return new BoundInList { ListIndex = i.ListIndex, Collation = i.Collation, Operand = map(i.Operand), Values = i.Values.Select(map).ToList(), Not = i.Not, Type = i.Type };
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = map(l.Operand), Pattern = map(l.Pattern), Escape = l.Escape == null ? null : map(l.Escape), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:
@@ -1144,7 +1144,7 @@ internal sealed class Binder
       case BoundInList x:
         {
           var y = (BoundInList)b;
-          return x.Not == y.Not && ExprEquals(x.Operand, y.Operand) && ListEquals(x.Values, y.Values);
+          return x.ListIndex == y.ListIndex && x.Not == y.Not && ExprEquals(x.Operand, y.Operand) && ListEquals(x.Values, y.Values);
         }
       case BoundLike x:
         {
@@ -2067,6 +2067,20 @@ internal sealed class Binder
         };
       }
       return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = operand.Collation };
+    }
+    if (i.Values is [ParameterExpr { IsList: true } list])
+    {
+      var parameter = BindParameter(list);
+      hinted.Add(parameter.Index);
+      var element = Hint(parameter.Index);
+      if (element == SqlType.Null)
+        element = operand.Type == SqlType.Null ? SqlType.Integer : operand.Type;
+      if (operand.Type != SqlType.Null && operand.Type != element)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+            $"IN parameter {list.Index} contains {element.DeclaredName()} values, expected {operand.Type.DeclaredName()}. Use an explicit CAST.");
+      operand = Coerce(operand, element);
+      parameter.Type = element;
+      return new BoundInList { Operand = operand, Values = [parameter], ListIndex = list.Index, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation };
     }
     var values = i.Values.Select(v => Settle(BindExpr(v, scope, mode))).ToList();
     if (values.Count == 0)

@@ -43,6 +43,30 @@ public sealed class ConverterTests
     public Rank? Priority { get; set; }
   }
 
+  public sealed record Ids(IReadOnlyList<CustomerId?> Keys);
+
+  [Test]
+  public async Task CollectionParametersWorkForNamedPositionalTupleAndBatchInputs()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(101),(102),(103)");
+    var ids = new[] { new CustomerId(1), new CustomerId(3) };
+    Assert.That(session.Query<CustomerId>("SELECT id FROM t WHERE id IN ?1 ORDER BY id", ids), Is.EqualTo(ids));
+    var input = new Ids([new CustomerId(1), null]);
+    Assert.That(session.QuerySingle<CustomerId>("SELECT id FROM t WHERE id IN @Keys", input), Is.EqualTo(ids[0]));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT count(*) FROM t WHERE id IN ?1 AND id > ?2", ids, 102), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<bool>("SELECT ?1 IN ?2", (new CustomerId(1), ids)), Is.True);
+    Assert.That(session.QuerySingle<bool?>("SELECT 'Ada' IN ?1", new Name?[] { null, new("Bob") }), Is.Null);
+    Assert.That(session.QuerySingle<bool>("SELECT 1 IN ?1", SqlArg.List(new byte[] { 1, 2 })), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT ?1 IN ?2", new byte[] { 1 }, new byte[][] { [1], [2] }), Is.True);
+    var (first, last) = session.QueryMultiple<int, int>("SELECT id FROM t WHERE id IN ?1; SELECT id FROM t WHERE id NOT IN ?1", new long[] { 102 });
+    Assert.That(first, Is.EqualTo(new[] { 102 }));
+    Assert.That(last, Is.EquivalentTo(new[] { 101, 103 }));
+    Assert.That(session.ExecuteMany("DELETE FROM t WHERE id IN @Keys", new[] { input, new Ids([ids[1]]) }), Is.EqualTo(2));
+    Assert.That(session.QuerySingle<int>("SELECT count(*) FROM t WHERE id IN ?1", new List<int> { 102 }), Is.EqualTo(1));
+  }
+
   [Test]
   public async Task ConvertsScalarsAndMixedArguments()
   {

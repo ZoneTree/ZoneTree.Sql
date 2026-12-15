@@ -246,6 +246,10 @@ internal sealed class BoundCase : BoundExpr
 
 internal sealed class BoundInList : BoundExpr
 {
+  // 1-based, or zero for a SQL expression list. Keep the parameter in Values
+  // so expression visitors see the dependency and never constant-fold it.
+  public int ListIndex { get; set; }
+
   public BoundExpr Operand { get; set; }
 
   public List<BoundExpr> Values { get; set; } = [];
@@ -513,7 +517,7 @@ internal static class BoundExprs
           Collation = c.Collation,
         };
       case BoundInList i:
-        return new BoundInList { Operand = MapColumns(i.Operand, map), Values = i.Values.Select(x => MapColumns(x, map)).ToList(), Not = i.Not, Type = i.Type };
+        return new BoundInList { ListIndex = i.ListIndex, Collation = i.Collation, Operand = MapColumns(i.Operand, map), Values = i.Values.Select(x => MapColumns(x, map)).ToList(), Not = i.Not, Type = i.Type };
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = MapColumns(l.Operand, map), Pattern = MapColumns(l.Pattern, map), Escape = MapColumns(l.Escape, map), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:

@@ -311,8 +311,12 @@ public readonly struct SqlValue
   /// <summary>
   /// Makes a value from a .NET object, as an ADO.NET parameter supplies it.
   /// </summary>
-  public static SqlValue FromObject(object value)
+  public static SqlValue FromObject(object value) => FromParameter(value, out _, allowList: false);
+
+  // Try the scalar cases first. Boxed numbers need no collection interface test.
+  internal static SqlValue FromParameter(object value, out object list, bool allowList = true)
   {
+    list = null;
     switch (value)
     {
       case null:
@@ -346,7 +350,7 @@ public readonly struct SqlValue
         return Text(v);
       case char v:
         return Text(v.ToString());
-      case byte[] v:
+      case byte[] v when !allowList || v.GetType() == typeof(byte[]):
         return Blob(v);
       case ReadOnlyMemory<byte> v:
         return Blob(v.ToArray());
@@ -368,6 +372,9 @@ public readonly struct SqlValue
         return Integer(Convert.ToInt64(v, CultureInfo.InvariantCulture));
       case SqlValue v:
         return v;
+      case System.Collections.IEnumerable when allowList:
+        list = value;
+        return default;
       default:
         throw new NotSupportedException($"A parameter of type {value.GetType()} is not supported.");
     }

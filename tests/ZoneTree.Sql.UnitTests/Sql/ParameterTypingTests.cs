@@ -74,6 +74,27 @@ public sealed class ParameterTypingTests : SqlTestBase
   }
 
   [Test]
+  public void AlternatesDirectAndConvertedBindingsWithoutKeepingOldValues()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2)");
+    using var q = Session.Prepare("SELECT ?1, ?2, ?3 FROM t WHERE id = ?2");
+    q.BindAll(["first", 1, 10]);
+    Assert.That(Rows(q), Is.EqualTo("Text first, Integer 1, Integer 10"));
+    q.BindAll(["second", "02", 20]);
+    Assert.That(Rows(q), Is.EqualTo("Text second, Integer 2, Integer 20"));
+    q.Bind(2, "invalid");
+    Assert.Throws<ZoneTreeSqlException>(() => q.Step());
+    q.Bind(2, 1);
+    Assert.That(Rows(q), Is.EqualTo("Text second, Integer 1, Integer 20"));
+    q.BindNull(3);
+    Assert.That(Rows(q), Is.EqualTo("Text second, Integer 1, Integer NULL"));
+    q.ClearBindings();
+    Assert.That(Rows(q), Is.Empty);
+    q.BindAll(["third", 2, "last"]);
+    Assert.That(Rows(q), Is.EqualTo("Text third, Integer 2, Text last"));
+  }
+
+  [Test]
   public void ParametersKeepTheirTypesThroughQueries()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT)");

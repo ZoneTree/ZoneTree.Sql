@@ -88,6 +88,29 @@ public class MapperTests
   }
 
   [Test]
+  public void IndexedCollectionReusesBuffersAfterWarmup()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    // Give the planner real selectivity. Four IDs on a four-row table justify a scan.
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t SELECT value FROM generate_series(1, 1000); ANALYZE");
+    long[] ids = [3, 1, 1, 4];
+    var rows = new List<long>(4);
+    int Read() => session.QueryInto("SELECT id FROM t WHERE id IN ?1", rows, ids).Count;
+    for (var i = 0; i < 100; ++i) Read();
+    long least = long.MaxValue;
+    for (var sample = 0; sample < 3; ++sample)
+    {
+      long total = 0;
+      var before = GC.GetAllocatedBytesForCurrentThread();
+      for (var i = 0; i < 100; ++i) total += Read();
+      least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+      Assert.That(total, Is.EqualTo(300));
+    }
+    Assert.That(least, Is.Zero);
+  }
+
+  [Test]
   public void BatchesHandleNullsInputShapesAndCollectionExpressions()
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
@@ -463,6 +486,9 @@ public class MapperTests
     });
     await using var session = await client.OpenSessionAsync();
     session.ExecuteCommand(Create);
+    var keys = new[] { new ConverterTests.CustomerId(1), new ConverterTests.CustomerId(3) };
+    Assert.That(await session.QuerySingleAsync<bool>("SELECT 101 IN ?1", keys), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT 101 NOT IN ?1", Array.Empty<long>()), Is.True);
     var script = "SELECT 1; SELECT 2";
     Assert.Throws<Parsing.SqlSyntaxException>(() => session.Query<int>(script));
     Assert.That(session.QuerySingle<string>("SELECT 'a;b';"), Is.EqualTo("a;b"));

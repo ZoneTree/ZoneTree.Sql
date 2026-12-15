@@ -106,8 +106,8 @@ public sealed class ZoneTreeSqlParameter : DbParameter
   /// <summary>Clears a set <see cref="DbType"/>, so it follows <see cref="Value"/> again.</summary>
   public override void ResetDbType() => dbType = null;
 
-  /// <summary>The value as a SQL value, honoring DbType where it changes the meaning.</summary>
-  internal SqlValue ToSqlValue()
+  /// <summary>Binds the value, honoring DbType where it changes the meaning.</summary>
+  internal void Bind(ZoneTreeSqlStatement statement, int index)
   {
     var v = value;
     if (dbType is { } t)
@@ -115,14 +115,17 @@ public sealed class ZoneTreeSqlParameter : DbParameter
       switch (t)
       {
         case DbType.Date when v is DateTime dt:
-          return SqlValue.Date(DateOnly.FromDateTime(dt));
+          statement.Bind(index, SqlValue.Date(DateOnly.FromDateTime(dt)));
+          return;
         case DbType.Time when v is DateTime dt:
-          return SqlValue.Time(TimeOnly.FromDateTime(dt));
+          statement.Bind(index, SqlValue.Time(TimeOnly.FromDateTime(dt)));
+          return;
         case DbType.Guid when v is string s:
-          return SqlValue.Uuid(Guid.Parse(s));
+          statement.Bind(index, SqlValue.Uuid(Guid.Parse(s)));
+          return;
       }
     }
-    return SqlValue.FromObject(v);
+    statement.Bind(index, v);
   }
 }
 
@@ -465,7 +468,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
       }
       if (index > statement.ParameterCount)
         continue;
-      statement.Bind(index, p.ToSqlValue());
+      p.Bind(statement, index);
       ++bound;
     }
     _ = bound;

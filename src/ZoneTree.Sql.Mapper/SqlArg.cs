@@ -6,11 +6,33 @@ namespace ZoneTree.Sql.Mapper;
 public readonly struct SqlArg
 {
   // Keep strings intact so the network client can encode directly into its request buffer.
-  public string? Text { get; }
+  public object? Source { get; }
+  public string? Text => Source as string;
   readonly SqlValue value;
   public SqlValue Value => value.Type == SqlType.Null ? SqlValue.Null : value;
 
-  SqlArg(SqlValue value, string? text = null) => (this.value, Text) = (value, text);
+  SqlArg(SqlValue value, object? source = null) => (this.value, Source) = (value, source);
+
+  /// <summary>One collection for IN ? or NOT IN ?. A byte[] alone is still a scalar BLOB.</summary>
+  public static SqlArg List<T>(IReadOnlyList<T> values)
+  {
+    ArgumentNullException.ThrowIfNull(values);
+    // Explicit List(bytes) requests integers. Ordinary byte[] arguments are blobs.
+    if (values is byte[] bytes && typeof(T) == typeof(byte))
+      return new(SqlValue.Null, Array.ConvertAll(bytes, static n => (long)n));
+    return new(SqlValue.Null, values);
+  }
+
+  /// <summary>Converts a collection to its SQL storage type once at binding time.</summary>
+  public static SqlArg List<T, TStorage>(IReadOnlyList<T> values, Func<T, TStorage> convert)
+  {
+    ArgumentNullException.ThrowIfNull(values);
+    ArgumentNullException.ThrowIfNull(convert);
+    var result = new TStorage[values.Count];
+    for (var i = 0; i < result.Length; ++i)
+      result[i] = convert(values[i]);
+    return List(result);
+  }
 
   public static SqlArg Null => new(SqlValue.Null);
 

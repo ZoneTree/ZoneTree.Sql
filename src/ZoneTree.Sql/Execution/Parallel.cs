@@ -247,6 +247,8 @@ internal static class ParallelScan
     Session = context.Session,
     Transaction = transaction,
     Parameters = context.Parameters,
+    Lists = context.Lists,
+    ListSets = context.Lists == null ? null : LazyInitializer.EnsureInitialized(ref context.ListSets),
     StatementTime = context.StatementTime,
     Interruption = context.Interruption,
     Memory = context.Memory,

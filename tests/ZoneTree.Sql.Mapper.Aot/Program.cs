@@ -21,6 +21,8 @@ using (var embedded = database.OpenSession())
     throw new InvalidOperationException("Embedded converter result differs.");
   if (embedded.Query<Customer>(select, 100m).Single() != expected)
     throw new InvalidOperationException("Embedded result differs.");
+  if (embedded.QuerySingle<Customer>("SELECT * FROM customers WHERE id IN ?1", new[] { new CustomerId(1) }) != expected)
+    throw new InvalidOperationException("Embedded collection differs.");
   embedded.ExecuteMany(insert, new[] { new Customer(2, "Bob", 10m) });
   var (rows, counts) = embedded.QueryMultiple<(long, string), long>(script, new Key(new CustomerId(1)));
   if (rows.Single() != (1L, "Alice") || counts.Single() != 2)
@@ -45,9 +47,15 @@ await remote.ExecuteManyAsync(insert, new[] { new Customer(3, "Cat", 25m), new C
 var (customers, totals) = await remote.QueryMultipleAsync<(CustomerId, string), long>(script, new Key(new CustomerId(3)));
 if (customers.Single() != (new CustomerId(3), "Cat") || totals.Single() != 4)
   throw new InvalidOperationException("Server batch differs.");
+if (await remote.QuerySingleAsync<Customer>("SELECT * FROM customers WHERE id IN @Ids",
+      new Filter([new CustomerId(1), null, new CustomerId(1)])) != expected)
+  throw new InvalidOperationException("Remote collection differs.");
+if (remote.QuerySingle<long>("SELECT count(*) FROM customers WHERE id IN ?1", Enumerable.Range(1, 10_000).ToArray()) != 4)
+  throw new InvalidOperationException("Remote collection scan differs.");
 Console.WriteLine("Native AOT mapper passed for embedded and server sessions.");
 
 public record Customer(long Id, string Name, decimal Balance);
+public readonly record struct Filter(CustomerId?[] Ids);
 public readonly record struct Key(CustomerId Id);
 public readonly record struct CustomerId(long Value) : ISqlConverter<CustomerId, long>
 {

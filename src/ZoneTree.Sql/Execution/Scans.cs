@@ -36,25 +36,30 @@ internal sealed class SeekColumn
   /// <summary>Equality with the values of an uncorrelated IN subquery, run when the scan opens.</summary>
   public VSubquery ValuesFrom;
 
-  public bool IsRange => Values == null && ValuesFrom == null && !IsNull;
+  /// <summary>One-based IN parameter, or zero.</summary>
+  public int ListIndex;
+
+  public bool IsRange => Values == null && ValuesFrom == null && ListIndex == 0 && !IsNull;
 }
 
 /// <summary>
 /// How a scan seeks: a storage id, the equality columns of a key prefix, and an
 /// optional range on the next column. Ranges are half-open byte intervals [lower, upper).
 /// </summary>
-internal sealed class SeekSpec
+internal sealed class SeekSpec(int storageId, List<SeekColumn> columns, bool multiple, int listColumn)
 {
-  public int StorageId;
+  public readonly int StorageId = storageId;
 
-  public List<SeekColumn> Columns = [];
+  public readonly List<SeekColumn> Columns = columns;
+
+  readonly int equalities = columns.Count > 0 && columns[^1].IsRange ? columns.Count - 1 : columns.Count;
 
   public bool IsFullScan => Columns.Count == 0;
 
   byte[] storagePrefix;
 
   /// <summary>True when every seek column is one equality value: the seek is one exact key.</summary>
-  public bool IsSingleKey => Columns.Count > 0 && Columns.TrueForAll(c => c.Values is { Length: 1 } || c.IsNull);
+  public bool IsSingleKey => !multiple && equalities > 0 && equalities == Columns.Count;
 
   /// <summary>
   /// Builds the exact key of a single-key seek. Returns false when a value is NULL, which
@@ -70,21 +75,10 @@ internal sealed class SeekSpec
     }
     builder.Clear();
     builder.AppendRaw(storagePrefix);
-    foreach (var column in Columns)
+    if (!WriteEqualities(context, codec, builder, 0, equalities))
     {
-      if (column.IsNull)
-      {
-        builder.WriteNull(column.Descending);
-        continue;
-      }
-      var vector = column.Values[0].Evaluate(DataChunk.OneRow, context);
-      if (vector.IsNull(0))
-      {
-        key = default;
-        return false;
-      }
-      var value = vector.Get(0);
-      codec.WriteKeyValue(builder, in value, column.Type, column.Descending, column.Collation);
+      key = default;
+      return false;
     }
     key = builder.ToKey();
     return true;
@@ -95,47 +89,112 @@ internal sealed class SeekSpec
   /// ranges. One equality value per column, with an optional range last, is the common
   /// case and allocates nothing.
   /// </summary>
-  public List<(StoreKey Lower, StoreKey Upper)> Ranges(ExecContext context, TableCodec codec, KeyBuilder builder, List<(StoreKey Lower, StoreKey Upper)> ranges)
+  public List<(StoreKey Lower, StoreKey Upper)> Ranges(ExecContext context, TableCodec codec, KeyBuilder builder, List<(StoreKey Lower, StoreKey Upper)> ranges, bool points = false)
   {
     ranges.Clear();
-    var single = true;
-    foreach (var column in Columns)
+    if (multiple)
     {
-      if (column.Values is { Length: > 1 } || column.ValuesFrom != null)
-      {
-        single = false;
-        break;
-      }
+      if (listColumn < 0)
+        return MultipleRanges(context, codec, builder, ranges);
+      ListRanges(context, codec, builder, ranges, points);
+      return ranges;
     }
-    if (!single)
-      return MultipleRanges(context, codec, builder, ranges);
     builder.Clear();
     builder.WriteInt64(StorageId);
-    foreach (var column in Columns)
+    if (equalities > 0 && !WriteEqualities(context, codec, builder, 0, equalities))
+      return ranges;
+    if (equalities < Columns.Count)
     {
-      if (column.IsNull)
-      {
-        builder.WriteNull(column.Descending);
-        continue;
-      }
-      if (column.Values != null)
-      {
-        var v = column.Values[0].Evaluate(DataChunk.OneRow, context).Get(0);
-        if (v.IsNull)
-          return ranges;
-        codec.WriteKeyValue(builder, in v, column.Type, column.Descending, column.Collation);
-        continue;
-      }
-      // A range: the last seek column.
-      if (!Bounds(column, context, out var low, out var high))
-        return ranges;
-      AddRange(codec, builder, builder.Length, column, in low, in high, ranges);
+      var column = Columns[equalities];
+      if (Bounds(column, context, out var low, out var high))
+        AddRange(codec, builder, builder.Length, column, in low, in high, ranges);
       return ranges;
     }
     var lower = builder.ToKey();
     builder.AppendPrefixEnd();
     ranges.Add((lower, builder.ToKey()));
     return ranges;
+  }
+
+  // The planner allows one collection in a seek. Encode the fixed parts of
+  // a composite key just once, then vary only the collection element.
+  void ListRanges(ExecContext context, TableCodec codec, KeyBuilder builder,
+      List<(StoreKey Lower, StoreKey Upper)> ranges, bool points)
+  {
+    var column = Columns[listColumn];
+    var list = context.Lists[column.ListIndex - 1].Value;
+    if (list.Count == 0)
+      return;
+    builder.Clear();
+    builder.WriteInt64(StorageId);
+    if (listColumn > 0 && !WriteEqualities(context, codec, builder, 0, listColumn))
+      return;
+    var prefix = builder.Length;
+    var range = equalities < Columns.Count ? Columns[equalities] : null;
+    scoped Span<byte> suffix = default;
+    if (listColumn + 1 < equalities)
+    {
+      if (!WriteEqualities(context, codec, builder, listColumn + 1, equalities))
+        return;
+      var length = builder.Length - prefix;
+      suffix = length <= 128 ? stackalloc byte[length] : new byte[length];
+      builder.Span[prefix..].CopyTo(suffix);
+    }
+    SqlValue low = default, high = default;
+    if (range != null && !Bounds(range, context, out low, out high))
+      return;
+    ranges.EnsureCapacity(list.Count);
+    var ordered = true;
+    for (var i = 0; i < list.Count; ++i)
+    {
+      var value = list.Get(i);
+      if (value.IsNull)
+        continue;
+      builder.Truncate(prefix);
+      codec.WriteKeyValue(builder, in value, column.Type, column.Descending, column.Collation);
+      if (!suffix.IsEmpty)
+        builder.AppendRaw(suffix);
+      if (range != null)
+      {
+        AddRange(codec, builder, builder.Length, range, in low, in high, ranges);
+        if (ordered && ranges.Count > 1)
+          ordered = StoreKey.Compare(ranges[^2].Lower, ranges[^1].Lower) < 0;
+        continue;
+      }
+      var lower = builder.ToKey();
+      if (ordered && ranges.Count != 0)
+        ordered = StoreKey.Compare(ranges[^1].Lower, lower) < 0;
+      if (!points)
+        builder.AppendPrefixEnd();
+      ranges.Add((lower, points ? default : builder.ToKey()));
+    }
+    if (ordered)
+      return;
+    ranges.Sort(static (a, b) => StoreKey.Compare(a.Lower, b.Lower));
+    var distinct = 1;
+    for (var i = 1; i < ranges.Count; ++i)
+      if (StoreKey.Compare(ranges[distinct - 1].Lower, ranges[i].Lower) != 0)
+        ranges[distinct++] = ranges[i];
+    ranges.RemoveRange(distinct, ranges.Count - distinct);
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  bool WriteEqualities(ExecContext context, TableCodec codec, KeyBuilder builder, int start, int end)
+  {
+    for (var i = start; i < end; ++i)
+    {
+      var column = Columns[i];
+      if (column.IsNull)
+        builder.WriteNull(column.Descending);
+      else
+      {
+        var value = column.Values[0].Evaluate(DataChunk.OneRow, context).Get(0);
+        if (value.IsNull)
+          return false;
+        codec.WriteKeyValue(builder, in value, column.Type, column.Descending, column.Collation);
+      }
+    }
+    return true;
   }
 
   static bool Bounds(SeekColumn column, ExecContext context, out SqlValue low, out SqlValue high)
@@ -233,11 +292,12 @@ internal sealed class SeekSpec
       }
       if (column.Values != null || column.ValuesFrom != null)
       {
-        var values = new List<SqlValue>();
+        List<SqlValue> values;
         if (column.ValuesFrom != null)
           values = column.ValuesFrom.InValues(context, column.Type);
         else
         {
+          values = new List<SqlValue>(column.Values.Length);
           foreach (var e in column.Values)
           {
             var v = e.Evaluate(DataChunk.OneRow, context).Get(0);
@@ -245,13 +305,17 @@ internal sealed class SeekSpec
               values.Add(v);
           }
         }
-        if (values.Count == 0)
+        var count = values.Count;
+        if (count == 0)
           return ranges;
-        var next = new List<byte[]>();
+        var next = new List<byte[]>(count);
         foreach (var prefix in prefixes)
         {
-          foreach (var v in values)
+          for (var i = 0; i < count; ++i)
           {
+            var v = values[i];
+            if (v.IsNull)
+              continue;
             builder.Clear();
             builder.AppendRaw(prefix);
             codec.WriteKeyValue(builder, in v, column.Type, column.Descending, column.Collation);
@@ -904,7 +968,11 @@ internal sealed class TableScanOp : Operator
       iteratorOwner = null;
   }
 
-  public override void Close() => ReturnIterator();
+  public override void Close()
+  {
+    ReturnIterator();
+    ranges?.Clear();
+  }
 
   public override string Describe()
   {
@@ -1088,7 +1156,11 @@ internal sealed class IndexScanOp : Operator
     iteratorOwner = null;
   }
 
-  public override void Close() => ReturnIterator();
+  public override void Close()
+  {
+    ReturnIterator();
+    ranges?.Clear();
+  }
 
   public override string Describe() =>
       $"SEARCH {table.Name} USING {(covering ? "COVERING " : "")}INDEX {index.Name} ({seek.Columns.Count} columns)";
@@ -1117,8 +1189,6 @@ internal sealed class PointGetOp : Operator
   TableCodec codec;
 
   List<(StoreKey Lower, StoreKey Upper)> keys;
-
-  readonly KeyBuilder rangeBuilder = new();
 
   bool done;
 
@@ -1156,10 +1226,9 @@ internal sealed class PointGetOp : Operator
     if (singleKey)
     {
       hasSingle = seek.TryBuildKey(context, codec, builder, out single);
-      keys = null;
     }
     else
-      keys = seek.Ranges(context, codec, rangeBuilder, keys ?? []);
+      keys = seek.Ranges(context, codec, builder, keys ?? [], points: true);
     done = false;
   }
 
@@ -1223,6 +1292,8 @@ internal sealed class PointGetOp : Operator
     output.Count = n;
     return n == 0 ? null : output;
   }
+
+  public override void Close() => keys?.Clear();
 
   public override string Describe() =>
       index == null ? $"SEARCH {table.Name} USING PRIMARY KEY (point)" : $"SEARCH {table.Name} USING INDEX {index.Name} (point)";

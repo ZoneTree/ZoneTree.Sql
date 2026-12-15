@@ -2260,7 +2260,12 @@ internal sealed class Parser
   Expr ParseIn(Expr operand, bool not, int start)
   {
     var expr = new InExpr { Operand = operand, Not = not };
-    if (Accept(TokenKind.LeftParen))
+    if (AcceptParameter() is { } list)
+    {
+      list.IsList = true;
+      expr.Values = [list];
+    }
+    else if (Accept(TokenKind.LeftParen))
     {
       if (IsQueryStart(0))
       {

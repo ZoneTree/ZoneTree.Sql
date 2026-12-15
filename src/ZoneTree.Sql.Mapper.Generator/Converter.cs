@@ -42,9 +42,11 @@ sealed class Converter(ITypeSymbol model, ITypeSymbol storage)
 
   internal string Read(string value) => $"FromSql{types}({value})";
 
+  internal string ToStorage(string expression) => Parameters.Native(Storage, $"ToSql{types}({expression})");
+
   internal string Write(ITypeSymbol source, string expression, int index)
   {
-    string Bind(string value) => $"(SqlArg)({Parameters.Native(Storage, $"ToSql{types}({value})")})";
+    string Bind(string value) => $"(SqlArg)({ToStorage(value)})";
     if (source.IsValueType && SymbolEqualityComparer.Default.Equals(source, model))
       return Bind(expression);
     // Evaluate a nullable property exactly once, including a user-defined getter.

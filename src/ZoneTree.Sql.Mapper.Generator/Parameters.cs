@@ -10,7 +10,7 @@ namespace ZoneTree.Sql.Mapper.Generator;
 // reflection order or declaration order. The same rules apply to a batch row.
 sealed class Parameters
 {
-  readonly List<(string? Name, string Value)> members = new();
+  readonly List<(string? Name, string Value, bool? IsList)> members = new();
   internal readonly string Type;
 
   internal static bool IsValue(ITypeSymbol symbol) =>
@@ -23,16 +23,23 @@ sealed class Parameters
       throw new NotSupportedException("use a concrete, accessible parameter type");
 
     Type = MapperGenerator.TypeName(symbol);
-    string? Bind(ITypeSymbol type, string value) => IsValue(type) ? Native(type, value)
-      : Converter.Find(type, compilation)?.Write(type, value, members.Count);
+    bool Add(ITypeSymbol type, string value, string? name = null)
+    {
+      var scalar = IsValue(type) ? Native(type, value) : Converter.Find(type, compilation)?.Write(type, value, members.Count);
+      var binding = scalar ?? Collection(type, value, compilation);
+      if (binding == null) return false;
+      if (name != null && members.Any(m => string.Equals(name, m.Name, StringComparison.OrdinalIgnoreCase)))
+        throw new NotSupportedException($"more than one property maps to '{name}'");
+      members.Add((name, binding, Shape(type, scalar == null)));
+      return true;
+    }
 
-    if (Bind(symbol, "row") is { } scalar)
-      members.Add((null, scalar));
-    else if (symbol is INamedTypeSymbol { IsTupleType: true } tuple)
+    if (Add(symbol, "row")) return;
+    if (symbol is INamedTypeSymbol { IsTupleType: true } tuple)
     {
       foreach (var element in tuple.TupleElements)
-        members.Add((null, Bind(element.Type, $"row.Item{members.Count + 1}")
-          ?? throw new NotSupportedException($"unsupported parameter type '{element.Type}'")));
+        if (!Add(element.Type, $"row.Item{members.Count + 1}"))
+          throw new NotSupportedException($"unsupported parameter type '{element.Type}'");
     }
     else if (symbol is INamedTypeSymbol model)
     {
@@ -40,27 +47,59 @@ sealed class Parameters
       {
         if (RowReader.Ignored(property) || property.GetMethod == null || !compilation.IsSymbolAccessibleWithin(property.GetMethod, compilation.Assembly))
           continue;
-        var value = Bind(property.Type, "row.@" + property.Name);
-        if (value == null) continue;
-        if (members.Any(m => string.Equals(name, m.Name, StringComparison.OrdinalIgnoreCase)))
-          throw new NotSupportedException($"more than one property maps to '{name}'");
-        members.Add((name, value));
+        Add(property.Type, "row.@" + property.Name, name);
       }
     }
     if (members.Count == 0)
       throw new NotSupportedException("use a record or class with readable SQL value properties, or a tuple");
   }
 
+  internal static string? Collection(ITypeSymbol type, string value, Compilation compilation)
+  {
+    // Strings and byte[] stay scalar. ExecuteMany discovers the row type first,
+    // so only a member of a row (or a row which is itself a list) gets here.
+    if (IsValue(type) || type is IArrayTypeSymbol { Rank: > 1 }) return null;
+    var element = CallSite.Element(compilation, type, true);
+    if (element == null) return null;
+    var converter = Converter.Find(element, compilation);
+    if (converter == null && !RowReader.Scalar(element)) return null;
+    var storage = converter?.Storage ?? RowReader.Underlying(element);
+    if (converter == null && storage.TypeKind != TypeKind.Enum && storage.SpecialType != SpecialType.System_SByte)
+      return $"SqlArg.List({value}!)";
+    string Convert(string item) => converter?.ToStorage(item) ?? Native(storage, item);
+    string expression = Convert("item");
+    if (element.IsReferenceType || !SymbolEqualityComparer.Default.Equals(element, RowReader.Underlying(element)))
+    {
+      string target = IntegerCast(storage) ? "long" :
+        storage.SpecialType == SpecialType.System_Single ? "double" : MapperGenerator.TypeName(storage);
+      expression = $"item is {{ }} present ? {Convert("present")} : ({target}?)null";
+    }
+    return $"SqlArg.List({value}!, static item => {expression})";
+  }
+
+  static bool IntegerCast(ITypeSymbol type) => type.TypeKind == TypeKind.Enum ||
+    type.SpecialType is SpecialType.System_UInt64 or SpecialType.System_UInt32 or SpecialType.System_Byte or
+      SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16;
+
   internal static string Native(ITypeSymbol type, string value)
   {
     var underlying = RowReader.Underlying(type);
     string nullable = SymbolEqualityComparer.Default.Equals(type, underlying) ? "" : "?";
-    if (underlying.TypeKind == TypeKind.Enum || underlying.SpecialType is SpecialType.System_UInt64 or
-        SpecialType.System_UInt32 or SpecialType.System_Byte or SpecialType.System_SByte or
-        SpecialType.System_Int16 or SpecialType.System_UInt16)
+    if (IntegerCast(underlying))
       return $"checked((long{nullable}){value})";
     if (underlying.SpecialType == SpecialType.System_Single) return $"(double{nullable}){value}";
     return value;
+  }
+
+  // An explicit SqlArg can carry either shape. Only diagnose known mismatches.
+  internal static bool? Shape(ITypeSymbol type, bool list) =>
+    type.ToDisplayString() == "ZoneTree.Sql.Mapper.SqlArg" ? null : list;
+
+  internal static void ValidateShape(ParameterExpr p, bool? list)
+  {
+    if (list == null || p.IsList == list) return;
+    var name = p.Name ?? "?" + p.Index;
+    throw new NotSupportedException(p.IsList ? $"IN {name} requires a collection" : $"use IN {name} for a collection parameter");
   }
 
   internal void Validate(IEnumerable<ParameterExpr> parameters)
@@ -69,11 +108,16 @@ sealed class Parameters
     foreach (var p in parameters)
     {
       count = Math.Max(count, p.Index);
-      if (members[0].Name == null) continue;
-      if (p.Name == null)
-        throw new NotSupportedException("use named placeholders such as @Id with object parameters");
-      if (!members.Any(m => string.Equals(m.Name, p.Name.Substring(1), StringComparison.OrdinalIgnoreCase)))
-        throw new NotSupportedException($"no supported readable property for '{p.Name}'");
+      var field = p.Index - 1;
+      if (members[0].Name != null)
+      {
+        if (p.Name == null)
+          throw new NotSupportedException("use named placeholders such as @Id with object parameters");
+        field = members.FindIndex(m => string.Equals(m.Name, p.Name.Substring(1), StringComparison.OrdinalIgnoreCase));
+        if (field < 0)
+          throw new NotSupportedException($"no supported readable property for '{p.Name}'");
+      }
+      if (field < members.Count) ValidateShape(p, members[field].IsList);
     }
     if (members[0].Name == null && members.Count != count)
       throw new NotSupportedException($"SQL takes {count} values, but the row supplies {members.Count}");

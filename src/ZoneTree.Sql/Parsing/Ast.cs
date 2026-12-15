@@ -749,6 +749,9 @@ public sealed class ColumnExpr : Expr
 
 public sealed class ParameterExpr : Expr
 {
+  /// <summary>True for the collection in IN @ids or NOT IN @ids.</summary>
+  public bool IsList { get; set; }
+
   /// <summary>The name with its prefix (":a", "@a", "$a"), or null for ? and ?NNN.</summary>
   public string Name { get; set; }
   /// <summary>

@@ -25,6 +25,10 @@ internal sealed class ExecContext
 
   public SqlValue[] Parameters { get; set; } = [];
 
+  public SqlList?[] Lists { get; init; }
+
+  public Dictionary<(int Slot, Catalog.Collation Collation), object> ListSets;
+
   DateTime statementTime;
 
   /// <summary>The time 'now' means for the whole statement, as in SQLite; read once, when first needed.</summary>

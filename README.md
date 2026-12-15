@@ -72,6 +72,22 @@ Share the database across requests and open a session per concurrent operation. 
 from one thread at a time. To reuse a prepared query, call `Reset()` and bind the next values.
 Typed getters and binders avoid boxing. `GetUtf8` lets you read text without allocating a string.
 
+### Collection parameters
+
+Bind an array or `IReadOnlyList<T>` to one parameter in `IN` or `NOT IN`. The same prepared
+query accepts different numbers of items, including an empty list.
+
+```csharp
+using var products = session.Prepare("SELECT sku, stock FROM products WHERE sku IN @skus");
+products.BindList("skus", new[] { "keyboard", "mouse" });
+while (products.Step())
+    Console.WriteLine($"{products.GetString(0)} has {products.GetInt64(1)} in stock");
+```
+
+With ADO.NET, use `command.Parameters.AddWithValue("@skus", skus)`. The
+[collection guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md#collection-parameters)
+covers typing, NULLs, and Mapper examples.
+
 ### Source-generated mapping
 
 [ZoneTree.Sql.Mapper](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) generates typed parameter binders and row readers at build time.

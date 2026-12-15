@@ -73,6 +73,8 @@ internal sealed class ExpressionCompiler
             c.Else == null ? null : Compile(c.Else),
             c.Type,
             c.Collation);
+      case BoundInList { ListIndex: > 0 } i:
+        return new VInParameter(Compile(i.Operand), i.ListIndex - 1, i.Not, i.Collation);
       case BoundInList i:
         return new VInList(Compile(i.Operand), i.Values.Select(Compile).ToArray(), i.Not, i.Collation, i.Values.All(v => v.IsConstant));
       case BoundLike l:
