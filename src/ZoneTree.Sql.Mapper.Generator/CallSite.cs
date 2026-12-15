@@ -1,5 +1,6 @@
 #nullable enable
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using ZoneTree.Sql.Parsing;
 
@@ -28,6 +29,15 @@ sealed class CallSite(bool server, string method, int arity)
   internal Parameters? Input;
   internal string? Positional;
   bool?[]? shapes;
+
+  // The target overload does not exist until generation. An untyped default in
+  // the token position must agree with the overload the compiler will choose.
+  static bool IsToken(ExpressionSyntax expression, SemanticModel model, CancellationToken token)
+  {
+    while (expression is ParenthesizedExpressionSyntax parens) expression = parens.Expression;
+    return expression.IsKind(SyntaxKind.DefaultLiteralExpression) ||
+      model.GetTypeInfo(expression, token).Type?.ToDisplayString() == "System.Threading.CancellationToken";
+  }
 
   internal static ITypeSymbol? Element(Compilation compilation, ITypeSymbol? type, bool batch)
   {
@@ -95,35 +105,51 @@ sealed class CallSite(bool server, string method, int arity)
     }
 
     int start = into ? 2 : 1;
-    bool withToken = !batch && method.EndsWith("Async", StringComparison.Ordinal) && args.Count > start &&
-        Type(args[start].Expression)?.ToDisplayString() == "System.Threading.CancellationToken";
-    if (withToken) ++start;
-    int? count = args.Count - start;
+    bool withToken = false;
+    var values = new List<ArgumentSyntax>();
+    for (int i = 0; !batch && i < args.Count; ++i)
+    {
+      var key = args[i].NameColon?.Name.Identifier.ValueText;
+      if (key is "sql" or "destination" || key == null && i < start) continue;
+      if (key == "cancellationToken" || key == null && i == start &&
+          method.EndsWith("Async", StringComparison.Ordinal) && IsToken(args[i].Expression, model, token))
+        withToken = true;
+      else
+        values.Add(args[i]);
+    }
+    int? count = values.Count;
     if (!batch && count > 0)
     {
       result.shapes = new bool?[count.Value];
       // Domain scalars and collections need a typed positional overload.
       // Ordinary arguments still use the existing SqlArg conversions.
       Dictionary<int, (string Type, string Value)>? converted = null;
-      for (int i = start; i < args.Count; ++i)
+      for (int index = 0; index < values.Count; ++index)
       {
-        var expression = args[i].Expression;
+        string parameter = count == 1 ? "parameters" : "arg" + index;
+        var argument = values[index];
+        // Generated positional overloads can also be called with arg1 before arg0.
+        if (count > 1 && argument.NameColon != null)
+          argument = values.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == parameter) ?? argument;
+        var expression = argument.Expression;
         var type = Type(expression);
         if (type == null) continue;
         try
         {
-          var index = i - start;
-          string parameter = count == 1 ? "parameters" : "arg" + index;
+          // A byte[] is also an IReadOnlyList<byte>. Keep the exact scalar
+          // overload when another call in this project binds a list of bytes.
+          if (type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte })
+          {
+            result.shapes[index] = false;
+            (converted ??= new())[index] = ("byte[]?", parameter);
+            continue;
+          }
           var converter = Converter.Find(type, model.Compilation);
           var value = converter?.Write(type, parameter, index) ?? Parameters.Collection(type, parameter, model.Compilation);
           result.shapes[index] = Parameters.Shape(type, converter == null && value != null);
           if (value == null) continue;
-          var declared = MapperGenerator.TypeName(type);
-          // Both string[] and string?[] bind NULL elements. Generate a single
-          // signature accepting both, regardless of which call appeared first.
-          if (type is IArrayTypeSymbol { ElementType: { IsReferenceType: true } element })
-            declared = MapperGenerator.TypeName(element) + "?[]";
-          if (type.IsReferenceType) declared += "?";
+          var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
+            MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
           (converted ??= new())[index] = (declared, value);
         }
         catch (NotSupportedException error)
@@ -169,9 +195,9 @@ sealed class CallSite(bool server, string method, int arity)
             $"specify the row type explicitly with {method}<TRow>"));
       }
     }
-    else if (result.Positional == null && (count == 1 || args.Any(a => a.NameColon?.Name.Identifier.ValueText == "parameters")))
+    else if (result.Positional == null && count == 1)
     {
-      input = Argument("parameters", start)!;
+      input = values[0].Expression;
       var candidate = Type(input);
       if (candidate == null || candidate.TypeKind == TypeKind.Error ||
           candidate is IArrayTypeSymbol { ElementType.Name: "SqlArg" } ||
@@ -190,8 +216,8 @@ sealed class CallSite(bool server, string method, int arity)
         result.Diagnostics.Add(Diagnostic.Create(InvalidInput, input.GetLocation(), inputType.ToDisplayString(), error.Message));
       }
     }
-    // Named C# arguments may be out of order. Avoid guessing how many expanded params were supplied.
-    if (count < 0 || args.Any(a => a.NameColon != null)) count = null;
+    // An explicit params array can have a length known only at execution.
+    if (args.Any(a => a.NameColon?.Name.Identifier.ValueText == "args")) count = null;
     if (model.GetConstantValue(text, token).Value is string sql)
       result.Validate(text.GetLocation(), sql, count, batch);
     return result;

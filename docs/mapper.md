@@ -65,8 +65,11 @@ its own package reference so the compiler can generate that project's readers.
 | `Stream<T>` on a prepared statement | Rows as an `IEnumerable<T>` |
 
 All have async counterparts. `StreamAsync<T>` returns `IAsyncEnumerable<T>` and the others
-return `ValueTask` results. For a session, put the cancellation token after the SQL and
-before the bind values. Use one statement per call except with `QueryMultiple`. For a write with `RETURNING`, use a
+return `ValueTask` results. For session queries and `ExecuteCommandAsync`, put the
+cancellation token just before the bind values, after the destination for
+`QueryIntoAsync`. For `ExecuteManyAsync`, pass it after the rows. A bare `default`
+in the token position means no cancellation. Use `SqlArg.Null` for a SQL NULL.
+Use one statement per call except with `QueryMultiple`. For a write with `RETURNING`, use a
 query method. To distinguish an absent row from zero, use a nullable result such as
 `QuerySingleOrDefault<int?>`.
 
@@ -91,6 +94,7 @@ public readonly record struct CustomerKey(long Id);
 
 Named placeholders (`@Id`, `:Id`, `$Id`) match readable properties ignoring case.
 `[Column("customer_id")]` changes the name and `[NotMapped]` excludes a property.
+Properties such as `Id` and `ID` need distinct SQL names or one must be excluded.
 Every placeholder needs a matching property with a supported type. Unused properties
 are skipped. The generator binds enum properties as checked integers.
 Use a concrete input type visible to the generator. Anonymous objects are unsupported.
@@ -132,8 +136,9 @@ converts each non-null element once before binding and preserves NULL elements.
   even for a NULL operand. For a nonempty list a NULL operand gives NULL. A match
   wins over any NULL element. Without a match, a NULL element makes both tests NULL.
 - The collection itself must be non-null. Keep the input and any nested byte arrays
-  unchanged until the call completes. With a prepared statement, keep them unchanged
-  until you replace or clear the binding or dispose the statement.
+  unchanged until the call completes. A prepared statement retains its bindings.
+  If you reuse an input list as the `QueryInto` destination, bind the intended input
+  again before the next execution.
 - `ExecuteMany` still takes a sequence of rows. A row can have a collection property.
 
 The native API offers `statement.BindList(1, ids)` and `statement.BindList("Ids", ids)`.
@@ -278,8 +283,9 @@ separate sessions. Transactions and conflict handling follow the underlying nati
 ## Reusing memory
 
 When you need a list repeatedly, allocate it once. `QueryInto` and `QueryIntoAsync` infer
-the result type from the destination. They clear the list before reading and reuse its
-capacity. A failed read can leave partial results in the list.
+the result type from the destination. They consume the input parameters before
+clearing and refilling the list, so the same list can supply a collection parameter.
+An empty result clears the list. A failed read can leave partial results in it.
 
 ```csharp
 var customers = new List<Customer>(128);
@@ -309,7 +315,10 @@ arrays still allocates.
 - A record or class uses its accessible parameterless constructor when available, or
   one accessible constructor. Parameters and writable properties (including `init`)
   map by name, ignoring case. Use SQL aliases, `[Column("name")]` or `[NotMapped]` on
-  properties. Constructor parameters are required. Extra result columns are ignored.
+  properties. A constructor parameter matching a `[NotMapped]` property needs a
+  default value. All other constructor parameters require a column. Extra result
+  columns are ignored. A constructor that initializes required members needs
+  `[SetsRequiredMembers]` if Mapper cannot initialize those members itself.
 - SQL can be assembled at runtime. Column positions and SQL types are checked once
   when the first row arrives. Missing or duplicate mapped columns throw. No result rows
   means there is no shape to check. Scalar queries must return one column.
@@ -319,7 +328,11 @@ arrays still allocates.
 - Supported results include integer types, enums backed by integers, `float`, `double`,
   `decimal`, `bool`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `string` and `byte[]`.
   Individual parameters bind in order (`?1`, `?2`, …) using typed `SqlArg` conversions.
-  Use `SqlArg.Null` for an untyped NULL and cast individual enum parameters to an integer.
+  Session calls reject missing or extra positional arguments before execution, even
+  for runtime SQL. Supply one argument per slot through the highest index. Repeating
+  `?1` uses the same slot. Use `SqlArg.Null` for an untyped NULL or an unused slot.
+  Cast individual enum parameters to an integer. A `ulong` above `long.MaxValue`
+  throws `OverflowException`.
   For custom bindings, prepare and bind with the native API.
 
 ## Compiler diagnostics

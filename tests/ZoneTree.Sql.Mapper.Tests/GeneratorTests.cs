@@ -7,6 +7,55 @@ namespace ZoneTree.Sql.Mapper.Tests;
 
 public class GeneratorTests
 {
+  [TestCase("session.Query<Two>(sql)", "ZTM001", "same column")]
+  [TestCase("session.ExecuteCommand(sql, new Two())", "ZTM004", "more than one property")]
+  [TestCase("session.Query<Excluded>(sql)", "ZTM001", "NotMapped")]
+  [TestCase("session.Query<RequiredCtor>(sql)", "ZTM001", "SetsRequiredMembers")]
+  [TestCase("session.Query<RequiredIgnored>(sql)", "ZTM001", "cannot be initialized")]
+  [TestCase("session.Query<RequiredField>(sql)", "ZTM001", "required field")]
+  [TestCase("session.Query<int>(sql, new[] { Hidden.One })", "ZTM004", "accessible element type")]
+  public void InvalidMembersAndInputsAreReportedAtTheCallSite(string call, string id, string reason)
+  {
+    var tree = CSharpSyntaxTree.ParseText($$"""
+      using System.ComponentModel.DataAnnotations.Schema;
+      namespace System.ComponentModel.DataAnnotations.Schema
+      {
+          public class NotMappedAttribute : System.Attribute { }
+      }
+      namespace ZoneTree.Sql.Mapper { public struct SqlArg { } }
+      namespace ZoneTree.Sql
+      {
+          public class ZoneTreeSqlSession { }
+          public class Two { public int Id { get; set; } public int ID { get; set; } }
+          public record Excluded(int Id, [property: NotMapped] int Secret);
+          public class RequiredCtor
+          {
+              public required int Id { get; init; }
+              public RequiredCtor(int id) { Id = id; }
+          }
+          public class RequiredIgnored
+          {
+              public int Id { get; init; }
+              [NotMapped] public required string Name { get; init; }
+          }
+          public class RequiredField { public required int Id; }
+          public class Test
+          {
+              private enum Hidden { One }
+              void Run(ZoneTreeSqlSession session, string sql) => {{call}};
+          }
+      }
+      """);
+    var compilation = CSharpCompilation.Create("Example", [tree],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var driver = CSharpGeneratorDriver.Create(new MapperGenerator()).RunGenerators(compilation);
+    var error = driver.GetRunResult().Diagnostics.Single();
+    Assert.That(error.Id, Is.EqualTo(id), error.GetMessage());
+    Assert.That(error.GetMessage(), Does.Contain(reason));
+    Assert.That(error.Location.SourceTree, Is.SameAs(tree));
+    Assert.That(error.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+  }
+
   [TestCase("ISqlConverter<Key, object>", "non-nullable native scalar")]
   [TestCase("ISqlConverter<Key, long?>", "non-nullable native scalar")]
   [TestCase("ISqlConverter<Key, string?>", "non-nullable native scalar")]

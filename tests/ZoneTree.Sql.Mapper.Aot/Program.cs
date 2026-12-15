@@ -52,6 +52,16 @@ if (await remote.QuerySingleAsync<Customer>("SELECT * FROM customers WHERE id IN
   throw new InvalidOperationException("Remote collection differs.");
 if (remote.QuerySingle<long>("SELECT count(*) FROM customers WHERE id IN ?1", Enumerable.Range(1, 10_000).ToArray()) != 4)
   throw new InvalidOperationException("Remote collection scan differs.");
+var names = new List<string?> { "Alice", null };
+if (await remote.QuerySingleAsync<bool?>("SELECT 'Bob' IN ?1", default, names) != null)
+  throw new InvalidOperationException("Nullable collection binding differs.");
+if (await remote.QuerySingleAsync<ulong>("SELECT ?1", default, new CustomerId(7)) != 7UL ||
+    remote.QuerySingle<ulong>("SELECT ?1", 42UL) != 42UL)
+  throw new InvalidOperationException("Positional binding differs.");
+var keep = new List<long> { 1, 2, 3 };
+await remote.QueryIntoAsync("DELETE FROM customers WHERE id NOT IN ?1 RETURNING id", keep, keep);
+if (keep.Single() != 4 || remote.QuerySingle<int>("SELECT count(*) FROM customers") != 3)
+  throw new InvalidOperationException("QueryInto lost its input collection.");
 Console.WriteLine("Native AOT mapper passed for embedded and server sessions.");
 
 public record Customer(long Id, string Name, decimal Balance);

@@ -41,6 +41,10 @@ public readonly struct SqlArg
   public static implicit operator SqlArg(byte[]? value) => value is null ? Null : new(SqlValue.Blob(value));
   public static implicit operator SqlArg(int value) => new(SqlValue.Integer(value));
   public static implicit operator SqlArg(long value) => new(SqlValue.Integer(value));
+  public static implicit operator SqlArg(byte value) => new(SqlValue.Integer(value));
+  public static implicit operator SqlArg(ushort value) => new(SqlValue.Integer(value));
+  public static implicit operator SqlArg(uint value) => new(SqlValue.Integer(value));
+  public static implicit operator SqlArg(ulong value) => new(SqlValue.Integer(checked((long)value)));
   public static implicit operator SqlArg(double value) => new(SqlValue.Real(value));
   public static implicit operator SqlArg(decimal value) => new(SqlValue.Decimal(value));
   public static implicit operator SqlArg(bool value) => new(SqlValue.Boolean(value));
@@ -51,6 +55,10 @@ public readonly struct SqlArg
 
   public static implicit operator SqlArg(int? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(long? value) => value.HasValue ? value.Value : Null;
+  public static implicit operator SqlArg(byte? value) => value.HasValue ? value.Value : Null;
+  public static implicit operator SqlArg(ushort? value) => value.HasValue ? value.Value : Null;
+  public static implicit operator SqlArg(uint? value) => value.HasValue ? value.Value : Null;
+  public static implicit operator SqlArg(ulong? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(double? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(decimal? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(bool? value) => value.HasValue ? value.Value : Null;

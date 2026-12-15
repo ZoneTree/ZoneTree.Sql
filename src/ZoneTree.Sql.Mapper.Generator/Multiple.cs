@@ -69,7 +69,7 @@
     {
 #if MAPPER_SERVER
       Script.For(sql, count, args.Length);
-      command = new Command(session, sql, args);
+      command = new Command(session, sql, args, script: true);
 #else
       this.session = session;
       layout = Script.For(sql, count, args.Length);
@@ -96,7 +96,7 @@
 #else
       var (text, slots) = layout.Parts[index];
       var reader = Cache<T>.Instance;
-      var command = new Command(session, text, default);
+      var command = new Command(session, text);
       try
       {
         foreach (int slot in slots) Set(command.Statement, slot, args[slot - 1]);

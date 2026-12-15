@@ -13,6 +13,14 @@ public class MapperTests
   public readonly record struct Score(long Id, long Points);
   public readonly record struct Counter(int Total);
   sealed class Counters : List<Counter> { }
+  sealed class PrivateIds : List<int> { }
+  public sealed record AliasedIds
+  {
+    [Column("first_id")] public int Id { get; init; }
+    [Column("second_id")] public int ID { get; init; }
+  }
+  public record Excluded(int Id, [property: NotMapped] int Secret = -1, int Score = 0);
+  public record FilterIds(IReadOnlyList<int> Ids);
   public enum State : byte { New, Active }
 
   public sealed class Profile
@@ -403,15 +411,91 @@ public class MapperTests
   }
 
   [Test]
+  public void ResolvesAliasesBeforeCheckingForCaseInsensitiveCollisions()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var ids = new AliasedIds { Id = 11, ID = 22 };
+    var result = session.QuerySingle<AliasedIds>(
+      "SELECT @second_id AS second_id, @first_id AS first_id", ids);
+    Assert.That(result, Is.EqualTo(ids));
+    Assert.That(session.QuerySingle<Excluded>("SELECT 1 AS Id, 57 AS Secret, 9 AS Score"),
+      Is.EqualTo(new Excluded(1, -1, 9)));
+    Assert.That(session.QuerySingle<Excluded>("SELECT 1 AS Id, 9 AS Score"),
+      Is.EqualTo(new Excluded(1, -1, 9)));
+  }
+
+  [Test]
+  public void UnsignedArgumentsUseCheckedIntegersAndByteArraysStayBlobs()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    Assert.That(session.QuerySingle<byte>("SELECT ?1", byte.MaxValue), Is.EqualTo(byte.MaxValue));
+    Assert.That(session.QuerySingle<byte?>("SELECT ?1", (byte?)null), Is.Null);
+    Assert.That(session.QuerySingle<ushort>("SELECT ?1", ushort.MaxValue), Is.EqualTo(ushort.MaxValue));
+    Assert.That(session.QuerySingle<ushort?>("SELECT ?1", (ushort?)7), Is.EqualTo(7));
+    Assert.That(session.QuerySingle<ulong>("SELECT ?1", (ulong)long.MaxValue), Is.EqualTo((ulong)long.MaxValue));
+    Assert.That(session.QuerySingle<ulong?>("SELECT ?1", (ulong?)null), Is.Null);
+    Assert.That(session.QuerySingle<uint>("SELECT ?1", uint.MaxValue), Is.EqualTo(uint.MaxValue));
+    Assert.Throws<OverflowException>(() => session.QuerySingle<ulong>("SELECT ?1", ulong.MaxValue));
+    Assert.Throws<OverflowException>(() => session.QuerySingle<ulong>("SELECT ?1", (ulong?)ulong.MaxValue));
+    byte[] bytes = [1, 2];
+    Assert.That(session.QuerySingle<bool>("SELECT 1 IN ?1", (IReadOnlyList<byte>)bytes), Is.True);
+    Assert.That(session.QuerySingle<byte[]>("SELECT ?1", bytes), Is.EqualTo(bytes));
+    Assert.That(session.QuerySingle<byte[]?>("SELECT ?1", (byte[]?)null), Is.Null);
+  }
+
+  [Test]
+  public async Task CollectionOverloadsAcceptNullableElementsAndRespectTheTokenPosition()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    List<string?> names = ["a", null];
+    IReadOnlyList<string?> view = names;
+    Assert.That(session.QuerySingle<bool?>("SELECT 'x' IN ?1", names), Is.Null);
+    Assert.That(session.QuerySingle<bool?>("SELECT 'a' IN ?1", view), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT 'a' IN ?1", new List<string> { "a" }), Is.True);
+    Assert.That(session.QuerySingle<bool>("SELECT 1 IN ?1", new PrivateIds { 1, 2 }), Is.True);
+    Assert.That(await session.QuerySingleAsync<bool>("SELECT 1 IN ?1", default, new[] { 1 }), Is.True);
+    Assert.That(await session.QuerySingleAsync<bool>(parameters: new[] { 1 }, sql: "SELECT 1 IN ?1",
+      cancellationToken: CancellationToken.None), Is.True);
+    Assert.That(await session.QuerySingleAsync<bool>(arg1: new[] { 101 }, arg0: new ConverterTests.CustomerId(1),
+      sql: "SELECT ?1 IN ?2", cancellationToken: default), Is.True);
+    Assert.That(await session.QuerySingleAsync<int>("SELECT ?1", default, 7), Is.EqualTo(7));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT @Total", default, new Counter(8)), Is.EqualTo(8));
+  }
+
+  [Test]
+  public async Task EmbeddedValidatesBeforeWritingAndConsumesInputsBeforeRefilling()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO t VALUES(1,'A'),(2,'B'),(3,'C')");
+    var update = "UPDATE t SET label=?2 WHERE id=?1";
+    Assert.Throws<ArgumentException>(() => session.ExecuteCommand(update, 1));
+    Assert.ThrowsAsync<ArgumentException>(async () => await session.ExecuteCommandAsync(update, 1, "bad", 3));
+    Assert.That(session.QuerySingle<string>("SELECT label FROM t WHERE id=1"), Is.EqualTo("A"));
+    Assert.That(session.ExecuteCommand(update, 1, SqlArg.Null), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<string?>("SELECT label FROM t WHERE id=1"), Is.Null);
+    const string label = "UPDATE t SET label=?1 WHERE id=1";
+    Assert.That(await session.ExecuteCommandAsync(label, default, new ConverterTests.Name("saved")), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<string>("SELECT label FROM t WHERE id=1"), Is.EqualTo("saved"));
+    var ids = new List<int> { 1, 2 };
+    session.QueryInto("DELETE FROM t WHERE id NOT IN ?1 RETURNING id", ids, ids);
+    Assert.That(ids, Is.EqualTo(new[] { 3 }));
+    Assert.That(session.Query<int>("SELECT id FROM t ORDER BY id"), Is.EqualTo(new[] { 1, 2 }));
+  }
+
+  [Test]
   public void SessionQueriesDoNotKeepBindingsOrFailedExecutions()
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
     var sql = "SELECT ?1"; // Exercise invalid argument counts with runtime SQL.
     Assert.That(session.QuerySingle<int?>(sql, 7), Is.EqualTo(7));
-    Assert.That(session.QuerySingle<int?>(sql), Is.Null);
-    Assert.Throws<ZoneTreeSqlException>(() => session.QuerySingle<int>(sql, 8, 9));
-    Assert.That(session.QuerySingle<int?>(sql), Is.Null);
+    Assert.Throws<ArgumentException>(() => session.QuerySingle<int?>(sql));
+    Assert.Throws<ArgumentException>(() => session.QuerySingle<int>(sql, 8, 9));
+    Assert.That(session.QuerySingle<int?>(sql, SqlArg.Null), Is.Null);
     Assert.Throws<InvalidOperationException>(() => session.QuerySingle<int>(sql, "hello"));
     Assert.That(session.QuerySingle<int>(sql, 42), Is.EqualTo(42));
     session.Dispose();
@@ -464,8 +548,7 @@ public class MapperTests
     Assert.That(statement.Query<int?>(), Is.EqualTo(new int?[] { 1, null }));
   }
 
-  [Test]
-  public async Task ServerReadsWritesPreparedStatementsAndEarlyClose()
+  static async Task WithServer(Func<ZoneTreeSqlClientSession, Task> run)
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     var users = new ZoneTreeSqlUserList();
@@ -480,6 +563,62 @@ public class MapperTests
       User = "app", Password = "secret", Database = "shop"
     });
     await using var session = await client.OpenSessionAsync();
+    await run(session);
+  }
+
+  [Test]
+  public Task ServerConsumesInputsBeforeRefillingTheDestination() => WithServer(async session =>
+  {
+    session.ExecuteCommand("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    session.ExecuteCommand("INSERT INTO t VALUES (1),(2),(3)");
+    var ids = new List<int> { 1, 2 };
+    const string read = "SELECT id FROM t WHERE id IN @Ids ORDER BY id";
+    await session.QueryIntoAsync(read, ids, new FilterIds(ids));
+    Assert.That(ids, Is.EqualTo(new[] { 1, 2 }));
+    session.QueryInto(read, ids, ids.AsReadOnly());
+    Assert.That(ids, Is.EqualTo(new[] { 1, 2 }));
+    await using (var statement = session.Prepare(read))
+    {
+      statement.BindList(1, ids);
+      statement.QueryInto(ids);
+      Assert.That(ids, Is.EqualTo(new[] { 1, 2 }));
+      await statement.QueryIntoAsync(ids);
+      Assert.That(ids, Is.EqualTo(new[] { 1, 2 }));
+    }
+    session.QueryInto("DELETE FROM t WHERE id NOT IN ?1 RETURNING id", ids, ids);
+    Assert.That(ids, Is.EqualTo(new[] { 3 }));
+    Assert.That(session.Query<int>("SELECT id FROM t ORDER BY id"), Is.EqualTo(new[] { 1, 2 }));
+    await session.QueryIntoAsync(read, ids, ids);
+    Assert.That(ids, Is.Empty);
+  });
+
+  [Test]
+  public Task ServerValidatesPositionalArgumentsBeforeWrites() => WithServer(async session =>
+  {
+    session.ExecuteCommand("CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT)");
+    session.ExecuteCommand("INSERT INTO t VALUES (1,'original')");
+    var update = "UPDATE t SET label=?2 WHERE id=?1";
+    Assert.Throws<ArgumentException>(() => session.ExecuteCommand(update, 1));
+    Assert.ThrowsAsync<ArgumentException>(async () => await session.ExecuteCommandAsync(update, 1, "bad", 3));
+    Assert.That(session.QuerySingle<string>("SELECT label FROM t"), Is.EqualTo("original"));
+    Assert.That(session.ExecuteCommand(update, 1, SqlArg.Null), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<string?>("SELECT label FROM t"), Is.Null);
+    var label = "UPDATE t SET label=?1 WHERE id=1";
+    var saved = new ConverterTests.Name("saved");
+    // Both overload shapes exist in the same compilation. A bare default must
+    // never become an extra SQL NULL before the converted argument.
+    await session.ExecuteCommandAsync(update, 1, saved);
+    await session.ExecuteCommandAsync(label, default, saved);
+    Assert.That(session.QuerySingle<string>("SELECT label FROM t"), Is.EqualTo("saved"));
+    Assert.That(session.QuerySingle<int>("SELECT ?2 + ?2 /* ?3 */", SqlArg.Null, 7), Is.EqualTo(14));
+    Assert.That(session.QuerySingle<int>("SELECT @id + @id", 4), Is.EqualTo(8));
+    Assert.That(await session.QuerySingleAsync<bool>("SELECT 1 IN ?1", default, new[] { 1 }), Is.True);
+    Assert.That(session.QuerySingle<ulong>("SELECT ?1", (ulong)long.MaxValue), Is.EqualTo((ulong)long.MaxValue));
+  });
+
+  [Test]
+  public Task ServerReadsWritesPreparedStatementsAndEarlyClose() => WithServer(async session =>
+  {
     session.ExecuteCommand(Create);
     var keys = new[] { new ConverterTests.CustomerId(1), new ConverterTests.CustomerId(3) };
     Assert.That(await session.QuerySingleAsync<bool>("SELECT 101 IN ?1", keys), Is.True);
@@ -497,7 +636,8 @@ public class MapperTests
     Assert.That(session.QueryInto(Select, rows, 200m), Is.Empty);
     Assert.That(await session.QuerySingleAsync<int?>("SELECT ?1", 42), Is.EqualTo(42));
     var unbound = "SELECT ?1";
-    Assert.That(await session.QuerySingleAsync<int?>(unbound), Is.Null);
+    Assert.ThrowsAsync<ArgumentException>(async () => await session.QuerySingleAsync<int?>(unbound));
+    Assert.That(await session.QuerySingleAsync<int?>(unbound, SqlArg.Null), Is.Null);
     await using var statement = session.Prepare(Select);
     statement.Bind(1, 0m);
     await foreach (var customer in statement.StreamAsync<Customer>())
@@ -573,5 +713,5 @@ public class MapperTests
       "UPDATE customers SET balance = ?1 WHERE id = ?2", typed.Balance, typed.Id), Is.EqualTo(1));
     Assert.Throws<FormatException>(() => session.QuerySingle<ConverterTests.Rank>("SELECT 0"));
     Assert.That(session.QuerySingle<int>("SELECT 1"), Is.EqualTo(1));
-  }
+  });
 }

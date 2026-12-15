@@ -76,9 +76,12 @@ internal static class EmbeddedQueries
       {
         var statement = command.Statement;
         ValidateStatement(statement);
+        // The client encodes collection bindings on the first step. The destination
+        // may itself supply an input, directly or through a read-only view.
+        bool hasRow = statement.Step();
         destination?.Clear();
         var result = destination ?? new List<T>();
-        if (statement.Step())
+        if (hasRow)
         {
           TReader reader = default;
           reader.Bind(statement);
@@ -116,9 +119,10 @@ internal static class EmbeddedQueries
         token.ThrowIfCancellationRequested();
         var statement = command.Statement;
         ValidateStatement(statement);
+        bool hasRow = await statement.StepAsync(token).ConfigureAwait(false);
         destination?.Clear();
         var result = destination ?? new List<T>();
-        if (await statement.StepAsync(token).ConfigureAwait(false))
+        if (hasRow)
         {
           TReader reader = default;
           reader.Bind(statement);
@@ -298,6 +302,7 @@ internal static class EmbeddedQueries
   internal static ValueTask<List<T>> QueryIntoAsync<T>(this Session session, string sql, List<T> destination, params ReadOnlySpan<SqlArg> args)
     => QueryIntoAsync(session, sql, destination, CancellationToken.None, args);
 
+  [OverloadResolutionPriority(1)]
   internal static ValueTask<List<T>> QueryIntoAsync<T>(this Session session, string sql, List<T> destination, CancellationToken cancellationToken, params ReadOnlySpan<SqlArg> args)
   {
     ArgumentNullException.ThrowIfNull(destination);
@@ -305,6 +310,25 @@ internal static class EmbeddedQueries
   }
 
   static List<T> Required<T>(List<T> destination) => destination ?? throw new ArgumentNullException(nameof(destination));
+
+#if MAPPER_SERVER
+  // The client prepares lazily. Parse once per leased statement without keeping
+  // the statement, session or SQL alive after eviction from the native cache.
+  sealed class SingleStatement
+  {
+    static readonly ConditionalWeakTable<Statement, SingleStatement> layouts = new();
+    internal readonly int Width;
+
+    SingleStatement(Statement statement)
+    {
+      foreach (var parameter in SqlParser.ParseOne(statement.Sql).Parameters)
+        Width = Math.Max(Width, parameter.Index);
+    }
+
+    internal static SingleStatement For(Statement statement) =>
+      layouts.GetValue(statement, static s => new SingleStatement(s));
+  }
+#endif
 
   static void ValidateStatement(Statement statement)
   {
@@ -314,7 +338,7 @@ internal static class EmbeddedQueries
     var sql = statement.Sql.AsSpan().TrimEnd();
     int separator = sql.IndexOf(';');
     if (separator >= 0 && separator < sql.Length - 1)
-      global::ZoneTree.Sql.Parsing.SqlParser.ParseOne(statement.Sql);
+      SingleStatement.For(statement);
 #endif
   }
 
@@ -327,13 +351,29 @@ internal static class EmbeddedQueries
 
     internal Command(Statement statement) => Statement = statement;
 
-    internal Command(Session session, string sql, ReadOnlySpan<SqlArg> args)
+    // Named binders, batches and scripts already validate their own layouts.
+    internal Command(Session session, string sql)
     {
       owns = true;
       lease = session.LeaseStatement(sql);
       Statement = lease.Statement;
+    }
+
+    internal Command(Session session, string sql, ReadOnlySpan<SqlArg> args, bool script = false)
+      : this(session, sql)
+    {
       try
       {
+        if (!script)
+        {
+#if MAPPER_SERVER
+          int width = SingleStatement.For(Statement).Width;
+#else
+          int width = Statement.ParameterCount;
+#endif
+          if (width != args.Length)
+            throw new ArgumentException($"SQL takes {width} arguments, received {args.Length}. Use SqlArg.Null for an intentional NULL.", nameof(args));
+        }
         for (int i = 0; i < args.Length; i++)
           Set(Statement, i + 1, args[i]);
       }
@@ -383,6 +423,7 @@ internal static class EmbeddedQueries
   internal static ValueTask<long> ExecuteCommandAsync(this Session session, string sql, params ReadOnlySpan<SqlArg> args)
     => RunAsync(new Command(session, sql, args), default);
 
+  [OverloadResolutionPriority(1)]
   internal static ValueTask<long> ExecuteCommandAsync(this Session session, string sql, CancellationToken cancellationToken, params ReadOnlySpan<SqlArg> args)
     => RunAsync(new Command(session, sql, args), cancellationToken);
 

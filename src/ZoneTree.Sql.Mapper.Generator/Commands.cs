@@ -81,7 +81,7 @@
   static Command BoundCommand<T>(Session session, string sql, T parameters)
   {
     var inputs = Inputs<T>.For(sql);
-    var command = new Command(session, sql, default);
+    var command = new Command(session, sql);
     try
     {
       inputs.Bind(command.Statement, parameters);
@@ -106,7 +106,7 @@
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
     if (rows.Count == 0) return 0;
     var inputs = Inputs<T>.For(sql, many: true);
-    var command = new Command(session, sql, default);
+    var command = new Command(session, sql);
     try
     {
       long changes = 0;
@@ -150,7 +150,7 @@
       changes += await batch.ExecuteAsync(cancellationToken).ConfigureAwait(false);
     }
 #else
-    var command = new Command(session, sql, default);
+    var command = new Command(session, sql);
     try
     {
       for (int i = 0; i < count; ++i)

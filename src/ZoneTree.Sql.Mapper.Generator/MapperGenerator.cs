@@ -138,6 +138,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     code.AppendLine($"  internal static ValueTask<{result}> QueryMultipleAsync{args}(this Session session, string sql, params SqlArg[] args)");
     code.AppendLine($"    => QueryMultipleAsync{args}(session, sql, default, args);");
     code.AppendLine("  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]");
+    code.AppendLine(TokenPriority);
     code.AppendLine($"  internal static async ValueTask<{result}> QueryMultipleAsync{args}(this Session session, string sql, CancellationToken cancellationToken, params SqlArg[] args)");
     code.AppendLine("  {");
     code.AppendLine("    cancellationToken.ThrowIfCancellationRequested();");
@@ -151,6 +152,10 @@ public sealed class MapperGenerator : IIncrementalGenerator
     code.AppendLine("    finally { await batch.CloseAsync().ConfigureAwait(false); }");
     code.AppendLine("  }");
   }
+
+  // Prefer the cancellation overload for a bare default, even if another call
+  // in the project generated an overload with a SqlArg in the same position.
+  const string TokenPriority = "  [OverloadResolutionPriority(1)]";
 
   internal static string PositionalOverload(string method, int arity, bool withToken, int count,
     Dictionary<int, (string Type, string Value)> converted)
@@ -167,7 +172,9 @@ public sealed class MapperGenerator : IIncrementalGenerator
     };
     if (name == "QueryMultiple") (args, result) = MultipleTypes(arity);
     if (async) result = $"ValueTask<{result}>";
-    var signature = new StringBuilder($"  internal static {result} {method}{args}(this Session session, string sql");
+    var signature = new StringBuilder();
+    if (withToken) signature.AppendLine(TokenPriority);
+    signature.Append($"  internal static {result} {method}{args}(this Session session, string sql");
     var call = new StringBuilder($"    => {method}{args}(session, sql");
     if (name == "QueryInto")
     {
@@ -211,6 +218,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     {
       code.AppendLine($"{signature}, {input} parameters)");
       code.AppendLine($"    => {method}{args}(session, sql{(destination == "" ? "" : ", destination")}, default, parameters);");
+      code.AppendLine(TokenPriority);
       signature += ", CancellationToken cancellationToken";
     }
     code.AppendLine($"{signature}, {input} parameters)");
@@ -251,6 +259,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     code.AppendLine($"    => {call}({command}{flags}{(async ? ", default" : "")});");
     if (async)
     {
+      code.AppendLine(TokenPriority);
       code.AppendLine($"{signature}(this Session session, string sql, CancellationToken cancellationToken, {parameters})");
       code.AppendLine($"    => {call}({command}{flags}, cancellationToken);");
     }

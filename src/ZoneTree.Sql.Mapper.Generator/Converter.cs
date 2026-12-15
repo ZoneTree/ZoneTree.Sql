@@ -26,8 +26,7 @@ sealed class Converter(ITypeSymbol model, ITypeSymbol storage)
         throw new NotSupportedException($"'{type}' must declare exactly one SQL conversion");
       if (!SymbolEqualityComparer.Default.Equals(type, contract.TypeArguments[0]))
         throw new NotSupportedException($"the first ISqlConverter argument must be '{type}'");
-      if (type.IsRefLikeType || type.IsFileLocal || RowReader.Open(type) ||
-          !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+      if (!RowReader.CanName(type, compilation))
         throw new NotSupportedException($"converter '{type}' must be a concrete accessible type");
 
       var storage = contract.TypeArguments[1];

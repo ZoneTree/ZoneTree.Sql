@@ -10,15 +10,28 @@ static class RowReader
   const string ColumnAttribute = "System.ComponentModel.DataAnnotations.Schema.ColumnAttribute";
   const string IgnoreAttribute = "System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute";
 
-  sealed class Field(string name, ITypeSymbol type, string? property)
+  sealed class Field(string name, ITypeSymbol type, string? property, string? argument = null)
   {
     internal readonly string Name = name;
     internal readonly ITypeSymbol Type = type;
     internal readonly string? Property = property;
+    internal readonly string? Argument = argument;
   }
 
   internal static bool Open(ITypeSymbol type) => type is ITypeParameterSymbol ||
+    type is IArrayTypeSymbol array && Open(array.ElementType) ||
     type is INamedTypeSymbol n && (n.TypeArguments.Any(Open) || n.ContainingType != null && Open(n.ContainingType));
+
+  internal static bool CanName(ITypeSymbol type, Compilation compilation)
+  {
+    if (type.IsRefLikeType || !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+      return false;
+    if (type is IArrayTypeSymbol array) return CanName(array.ElementType, compilation);
+    if (type is not INamedTypeSymbol named) return false;
+    return !named.IsFileLocal && !named.IsAnonymousType &&
+      (named.ContainingType == null || CanName(named.ContainingType, compilation)) &&
+      named.TypeArguments.All(t => CanName(t, compilation));
+  }
 
   static string Name(IPropertySymbol? property, string fallback)
   {
@@ -28,7 +41,9 @@ static class RowReader
 
   internal static IEnumerable<(IPropertySymbol Property, string Name)> Properties(INamedTypeSymbol model)
   {
-    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    // Hide overridden CLR members by their exact name. Resolve SQL name
+    // collisions only after applying Column and NotMapped.
+    var seen = new HashSet<string>(StringComparer.Ordinal);
     for (var current = model; current != null; current = current.BaseType)
       foreach (var member in current.GetMembers().OfType<IPropertySymbol>())
         if (!member.IsStatic && !member.IsIndexer && seen.Add(member.Name))
@@ -58,18 +73,52 @@ static class RowReader
     if (ctor == null || ctor.Parameters.Any(p => p.RefKind != RefKind.None))
       throw new NotSupportedException("provide one accessible constructor or an accessible parameterless constructor");
 
-    var properties = Properties(model).ToDictionary(p => p.Property.Name, p => p.Property, StringComparer.OrdinalIgnoreCase);
+    var properties = Properties(model).Select(p => p.Property).ToList();
+    bool setsRequired = ctor.GetAttributes().Any(a =>
+      a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute");
+    if (!setsRequired)
+      for (var current = model; current != null; current = current.BaseType)
+        if (current.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(f => f.IsRequired) is { } field)
+          throw new NotSupportedException($"required field '{field.Name}' needs a constructor marked [SetsRequiredMembers]");
 
     var fields = new List<Field>();
+    bool named = false;
     foreach (var parameter in ctor.Parameters)
     {
-      properties.TryGetValue(parameter.Name, out var property);
-      fields.Add(new Field(Name(property, parameter.Name), parameter.Type, null));
-      properties.Remove(parameter.Name);
+      var property = properties.Find(p => p.Name == parameter.Name);
+      if (property == null)
+      {
+        foreach (var p in properties)
+        {
+          if (!StringComparer.OrdinalIgnoreCase.Equals(p.Name, parameter.Name)) continue;
+          if (property != null)
+            throw new NotSupportedException($"constructor parameter '{parameter.Name}' matches multiple properties");
+          property = p;
+        }
+      }
+      if (property != null)
+      {
+        properties.Remove(property);
+        if (property.IsRequired && !setsRequired)
+          throw new NotSupportedException($"the constructor setting required property '{property.Name}' needs [SetsRequiredMembers]");
+        if (Ignored(property))
+        {
+          if (!parameter.IsOptional)
+            throw new NotSupportedException($"constructor parameter '{parameter.Name}' is [NotMapped]. Give it a default or provide a parameterless constructor");
+          named = true;
+          continue;
+        }
+      }
+      fields.Add(new Field(Name(property, parameter.Name), parameter.Type, null, named ? parameter.Name : null));
     }
-    foreach (var property in properties.Values.OrderBy(p => p.Name, StringComparer.Ordinal))
+    foreach (var property in properties.OrderBy(p => p.Name, StringComparer.Ordinal))
     {
-      if (property.SetMethod == null || !Accessible(property.SetMethod) || Ignored(property)) continue;
+      if (property.SetMethod == null || !Accessible(property.SetMethod) || Ignored(property))
+      {
+        if (property.IsRequired && !setsRequired)
+          throw new NotSupportedException($"required property '{property.Name}' cannot be initialized by the mapper");
+        continue;
+      }
       fields.Add(new Field(Name(property, property.Name), property.Type, property.Name));
     }
     if (fields.Count == 0)
@@ -115,8 +164,7 @@ static class RowReader
   {
     if (Open(symbol))
       throw new NotSupportedException("use a concrete type argument at the call site");
-    if (!compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly) ||
-        symbol is INamedTypeSymbol { IsFileLocal: true })
+    if (!CanName(symbol, compilation))
       throw new NotSupportedException("the result type must be accessible from generated code in this assembly");
 
     var scalarConverter = Converter.Find(symbol, compilation);
@@ -154,7 +202,7 @@ static class RowReader
       var missing = optional ? "null!" : $"throw UnexpectedNull(statement, {index})";
       var value = $"statement.IsNull({index}) ? {missing} : {read}";
       if (field.Property != null) setters.Add($"@{field.Property} = {value}");
-      else args.Add(value);
+      else args.Add(field.Argument == null ? value : $"@{field.Argument}: {value}");
     }
     code.AppendLine("    }");
     var expression = scalar ? args[0] : tuple ? $"({string.Join(", ", args)})" : $"new {type}({string.Join(", ", args)})";

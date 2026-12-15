@@ -18,8 +18,7 @@ sealed class Parameters
 
   internal Parameters(ITypeSymbol symbol, Compilation compilation)
   {
-    if (symbol.IsRefLikeType || RowReader.Open(symbol) || !compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly) ||
-        symbol is INamedTypeSymbol { IsFileLocal: true } or { IsAnonymousType: true })
+    if (!RowReader.CanName(symbol, compilation))
       throw new NotSupportedException("use a concrete, accessible parameter type");
 
     Type = MapperGenerator.TypeName(symbol);
@@ -52,6 +51,21 @@ sealed class Parameters
     }
     if (members.Count == 0)
       throw new NotSupportedException("use a record or class with readable SQL value properties, or a tuple");
+  }
+
+  // Use covariance so a single overload accepts List<string>, List<string?>
+  // and read-only views. The concrete implementation may itself be private.
+  internal static string CollectionType(ITypeSymbol type, Compilation compilation)
+  {
+    var element = CallSite.Element(compilation, type, true)!;
+    if (!RowReader.CanName(element, compilation))
+      throw new NotSupportedException("use a collection with a concrete accessible element type");
+    if (element.IsReferenceType || !RowReader.CanName(type, compilation))
+    {
+      var item = MapperGenerator.TypeName(element) + (element.IsReferenceType ? "?" : "");
+      return $"global::System.Collections.Generic.IReadOnlyList<{item}>?";
+    }
+    return MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
   }
 
   internal static string? Collection(ITypeSymbol type, string value, Compilation compilation)
