@@ -106,8 +106,10 @@ When an input model accepts an implicit conversion from a scalar, passing the sc
 still binds its original value. Pass a model instance to bind its named properties.
 
 Tuple inputs bind by position. Tuple results require exactly one column per element,
-in order. Element names in C# are for the caller. Use consistent nullability for the
-same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
+in order. For a one-element tuple, use `ValueTuple.Create(42)` as input and
+`ValueTuple<int>` as the result type. Element names in C# are for the caller.
+Use consistent nullability for the same tuple shape, since `(int, string)` and
+`(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
 
 Call Mapper extensions directly on the session or statement. If you need a

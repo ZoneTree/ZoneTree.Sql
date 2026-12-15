@@ -419,6 +419,13 @@ internal sealed class SpillingAggregator
       throw memory.Exceeded();
   }
 
+  public void Finish(ExecContext context)
+  {
+    foreach (var state in States)
+      state.Finish(context);
+    ChargeStates();
+  }
+
   void SpillRows(Vector[] keys, Vector[][] arguments, Vector[] masks, Vector sequence, int n)
   {
     Spill ??= new SpillPartitions(memory, spillTypes, SpillHash.Fanout);
@@ -547,6 +554,7 @@ internal sealed class SpillingAggregator
         var aggregator = create(level + 1);
         foreach (var block in spill.Read(p))
           aggregator.AddBlock(block);
+        aggregator.Finish(context);
         var stream = results.NewStream();
         aggregator.WriteResults(results, stream, resultTypes);
         streams.Add(stream);
@@ -682,15 +690,12 @@ internal sealed partial class HashAggregateOp
         keyVectors[k] = groupBy[k].Evaluate(chunk, context);
       for (var a = 0; a < aggregates.Length; ++a)
       {
-        var spec = aggregates[a];
-        var args = argumentVectors[a];
-        for (var i = 0; i < args.Length; ++i)
-          args[i] = spec.Arguments[i].Evaluate(chunk, context);
-        masks[a] = spec.Filter?.Evaluate(chunk, context);
+        masks[a] = aggregates[a].Evaluate(chunk, context, argumentVectors[a]);
       }
       aggregator.Add(keyVectors, argumentVectors, masks, SpillingAggregator.Sequence(ref sequenceVector, rows, n), n);
       rows += n;
     }
+    aggregator.Finish(context);
     aggregator.Spill?.Finish();
     spill = aggregator.Spill;
     chargedMemory = memory;

@@ -58,6 +58,9 @@ internal abstract class AggregateState
   /// </summary>
   public virtual void UpdateUngrouped(int[] groups, Vector[] arguments, int count) => Update(groups, arguments, count);
 
+  /// <summary>Apply buffered rows once all rows for these groups have arrived.</summary>
+  public virtual void Finish(ExecContext context) { }
+
   public abstract SqlValue Result(int group);
 
   /// <summary>
@@ -877,7 +880,8 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
   ByteKey Encode(Vector[] arguments, int row, bool collate)
   {
     builder.Clear();
-    for (var a = 0; a < arguments.Length; ++a)
+    // Ordering keys travel with the first row but are not part of its identity.
+    for (var a = 0; a < types.Length; ++a)
     {
       var v = arguments[a].Get(row);
       if (collate && types[a] == SqlType.Text && collations[a] != Collation.Binary && !v.IsNull)
@@ -890,11 +894,11 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
 
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
-    single ??= types.Select(t => new Vector(t, 1)).ToArray();
+    single ??= arguments.Select(a => new Vector(a.Type, 1)).ToArray();
     for (var i = 0; i < count; ++i)
     {
-      if (arguments[0].IsNull(i))
-        continue;
+      // The aggregate decides whether NULL contributes. For example,
+      // json_group_array(DISTINCT x) retains a single JSON null.
       var key = Encode(arguments, i, collated);
       var group = groups[i];
       if (seen.ContainsKey((group, key)))
@@ -909,6 +913,8 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
       inner.Update(one, single, 1);
     }
   }
+
+  public override void Finish(ExecContext context) => inner.Finish(context);
 
   public override SqlValue Result(int group) => inner.Result(group);
 

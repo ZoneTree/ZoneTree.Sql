@@ -41,27 +41,38 @@ public sealed class MapperGenerator : IIncrementalGenerator
   static ImmutableArray<CallSite> ResolveInputs(ImmutableArray<CallSite> calls, Compilation compilation,
     bool client, CancellationToken token)
   {
-    int previous = int.MaxValue;
-    while (true)
+    if (!calls.Any(c => c.Pending)) return calls;
+    var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
+    string? embedded = null, remote = null;
+    // A competing extension can initially give a local a valid but different
+    // type. Revisit its consumers too, until the generated API stops changing.
+    for (int pass = 0; ; ++pass)
     {
-      // Resolving a receiver can expose a second dependency on an input type.
-      int pending = calls.Sum(c => c.PendingReceiver ? 2 : c.Pending != null ? 1 : 0);
-      if (pending == 0 || pending >= previous) return calls;
-      previous = pending;
-      var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
-      SyntaxTree Preview(bool server) => CSharpSyntaxTree.ParseText(Render(calls, server), options, cancellationToken: token);
-      var preview = compilation.AddSyntaxTrees(Preview(false));
-      if (client) preview = preview.AddSyntaxTrees(Preview(true));
+      token.ThrowIfCancellationRequested();
+      var nextEmbedded = Render(calls, false);
+      var nextRemote = client ? Render(calls, true) : null;
+      if (embedded == nextEmbedded && remote == nextRemote) return calls;
+      if (pass > calls.Length) break;
+      embedded = nextEmbedded;
+      remote = nextRemote;
+      SyntaxTree Preview(string text) => CSharpSyntaxTree.ParseText(text, options, cancellationToken: token);
+      var preview = compilation.AddSyntaxTrees(Preview(embedded));
+      if (remote != null) preview = preview.AddSyntaxTrees(Preview(remote));
       var resolved = calls.ToBuilder();
       SemanticModel? model = null;
       for (int i = 0; i < calls.Length; ++i)
       {
-        if (calls[i].Pending is not { } name) continue;
+        var name = calls[i].Name;
         if (model?.SyntaxTree != name.SyntaxTree) model = preview.GetSemanticModel(name.SyntaxTree);
-        resolved[i] = CallSite.Analyze(name, model, token) ?? calls[i];
+        resolved[i] = CallSite.Analyze(name, model, token) ?? CallSite.Deferred(name);
       }
       calls = resolved.ToImmutable();
     }
+    // Cyclic overload inference must never pick a binder based on pass order.
+    var site = calls.First();
+    site.Diagnostics.Add(Diagnostic.Create(CallSite.InvalidInput, site.Name.GetLocation(), site.Method,
+      "overload resolution did not stabilize. Specify concrete local types or qualify competing extensions"));
+    return calls;
   }
 
   static bool IsQuery(string name)
@@ -80,7 +91,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
   // Keep the CLR identity for typeof and dispatch. Public-facing parameters also
   // need the caller's nested nullable annotations, including tuple elements.
   internal static string TypeName(ITypeSymbol symbol, bool nullable = false) =>
-    symbol is INamedTypeSymbol { IsTupleType: true } tuple
+    symbol is INamedTypeSymbol { IsTupleType: true, TupleElements.Length: > 1 } tuple
       ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type, nullable))) + ")"
       : symbol.ToDisplayString(nullable ? annotated : identity);
 
@@ -106,6 +117,11 @@ public sealed class MapperGenerator : IIncrementalGenerator
     var models = new SortedDictionary<string, string>(StringComparer.Ordinal);
     var inputs = new SortedDictionary<string, Parameters>(StringComparer.Ordinal);
     var signatures = new Dictionary<(string Method, int Arity, string Type), string?>();
+    // A private scalar cannot appear in a generated signature. For this method
+    // prefer the native SqlArg conversion, keeping all competing model overloads
+    // at equal priority so an exact model still wins over an implicit conversion.
+    var fallbacks = calls.Where(c => c.Server == server && c.HiddenScalar)
+      .Select(c => (c.Method, c.ResultArity)).ToImmutableHashSet();
     var overloads = new SortedSet<string>(StringComparer.Ordinal);
     var arities = new SortedSet<int> { 2 };
     // Named input overloads are emitted in both cancellation forms. Match by
@@ -132,7 +148,8 @@ public sealed class MapperGenerator : IIncrementalGenerator
         // parameters only for signatures where such a converter is in scope.
         bool specialize = exact.Contains(call.OverloadKey);
         if (args.Any(a => a.Value != null || specialize && a.Type != null))
-          overloads.Add(PositionalOverload(call, specialize));
+          overloads.Add(PositionalOverload(call, specialize,
+            call.ModelOverload && fallbacks.Contains((call.Method, call.ResultArity))));
       }
       if (call.Input == null) continue;
       inputs[call.Input.Type] = call.Input;
@@ -147,7 +164,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
       // type, leave just that parameter oblivious so either can bind without a warning.
       var (method, arity, type) = entry.Key;
       var signature = entry.Value ?? Oblivious(type);
-      overloads.Add(InputOverload(method, arity, signature));
+      overloads.Add(InputOverload(method, arity, signature, fallbacks.Contains((method, arity))));
     }
 
     var code = new StringBuilder();
@@ -225,9 +242,11 @@ public sealed class MapperGenerator : IIncrementalGenerator
 
   // Prefer the cancellation overload for a bare default, even if another call
   // in the project generated an overload with a SqlArg in the same position.
-  const string TokenPriority = "  [OverloadResolutionPriority(1)]";
+  const string TokenPriority = "  [OverloadResolutionPriority(2)]";
+  const string FallbackTokenPriority = "  [OverloadResolutionPriority(1)]";
+  const string FallbackPriority = "  [OverloadResolutionPriority(-1)]";
 
-  static string PositionalOverload(CallSite site, bool specialize)
+  static string PositionalOverload(CallSite site, bool specialize, bool fallback)
   {
     string method = site.Method;
     var parameters = site.Positional!;
@@ -244,7 +263,8 @@ public sealed class MapperGenerator : IIncrementalGenerator
     if (name == "QueryMultiple") (args, result) = MultipleTypes(site.Arity);
     if (async) result = $"ValueTask<{result}>";
     var signature = new StringBuilder();
-    if (site.WithToken) signature.AppendLine(TokenPriority);
+    if (site.WithToken) signature.AppendLine(fallback ? FallbackTokenPriority : TokenPriority);
+    else if (fallback) signature.AppendLine(FallbackPriority);
     signature.Append($"  internal static {result} {method}{args}(this Session session, string sql");
     var call = new StringBuilder($"    => {method}{args}(session, sql");
     if (name == "QueryInto")
@@ -270,14 +290,14 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return signature.AppendLine(")").Append(call).AppendLine("]);").ToString();
   }
 
-  static string InputOverload(string method, int arity, string input)
+  static string InputOverload(string method, int arity, string input, bool fallback)
   {
     var code = new StringBuilder();
     bool async = method.EndsWith("Async", StringComparison.Ordinal);
     string name = async ? method.Substring(0, method.Length - 5) : method;
     if (Array.IndexOf(Queries, name) >= 0)
     {
-      AppendOverloads(code, name, async, input);
+      AppendOverloads(code, name, async, input, fallback);
       return code.ToString();
     }
     string args = name == "ExecuteCommand" ? "" : "<T>";
@@ -286,11 +306,12 @@ public sealed class MapperGenerator : IIncrementalGenerator
     if (async) result = $"ValueTask<{result}>";
     string destination = name == "QueryInto" ? ", List<T> destination" : "";
     string signature = $"  internal static {result} {method}{args}(this Session session, string sql{destination}";
+    if (fallback) code.AppendLine(FallbackPriority);
     if (async)
     {
       code.AppendLine($"{signature}, {input} parameters)");
       code.AppendLine($"    => {method}{args}(session, sql{(destination == "" ? "" : ", destination")}, default, parameters);");
-      code.AppendLine(TokenPriority);
+      code.AppendLine(fallback ? FallbackTokenPriority : TokenPriority);
       signature += ", CancellationToken cancellationToken";
     }
     code.AppendLine($"{signature}, {input} parameters)");
@@ -310,7 +331,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return code.ToString();
   }
 
-  static void AppendOverloads(StringBuilder code, string query, bool async, string? input = null)
+  static void AppendOverloads(StringBuilder code, string query, bool async, string? input = null, bool fallback = false)
   {
     bool many = query == "Query";
     bool optional = query.EndsWith("OrDefault", StringComparison.Ordinal);
@@ -327,11 +348,12 @@ public sealed class MapperGenerator : IIncrementalGenerator
     string call = $"Cache<{(optional ? "T?" : "T")}>.Instance.{method}";
     string parameters = input == null ? "params ReadOnlySpan<SqlArg> args" : $"{input} parameters";
     string command = input == null ? "new Command(session, sql, args)" : "BoundCommand(session, sql, parameters)";
+    if (fallback) code.AppendLine(FallbackPriority);
     code.AppendLine($"{signature}(this Session session, string sql, {parameters})");
     code.AppendLine($"    => {call}({command}{flags}{(async ? ", default" : "")});");
     if (async)
     {
-      code.AppendLine(TokenPriority);
+      code.AppendLine(fallback ? FallbackTokenPriority : TokenPriority);
       code.AppendLine($"{signature}(this Session session, string sql, CancellationToken cancellationToken, {parameters})");
       code.AppendLine($"    => {call}({command}{flags}, cancellationToken);");
     }

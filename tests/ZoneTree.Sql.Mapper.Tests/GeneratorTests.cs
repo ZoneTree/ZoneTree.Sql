@@ -42,6 +42,51 @@ public class GeneratorTests
   }
 
   [Test]
+  public void InitiallyValidExtensionMethodGroupCannotSwitchToGeneratedBaseOverload()
+  {
+    var tree = CSharpSyntaxTree.ParseText("""
+      using System;
+      using ZoneTree.Sql;
+      using ZoneTree.Sql.Mapper;
+      using Other;
+      namespace ZoneTree.Sql.Mapper { public struct SqlArg { } }
+      namespace ZoneTree.Sql { public class ZoneTreeSqlSession { } }
+      namespace Other
+      {
+          public static class Extensions
+          {
+              public static long ExecuteCommand(this ZoneTreeSqlSession s, string sql, object key) => -1;
+          }
+      }
+      public class Parent { public int Id { get; set; } }
+      public class Child : Parent { public new int Id { get; set; } }
+      public class Test
+      {
+          void Run(ZoneTreeSqlSession session)
+          {
+              Func<string, Child, long> run = session.ExecuteCommand;
+          }
+      }
+      """);
+    // In a different file the competing extension is out of scope.
+    var setup = CSharpSyntaxTree.ParseText("""
+      using ZoneTree.Sql;
+      using ZoneTree.Sql.Mapper;
+      public class Setup
+      {
+          void Seed(ZoneTreeSqlSession s, string sql) => s.ExecuteCommand(sql, new Parent());
+      }
+      """);
+    var compilation = CSharpCompilation.Create("Example", [tree],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var driver = CSharpGeneratorDriver.Create(new MapperGenerator());
+    Assert.That(driver.RunGenerators(compilation).GetRunResult().Diagnostics, Is.Empty);
+    var error = driver.RunGenerators(compilation.AddSyntaxTrees(setup)).GetRunResult().Diagnostics.Single();
+    Assert.That(error.Id, Is.EqualTo("ZTM006"));
+    Assert.That(error.Location.SourceTree, Is.SameAs(tree));
+  }
+
+  [Test]
   public void OtherSessionExtensionsKeepTheirOwnSignatures()
   {
     var tree = CSharpSyntaxTree.ParseText("""

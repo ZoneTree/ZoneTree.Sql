@@ -1094,7 +1094,7 @@ internal sealed class Binder
     SqlDepth.EnsureStack();
     if (ReferenceEquals(a, b))
       return true;
-    if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type)
+    if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type || a.Collation != b.Collation)
       return false;
     switch (a)
     {
@@ -1131,10 +1131,8 @@ internal sealed class Binder
       case BoundAggregate x:
         {
           var y = (BoundAggregate)b;
-          // count(DISTINCT s) and count(DISTINCT s COLLATE NOCASE) are different aggregates.
           return x.Function.Name == y.Function.Name && x.Distinct == y.Distinct && x.Function.IsCountStar == y.Function.IsCountStar &&
-              ListEquals(x.Arguments, y.Arguments) && x.Arguments.Select(e => e.Collation).SequenceEqual(y.Arguments.Select(e => e.Collation)) &&
-              ExprEquals(x.Filter, y.Filter) && x.OrderBy == null && y.OrderBy == null;
+              ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) && OrderEquals(x.OrderBy, y.OrderBy);
         }
       case BoundCase x:
         {
@@ -1154,6 +1152,19 @@ internal sealed class Binder
       default:
         return false;
     }
+  }
+
+  static bool OrderEquals(List<SortKey> a, List<SortKey> b)
+  {
+    if (a == null || b == null)
+      return a == b;
+    if (a.Count != b.Count)
+      return false;
+    for (var i = 0; i < a.Count; ++i)
+      if (a[i].Descending != b[i].Descending || a[i].NullsFirst != b[i].NullsFirst ||
+          !ExprEquals(a[i].Expression, b[i].Expression))
+        return false;
+    return true;
   }
 
   static bool ListEquals(List<BoundExpr> a, List<BoundExpr> b)
@@ -2177,7 +2188,11 @@ internal sealed class Binder
   BoundExpr BindFunction(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (f.Over != null || f.OverName != null)
+    {
+      if (f.OrderBy != null)
+        throw ZoneTreeSqlException.Error($"place ORDER BY in the OVER clause of {f.Name}()");
       return BindWindow(f, scope, mode);
+    }
     if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
     {
       if (mode != ExprMode.AllowAggregates)
@@ -2214,10 +2229,18 @@ internal sealed class Binder
         Arguments = function.IsCountStar ? [] : args,
         Distinct = f.Distinct,
         Filter = filter,
+        OrderBy = f.OrderBy?.Select(t => new SortKey
+        {
+          Expression = Settle(BindExpr(t.Expression, scope, ExprMode.Plain)),
+          Descending = t.Descending,
+          Nulls = t.Nulls,
+        }).ToList(),
         Type = function.ReturnType,
         Collation = args.Count > 0 ? args[0].Collation : Collation.Binary,
       };
     }
+    if (f.OrderBy != null)
+      throw ZoneTreeSqlException.Error($"ORDER BY is only allowed in aggregate functions: {f.Name}");
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
     var resolved = UserFunctions?.Scalar(f.Name, f.Arguments.Count);

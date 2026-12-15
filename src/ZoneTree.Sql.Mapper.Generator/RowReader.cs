@@ -256,7 +256,7 @@ static class RowReader
       else args.Add(field.Argument == null ? value : $"@{field.Argument}: {value}");
     }
     code.AppendLine("    }");
-    var expression = scalar ? args[0] : tuple ? $"({string.Join(", ", args)})" : $"new {type}({string.Join(", ", args)})";
+    var expression = scalar ? args[0] : tuple && args.Count > 1 ? $"({string.Join(", ", args)})" : $"new {type}({string.Join(", ", args)})";
     if (setters.Count > 0) expression += " { " + string.Join(", ", setters) + " }";
     if (baseSetters == null)
       code.AppendLine($"    public {type} Read(Statement statement) => {expression};");

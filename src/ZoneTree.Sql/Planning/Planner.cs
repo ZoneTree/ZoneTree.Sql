@@ -317,9 +317,8 @@ internal sealed partial class Planner
             ColumnsWithOuter(g, r);
           foreach (var agg in a.Aggregates)
           {
-            foreach (var arg in agg.Arguments)
-              ColumnsWithOuter(arg, r);
-            ColumnsWithOuter(agg.Filter, r);
+            ColumnsWithOuter(agg, r);
+            RequireSubqueries(agg);
           }
           Require(a.Input, r);
           break;
@@ -533,11 +532,7 @@ internal sealed partial class Planner
         break;
       case LogicalAggregate a:
         a.GroupBy.ForEach(Visit);
-        foreach (var agg in a.Aggregates)
-        {
-          agg.Arguments.ForEach(Visit);
-          Visit(agg.Filter);
-        }
+        a.Aggregates.ForEach(Visit);
         break;
       case LogicalSort s:
         foreach (var k in s.Keys)
@@ -716,7 +711,13 @@ internal sealed partial class Planner
     var specs = a.Aggregates.Select(x => new HashAggregateOp.AggregateSpec
     {
       Function = x.Function,
-      Arguments = x.Arguments.Select(Compile).ToArray(),
+      // Keep keys alongside their arguments through filtering and spill partitions.
+      Arguments = x.OrderBy == null ? x.Arguments.Select(Compile).ToArray() :
+          [.. x.Arguments.Select(Compile), .. x.OrderBy.Select(k => Compile(k.Expression))],
+      Order = x.OrderBy == null ? null : new AggregateOrder(
+          x.OrderBy.Select(k => k.Descending).ToArray(),
+          x.OrderBy.Select(k => k.NullsFirst).ToArray(),
+          x.OrderBy.Select(k => k.Expression.Collation).ToArray()),
       Filter = x.Filter == null ? null : Compile(x.Filter),
       Distinct = x.Distinct,
       Collation = x.Collation,

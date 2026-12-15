@@ -905,8 +905,8 @@ reverse direction is verified, a write driven by a reverse scan always spools.
   64-table joins took tens of MB each), and the session's caches, or a server that keeps a session's
   statements, would otherwise hold that for every one. Zero keeps every plan.
 - **Re-planning** happens when a descriptor changes, when a referenced table's row count has moved 10× since
-  planning, and after `ANALYZE`. A statement also binds again when a parameter that took its type from its
-  value, or that had none, gets a value of another type; a NULL runs the plan it has. A plan with a `LIKE`
+  planning, and after `ANALYZE`. When a parameter takes its type from a bound value, changing that
+  type or binding an untyped NULL makes the statement bind again. A plan with a `LIKE`
   binds again when `PRAGMA case_sensitive_like` changed since it was bound, as the programs of triggers do.
 - **Parsing:** the database keeps the syntax trees of the texts its sessions parse, which they share, so a text
   is parsed once. It keeps up to 16_384 texts and 64 MiB, a text counting the bytes parsing it allocated, in two
@@ -1013,6 +1013,12 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 | `Spool`, `Materialize`, `RecursiveCte` | CTE reuse, Halloween protection (§8.5), the working table of a recursive CTE |
 | `Insert`, `Update`, `Delete` sinks | Constraints (§5.3), index maintenance (§2.5), the undo log (§5.2), `RETURNING` |
 
+**Ordered aggregates** such as `group_concat(name ORDER BY id DESC)` sort their inputs independently.
+After `FILTER`, `DISTINCT` keeps the first occurrence of each argument tuple in its group.
+The sort respects each key's collation, direction and NULL placement. Ties keep their input order.
+The aggregate processes rows in that order within each group. Window functions use `ORDER BY` in
+the `OVER` clause.
+
 **Table scans** resolve the positions of requested fixed-width fields once and read those fields
 directly into result vectors. For example, a scan of customer IDs and decimal payment amounts
 can skip the payment key and all other fields. If the query also needs the leading integer key
@@ -1087,7 +1093,7 @@ applications that must bound a statement's memory.
     functions in one query, a single window function's partition, materialized CTEs
     and recursive working tables, IN-subquery sets, nested-loop joins' right side, the rows that
     `INSERT ... SELECT`, `DELETE` and a spooling `UPDATE` (§8.5) read before they write, and `RETURNING`
-    rows. DISTINCT aggregate sets, group_concat and the JSON aggregates
+    rows. Ordered aggregate buffers, DISTINCT aggregate sets, group_concat and the JSON aggregates
     grow inside groups that stay in memory: their growth counts against the budget, and when it does not
     fit new groups spill, but when those states alone pass the limit the statement fails. A top-N sort
     (`LIMIT` plus `OFFSET` up to 100_000 rows) keeps its heap in memory and reserves it.

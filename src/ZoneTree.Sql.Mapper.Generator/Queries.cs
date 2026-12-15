@@ -302,7 +302,7 @@ internal static class EmbeddedQueries
   internal static ValueTask<List<T>> QueryIntoAsync<T>(this Session session, string sql, List<T> destination, params ReadOnlySpan<SqlArg> args)
     => QueryIntoAsync(session, sql, destination, CancellationToken.None, args);
 
-  [OverloadResolutionPriority(1)]
+  [OverloadResolutionPriority(2)]
   internal static ValueTask<List<T>> QueryIntoAsync<T>(this Session session, string sql, List<T> destination, CancellationToken cancellationToken, params ReadOnlySpan<SqlArg> args)
   {
     ArgumentNullException.ThrowIfNull(destination);
@@ -423,7 +423,7 @@ internal static class EmbeddedQueries
   internal static ValueTask<long> ExecuteCommandAsync(this Session session, string sql, params ReadOnlySpan<SqlArg> args)
     => RunAsync(new Command(session, sql, args), default);
 
-  [OverloadResolutionPriority(1)]
+  [OverloadResolutionPriority(2)]
   internal static ValueTask<long> ExecuteCommandAsync(this Session session, string sql, CancellationToken cancellationToken, params ReadOnlySpan<SqlArg> args)
     => RunAsync(new Command(session, sql, args), cancellationToken);
 

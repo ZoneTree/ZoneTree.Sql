@@ -627,15 +627,7 @@ internal sealed partial class SortOp : Operator
         keyVectors[k] = keys[k].Evaluate(chunk, context);
       store.Append(chunk, keyVectors);
     }
-    order = new int[store.Count];
-    for (var i = 0; i < order.Length; ++i)
-      order[i] = i;
-    // A stable sort: ties keep their input order.
-    Array.Sort(order, (a, b) =>
-    {
-      var c = comparer.Compare(a, b);
-      return c != 0 ? c : a.CompareTo(b);
-    });
+    order = comparer.StableOrder(store.Count);
   }
 
   void TopN(ExecContext context, int n, Vector[] keyVectors, RowComparer comparer)
@@ -1024,7 +1016,10 @@ internal sealed partial class HashAggregateOp : Operator
   public AggregateState[] NewStates() => aggregates.Select(a =>
   {
     var s = a.Function.CreateState(a.Collation);
-    return a.Distinct ? new DistinctState(s, a.Arguments.Select(x => x.Type).ToArray(), a.ArgumentCollations) : s;
+    if (a.Order != null)
+      s = new OrderedAggregateState(s, a.Arguments.Select(x => x.Type).ToArray(), a.Order);
+    // DISTINCT keeps the first occurrence of each argument tuple before sorting.
+    return a.Distinct ? new DistinctState(s, a.Arguments.Take(a.ArgumentCollations.Length).Select(x => x.Type).ToArray(), a.ArgumentCollations) : s;
   }).ToArray();
 
   /// <summary>Aggregates one range into its own partial, optionally cleared after the last execution.</summary>
@@ -1057,12 +1052,66 @@ internal sealed partial class HashAggregateOp : Operator
   internal sealed class AggregateSpec
   {
     public AggregateFunction Function;
+    /// <summary>Value arguments followed by the keys for an ordered aggregate.</summary>
     public VExpr[] Arguments;
+    public AggregateOrder Order;
     public VExpr Filter;
     public bool Distinct;
     public Collation Collation;
     /// <summary>The arguments' collations: DISTINCT tells text apart by them.</summary>
     public Collation[] ArgumentCollations;
+
+    int[] selection;
+    DataChunk subset;
+    Vector[] scattered;
+
+    public Vector Evaluate(DataChunk input, ExecContext context, Vector[] args)
+    {
+      var mask = Filter?.Evaluate(input, context);
+      if (mask != null && Array.Exists(Arguments, static e => e is not (VColumn or VConstant)) &&
+          EvaluateSelected(input, context, args, mask))
+        return mask;
+      for (var i = 0; i < args.Length; ++i)
+        args[i] = Arguments[i].Evaluate(input, context);
+      return mask;
+    }
+
+    // FILTER must guard computed arguments and sort keys that can throw on
+    // excluded rows. Spilling needs the values in their original row slots.
+    bool EvaluateSelected(DataChunk input, ExecContext context, Vector[] args, Vector mask)
+    {
+      if (selection == null || selection.Length < input.Count)
+        selection = new int[input.Count];
+      int count = 0;
+      for (var row = 0; row < input.Count; ++row)
+        if (!mask.IsNull(row) && mask.I64[mask.IsConstant ? 0 : row] != 0)
+          selection[count++] = row;
+      if (count == input.Count)
+        return false;
+
+      subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
+      if (count > 0) subset.Gather(input, selection.AsSpan(0, count));
+      scattered ??= new Vector[args.Length];
+      for (var i = 0; i < args.Length; ++i)
+      {
+        var expression = Arguments[i];
+        if (expression is VColumn or VConstant)
+        {
+          args[i] = expression.Evaluate(input, context);
+          continue;
+        }
+        var output = scattered[i] ??= new Vector(expression.Type, input.Count);
+        args[i] = output;
+        output.EnsureCapacity(input.Count);
+        output.HasNulls = true;
+        Array.Fill(output.Nulls, (byte)1, 0, input.Count);
+        if (count == 0) continue;
+        var values = expression.Evaluate(subset, context);
+        for (var r = 0; r < count; ++r)
+          output.CopyRow(values, r, selection[r]);
+      }
+      return true;
+    }
   }
 
   public HashAggregateOp(Operator input, VExpr[] groupBy, AggregateSpec[] aggregates, SqlType[] types, Collation[] groupCollations)
@@ -1136,10 +1185,9 @@ internal sealed partial class HashAggregateOp : Operator
       {
         var spec = aggregates[a];
         var args = argumentVectors[a];
-        for (var i = 0; i < args.Length; ++i)
-          args[i] = spec.Arguments[i].Evaluate(chunk, context);
+        var mask = spec.Evaluate(chunk, context, args);
         states[a].EnsureGroups(groups.Count);
-        if (spec.Filter == null)
+        if (mask == null)
         {
           // A constant argument is the expression's own vector: expand a copy.
           for (var i = 0; i < args.Length; ++i)
@@ -1160,7 +1208,6 @@ internal sealed partial class HashAggregateOp : Operator
             states[a].Update(groupIds, args, n);
           continue;
         }
-        var mask = spec.Filter.Evaluate(chunk, context);
         filteredGroups ??= new int[DataChunk.DefaultCapacity];
         if (filteredGroups.Length < n)
           filteredGroups = new int[n];
@@ -1180,6 +1227,8 @@ internal sealed partial class HashAggregateOp : Operator
         states[a].Update(filteredGroups, filtered, sel.Length);
       }
     }
+    foreach (var state in states)
+      state.Finish(context);
   }
 
   protected override DataChunk NextCore(ExecContext context)

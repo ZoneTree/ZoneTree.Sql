@@ -45,16 +45,17 @@ internal sealed class ColumnStore
   }
 
   /// <summary>Appends the rows of a chunk; extra holds more vectors appended as further columns.</summary>
-  public void Append(DataChunk chunk, Vector[] extra = null)
+  public void Append(DataChunk chunk, Vector[] extra = null) => Append(chunk.Columns, chunk.Count, extra);
+
+  public void Append(Vector[] columns, int n, Vector[] extra = null)
   {
-    var n = chunk.Count;
     if (n == 0)
       return;
     Ensure(Count + n);
-    var width = chunk.Columns.Length;
+    var width = columns.Length;
     for (var c = 0; c < Columns.Length; ++c)
     {
-      var source = c < width ? chunk.Columns[c] : extra[c - width];
+      var source = c < width ? columns[c] : extra[c - width];
       AppendVector(Columns[c], source, n);
     }
     Count += n;
@@ -156,6 +157,19 @@ internal sealed class RowComparer
   }
 
   public int Compare(int a, int b) => Compare(keys, a, b);
+
+  public int[] StableOrder(int count)
+  {
+    var order = new int[count];
+    for (var i = 0; i < count; ++i)
+      order[i] = i;
+    Array.Sort(order, (a, b) =>
+    {
+      var c = Compare(a, b);
+      return c != 0 ? c : a.CompareTo(b);
+    });
+    return order;
+  }
 
   /// <summary>Compares a row of incoming sort keys with a row already in the store.</summary>
   public int Compare(Vector[] input, int row, int b)

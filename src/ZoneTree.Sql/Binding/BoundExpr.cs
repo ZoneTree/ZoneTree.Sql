@@ -334,7 +334,19 @@ internal sealed class BoundAggregate : BoundExpr
   /// <summary>group_concat(x, sep ORDER BY ...).</summary>
   public List<SortKey> OrderBy { get; set; }
 
-  public override IEnumerable<BoundExpr> Children => Arguments;
+  public override IEnumerable<BoundExpr> Children
+  {
+    get
+    {
+      foreach (var argument in Arguments)
+        yield return argument;
+      if (Filter != null)
+        yield return Filter;
+      if (OrderBy != null)
+        foreach (var key in OrderBy)
+          yield return key.Expression;
+    }
+  }
 }
 
 internal sealed class BoundFrame
@@ -523,7 +535,16 @@ internal static class BoundExprs
       case BoundFunction f:
         return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(x => MapColumns(x, map)).ToList(), Type = f.Type, Collation = f.Collation };
       case BoundAggregate a:
-        return new BoundAggregate { Function = a.Function, Arguments = a.Arguments.Select(x => MapColumns(x, map)).ToList(), Distinct = a.Distinct, Filter = MapColumns(a.Filter, map), OrderBy = a.OrderBy, Type = a.Type, Collation = a.Collation };
+        return new BoundAggregate
+        {
+          Function = a.Function,
+          Arguments = a.Arguments.Select(x => MapColumns(x, map)).ToList(),
+          Distinct = a.Distinct,
+          Filter = MapColumns(a.Filter, map),
+          OrderBy = a.OrderBy?.Select(k => new SortKey { Expression = MapColumns(k.Expression, map), Descending = k.Descending, Nulls = k.Nulls }).ToList(),
+          Type = a.Type,
+          Collation = a.Collation,
+        };
       case BoundSubquery s:
         return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = MapColumns(s.Operand, map), Not = s.Not, Correlated = s.Correlated, Type = s.Type, NeverMatches = s.NeverMatches };
       default:

@@ -49,9 +49,39 @@ public sealed class ParameterTypingTests : SqlTestBase
     Assert.That(Describe(s), Is.EqualTo("Decimal Decimal 12.50"));
     s.Bind(1, true);
     Assert.That(Describe(s), Is.EqualTo("Boolean Boolean 1"));
-    // NULL runs the plan it has.
+    // A previous value cannot supply the type of an untyped NULL.
     s.BindNull(1);
-    Assert.That(Describe(s), Is.EqualTo("Boolean Boolean NULL"));
+    Assert.That(Describe(s), Is.EqualTo("Null Null NULL"));
+  }
+
+  [Test]
+  public void UntypedNullDropsThePreviousArithmeticHint()
+  {
+    const string sql = "SELECT coalesce(?1, 5) / 2";
+    using var s = Session.Prepare(sql);
+    Assert.That(Rows(s), Is.EqualTo("Integer 2"));
+    s.Bind(1, 1.0);
+    Assert.That(Rows(s), Is.EqualTo("Real 0.5"));
+    s.BindNull(1);
+    Assert.That(Rows(s), Is.EqualTo("Integer 2"));
+    s.Bind(1, 3.0);
+    Assert.That(Rows(s), Is.EqualTo("Real 1.5"));
+    s.ClearBindings();
+    Assert.That(Rows(s), Is.EqualTo("Integer 2"));
+  }
+
+  [Test]
+  public void LeasedStatementForgetsThePreviousScalarTypeOnNull()
+  {
+    const string sql = "SELECT coalesce(?1, 5) / 2";
+    using (var first = Session.LeaseStatement(sql))
+    {
+      first.Statement.Bind(1, 1.0);
+      Assert.That(Rows(first.Statement), Is.EqualTo("Real 0.5"));
+    }
+    using var next = Session.LeaseStatement(sql);
+    next.Statement.BindNull(1);
+    Assert.That(Rows(next.Statement), Is.EqualTo("Integer 2"));
   }
 
   [Test]
@@ -87,7 +117,7 @@ public sealed class ParameterTypingTests : SqlTestBase
     q.Bind(2, 1);
     Assert.That(Rows(q), Is.EqualTo("Text second, Integer 1, Integer 20"));
     q.BindNull(3);
-    Assert.That(Rows(q), Is.EqualTo("Text second, Integer 1, Integer NULL"));
+    Assert.That(Rows(q), Is.EqualTo("Text second, Integer 1, Null NULL"));
     q.ClearBindings();
     Assert.That(Rows(q), Is.Empty);
     q.BindAll(["third", 2, "last"]);

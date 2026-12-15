@@ -7,7 +7,7 @@ using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Mapper.Generator;
 
-sealed class CallSite(bool server, string method, int arity)
+sealed class CallSite(SimpleNameSyntax name, bool server)
 {
   const string Category = "ZoneTree.Sql.Mapper";
   internal static readonly DiagnosticDescriptor InvalidResult = new(
@@ -17,7 +17,7 @@ sealed class CallSite(bool server, string method, int arity)
   static readonly DiagnosticDescriptor ParameterCount = new(
     "ZTM003", "SQL argument count mismatch", "Expected {0} SQL arguments and received {1}. Use SqlArg.Null for an intentional NULL.",
     Category, DiagnosticSeverity.Warning, true);
-  static readonly DiagnosticDescriptor InvalidInput = new(
+  internal static readonly DiagnosticDescriptor InvalidInput = new(
     "ZTM004", "Cannot generate SQL parameter binder", "Cannot bind '{0}': {1}", Category, DiagnosticSeverity.Error, true);
   static readonly DiagnosticDescriptor InvalidOperation = new(
     "ZTM005", "SQL does not match the Mapper method", "{0}", Category, DiagnosticSeverity.Warning, true);
@@ -27,14 +27,17 @@ sealed class CallSite(bool server, string method, int arity)
     Category, DiagnosticSeverity.Error, true);
 
   internal readonly bool Server = server;
-  internal readonly string Method = method;
-  internal readonly int Arity = arity;
+  internal readonly SimpleNameSyntax Name = name;
+  internal readonly string Method = name.Identifier.ValueText;
+  internal readonly int Arity = name.Arity;
   internal readonly List<(string Type, string Reader, Location Location)> Readers = new();
   internal readonly List<Diagnostic> Diagnostics = new();
   internal Parameters? Input;
   internal (string? Type, string? Value, bool? IsList)[]? Positional;
   internal bool WithToken;
   internal bool HasImplicitConversion;
+  internal bool HiddenScalar;
+  internal bool ModelOverload;
   internal int ResultArity => Method is "QueryMultiple" or "QueryMultipleAsync" ? Arity : 0;
   internal (string Method, int Results, int Count) OverloadKey => (Method, ResultArity, Positional!.Length);
 
@@ -87,22 +90,25 @@ sealed class CallSite(bool server, string method, int arity)
     ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax member && member.Name == name ? member : name;
     var expression = access.Parent is InvocationExpressionSyntax call && call.Expression == access ? call : access;
     var symbol = model.GetSymbolInfo(expression, token).Symbol;
-    if (symbol == null)
-      return Deferred(name);
-    if (symbol is not IMethodSymbol method || !IsGenerated(method.ContainingType.ToDisplayString())) return null;
+    if (symbol == null) return Deferred(name);
+    if (symbol is not IMethodSymbol method) return null;
+    // Competing extensions and static imports can lose to a more specific
+    // generated overload, even when the initial binding succeeded.
+    if (!IsGenerated(method.ContainingType.ToDisplayString()))
+      return method.ReducedFrom != null || access == name ? Deferred(name) : null;
     if (expression == access && model.GetOperation(access, token) is not IMethodReferenceOperation)
       return null;
-    var result = new CallSite(false, name.Identifier.ValueText, 0);
+    var result = new CallSite(name, false);
     result.Diagnostics.Add(Diagnostic.Create(IndirectCall, name.GetLocation(), result.Method));
     return result;
   }
 
-  static CallSite Deferred(SimpleNameSyntax name) =>
-    new(false, name.Identifier.ValueText, name.Arity) { Pending = name, PendingReceiver = true };
+  internal static CallSite Deferred(SimpleNameSyntax name) =>
+    new(name, false) { Pending = true, PendingReceiver = true };
 
   // Roslyn can know the outer array or tuple type while an element still
   // depends on a generated query. Rebind the entire call in that case.
-  internal SimpleNameSyntax? Pending;
+  internal bool Pending;
   internal bool PendingReceiver;
   static bool Unresolved(ITypeSymbol? type) => type is { TypeKind: TypeKind.Error } ||
     type is IArrayTypeSymbol array && Unresolved(array.ElementType) ||
@@ -148,14 +154,14 @@ sealed class CallSite(bool server, string method, int arity)
     string method = name.Identifier.ValueText;
     bool batch = method is "ExecuteMany" or "ExecuteManyAsync";
     bool into = method is "QueryInto" or "QueryIntoAsync";
-    var result = new CallSite(server, method, name.Arity);
+    var result = new CallSite(name, server);
     ITypeSymbol? Type(ExpressionSyntax node)
     {
       var type = model.GetTypeInfo(node, token).Type;
       if (!Unresolved(type)) return type;
-      if (result.Pending == null)
+      if (!result.Pending)
       {
-        result.Pending = name;
+        result.Pending = true;
         result.Diagnostics.Add(Diagnostic.Create(InvalidInput, node.GetLocation(), node.ToString(),
           "could not resolve the type. Specify a concrete type explicitly"));
       }
@@ -226,6 +232,8 @@ sealed class CallSite(bool server, string method, int arity)
           var isList = Parameters.Shape(type, converter == null && value != null);
           if (value != null)
           {
+            result.ModelOverload = count == 1 && model.Compilation.GetTypeByMetadataName("ZoneTree.Sql.Mapper.SqlArg") is { } sqlArg &&
+              !model.Compilation.ClassifyCommonConversion(type, sqlArg).IsImplicit;
             if (Parameters.AcceptsImplicitConversion(type)) result.HasImplicitConversion = true;
             var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
               MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
@@ -248,7 +256,11 @@ sealed class CallSite(bool server, string method, int arity)
           {
             // A user-defined SqlArg conversion can compete with a named
             // overload for a base class. Preserve the explicit scalar binding.
-            if (!RowReader.CanName(type, model.Compilation)) continue;
+            if (!RowReader.CanName(type, model.Compilation))
+            {
+              result.HiddenScalar = count == 1;
+              continue;
+            }
             var declared = MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
             result.Positional[index] = (declared, $"(SqlArg){parameter}!", null);
             if (Parameters.AcceptsImplicitConversion(type)) result.HasImplicitConversion = true;
@@ -284,7 +296,7 @@ sealed class CallSite(bool server, string method, int arity)
         inputType = Element(model.Compilation, type.ConvertedType ?? type.Type, true);
         if (inputType == null || Unresolved(inputType))
         {
-          result.Pending = name;
+          result.Pending = true;
           inputType = null;
           result.Diagnostics.Add(Diagnostic.Create(InvalidInput, rows.GetLocation(), rows.ToString(),
             $"specify the row type explicitly with {method}<TRow>"));
@@ -302,7 +314,7 @@ sealed class CallSite(bool server, string method, int arity)
     }
     // An explicit params array can have a length known only at execution.
     if (args.Any(a => a.NameColon?.Name.Identifier.ValueText == "args")) count = null;
-    if (result.Pending == null && model.GetConstantValue(text, token).Value is string sql)
+    if (!result.Pending && model.GetConstantValue(text, token).Value is string sql)
       result.Validate(text.GetLocation(), sql, count, batch);
     return result;
   }

@@ -821,7 +821,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       return;
     var hints = new SqlType[parameters.Length];
     for (var i = 0; i < hints.Length; ++i)
-      hints[i] = parameters[i].IsNull ? lists?[i]?.Type ?? SqlType.Null : parameters[i].Type;
+      hints[i] = ParameterHint(i);
     boundFunctions = FunctionsVersion(catalog);
     var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
     try
@@ -848,6 +848,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   int[] hinted;
 
+  // Use the same hint when checking a cached plan as when binding a fresh one.
+  // A scalar NULL supplies no type, even if a previous execution supplied one.
+  SqlType ParameterHint(int i) => parameters[i].IsNull ? lists?[i]?.Type ?? SqlType.Null : parameters[i].Type;
+
   bool HintsMatch()
   {
     if (hinted == null)
@@ -855,16 +859,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (lists != null && !plan.ListSizesMatch(lists))
       return false;
     foreach (var i in hinted)
-    {
-      ref readonly var v = ref parameters[i];
-      if (!v.IsNull)
-      {
-        if (v.Type != boundHints[i])
-          return false;
-      }
-      else if (lists != null && lists[i] is { } list && list.Type != boundHints[i])
+      if (ParameterHint(i) != boundHints[i])
         return false;
-    }
     return true;
   }
 

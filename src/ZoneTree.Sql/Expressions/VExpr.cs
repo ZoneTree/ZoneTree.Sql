@@ -1176,13 +1176,7 @@ internal sealed class VConditional : VExpr
   void EvaluateSelected(VExpr arm, DataChunk input, ExecContext context, ReadOnlySpan<int> rows, Vector output)
   {
     subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
-    subset.Count = rows.Length;
-    for (var c = 0; c < input.ColumnCount; ++c)
-    {
-      var source = input.Columns[c];
-      if (source != null)
-        (subset.Columns[c] ??= new Vector(source.Type, rows.Length)).Gather(source, rows);
-    }
+    subset.Gather(input, rows);
     var values = arm.Evaluate(subset, context);
     for (var i = 0; i < rows.Length; ++i)
       output.CopyRow(values, i, rows[i]);

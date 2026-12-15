@@ -356,5 +356,13 @@ internal sealed class DataChunk
 
   public int ColumnCount => Columns.Length;
 
+  public void Gather(DataChunk input, ReadOnlySpan<int> rows)
+  {
+    Count = rows.Length;
+    for (var c = 0; c < input.ColumnCount; ++c)
+      if (input.Columns[c] is { } source)
+        (Columns[c] ??= new Vector(source.Type, rows.Length)).Gather(source, rows);
+  }
+
   public SqlValue Get(int column, int row) => Columns[column].Get(row);
 }

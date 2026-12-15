@@ -241,6 +241,43 @@ public class BindingTests
     public static implicit operator SqlArg(ScalarKey? key) => key == null ? SqlArg.Null : key.Id + 100;
   }
 
+  sealed class PrivateKey : ParentKey
+  {
+    public static implicit operator SqlArg(PrivateKey? key) => key == null ? SqlArg.Null : key.Id + 200;
+  }
+
+  public sealed record AlternativeKey(int Id)
+  {
+    public static implicit operator AlternativeKey(ParentKey key) => new(key.Id + 100);
+  }
+
+  [Test]
+  public async Task PrivateScalarConversionDoesNotCompeteWithBaseOverloads()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var key = new PrivateKey { Id = 2 };
+    Assert.That(session.QuerySingle<int>("SELECT @Id", new AlternativeKey(3)), Is.EqualTo(3));
+    Assert.That(session.QuerySingle<int>("SELECT @Id", new ParentKey { Id = 1 }), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", key), Is.EqualTo(202));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT @Id", new ParentKey { Id = 1 }), Is.EqualTo(1));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT ?1", default, key), Is.EqualTo(202));
+    Assert.That(await session.QuerySingleAsync<int?>("SELECT ?1", (PrivateKey?)null), Is.Null);
+  }
+
+  [Test]
+  public void OneElementValueTuplesRoundTrip()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var row = ValueTuple.Create(42);
+    Assert.That(session.QuerySingle<ValueTuple<int>>("SELECT ?1", row), Is.EqualTo(row));
+    Assert.That(session.QuerySingle<ValueTuple<int?>>("SELECT NULL").Item1, Is.Null);
+    session.ExecuteCommand("CREATE TABLE t(id INTEGER)");
+    session.ExecuteMany("INSERT INTO t VALUES (?1)", new[] { row });
+    Assert.That(session.QuerySingle<int>("SELECT id FROM t"), Is.EqualTo(42));
+  }
+
   [Test]
   public async Task NamedModelConversionsDoNotCaptureOrdinaryArguments()
   {
