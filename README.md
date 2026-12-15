@@ -10,7 +10,7 @@
 
 **ZoneTree.Sql is an embedded SQL database for .NET with concurrent writers and parallel analytics.**
 It runs inside your application, speaks SQLite’s SQL dialect and enforces strict column types.
-Use it through ADO.NET, Dapper or the native C# API.
+Use it through ADO.NET, Dapper, the native C# API or [ZoneTree.Sql.Mapper](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md).
 
 Your application can process orders while a report totals sales across millions of rows.
 [ZoneTree](https://github.com/ZoneTree/ZoneTree) uses multi-version concurrency control (MVCC)
@@ -29,7 +29,7 @@ at both scale factors.
 
 ## Quick start
 
-Install the [NuGet package](https://www.nuget.org/packages/ZoneTree.Sql/) in a .NET 10 or 11 console project.
+Install the [NuGet package](https://www.nuget.org/packages/ZoneTree.Sql/) in a C# console project.
 The library supports Native AOT and trimming. Its only package dependency is ZoneTree.
 
 ```bash
@@ -71,6 +71,25 @@ using (var query = session.Prepare("SELECT stock, price FROM products WHERE sku 
 Share the database across requests and open a session per concurrent operation. Use each session
 from one thread at a time. To reuse a prepared query, call `Reset()` and bind the next values.
 Typed getters and binders avoid boxing. `GetUtf8` lets you read text without allocating a string.
+
+### Source-generated mapping
+
+[ZoneTree.Sql.Mapper](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) maps query results to records, classes, structs and scalar
+values. It uses the native API directly and runs under Native AOT without runtime reflection.
+Add the `ZoneTree.Sql.Mapper` package and import `ZoneTree.Sql.Mapper` to query the shop above.
+
+```csharp
+var products = session.Query<Product>(
+    "SELECT sku, stock, price FROM products WHERE price >= ?1", 10m);
+
+foreach (var product in products)
+    Console.WriteLine($"{product.Sku} has {product.Stock} in stock");
+
+public record Product(string Sku, long Stock, decimal Price);
+```
+
+The same methods work on a ZoneTree.Sql.Server client session. See the
+[mapper guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) for asynchronous queries, streaming and prepared statements.
 
 ### ADO.NET and Dapper
 

@@ -6,6 +6,47 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class ParseCacheTests
 {
   [Test]
+  public void LeaseReturnsOnceWithCleanBindingsAndTimeout()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    const string sql = "SELECT ?1 UNION ALL SELECT ?1";
+    var lease = session.LeaseStatement(sql);
+    var oldCopy = lease;
+    var first = lease.Statement;
+    first.Bind(1, 42);
+    first.Timeout = TimeSpan.FromSeconds(5);
+    Assert.That(first.Step(), Is.True);
+    lease.Dispose();
+    using var next = session.LeaseStatement(sql);
+    Assert.That(next.Statement, Is.SameAs(first));
+    Assert.Throws<ObjectDisposedException>(() => _ = oldCopy.Statement);
+    oldCopy.Dispose();
+    using var concurrent = session.LeaseStatement(sql);
+    Assert.That(concurrent.Statement, Is.Not.SameAs(first));
+    Assert.That(next.Statement.Timeout, Is.EqualTo(TimeSpan.Zero));
+    Assert.That(next.Statement.Step(), Is.True);
+    Assert.That(next.Statement.IsNull(0), Is.True);
+  }
+
+  [Test]
+  public void LeaseChecksOwnershipAndSessionLifetime()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    const string sql = "SELECT 1";
+    Assert.Throws<ZoneTreeSqlException>(() => session.LeaseStatement("SELECT 1; SELECT 2"));
+    var lease = session.LeaseStatement(sql);
+    var statement = lease.Statement;
+    statement.Dispose();
+    lease.Dispose();
+    using (var next = session.LeaseStatement(sql))
+      Assert.That(next.Statement, Is.Not.SameAs(statement));
+    session.Dispose();
+    Assert.Throws<ObjectDisposedException>(() => session.LeaseStatement(sql));
+  }
+
+  [Test]
   public void StatementsFromOneScriptAreReusedIndependently()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();

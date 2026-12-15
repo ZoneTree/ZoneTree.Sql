@@ -1,5 +1,8 @@
 <Solution>
   <Project Path="src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
+  <Project Path="src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj" />
+  <Project Path="src/ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj" />
+  <Project Path="tests/ZoneTree.Sql.Mapper.Tests/ZoneTree.Sql.Mapper.Tests.csproj" />
   <Project Path="tests/ZoneTree.Sql.UnitTests/ZoneTree.Sql.UnitTests.csproj" />
   <Project Path="tests/ZoneTree.Sql.Cli.Tests/ZoneTree.Sql.Cli.Tests.csproj" />
   <Project Path="benchmarks/ZoneTree.Sql.Floor/ZoneTree.Sql.Floor.csproj" />

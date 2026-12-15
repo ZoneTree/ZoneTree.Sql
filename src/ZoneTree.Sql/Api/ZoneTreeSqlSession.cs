@@ -716,14 +716,47 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return false;
   }
 
-  /// <summary>Prepares one statement.</summary>
-  public ZoneTreeSqlStatement Prepare(string sql)
+  Statement ParseOne(string sql)
   {
     ObjectDisposedException.ThrowIf(disposed, this);
     var statements = Database.Parse(sql);
     if (statements.Count != 1)
       throw ZoneTreeSqlException.Error(statements.Count == 0 ? "no statement to prepare" : "Prepare takes one statement; use Execute for several");
-    return new ZoneTreeSqlStatement(this, sql, statements[0]);
+    return statements[0];
+  }
+
+  /// <summary>Prepares one statement.</summary>
+  public ZoneTreeSqlStatement Prepare(string sql) => new(this, sql, ParseOne(sql));
+
+  /// <summary>
+  /// Borrows one prepared statement from the session's cache. Dispose the lease after use.
+  /// Do not dispose or keep the statement itself. Its bindings and timeout are cleared on return.
+  /// </summary>
+  public StatementLease LeaseStatement(string sql) => new(RentStatement(sql, ParseOne(sql)));
+
+  /// <summary>Exclusive use of a cached statement until the lease is disposed.</summary>
+  public readonly struct StatementLease : IDisposable
+  {
+    readonly ZoneTreeSqlStatement statement;
+    readonly long generation;
+
+    internal StatementLease(ZoneTreeSqlStatement statement)
+    {
+      this.statement = statement;
+      generation = ++statement.LeaseGeneration;
+    }
+
+    /// <summary>The borrowed statement. Only valid while this lease is active.</summary>
+    public ZoneTreeSqlStatement Statement => statement != null && statement.LeaseGeneration == generation
+        ? statement : throw new ObjectDisposedException(nameof(StatementLease));
+
+    /// <summary>Resets the statement and returns it to its session.</summary>
+    public void Dispose()
+    {
+      if (statement == null || statement.LeaseGeneration != generation) return;
+      ++statement.LeaseGeneration;
+      statement.Session.ReturnStatement(statement);
+    }
   }
 
   /// <summary>Prepares every statement of a script, in order. The caller disposes them.</summary>

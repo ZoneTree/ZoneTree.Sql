@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+    <ServerSrc>$(MSBuildThisFileDirectory)../../../ZoneTree.Sql.Server/src</ServerSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="NUnit.Framework" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="NUnit" />
+    <PackageReference Include="NUnit3TestAdapter" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj"
+                      OutputItemType="Analyzer" />
+  </ItemGroup>
+  <Choose>
+    <When Condition="'$(UsePackages)' != 'true' and Exists('$(ServerSrc)/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj')">
+      <ItemGroup>
+        <ProjectReference Include="$(ServerSrc)/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
+        <ProjectReference Include="$(ServerSrc)/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" />
+      </ItemGroup>
+    </When>
+    <Otherwise>
+      <ItemGroup>
+        <PackageReference Include="ZoneTree.Sql.Server" />
+        <PackageReference Include="ZoneTree.Sql.Client" />
+      </ItemGroup>
+    </Otherwise>
+  </Choose>
+</Project>

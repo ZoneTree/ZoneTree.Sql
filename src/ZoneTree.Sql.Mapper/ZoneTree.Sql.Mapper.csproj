@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Source-generated, reflection-free SQL mapping for the native ZoneTree.Sql and ZoneTree.Sql.Client APIs.</Description>
+    <PackageTags>sql, zonetree, mapper, nativeaot, source-generator</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Nullable>enable</Nullable>
+    <GeneratorProject>../ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj</GeneratorProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ZoneTree.Sql/ZoneTree.Sql.csproj" Condition="'$(UsePackages)' != 'true'" />
+    <PackageReference Include="ZoneTree.Sql" Condition="'$(UsePackages)' == 'true'" />
+    <ProjectReference Include="$(GeneratorProject)" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../../docs/mapper.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+
+  <!-- Ask MSBuild for the actual output path, including builds with a custom artifacts directory. -->
+  <Target Name="PackMapperGenerator" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="$(GeneratorProject)" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" ItemName="GeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <None Include="@(GeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
+</Project>

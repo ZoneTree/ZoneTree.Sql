@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Consume the newly packed mapper with the released SQL client and server. -->
+  <PropertyGroup>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ZoneTree.Sql.Mapper" VersionOverride="[$(MapperVersion)]" />
+    <PackageReference Include="ZoneTree.Sql.Client" />
+    <PackageReference Include="ZoneTree.Sql.Server" />
+  </ItemGroup>
+</Project>

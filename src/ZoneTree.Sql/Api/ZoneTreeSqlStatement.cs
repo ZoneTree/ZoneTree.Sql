@@ -199,6 +199,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>The SQL text the statement was prepared from: for a statement of a script, the whole script.</summary>
   public string Sql { get; }
 
+  // A copy of an old lease must never return the statement a second time.
+  internal long LeaseGeneration;
+
   /// <summary>The statement's syntax tree, which the database's parse cache shares among sessions: read only.</summary>
   internal Statement Syntax { get; }
 
@@ -322,6 +325,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       Reset();
     for (var i = 0; i < parameters.Length; ++i)
       parameters[i] = SqlValue.Null;
+    // A cached statement must also release any text or blobs held by its last conversion.
+    if (converted is { Length: > 0 })
+      Array.Clear(converted);
   }
 
   // ───────────────────────────── Columns ─────────────────────────────
@@ -1610,6 +1616,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (disposed)
       return;
     disposed = true;
+    ++LeaseGeneration;
     Reset();
     if (plan != null && !IsBroken && !analyzing && !Syntax.SkipSessionCache)
       session.DonatePlan(new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions, CaseSensitiveLike = boundCaseSensitiveLike });

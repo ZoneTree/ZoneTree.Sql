@@ -1,0 +1,147 @@
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace ZoneTree.Sql.Mapper.Generator;
+
+static class RowReader
+{
+  const string ColumnAttribute = "System.ComponentModel.DataAnnotations.Schema.ColumnAttribute";
+  const string IgnoreAttribute = "System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute";
+
+  sealed class Field(string name, ITypeSymbol type, string? property)
+  {
+    internal readonly string Name = name;
+    internal readonly ITypeSymbol Type = type;
+    internal readonly string? Property = property;
+  }
+
+  static bool Open(ITypeSymbol type) => type is ITypeParameterSymbol ||
+    type is INamedTypeSymbol n && (n.TypeArguments.Any(Open) || n.ContainingType != null && Open(n.ContainingType));
+
+  static string Name(IPropertySymbol? property, string fallback)
+  {
+    var attribute = property?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ColumnAttribute);
+    return attribute?.ConstructorArguments.FirstOrDefault().Value as string ?? fallback;
+  }
+
+  static List<Field> Fields(ITypeSymbol symbol, Compilation compilation)
+  {
+    if (symbol is not INamedTypeSymbol model || model.IsAbstract || model.IsRefLikeType ||
+        model.TypeKind is not (TypeKind.Class or TypeKind.Struct) || model.SpecialType != SpecialType.None ||
+        model.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T || model.IsTupleType)
+      throw new NotSupportedException("use a supported scalar, a record or a concrete model with writable properties");
+
+    bool Accessible(ISymbol s) => compilation.IsSymbolAccessibleWithin(s, compilation.Assembly);
+    var constructors = model.InstanceConstructors.Where(Accessible).ToList();
+    var ctor = constructors.FirstOrDefault(c => c.Parameters.IsEmpty && !c.IsImplicitlyDeclared);
+    if (ctor == null)
+    {
+      // A record struct also has an implicit parameterless constructor.
+      var explicitCtors = constructors.Where(c => !c.IsImplicitlyDeclared).ToList();
+      if (explicitCtors.Count == 1) ctor = explicitCtors[0];
+      else if (constructors.Count == 1) ctor = constructors[0];
+    }
+    if (ctor == null || ctor.Parameters.Any(p => p.RefKind != RefKind.None))
+      throw new NotSupportedException("provide one accessible constructor or an accessible parameterless constructor");
+
+    var properties = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
+    for (var current = model; current != null; current = current.BaseType)
+      foreach (var member in current.GetMembers().OfType<IPropertySymbol>())
+        if (!member.IsStatic && !member.IsIndexer && !properties.ContainsKey(member.Name))
+          properties.Add(member.Name, member);
+
+    var fields = new List<Field>();
+    foreach (var parameter in ctor.Parameters)
+    {
+      properties.TryGetValue(parameter.Name, out var property);
+      fields.Add(new Field(Name(property, parameter.Name), parameter.Type, null));
+      properties.Remove(parameter.Name);
+    }
+    foreach (var property in properties.Values.OrderBy(p => p.Name, StringComparer.Ordinal))
+    {
+      if (property.SetMethod == null || !Accessible(property.SetMethod) ||
+          property.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == IgnoreAttribute)) continue;
+      fields.Add(new Field(Name(property, property.Name), property.Type, property.Name));
+    }
+    if (fields.Count == 0)
+      throw new NotSupportedException("no constructor arguments or writable properties were found");
+    if (fields.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != fields.Count)
+      throw new NotSupportedException("more than one member maps to the same column");
+    return fields;
+  }
+
+  static ITypeSymbol Underlying(ITypeSymbol type) =>
+    type is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : type;
+
+  // Expressions use only native getters. In particular a UUID, timestamp or date
+  // is never round-tripped through a string, and integer narrowing is checked.
+  static (string? Sql, string? Read) Getter(ITypeSymbol type, string index)
+  {
+    var t = Underlying(type);
+    if (t.TypeKind == TypeKind.Enum)
+      return ("Integer", $"checked(({t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})statement.GetInt64({index}))");
+    return t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) switch
+    {
+      "long" => ("Integer", $"statement.GetInt64({index})"),
+      "int" => ("Integer", $"statement.GetInt32({index})"),
+      "short" or "byte" or "sbyte" or "ushort" or "uint" or "ulong" =>
+        ("Integer", $"checked(({t})statement.GetInt64({index}))"),
+      "float" => ("Real", $"(float)statement.GetDouble({index})"),
+      "double" => ("Real", $"statement.GetDouble({index})"),
+      "decimal" => ("Decimal", $"statement.GetDecimal({index})"),
+      "bool" => ("Boolean", $"statement.GetBoolean({index})"),
+      "string" => ("Text", $"statement.GetString({index})"),
+      "byte[]" => ("Blob", $"statement.GetBlob({index})"),
+      "global::System.Guid" => ("Uuid", $"statement.GetValue({index}).Guid"),
+      "global::System.DateOnly" => ("Date", $"statement.GetValue({index}).DateValue"),
+      "global::System.TimeOnly" => ("Time", $"statement.GetValue({index}).TimeValue"),
+      "global::System.DateTime" => ("Timestamp", $"statement.GetValue({index}).TimestampValue"),
+      _ => (null, null)
+    };
+  }
+
+  public static string Generate(ITypeSymbol symbol, string type, Compilation compilation)
+  {
+    if (Open(symbol))
+      throw new NotSupportedException("use a concrete type argument at the call site");
+    if (!compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly) ||
+        symbol is INamedTypeSymbol { IsFileLocal: true })
+      throw new NotSupportedException("the result type must be accessible from generated code in this assembly");
+
+    bool scalar = Getter(symbol, "0").Read != null;
+    var fields = scalar ? new List<Field> { new("value", symbol, null) } : Fields(symbol, compilation);
+    var code = new StringBuilder();
+    if (!scalar)
+      for (int i = 0; i < fields.Count; i++) code.AppendLine($"    int c{i};");
+    code.AppendLine("    public void Bind(Statement statement)");
+    code.AppendLine("    {");
+    if (scalar)
+      code.AppendLine("      if (statement.ColumnCount != 1) throw new InvalidOperationException(\"A scalar query requires exactly one column.\");");
+    var args = new List<string>();
+    var setters = new List<string>();
+    for (int i = 0; i < fields.Count; ++i)
+    {
+      var field = fields[i];
+      var index = scalar ? "0" : $"c{i}";
+      var (sql, read) = Getter(field.Type, index);
+      if (read == null)
+        throw new NotSupportedException($"column '{field.Name}' uses unsupported type '{field.Type}'");
+      if (!scalar)
+        code.AppendLine($"      {index} = Ordinal(statement, {SymbolDisplay.FormatLiteral(field.Name, true)});");
+      code.AppendLine($"      CheckType(statement, {index}, SqlType.{sql});");
+      bool optional = field.Type.IsReferenceType
+        ? scalar || field.Type.NullableAnnotation != NullableAnnotation.NotAnnotated
+        : !SymbolEqualityComparer.Default.Equals(field.Type, Underlying(field.Type));
+      var missing = optional ? "null!" : $"throw UnexpectedNull(statement, {index})";
+      var value = $"statement.IsNull({index}) ? {missing} : {read}";
+      if (field.Property != null) setters.Add($"@{field.Property} = {value}");
+      else args.Add(value);
+    }
+    code.AppendLine("    }");
+    var expression = scalar ? args[0] : $"new {type}({string.Join(", ", args)})";
+    if (setters.Count > 0) expression += " { " + string.Join(", ", setters) + " }";
+    code.AppendLine($"    public {type} Read(Statement statement) => {expression};");
+    return code.ToString();
+  }
+}

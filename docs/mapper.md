@@ -1,0 +1,147 @@
+# ZoneTree.Sql.Mapper
+
+Map SQL results to C# records, structs, classes and scalar values using the native APIs of
+[ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) and
+[ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server).
+A Roslyn source generator writes typed readers at build time. The same code runs under JIT
+and Native AOT, with no runtime reflection, dynamic code generation or Dapper dependency.
+
+## Quick start
+
+Create a console app and install the mapper.
+
+```bash
+dotnet new console -n Shop
+cd Shop
+dotnet add package ZoneTree.Sql.Mapper
+```
+
+Replace `Program.cs` with this example and run `dotnet run`.
+
+```csharp
+using ZoneTree.Sql;
+using ZoneTree.Sql.Mapper;
+
+using var db = ZoneTreeSqlDatabase.Open("data/shop");
+using var session = db.OpenSession();
+
+session.ExecuteCommand("""
+    CREATE TABLE IF NOT EXISTS customers (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, balance DECIMAL(12,2)
+    )
+    """);
+session.ExecuteCommand("""
+    INSERT INTO customers VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET balance = excluded.balance
+    """, 1, "Alice", 125.75m);
+
+var customers = session.Query<Customer>(
+    "SELECT name, balance, id FROM customers WHERE balance > ?1", 100m);
+
+foreach (var customer in customers)
+    Console.WriteLine($"{customer.Name} has {customer.Balance:F2}");
+
+public record Customer(long Id, string Name, decimal Balance);
+```
+
+For a server application add `ZoneTree.Sql.Client` as well. Use the same calls on an
+[open client session](https://github.com/ZoneTree/ZoneTree.Sql.Server#quick-start).
+The mapper package references only ZoneTree.Sql. Each project using the extensions needs
+its own package reference so the compiler can generate that project's readers.
+
+## Query methods
+
+| Method | Result |
+| --- | --- |
+| `Query<T>` | A buffered `List<T>` |
+| `QueryInto` | Refill a caller-owned `List<T>` and return the same list |
+| `QuerySingle<T>` | Exactly one row, otherwise throws |
+| `QuerySingleOrDefault<T>` | Zero or one row, otherwise throws |
+| `QueryFirst<T>` | First row, throws for an empty result |
+| `QueryFirstOrDefault<T>` | First row or `default(T)` |
+| `ExecuteCommand` | Number of rows changed |
+| `Stream<T>` on a prepared statement | Rows as an `IEnumerable<T>` |
+
+All have async counterparts. `StreamAsync<T>` returns `IAsyncEnumerable<T>` and the others
+return `ValueTask` results. For a session, put the cancellation token after the SQL and
+before the bind values. Use one statement per call. For a write with `RETURNING`, use a
+query method. To distinguish an absent row from zero, use a nullable result such as
+`QuerySingleOrDefault<int?>`.
+
+```csharp
+var customer = await session.QuerySingleOrDefaultAsync<Customer>(
+    "SELECT * FROM customers WHERE id = ?1", cancellationToken, 1);
+```
+
+## Prepared statements
+
+For repeated queries prepare once, bind by position and call the extension on the
+statement. It resets after each execution and keeps its bindings, including when you
+break out of a stream. The caller owns the statement. Use `await using` on the server.
+
+```csharp
+using var query = session.Prepare(
+    "SELECT * FROM customers WHERE balance > ?1 ORDER BY id");
+query.Bind(1, 100m);
+await foreach (var row in query.StreamAsync<Customer>())
+    Console.WriteLine(row.Name);
+
+query.Bind(1, 200m);
+var highBalances = query.Query<Customer>();
+```
+
+Finish enumerating before reusing a statement or session. For concurrent work, open
+separate sessions. Transactions and conflict handling follow the underlying native session.
+
+## Reusing memory
+
+When you need a list repeatedly, allocate it once. `QueryInto` and `QueryIntoAsync` infer
+the result type from the destination. They clear the list before reading and reuse its
+capacity. A failed read can leave partial results in the list.
+
+```csharp
+var customers = new List<Customer>(128);
+const string sql = "SELECT * FROM customers WHERE balance > ?1";
+session.QueryInto(sql, customers, 100m);
+Console.WriteLine(customers.Count);
+await session.QueryIntoAsync(sql, customers, 200m);
+Console.WriteLine(customers.Count);
+```
+
+For a prepared statement, bind the parameters and call `query.QueryInto(customers)`.
+For one pass, use `foreach` over `query.Stream<Customer>()` or `await foreach` over
+`query.StreamAsync<Customer>()` directly. Both use struct enumerators. Passing the
+stream through an interface or LINQ can allocate. Streams reuse the last column layout
+for each result type. Each active stream keeps its own view of the layout.
+
+Session methods reuse the native statement cache when the referenced library exposes
+`LeaseStatement`. The generator detects support independently for embedded and server
+sessions at build time. With earlier libraries, prepare explicitly to reuse a statement.
+Materializing classes, strings and byte arrays still allocates.
+
+## Mapping rules
+
+- Use a concrete result type accessible to generated code in the calling assembly. No
+  attributes or partial declarations are required. The generator reports `ZTM001` for
+  unsupported result models. Call extensions directly with a concrete type argument.
+- A record or class uses its accessible parameterless constructor when available, or
+  one accessible constructor. Parameters and writable properties (including `init`)
+  map by name, ignoring case. Use SQL aliases, `[Column("name")]` or `[NotMapped]` on
+  properties. Constructor parameters are required. Extra result columns are ignored.
+- SQL can be assembled at runtime. Column positions and SQL types are checked once
+  when the first row arrives. Missing or duplicate mapped columns throw. No result rows
+  means there is no shape to check. Scalar queries must return one column.
+- Nullable members accept SQL NULL. A NULL for a required member or non-nullable value
+  type throws. Scalar strings and byte arrays can return null. Integer narrowing is
+  checked. Use an explicit SQL `CAST` for different storage types.
+- Supported results include integer types, enums backed by integers, `float`, `double`,
+  `decimal`, `bool`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `string` and `byte[]`.
+  Parameters bind in order (`?1`, `?2`, …) using typed `SqlArg` conversions.
+  Use `SqlArg.Null` for an untyped NULL and cast enum parameters to an integer.
+  For custom bindings, prepare and bind with the native API.
+
+## Native AOT
+
+With the [Native AOT build prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
+installed, publish the application with `dotnet publish -c Release -p:PublishAot=true`.
+The compiler plug-in stays in the build toolchain.

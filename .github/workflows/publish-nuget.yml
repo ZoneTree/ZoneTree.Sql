@@ -1,6 +1,7 @@
 name: Publish NuGet Packages
 
-# Manual: Actions > Publish NuGet Packages > Run workflow. Publishes ZoneTree.Sql, the ztsql tool, and
+# Choose Mapper only to release ZoneTree.Sql.Mapper at MapperVersion against published dependencies.
+# The default run publishes ZoneTree.Sql, the ztsql tool, and
 # ZoneTree.Sql.Server's packages, ZoneTree.Sql.Server and ZoneTree.Sql.Client, at one version: two products in
 # two repositories, released together from here. ZoneTree.Sql.Server is checked out next to this repository, the
 # layout development uses, at the commit the server input names; the run refuses to start unless the Version in
@@ -16,7 +17,7 @@ name: Publish NuGet Packages
 # ztsql is a native .NET tool: ZoneTree.Sql.Cli names a package per platform, ZoneTree.Sql.Cli.<rid>, with
 # a Native AOT executable, and ZoneTree.Sql.Cli.any, the JIT build, for every other platform; dotnet tool
 # install takes the one for its platform.
-# Any failure stops the run: nothing is pushed until every platform's ztsql and ztsqld are built and the tests
+# In the default run nothing is pushed until every platform's ztsql and ztsqld are built and the tests
 # pass. Every package is in the run's artifacts before any is pushed (packages, tool-packages-*). A package
 # nuget.org refuses for authorization (a failed login, the trusted publishing policy, an expired key) is
 # reported in the log and the run's summary, not failed: the run goes on, the GitHub releases are made, and the
@@ -25,8 +26,12 @@ name: Publish NuGet Packages
 on:
   workflow_dispatch:
     inputs:
+      mapper_only:
+        description: 'Publish only ZoneTree.Sql.Mapper. Leave unchecked to publish SQL, the client, the server and the tools.'
+        type: boolean
+        default: false
       server:
-        description: 'The ZoneTree.Sql.Server commit, branch or tag to release with this one.'
+        description: 'ZoneTree.Sql.Server commit, branch or tag. Ignored for mapper-only releases.'
         default: 'main'
       name:
         description: 'When you press run workflow, the nuget packages will be published.'
@@ -42,8 +47,80 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  mapper:
+    if: inputs.mapper_only
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Check mapper version
+        run: |
+          version=$(dotnet msbuild src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj -getProperty:Version)
+          if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0$ ]]; then version=${BASH_REMATCH[1]}; fi
+          tag=$(git ls-remote --tags origin "refs/tags/mapper-v$version")
+          if [ -n "$tag" ]; then
+            echo "::error::mapper-v$version is already tagged. Raise MapperVersion in Directory.Build.props."
+            exit 1
+          fi
+          status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/mapper-versions.json" -w '%{http_code}' https://api.nuget.org/v3-flatcontainer/zonetree.sql.mapper/index.json)
+          if [ "$status" = "200" ]; then
+            if grep -Fqi "\"$version\"" "$RUNNER_TEMP/mapper-versions.json"; then
+              echo "::error::ZoneTree.Sql.Mapper $version is already published. Raise MapperVersion in Directory.Build.props."
+              exit 1
+            fi
+          elif [ "$status" != "404" ]; then
+            echo "::error::Could not read the mapper versions from nuget.org (HTTP $status)."
+            exit 1
+          fi
+          echo "MAPPER_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test and pack the mapper against released SQL packages
+        run: |
+          dotnet test tests/ZoneTree.Sql.Mapper.Tests -c Release -p:UsePackages=true --blame-hang --blame-hang-timeout 10m
+          dotnet pack src/ZoneTree.Sql.Mapper -c Release -p:UsePackages=true --no-build -o artifacts/packages
+          test -f "artifacts/packages/ZoneTree.Sql.Mapper.$MAPPER_VERSION.nupkg"
+
+      - name: Verify the packaged mapper with Native AOT
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          dotnet publish tests/ZoneTree.Sql.Mapper.Aot -c Release -r linux-x64 \
+            --source "$PWD/artifacts/packages" --source https://api.nuget.org/v3/index.json -o artifacts/mapper
+          ./artifacts/mapper/ZoneTree.Sql.Mapper.Aot
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mapper-packages
+          path: artifacts/packages/
+          if-no-files-found: error
+
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: koculu
+
+      - name: Publish ZoneTree.Sql.Mapper to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/packages/ZoneTree.Sql.Mapper.$MAPPER_VERSION.nupkg" -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json
+
+      - name: Tag and release the mapper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "mapper-v$MAPPER_VERSION" artifacts/packages/ZoneTree.Sql.Mapper.$MAPPER_VERSION.*
+          --target "$GITHUB_SHA" --latest=false
+          --title "ZoneTree.Sql.Mapper $MAPPER_VERSION" --generate-notes
+
   # Refuses a version that is already tagged or already on nuget.org, before anything is built.
   version:
+    if: ${{ !inputs.mapper_only }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
