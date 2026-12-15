@@ -195,6 +195,11 @@ internal static class ParallelScan
       previous = split;
     }
     partitions.Add((previous, null));
+    // Batched range tests can finish a small partition before another worker
+    // starts. Leave about two partitions per worker for these selective scans.
+    // Keep every split so workers can still share unevenly distributed matches.
+    if (filteredResult && scan.CanSelectRange(context.Database.Options.ScanCacheBudget))
+      degree = Math.Min(degree, Math.Max(2, (partitions.Count + 1) / 2));
     return partitions;
   }
 

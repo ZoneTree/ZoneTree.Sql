@@ -342,19 +342,19 @@ internal sealed class TableScanOp : Operator
 
   readonly bool reverse;
 
-  readonly bool[] needed;
+  bool[] needed;
 
-  readonly bool anyStoredNeeded;
+  bool anyStoredNeeded;
 
   readonly bool emitRowRefs;
 
   readonly bool expectLarge;
 
-  readonly (int Ordinal, int Slot)[] inlineColumns;
+  (int Ordinal, int Slot)[] inlineColumns;
 
-  readonly bool readsVariable;
+  bool readsVariable;
 
-  readonly int leadingInteger = -1;
+  int leadingInteger;
 
   /// <summary>
   /// Columns whose out-of-row values the scan may leave as references (Storage/Overflow.cs),
@@ -395,7 +395,6 @@ internal sealed class TableScanOp : Operator
     this.table = table;
     this.seek = seek;
     this.reverse = reverse;
-    this.needed = needed;
     this.emitRowRefs = emitRowRefs;
     this.expectLarge = expectLarge;
     this.references = references;
@@ -403,6 +402,15 @@ internal sealed class TableScanOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     Types = [.. types];
+    SetColumns(needed);
+  }
+
+  public void SetColumns(bool[] needed)
+  {
+    this.needed = needed;
+    leadingInteger = -1;
+    inlineColumns = null;
+    readsVariable = false;
     anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
     // Resolve stored fields once, optionally alongside a leading integer key.
     if (!emitRowRefs)
@@ -465,9 +473,12 @@ internal sealed class TableScanOp : Operator
       ? needed[table.Columns.Length] || table.RowidColumn >= 0 && needed[table.RowidColumn]
       : table.Key.Any(k => needed[k.Ordinal]));
 
-  /// <summary>A necessary comparison on a stored column, tested before decoding the key.</summary>
+  /// <summary>A comparison on a stored column, tested before decoding the key.</summary>
   internal struct StoredComparison(int slot, BinaryOp op, VExpr operand)
   {
+    public readonly int Slot = slot;
+    public readonly bool IsRangeBound => op != BinaryOp.NotEqual;
+
     long bound;
     bool isNull;
 
@@ -478,11 +489,12 @@ internal sealed class TableScanOp : Operator
       isNull = value.IsNull;
     }
 
-    public readonly bool Matches(in RowReader row)
+    public readonly bool Matches(in RowReader row) => !isNull && !row.IsNull(Slot) && Matches(row.GetInt64(Slot));
+
+    public readonly bool Matches(in SqlValue value) => !isNull && !value.IsNull && Matches(value.Int64);
+
+    readonly bool Matches(long value)
     {
-      if (isNull || row.IsNull(slot))
-        return false;
-      var value = row.GetInt64(slot);
       return op switch
       {
         BinaryOp.Equal => value == bound,
@@ -491,12 +503,56 @@ internal sealed class TableScanOp : Operator
         BinaryOp.LessOrEqual => value <= bound,
         BinaryOp.Greater => value > bound,
         BinaryOp.GreaterOrEqual => value >= bound,
-        _ => true,
+        _ => throw new InvalidOperationException(),
       };
+    }
+
+    // Intersect comparisons once per execution. Strict bounds at the extremes
+    // describe an empty range and must never wrap around.
+    public readonly void Intersect(ref long low, ref long high)
+    {
+      if (isNull || op == BinaryOp.Greater && bound == long.MaxValue ||
+          op == BinaryOp.Less && bound == long.MinValue)
+      {
+        low = 1;
+        high = 0;
+        return;
+      }
+      switch (op)
+      {
+        case BinaryOp.Greater: low = Math.Max(low, bound + 1); break;
+        case BinaryOp.GreaterOrEqual: low = Math.Max(low, bound); break;
+        case BinaryOp.Less: high = Math.Min(high, bound - 1); break;
+        case BinaryOp.LessOrEqual: high = Math.Min(high, bound); break;
+        case BinaryOp.Equal:
+          low = Math.Max(low, bound);
+          high = Math.Min(high, bound);
+          break;
+        default: throw new InvalidOperationException();
+      }
     }
   }
 
-  public StoredComparison[] Comparisons { get; set; }
+  public StoredComparison[] Comparisons { get; private set; }
+
+  int rangeSlot = -1;
+  long rangeLow, rangeHigh;
+  int[] selection;
+
+  public void SetComparisons(StoredComparison[] tests)
+  {
+    Comparisons = tests;
+    rangeSlot = -1;
+    var slot = tests[0].Slot;
+    if (!table.Layout.HasShortHeader || table.Layout.Types[slot] is not (SqlType.Integer or SqlType.Time or SqlType.Timestamp))
+      return;
+    foreach (ref readonly var test in tests.AsSpan())
+      if (test.Slot != slot || !test.IsRangeBound)
+        return;
+    rangeSlot = slot;
+  }
+
+  public bool CanSelectRange(long budget) => rangeSlot >= 0 && budget is 0 or long.MaxValue;
 
   int topSlot;
 
@@ -514,10 +570,16 @@ internal sealed class TableScanOp : Operator
 
   bool SkipRow(byte[] value)
   {
-    // The usual filter and sort still apply, including on older row layouts.
     var layout = table.Layout;
     if (RowLayout.ReadVersion(value, out var header) != layout.Version)
+    {
+      // Older rows can have different slots or use an added column's default.
+      if (Comparisons != null)
+        foreach (ref readonly var comparison in Comparisons.AsSpan())
+          if (!comparison.Matches(codec.ReadOlderFixedColumn(value, comparison.Slot)))
+            return true;
       return false;
+    }
     var row = new RowReader(value, layout, header);
     if (Comparisons != null)
       foreach (ref readonly var comparison in Comparisons.AsSpan())
@@ -553,8 +615,16 @@ internal sealed class TableScanOp : Operator
   {
     topSlot = -1;
     if (Comparisons != null)
+    {
+      rangeLow = long.MinValue;
+      rangeHigh = long.MaxValue;
       foreach (ref var comparison in Comparisons.AsSpan())
+      {
         comparison.Bind(context);
+        if (rangeSlot >= 0)
+          comparison.Intersect(ref rangeLow, ref rangeHigh);
+      }
+    }
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
@@ -654,6 +724,7 @@ internal sealed class TableScanOp : Operator
     var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
         cacheBudget is 0 or long.MaxValue;
+    var selectRange = topSlot < 0 && CanSelectRange(cacheBudget);
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -692,6 +763,9 @@ internal sealed class TableScanOp : Operator
         first += copied;
         n += copied;
       }
+      else if (selectRange && ReadRange(first, read, output, leading, context, ref n))
+        first = read;
+
       var tx = context.Transaction;
       for (var i = first; i < read; ++i)
       {
@@ -750,6 +824,45 @@ internal sealed class TableScanOp : Operator
     if ((n & 0x3FF) == 0)
       context.CheckCancellation();
     return output;
+  }
+
+  // The iterator has already checked bounds and visibility. Select by the
+  // stored field before touching keys or materializing any result columns.
+  // Leave the entire batch to the normal loop if it contains an older layout.
+  bool ReadRange(int first, int read, DataChunk output, long[] leading, ExecContext context, ref int n)
+  {
+    var layout = table.Layout;
+    var keys = buffer.Keys;
+    var values = buffer.Values;
+    var positions = selection ??= new int[DataChunk.DefaultCapacity];
+    var count = layout.SelectInt64Range(values.AsSpan(first, read - first), rangeSlot, rangeLow, rangeHigh, positions);
+    if (count < 0)
+      return false;
+    if (!anyStoredNeeded && leading != null)
+    {
+      for (var j = 0; j < count; ++j)
+        leading[n++] = codec.LeadingInteger(in keys[first + positions[j]]);
+      return true;
+    }
+    for (var j = 0; j < count; ++j)
+    {
+      var i = first + positions[j];
+      ref readonly var key = ref keys[i];
+      var value = values[i];
+      if (inlineColumns != null && (!readsVariable || (value[0] & Overflow.RowFlag) == 0))
+      {
+        if (leading != null)
+          leading[n] = codec.LeadingInteger(in key);
+        // SelectInt64Range has already checked the single-byte schema version.
+        var row = new RowReader(value, layout, RowLayout.ShortHeaderLength);
+        foreach (var (ordinal, slot) in inlineColumns)
+          ReadInline(in row, slot, output.Columns[ordinal], n);
+      }
+      else
+        codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded, context.Transaction, activeReferences);
+      ++n;
+    }
+    return true;
   }
 
   void NextRange()

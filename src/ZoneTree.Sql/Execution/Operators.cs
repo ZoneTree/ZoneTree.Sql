@@ -297,6 +297,15 @@ internal sealed class ProjectOp : Operator
     this.expressions = expressions;
     Types = types;
     output = new DataChunk(new Vector[expressions.Length], 0);
+    // The scan reads its predicates directly from storage. For a plain projection
+    // it need only decode the returned columns. This operator just aliases them.
+    if (input is TableScanOp { Comparisons: not null } scan && expressions.All(e => e is VColumn))
+    {
+      var projected = new bool[scan.Types.Length];
+      foreach (VColumn column in expressions)
+        projected[column.Index] = true;
+      scan.SetColumns(projected);
+    }
   }
 
   /// <summary>A projection of column references can be skipped when only the row count matters.</summary>

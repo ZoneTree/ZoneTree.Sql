@@ -29,7 +29,12 @@ internal sealed class RowLayout
 {
   public const byte FormatVersion = 1;
 
+  /// <summary>The format byte followed by a single-byte schema version.</summary>
+  public const int ShortHeaderLength = 2;
+
   public int Version { get; }
+
+  public bool HasShortHeader => Version < 128;
 
   /// <summary>The column ids stored by this layout, in layout order.</summary>
   public int[] ColumnIds { get; }
@@ -85,13 +90,11 @@ internal sealed class RowLayout
   /// </summary>
   public int ReadInt64Column(ReadOnlySpan<byte[]> rows, int slot, Span<long> output)
   {
-    // The format byte and a single-byte schema version precede the null bitmap.
     var version = Version;
-    if (version >= 128)
+    if (!HasShortHeader)
       return 0;
-    const int header = 2;
-    var at = header + NullBytes + Slots[slot];
-    var nullByte = header + (slot >> 3);
+    var at = ShortHeaderLength + NullBytes + Slots[slot];
+    var nullByte = ShortHeaderLength + (slot >> 3);
     var bit = 1 << (slot & 7);
     for (var i = 0; i < rows.Length; ++i)
     {
@@ -101,6 +104,39 @@ internal sealed class RowLayout
       output[i] = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(at));
     }
     return rows.Length;
+  }
+
+  /// <summary>
+  /// Selects the positions of non-null 64-bit values in an inclusive range.
+  /// A different schema version needs the scan's layout-aware path for this batch.
+  /// </summary>
+  public int SelectInt64Range(ReadOnlySpan<byte[]> rows, int slot, long low, long high, Span<int> selection)
+  {
+    if (low > high)
+      return 0;
+    var version = Version;
+    if (!HasShortHeader)
+      return -1;
+    var nullBytes = NullBytes;
+    var at = ShortHeaderLength + nullBytes + Slots[slot];
+    var nullByte = ShortHeaderLength + (slot >> 3);
+    var bit = 1 << (slot & 7);
+    // Unsigned distance tests both bounds, even for ranges crossing zero.
+    var width = unchecked((ulong)(high - low));
+    var count = 0;
+    for (var i = 0; i < rows.Length; ++i)
+    {
+      var row = rows[i];
+      if (row[1] != version)
+        return -1;
+      if ((row[nullByte] & bit) != 0)
+        continue;
+      var offset = (row[0] & Overflow.RowFlag) == 0 ? at : at + nullBytes;
+      var value = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(offset));
+      if (unchecked((ulong)(value - low)) <= width)
+        selection[count++] = i;
+    }
+    return count;
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]

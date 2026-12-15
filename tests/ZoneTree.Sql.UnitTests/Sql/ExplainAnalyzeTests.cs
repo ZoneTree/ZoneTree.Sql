@@ -83,6 +83,7 @@ public sealed partial class ExplainAnalyzeTests
     var plan = Plan(s, "EXPLAIN ANALYZE SELECT id FROM t WHERE g = ? AND ? < v", 7, 800);
     var matches = (long)s.ExecuteScalar("SELECT count(*) FROM t WHERE g = 7 AND v > 800");
     Assert.That(Measure(Find(plan, "SCAN t WITH EARLY FILTER")).Rows, Is.EqualTo(matches));
+    Assert.That(plan.Any(r => r.Detail.StartsWith("FILTER", StringComparison.Ordinal)), Is.False);
     Assert.That(Measure(plan[0]).Rows, Is.EqualTo(matches));
 
     foreach (var filter in new[] { "g = 7 OR v > 800", "g = 7 AND v + 1 > 800", "g IS NOT 7" })

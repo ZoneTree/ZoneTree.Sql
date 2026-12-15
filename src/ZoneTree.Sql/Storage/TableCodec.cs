@@ -371,6 +371,15 @@ internal sealed class TableCodec
     return layout;
   }
 
+  /// <summary>Reads a fixed-width predicate column by its slot in the current layout.</summary>
+  public SqlValue ReadOlderFixedColumn(byte[] value, int slot)
+  {
+    var layout = LayoutOf(value, out var header);
+    var ordinal = Table.StoredOrdinals[slot];
+    var position = LayoutMap(layout)[ordinal];
+    return position < 0 ? MissingValue(Table.Columns[ordinal]) : new RowReader(value, layout, header).Get(position);
+  }
+
   /// <summary>
   /// Decodes the requested columns (all by default) by ordinal. Out-of-row values are read in
   /// tx; with referenceUnindexed, those of columns no index reads stay references instead

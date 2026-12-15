@@ -106,7 +106,9 @@ public sealed partial class SessionParallelismTests
     }
 
     const string Range = "SELECT id, g FROM t WHERE g >= 1 AND g < 2";
-    Assert.That(ScanLoops(Range), Is.GreaterThan(1));
+    session.MaxDegreeOfParallelism = 16;
+    Assert.That(ScanLoops(Range), Is.EqualTo(7), "every partition runs even when workers handle multiple partitions");
+    session.MaxDegreeOfParallelism = 4;
     var expected = Enumerable.Range(1, RowCount).Where(id => id % 3 == 1).Select(id => (long)id).ToArray();
     session.QueryMemoryLimit = 1 << 20;
     q.Bind(1, 0);

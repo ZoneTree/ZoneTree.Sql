@@ -727,7 +727,7 @@ internal sealed partial class Planner
   {
     var built = BuildOperator(node);
     if (database == null || node is not LogicalProject { Input: LogicalFilter { Input: LogicalScan } filter } ||
-        built is not ProjectOp { ColumnSource: FilterOp { Input: TableScanOp scan } } ||
+        built is not ProjectOp { ColumnSource: TableScanOp scan } ||
         !scan.Seek.IsFullScan || !scan.Forward || scan.Comparisons == null)
       return built;
 
@@ -1009,9 +1009,13 @@ internal sealed partial class Planner
     var op = input;
     if (cheap.Count > 0)
     {
-      if (input is TableScanOp scan && scan.CanFilterBeforeKey)
-        scan.Comparisons = StoredComparisons(scan.Table, cheap);
-      op = new FilterOp(op, Compile(cheap.Aggregate(BoundExprs.And)));
+      // The scan can enforce all these comparisons, including on earlier row layouts.
+      // Otherwise retain the complete predicate and its usual evaluation order.
+      if (input is TableScanOp { Comparisons: null } scan && scan.CanFilterBeforeKey &&
+          StoredComparisons(scan.Table, cheap) is { } tests)
+        scan.SetComparisons(tests);
+      else
+        op = new FilterOp(op, Compile(cheap.Aggregate(BoundExprs.And)));
     }
     foreach (var c in conjuncts.Where(c => HasSubquery(c) && !Correlated(c)))
       op = new FilterOp(op, Compile(c));
