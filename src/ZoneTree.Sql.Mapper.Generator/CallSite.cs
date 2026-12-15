@@ -26,6 +26,7 @@ sealed class CallSite(bool server, string method, int arity)
   internal readonly List<(string Type, string Reader, Location Location)> Readers = new();
   internal readonly List<Diagnostic> Diagnostics = new();
   internal Parameters? Input;
+  internal string? Positional;
 
   static ITypeSymbol? Element(Compilation compilation, ITypeSymbol? type, bool batch)
   {
@@ -93,9 +94,38 @@ sealed class CallSite(bool server, string method, int arity)
     }
 
     int start = into ? 2 : 1;
-    if (!batch && method.EndsWith("Async", StringComparison.Ordinal) && args.Count > start &&
-        Type(args[start].Expression)?.ToDisplayString() == "System.Threading.CancellationToken") ++start;
+    bool withToken = !batch && method.EndsWith("Async", StringComparison.Ordinal) && args.Count > start &&
+        Type(args[start].Expression)?.ToDisplayString() == "System.Threading.CancellationToken";
+    if (withToken) ++start;
     int? count = args.Count - start;
+    if (!batch && count > 0)
+    {
+      // Only a call containing domain scalars needs a new positional overload.
+      // Ordinary arguments still use the existing SqlArg conversions.
+      Dictionary<int, (string Type, string Value)>? converted = null;
+      for (int i = start; i < args.Count; ++i)
+      {
+        var expression = args[i].Expression;
+        var type = Type(expression);
+        if (type == null) continue;
+        try
+        {
+          var converter = Converter.Find(type, model.Compilation);
+          if (converter == null) continue;
+          var index = i - start;
+          string parameter = count == 1 ? "parameters" : "arg" + index;
+          var declared = MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "");
+          (converted ??= new())[index] = (declared, converter.Write(type, parameter, index));
+        }
+        catch (NotSupportedException error)
+        {
+          result.Diagnostics.Add(Diagnostic.Create(InvalidInput, expression.GetLocation(), type.ToDisplayString(), error.Message));
+          return result;
+        }
+      }
+      if (converted != null)
+        result.Positional = MapperGenerator.PositionalOverload(method, name.Arity, withToken, count.Value, converted);
+    }
     ExpressionSyntax? input = null;
     ITypeSymbol? inputType = null;
     if (batch)
@@ -130,7 +160,7 @@ sealed class CallSite(bool server, string method, int arity)
             $"specify the row type explicitly with {method}<TRow>"));
       }
     }
-    else if (count == 1 || args.Any(a => a.NameColon?.Name.Identifier.ValueText == "parameters"))
+    else if (result.Positional == null && (count == 1 || args.Any(a => a.NameColon?.Name.Identifier.ValueText == "parameters")))
     {
       input = Argument("parameters", start)!;
       var candidate = Type(input);

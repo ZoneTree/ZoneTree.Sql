@@ -23,12 +23,16 @@ sealed class Parameters
       throw new NotSupportedException("use a concrete, accessible parameter type");
 
     Type = MapperGenerator.TypeName(symbol);
-    if (IsValue(symbol))
-      members.Add((null, Convert(symbol, "row")));
+    string? Bind(ITypeSymbol type, string value) => IsValue(type) ? Native(type, value)
+      : Converter.Find(type, compilation)?.Write(type, value, members.Count);
+
+    if (Bind(symbol, "row") is { } scalar)
+      members.Add((null, scalar));
     else if (symbol is INamedTypeSymbol { IsTupleType: true } tuple)
     {
       foreach (var element in tuple.TupleElements)
-        members.Add((null, Convert(element.Type, $"row.Item{members.Count + 1}")));
+        members.Add((null, Bind(element.Type, $"row.Item{members.Count + 1}")
+          ?? throw new NotSupportedException($"unsupported parameter type '{element.Type}'")));
     }
     else if (symbol is INamedTypeSymbol model)
     {
@@ -36,20 +40,19 @@ sealed class Parameters
       {
         if (RowReader.Ignored(property) || property.GetMethod == null || !compilation.IsSymbolAccessibleWithin(property.GetMethod, compilation.Assembly))
           continue;
-        if (!IsValue(property.Type)) continue;
+        var value = Bind(property.Type, "row.@" + property.Name);
+        if (value == null) continue;
         if (members.Any(m => string.Equals(name, m.Name, StringComparison.OrdinalIgnoreCase)))
           throw new NotSupportedException($"more than one property maps to '{name}'");
-        members.Add((name, Convert(property.Type, "row.@" + property.Name)));
+        members.Add((name, value));
       }
     }
     if (members.Count == 0)
       throw new NotSupportedException("use a record or class with readable SQL value properties, or a tuple");
   }
 
-  static string Convert(ITypeSymbol type, string value)
+  internal static string Native(ITypeSymbol type, string value)
   {
-    if (!IsValue(type))
-      throw new NotSupportedException($"unsupported parameter type '{type}'");
     var underlying = RowReader.Underlying(type);
     string nullable = SymbolEqualityComparer.Default.Equals(type, underlying) ? "" : "?";
     if (underlying.TypeKind == TypeKind.Enum || underlying.SpecialType is SpecialType.System_UInt64 or

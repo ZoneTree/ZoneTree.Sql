@@ -537,5 +537,20 @@ public class MapperTests
       "SELECT 1; SELECT 2", cancel.Token));
     Assert.That(await session.QuerySingleAsync<(long, string)>(
       "SELECT id, name FROM customers WHERE id = @id", many[1]), Is.EqualTo((4L, "C4")));
+
+    var typed = new ConverterTests.Account(new(200), new ConverterTests.Money(19.25m), new("Ada"));
+    const string typedInsert = "INSERT INTO customers VALUES (@account_id, @Label, @Balance)";
+    Assert.That(await session.ExecuteManyAsync(typedInsert, new[] { typed }), Is.EqualTo(1));
+    var (accounts, ids) = await session.QueryMultipleAsync<ConverterTests.Account, ConverterTests.CustomerId>(
+      "SELECT id AS account_id, balance, name AS label FROM customers WHERE id = ?1; SELECT ?1",
+      CancellationToken.None, typed.Id);
+    Assert.That(accounts.Single(), Is.EqualTo(typed with { Label = new ConverterTests.Name("ADA") }));
+    Assert.That(ids.Single(), Is.EqualTo(typed.Id));
+    Assert.That(session.QuerySingle<ConverterTests.Money>(
+      "SELECT balance FROM customers WHERE id = ?1", typed.Id), Is.EqualTo(typed.Balance));
+    Assert.That(await session.ExecuteCommandAsync(
+      "UPDATE customers SET balance = ?1 WHERE id = ?2", typed.Balance, typed.Id), Is.EqualTo(1));
+    Assert.Throws<FormatException>(() => session.QuerySingle<ConverterTests.Rank>("SELECT 0"));
+    Assert.That(session.QuerySingle<int>("SELECT 1"), Is.EqualTo(1));
   }
 }

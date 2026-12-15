@@ -119,7 +119,8 @@ static class RowReader
         symbol is INamedTypeSymbol { IsFileLocal: true })
       throw new NotSupportedException("the result type must be accessible from generated code in this assembly");
 
-    bool scalar = Scalar(symbol);
+    var scalarConverter = Converter.Find(symbol, compilation);
+    bool scalar = scalarConverter != null || Scalar(symbol);
     bool tuple = symbol.IsTupleType;
     var fields = scalar ? new List<Field> { new("value", symbol, null) }
       : tuple ? ((INamedTypeSymbol)symbol).TupleElements.Select(e => new Field(e.Name, e.Type, null)).ToList()
@@ -139,9 +140,11 @@ static class RowReader
     {
       var field = fields[i];
       var index = scalar || tuple ? $"{i}" : $"c{i}";
-      var (sql, read) = Getter(field.Type, index);
+      var converter = scalar ? scalarConverter : Converter.Find(field.Type, compilation);
+      var (sql, read) = Getter(converter?.Storage ?? field.Type, index);
       if (read == null)
         throw new NotSupportedException($"column '{field.Name}' uses unsupported type '{field.Type}'");
+      if (converter != null) read = converter.Read(read);
       if (!scalar && !tuple)
         code.AppendLine($"      {index} = Ordinal(statement, {SymbolDisplay.FormatLiteral(field.Name, true)});");
       code.AppendLine($"      CheckType(statement, {index}, SqlType.{sql});");

@@ -90,8 +90,8 @@ public record Product(string Sku, long Stock, decimal Price);
 ```
 
 The same methods work on a ZoneTree.Sql.Server client session. The
-[mapper guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) covers typed bulk writes,
-tuple projections, multiple result sets, streaming and prepared statements.
+[mapper guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) covers custom scalar types,
+typed bulk writes, tuple projections, multiple result sets, streaming and prepared statements.
 
 ### ADO.NET and Dapper
 

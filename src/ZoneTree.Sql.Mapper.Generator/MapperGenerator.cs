@@ -84,6 +84,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
       }
       if (call.Method is "QueryMultiple" or "QueryMultipleAsync" && call.Arity >= 2)
         arities.Add(call.Arity);
+      if (call.Positional != null) overloads.Add(call.Positional);
       if (call.Input == null) continue;
       inputs[call.Input.Type] = call.Input;
       if (call.Method is not ("ExecuteMany" or "ExecuteManyAsync"))
@@ -163,6 +164,45 @@ public sealed class MapperGenerator : IIncrementalGenerator
     code.AppendLine("    }");
     code.AppendLine("    finally { await batch.CloseAsync().ConfigureAwait(false); }");
     code.AppendLine("  }");
+  }
+
+  internal static string PositionalOverload(string method, int arity, bool withToken, int count,
+    Dictionary<int, (string Type, string Value)> converted)
+  {
+    bool async = method.EndsWith("Async", StringComparison.Ordinal);
+    string name = async ? method.Substring(0, method.Length - 5) : method;
+    string args = name == "ExecuteCommand" ? "" : "<T>";
+    string result = name switch
+    {
+      "ExecuteCommand" => "long",
+      "Query" or "QueryInto" => "List<T>",
+      "QuerySingleOrDefault" or "QueryFirstOrDefault" => "T?",
+      _ => "T"
+    };
+    if (name == "QueryMultiple") (args, result) = MultipleTypes(arity);
+    if (async) result = $"ValueTask<{result}>";
+    var signature = new StringBuilder($"  internal static {result} {method}{args}(this Session session, string sql");
+    var call = new StringBuilder($"    => {method}{args}(session, sql");
+    if (name == "QueryInto")
+    {
+      signature.Append(", List<T> destination");
+      call.Append(", destination");
+    }
+    if (withToken)
+    {
+      signature.Append(", CancellationToken cancellationToken");
+      call.Append(", cancellationToken");
+    }
+    call.Append(name == "QueryMultiple" ? ", (SqlArg[])[" : ", (ReadOnlySpan<SqlArg>)[");
+    for (int i = 0; i < count; ++i)
+    {
+      string parameter = count == 1 ? "parameters" : "arg" + i;
+      if (!converted.TryGetValue(i, out var item)) item = ("SqlArg", parameter);
+      signature.Append($", {item.Type} {parameter}");
+      if (i != 0) call.Append(", ");
+      call.Append(item.Value);
+    }
+    return signature.AppendLine(")").Append(call).AppendLine("]);").ToString();
   }
 
   static string InputOverload(string method, int arity, string input)

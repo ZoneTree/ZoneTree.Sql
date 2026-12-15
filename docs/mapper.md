@@ -100,6 +100,51 @@ in order. Element names in C# are for the caller. Use consistent nullability for
 same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
 
+## Custom scalar types
+
+Implement `ISqlConverter<TSelf, TStorage>` on a domain type to map it to one SQL
+column. For example, a customer ID can use an `INTEGER` while remaining distinct
+from an order ID in C#.
+
+```csharp
+var id = new CustomerId(1);
+var account = session.QuerySingle<Account>(
+    "SELECT id, balance FROM customers WHERE id = ?1", id);
+
+session.ExecuteCommand(
+    "UPDATE customers SET balance = @Balance WHERE id = @Id",
+    new Account(id, new Money(99.95m)));
+
+public readonly record struct CustomerId(long Value) : ISqlConverter<CustomerId, long>
+{
+    public static CustomerId FromSql(long value) => new(value);
+    public static long ToSql(CustomerId value) => value.Value;
+}
+
+public readonly record struct Money(decimal Amount) : ISqlConverter<Money, decimal>
+{
+    public static Money FromSql(decimal value) => new(value);
+    public static decimal ToSql(Money value) => value.Amount;
+}
+
+public record Account(CustomerId Id, Money? Balance);
+```
+
+The generator resolves the conversion at build time. It reads the native scalar
+before calling `FromSql` and calls `ToSql` before binding. No registration is
+required. The same conversion works for scalar results, members, tuples, named
+and positional parameters, bulk writes, streams and multiple results.
+
+- Use the implementing type as `TSelf` and one supported non-nullable scalar as
+  `TStorage`. Mapper rejects multiple conversions and converter chains.
+- Use `Money?` on a nullable member. Mapper handles SQL NULL and null arguments
+  without calling the converter. Both conversion methods must return non-null values.
+- SQL type checks and checked integer narrowing still apply. Conversion exceptions
+  propagate to the caller. When reusing SQL with a different parameter type and an
+  untyped NULL, specify the intended type in SQL, for example `CAST(?1 AS TEXT)`.
+- For manual binding through a native prepared statement, pass the storage value
+  explicitly, for example `statement.Bind(1, CustomerId.ToSql(id))`.
+
 ## Bulk writes
 
 `ExecuteMany` and `ExecuteManyAsync` accept an array or `IReadOnlyList<T>` and run one
@@ -223,7 +268,7 @@ Materializing classes, strings and byte arrays still allocates.
   when the first row arrives. Missing or duplicate mapped columns throw. No result rows
   means there is no shape to check. Scalar queries must return one column.
 - Nullable members accept SQL NULL. A NULL for a required member or non-nullable value
-  type throws. Scalar strings and byte arrays can return null. Integer narrowing is
+  type throws. Scalar reference types can return null. Integer narrowing is
   checked. Use an explicit SQL `CAST` for different storage types.
 - Supported results include integer types, enums backed by integers, `float`, `double`,
   `decimal`, `bool`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `string` and `byte[]`.

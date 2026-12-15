@@ -17,10 +17,12 @@ using (var embedded = database.OpenSession())
 {
   embedded.ExecuteCommand("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, balance DECIMAL)");
   embedded.ExecuteCommand("INSERT INTO customers VALUES (?1, ?2, ?3)", expected.Id, expected.Name, expected.Balance);
+  if (embedded.QuerySingle<CustomerId>("SELECT id FROM customers WHERE id = ?1", new CustomerId(1)) != new CustomerId(1))
+    throw new InvalidOperationException("Embedded converter result differs.");
   if (embedded.Query<Customer>(select, 100m).Single() != expected)
     throw new InvalidOperationException("Embedded result differs.");
   embedded.ExecuteMany(insert, new[] { new Customer(2, "Bob", 10m) });
-  var (rows, counts) = embedded.QueryMultiple<(long, string), long>(script, new Key(1));
+  var (rows, counts) = embedded.QueryMultiple<(long, string), long>(script, new Key(new CustomerId(1)));
   if (rows.Single() != (1L, "Alice") || counts.Single() != 2)
     throw new InvalidOperationException("Embedded batch differs.");
 }
@@ -40,10 +42,15 @@ await using var remote = await client.OpenSessionAsync();
 if (await remote.QuerySingleAsync<Customer>(select, 100m) != expected)
   throw new InvalidOperationException("Server result differs.");
 await remote.ExecuteManyAsync(insert, new[] { new Customer(3, "Cat", 25m), new Customer(4, "Dan", 50m) });
-var (customers, totals) = await remote.QueryMultipleAsync<(long, string), long>(script, new Key(3));
-if (customers.Single() != (3L, "Cat") || totals.Single() != 4)
+var (customers, totals) = await remote.QueryMultipleAsync<(CustomerId, string), long>(script, new Key(new CustomerId(3)));
+if (customers.Single() != (new CustomerId(3), "Cat") || totals.Single() != 4)
   throw new InvalidOperationException("Server batch differs.");
 Console.WriteLine("Native AOT mapper passed for embedded and server sessions.");
 
 public record Customer(long Id, string Name, decimal Balance);
-public readonly record struct Key(long Id);
+public readonly record struct Key(CustomerId Id);
+public readonly record struct CustomerId(long Value) : ISqlConverter<CustomerId, long>
+{
+  public static CustomerId FromSql(long value) => new(value);
+  public static long ToSql(CustomerId value) => value.Value;
+}

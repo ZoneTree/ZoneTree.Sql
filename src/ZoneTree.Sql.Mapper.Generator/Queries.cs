@@ -23,6 +23,16 @@ internal static class ServerQueries
 internal static class EmbeddedQueries
 #endif
 {
+  // Constrained calls support explicit static interface implementations as well.
+  // Only generated code for a converted value calls these helpers.
+  static T FromSql<T, TStorage>(TStorage value)
+    where T : ISqlConverter<T, TStorage> where TStorage : notnull
+    => T.FromSql(value) ?? throw new InvalidOperationException("FromSql returned null for a non-NULL value.");
+
+  static TStorage ToSql<T, TStorage>(T value)
+    where T : ISqlConverter<T, TStorage> where TStorage : notnull
+    => T.ToSql(value) ?? throw new InvalidOperationException("ToSql returned null for a non-null value.");
+
   // Resolve the concrete reader once per result type. Each execution keeps its own
   // column positions in a struct, even for simultaneous queries with different projections.
   static class Cache<T>

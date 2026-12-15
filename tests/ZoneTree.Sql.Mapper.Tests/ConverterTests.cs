@@ -1,0 +1,160 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using ZoneTree.Sql.Mapper;
+
+namespace ZoneTree.Sql.Mapper.Tests;
+
+public sealed class ConverterTests
+{
+  public readonly record struct CustomerId(long Value) : ISqlConverter<CustomerId, long>
+  {
+    public static CustomerId FromSql(long value) => new(value - 100);
+    public static long ToSql(CustomerId value) => checked(value.Value + 100);
+  }
+
+  public readonly record struct Money(decimal Amount) : ISqlConverter<Money, decimal>
+  {
+    static Money ISqlConverter<Money, decimal>.FromSql(decimal value) => new(value);
+    static decimal ISqlConverter<Money, decimal>.ToSql(Money value) => value.Amount;
+  }
+
+  public sealed record Name(string Value) : ISqlConverter<Name, string>
+  {
+    public static Name FromSql(string value) => new(value.ToUpperInvariant());
+    public static string ToSql(Name value) => value.Value;
+  }
+
+  public readonly record struct Rank(byte Value) : ISqlConverter<Rank, byte>
+  {
+    public static Rank FromSql(byte value) => value == 0 ? throw new FormatException() : new(value);
+    public static byte ToSql(Rank value) => value.Value == 0 ? throw new FormatException() : value.Value;
+  }
+
+  public sealed class InvalidName : ISqlConverter<InvalidName, string>
+  {
+    public static InvalidName FromSql(string value) => null!;
+    public static string ToSql(InvalidName value) => null!;
+  }
+
+  public record Account([property: Column("account_id")] CustomerId Id, Money? Balance, Name? Label);
+  public sealed class Profile
+  {
+    public required CustomerId Id { get; init; }
+    public Name? Label { get; init; }
+    public Rank? Priority { get; set; }
+  }
+
+  [Test]
+  public async Task ConvertsScalarsAndMixedArguments()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var id = new CustomerId(7);
+    var amount = new Money(12.50m);
+    Assert.That(session.QuerySingle<long>("SELECT ?1", id), Is.EqualTo(107L));
+    Assert.That(session.QuerySingle<CustomerId>("SELECT 107"), Is.EqualTo(id));
+    var result = session.QuerySingle<(CustomerId, int, Money)>("SELECT ?1, ?2, ?3", id, 42, amount);
+    Assert.That(result, Is.EqualTo((id, 42, amount)));
+    Assert.That(await session.QueryFirstAsync<Money>("SELECT ?1", CancellationToken.None, amount), Is.EqualTo(amount));
+    var (first, last) = await session.QueryMultipleAsync<CustomerId, Money>("SELECT ?; SELECT ?", id, amount);
+    Assert.That(first.Single(), Is.EqualTo(id));
+    Assert.That(last.Single(), Is.EqualTo(amount));
+    var rows = new List<CustomerId>();
+    Assert.That(await session.QueryIntoAsync("SELECT ?1", rows, CancellationToken.None, id), Is.SameAs(rows));
+    Assert.That(rows.Single(), Is.EqualTo(id));
+    Assert.That(session.QueryFirstOrDefault<CustomerId?>("SELECT ?1 WHERE FALSE", id), Is.Null);
+    using var statement = session.Prepare("SELECT 107 UNION ALL SELECT 108");
+    Assert.That(statement.Stream<CustomerId>().ToArray(), Is.EqualTo(new[] { id, new CustomerId(8) }));
+  }
+
+  [Test]
+  public async Task ConvertsNamedModelsTuplesAndBatchRows()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand("CREATE TABLE a(account_id INTEGER PRIMARY KEY, label TEXT, balance DECIMAL)");
+    var ada = new Account(new(1), new Money(10.75m), new Name("Ada"));
+    var nil = new Account(new(2), null, null);
+    const string insert = "INSERT INTO a VALUES (@account_id, @Label, @Balance)";
+    Assert.That(await session.ExecuteManyAsync(insert, new[] { ada, nil }), Is.EqualTo(2));
+    Assert.That(session.QuerySingle<int>("SELECT account_id FROM a WHERE label = ?1", "Ada"), Is.EqualTo(101));
+    Assert.That(session.QuerySingle<Account>("SELECT * FROM a WHERE account_id = @account_id", ada),
+      Is.EqualTo(ada with { Label = new Name("ADA") }));
+    Assert.That(session.QuerySingle<Account>("SELECT * FROM a WHERE account_id = ?1", nil.Id), Is.EqualTo(nil));
+    var profile = new Profile { Id = ada.Id, Label = ada.Label, Priority = new Rank(3) };
+    var copy = session.QuerySingle<Profile>("SELECT @Id AS id, @Label AS label, @Priority AS priority", profile);
+    Assert.That(copy.Id, Is.EqualTo(ada.Id));
+    Assert.That(copy.Label, Is.EqualTo(new Name("ADA")));
+    Assert.That(copy.Priority, Is.EqualTo(new Rank(3)));
+    Assert.That(session.ExecuteMany("UPDATE a SET balance = ?1 WHERE account_id = ?2",
+      new[] { (new Money(5m), ada.Id) }), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<Money>("SELECT balance FROM a WHERE account_id = ?1", ada.Id), Is.EqualTo(new Money(5m)));
+    Assert.That(session.ExecuteMany("DELETE FROM a WHERE account_id = ?1", new[] { ada.Id, nil.Id }), Is.EqualTo(2));
+    Assert.That(session.ExecuteCommand("INSERT INTO a VALUES (?1, ?2, ?3)", ada.Id, "test", ada.Balance), Is.EqualTo(1));
+  }
+
+  [Test]
+  public void NullsBypassConvertersAndFailuresReleaseStatements()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    CustomerId? key = null;
+    Assert.That(session.QuerySingle<CustomerId?>("SELECT ?1", key), Is.Null);
+    key = new CustomerId(5);
+    Assert.That(session.QuerySingle<long>("SELECT ?1", key), Is.EqualTo(105));
+    Assert.That(session.QuerySingle<Name?>("SELECT CAST(?1 AS TEXT)", (Name?)null), Is.Null);
+    Assert.Throws<InvalidOperationException>(() => session.QuerySingle<InvalidName>("SELECT 'invalid'"));
+    Assert.Throws<InvalidOperationException>(() => session.QuerySingle<string>("SELECT ?1", new InvalidName()));
+    Assert.Throws<InvalidOperationException>(() => session.QuerySingle<CustomerId>("SELECT NULL"));
+    Assert.Throws<InvalidOperationException>(() => session.QuerySingle<CustomerId>("SELECT '107'"));
+    Assert.Throws<OverflowException>(() => session.QuerySingle<Rank>("SELECT 256"));
+    Assert.Throws<FormatException>(() => session.QuerySingle<Rank>("SELECT ?1", 0));
+    Assert.Throws<FormatException>(() => session.QuerySingle<int>("SELECT ?1", new Rank(0)));
+    var invalid = new Profile { Id = new(3), Priority = new Rank(0) };
+    Assert.Throws<FormatException>(() => session.QuerySingle<int>("SELECT @Priority", invalid));
+    invalid.Priority = new Rank(2);
+    Assert.That(session.QuerySingle<Rank>("SELECT @Priority", invalid), Is.EqualTo(new Rank(2)));
+    using var query = session.Prepare("SELECT ?1");
+    query.Bind(1, 0);
+    Assert.Throws<FormatException>(() => query.QuerySingle<Rank>());
+    query.Bind(1, 4);
+    Assert.That(query.QuerySingle<Rank>(), Is.EqualTo(new Rank(4)));
+  }
+
+  [Test]
+  public void WarmConvertedValueReadsDoNotAllocate()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    const string sql = "SELECT ?1, ?2";
+    using var query = session.Prepare(sql);
+    var id = new CustomerId(7);
+    var rank = new Rank(3);
+    query.Bind(1, CustomerId.ToSql(id));
+    query.Bind(2, Rank.ToSql(rank));
+    bool leased = typeof(ZoneTreeSqlSession).GetMethod("LeaseStatement") != null;
+
+    long Read()
+    {
+      var (key, value) = query.QuerySingle<(CustomerId, Rank)>();
+      long sum = key.Value + value.Value;
+      if (leased)
+      {
+        var (other, number) = session.QuerySingle<(CustomerId, Rank)>(sql, id, rank);
+        sum += other.Value + number.Value;
+      }
+      return sum;
+    }
+
+    for (int i = 0; i < 100; ++i) Read();
+    long least = long.MaxValue;
+    for (int sample = 0; sample < 3; ++sample)
+    {
+      long total = 0;
+      long before = GC.GetAllocatedBytesForCurrentThread();
+      for (int i = 0; i < 100; ++i) total += Read();
+      least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+      Assert.That(total, Is.EqualTo(leased ? 2_000 : 1_000));
+    }
+    Assert.That(least, Is.Zero);
+  }
+}

@@ -7,6 +7,46 @@ namespace ZoneTree.Sql.Mapper.Tests;
 
 public class GeneratorTests
 {
+  [TestCase("ISqlConverter<Key, object>", "non-nullable native scalar")]
+  [TestCase("ISqlConverter<Key, long?>", "non-nullable native scalar")]
+  [TestCase("ISqlConverter<Key, string?>", "non-nullable native scalar")]
+  [TestCase("ISqlConverter<Key, Other>", "non-nullable native scalar")]
+  [TestCase("ISqlConverter<Key, int>, ISqlConverter<Key, long>", "exactly one")]
+  [TestCase("ISqlConverter<Other, long>", "first ISqlConverter argument")]
+  public void InvalidConverterIsDiagnosedOnReadsAndWrites(string contracts, string reason)
+  {
+    var tree = CSharpSyntaxTree.ParseText($$"""
+      #nullable enable
+      namespace ZoneTree.Sql.Mapper
+      {
+          public interface ISqlConverter<T, TStorage> { }
+          public struct SqlArg { }
+      }
+      namespace ZoneTree.Sql
+      {
+          using ZoneTree.Sql.Mapper;
+          public class ZoneTreeSqlSession { }
+          public struct Other : ISqlConverter<Other, long> { }
+          public struct Key : {{contracts}} { }
+          public class Test
+          {
+              void Run(ZoneTreeSqlSession session, Key key)
+              {
+                  session.QuerySingle<Key>("SELECT 1");
+                  session.ExecuteCommand("DELETE FROM t WHERE id = ?1", key);
+              }
+          }
+      }
+      """);
+    var compilation = CSharpCompilation.Create("Example", [tree],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var driver = CSharpGeneratorDriver.Create(new MapperGenerator()).RunGenerators(compilation);
+    var errors = driver.GetRunResult().Diagnostics;
+    Assert.That(errors.Select(e => e.Id), Is.EquivalentTo(new[] { "ZTM001", "ZTM004" }));
+    foreach (var error in errors)
+      Assert.That(error.GetMessage(), Does.Contain(reason));
+  }
+
   [Test]
   public void TupleNullabilityCannotDependOnSourceOrder()
   {
