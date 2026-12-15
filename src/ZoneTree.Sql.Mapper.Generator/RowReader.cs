@@ -33,11 +33,17 @@ static class RowReader
       named.TypeArguments.All(t => CanName(t, compilation));
   }
 
-  static string Name(IPropertySymbol? property, string fallback)
+  static AttributeData? MappingAttribute(IPropertySymbol? property, string name)
   {
-    var attribute = property?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ColumnAttribute);
-    return attribute?.ConstructorArguments.FirstOrDefault().Value as string ?? fallback;
+    // Follow virtual overrides, never unrelated members hidden with 'new'.
+    for (; property != null; property = property.OverriddenProperty)
+      foreach (var attribute in property.GetAttributes())
+        if (attribute.AttributeClass?.ToDisplayString() == name) return attribute;
+    return null;
   }
+
+  static string Name(IPropertySymbol? property, string fallback) =>
+    MappingAttribute(property, ColumnAttribute)?.ConstructorArguments.FirstOrDefault().Value as string ?? fallback;
 
   internal static IEnumerable<(IPropertySymbol Property, string Name)> Properties(INamedTypeSymbol model)
   {
@@ -51,9 +57,31 @@ static class RowReader
   }
 
   internal static bool Ignored(IPropertySymbol property) =>
-    property.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == IgnoreAttribute);
+    MappingAttribute(property, IgnoreAttribute) != null;
 
-  static List<Field> Fields(ITypeSymbol symbol, Compilation compilation)
+  static string OptionalArgument(IParameterSymbol parameter)
+  {
+    if (!parameter.HasExplicitDefaultValue || parameter.ExplicitDefaultValue == null) return "default";
+    var value = parameter.ExplicitDefaultValue;
+    string literal = value switch
+    {
+      decimal d => SyntaxFactory.Literal(d).Text,
+      float.NaN => "float.NaN",
+      float.PositiveInfinity => "float.PositiveInfinity",
+      float.NegativeInfinity => "float.NegativeInfinity",
+      float f => SyntaxFactory.Literal(f).Text,
+      double.NaN => "double.NaN",
+      double.PositiveInfinity => "double.PositiveInfinity",
+      double.NegativeInfinity => "double.NegativeInfinity",
+      double d => SyntaxFactory.Literal(d).Text,
+      DateTime date => $"new global::System.DateTime({date.Ticks}L)",
+      _ => SymbolDisplay.FormatPrimitive(value, quoteStrings: true, useHexadecimalNumbers: false)
+    };
+    return Underlying(parameter.Type).TypeKind == TypeKind.Enum
+      ? $"({MapperGenerator.TypeName(parameter.Type)})({literal})" : literal;
+  }
+
+  static List<Field> Fields(ITypeSymbol symbol, Compilation compilation, List<string> args)
   {
     if (symbol is not INamedTypeSymbol model || model.IsAbstract || model.IsRefLikeType ||
         model.TypeKind is not (TypeKind.Class or TypeKind.Struct) || model.SpecialType != SpecialType.None ||
@@ -111,6 +139,10 @@ static class RowReader
       }
       fields.Add(new Field(Name(property, parameter.Name), parameter.Type, null, named ? parameter.Name : null));
     }
+    // With every constructor argument ignored, new S() would zero-initialize
+    // a struct instead of calling its optional-parameter constructor.
+    if (model.IsValueType && named && fields.Count == 0)
+      args.Add(OptionalArgument(ctor.Parameters[0]));
     foreach (var property in properties.OrderBy(p => p.Name, StringComparer.Ordinal))
     {
       if (property.SetMethod == null || !Accessible(property.SetMethod) || Ignored(property))
@@ -170,9 +202,10 @@ static class RowReader
     var scalarConverter = Converter.Find(symbol, compilation);
     bool scalar = scalarConverter != null || Scalar(symbol);
     bool tuple = symbol.IsTupleType;
+    var args = new List<string>();
     var fields = scalar ? new List<Field> { new("value", symbol, null) }
       : tuple ? ((INamedTypeSymbol)symbol).TupleElements.Select(e => new Field(e.Name, e.Type, null)).ToList()
-      : Fields(symbol, compilation);
+      : Fields(symbol, compilation, args);
     var code = new StringBuilder();
     if (!scalar && !tuple)
       for (int i = 0; i < fields.Count; i++) code.AppendLine($"    int c{i};");
@@ -182,7 +215,6 @@ static class RowReader
       code.AppendLine("      if (statement.ColumnCount != 1) throw new InvalidOperationException(\"A scalar query requires exactly one column.\");");
     if (tuple)
       code.AppendLine($"      if (statement.ColumnCount != {fields.Count}) throw new InvalidOperationException(\"The tuple requires exactly {fields.Count} columns.\");");
-    var args = new List<string>();
     var setters = new List<string>();
     for (int i = 0; i < fields.Count; ++i)
     {

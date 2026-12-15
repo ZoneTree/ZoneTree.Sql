@@ -12,9 +12,11 @@ sealed class Parameters
 {
   readonly List<(string? Name, string Value, bool? IsList)> members = new();
   internal readonly string Type;
+  internal readonly string Signature;
 
   internal static bool IsValue(ITypeSymbol symbol) =>
-    RowReader.Scalar(symbol) || symbol.ToDisplayString() is "ZoneTree.Sql.Mapper.SqlArg" or "ZoneTree.Sql.Types.SqlValue";
+    RowReader.Scalar(symbol) || RowReader.Underlying(symbol).SpecialType == SpecialType.System_Char ||
+    symbol.ToDisplayString() is "ZoneTree.Sql.Mapper.SqlArg" or "ZoneTree.Sql.Types.SqlValue";
 
   internal Parameters(ITypeSymbol symbol, Compilation compilation)
   {
@@ -22,6 +24,7 @@ sealed class Parameters
       throw new NotSupportedException("use a concrete, accessible parameter type");
 
     Type = MapperGenerator.TypeName(symbol);
+    Signature = MapperGenerator.TypeName(symbol.WithNullableAnnotation(NullableAnnotation.NotAnnotated), nullable: true);
     bool Add(ITypeSymbol type, string value, string? name = null)
     {
       var scalar = IsValue(type) ? Native(type, value) : Converter.Find(type, compilation)?.Write(type, value, members.Count);

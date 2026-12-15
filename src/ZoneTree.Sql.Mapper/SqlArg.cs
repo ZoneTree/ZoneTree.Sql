@@ -17,11 +17,19 @@ public readonly struct SqlArg
   public static SqlArg List<T>(IReadOnlyList<T> values)
   {
     ArgumentNullException.ThrowIfNull(values);
+    // The CLR can expose a uint-backed enum array as IReadOnlyList<int>.
+    // Normalize explicit enum lists before the native binder sees the array.
+    if (typeof(T).IsEnum)
+      return List(values, static item => Convert.ToInt64(item));
     // Explicit List(bytes) requests integers. Ordinary byte[] arguments are blobs.
     if (values is byte[] bytes && typeof(T) == typeof(byte))
       return new(SqlValue.Null, Array.ConvertAll(bytes, static n => (long)n));
     return new(SqlValue.Null, values);
   }
+
+  /// <summary>Bind nullable enum values as checked integers, preserving NULL elements.</summary>
+  public static SqlArg List<T>(IReadOnlyList<T?> values) where T : struct, Enum =>
+    List(values, static item => item.HasValue ? Convert.ToInt64(item.Value) : (long?)null);
 
   /// <summary>Converts a collection to its SQL storage type once at binding time.</summary>
   public static SqlArg List<T, TStorage>(IReadOnlyList<T> values, Func<T, TStorage> convert)
@@ -38,6 +46,7 @@ public readonly struct SqlArg
 
   public static implicit operator SqlArg(SqlValue value) => new(value);
   public static implicit operator SqlArg(string? value) => new(SqlValue.Null, value);
+  public static implicit operator SqlArg(char value) => new(SqlValue.Null, value.ToString());
   public static implicit operator SqlArg(byte[]? value) => value is null ? Null : new(SqlValue.Blob(value));
   public static implicit operator SqlArg(int value) => new(SqlValue.Integer(value));
   public static implicit operator SqlArg(long value) => new(SqlValue.Integer(value));
@@ -54,6 +63,7 @@ public readonly struct SqlArg
   public static implicit operator SqlArg(DateTime value) => new(SqlValue.Timestamp(value));
 
   public static implicit operator SqlArg(int? value) => value.HasValue ? value.Value : Null;
+  public static implicit operator SqlArg(char? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(long? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(byte? value) => value.HasValue ? value.Value : Null;
   public static implicit operator SqlArg(ushort? value) => value.HasValue ? value.Value : Null;

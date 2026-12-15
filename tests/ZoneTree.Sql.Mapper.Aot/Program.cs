@@ -27,6 +27,10 @@ using (var embedded = database.OpenSession())
   var (rows, counts) = embedded.QueryMultiple<(long, string), long>(script, new Key(new CustomerId(1)));
   if (rows.Single() != (1L, "Alice") || counts.Single() != 2)
     throw new InvalidOperationException("Embedded batch differs.");
+  var (nested, bare) = embedded.QueryMultiple<int, int>(
+    """SELECT (SELECT "@id" FROM (SELECT @id)) FROM (SELECT 99 AS "@id"); SELECT ?""", 22, 33);
+  if (nested.Single() != 22 || bare.Single() != 33)
+    throw new InvalidOperationException("Script parameter names or slots changed.");
 }
 
 var users = new ZoneTreeSqlUserList();
@@ -55,6 +59,11 @@ if (remote.QuerySingle<long>("SELECT count(*) FROM customers WHERE id IN ?1", En
 var names = new List<string?> { "Alice", null };
 if (await remote.QuerySingleAsync<bool?>("SELECT 'Bob' IN ?1", default, names) != null)
   throw new InvalidOperationException("Nullable collection binding differs.");
+var selected = await remote.QueryAsync<int>("SELECT id FROM customers WHERE name = ?1", "Alice");
+if (!remote.QuerySingle<bool>("SELECT 1 IN ?1", selected) ||
+    !remote.QuerySingle<bool>("SELECT 4294967295 IN ?1", SqlArg.List(new[] { Code.High })) ||
+    remote.QuerySingle<string>("SELECT ?1", '1') != "1")
+  throw new InvalidOperationException("Inferred list, unsigned enum or character binding differs.");
 if (await remote.QuerySingleAsync<ulong>("SELECT ?1", default, new CustomerId(7)) != 7UL ||
     remote.QuerySingle<ulong>("SELECT ?1", 42UL) != 42UL)
   throw new InvalidOperationException("Positional binding differs.");
@@ -65,6 +74,7 @@ if (keep.Single() != 4 || remote.QuerySingle<int>("SELECT count(*) FROM customer
 Console.WriteLine("Native AOT mapper passed for embedded and server sessions.");
 
 public record Customer(long Id, string Name, decimal Balance);
+public enum Code : uint { High = uint.MaxValue }
 public readonly record struct Filter(CustomerId?[] Ids);
 public readonly record struct Key(CustomerId Id);
 public readonly record struct CustomerId(long Value) : ISqlConverter<CustomerId, long>

@@ -52,6 +52,87 @@ sealed class CallSite(bool server, string method, int arity)
     return list?.TypeArguments[0];
   }
 
+  static bool IsReceiver(string? type, out bool server)
+  {
+    server = type is "ZoneTree.Sql.Client.ZoneTreeSqlClientSession" or "ZoneTree.Sql.Client.ZoneTreeSqlClientStatement";
+    return server || type is "ZoneTree.Sql.ZoneTreeSqlSession" or "ZoneTree.Sql.ZoneTreeSqlStatement";
+  }
+
+  // Generated extensions aren't visible in the generator's semantic model.
+  // Recover the declared result type when a query feeds another Mapper call.
+  static ITypeSymbol? QueryResult(ExpressionSyntax expression, SemanticModel model, CancellationToken token)
+  {
+    bool awaited = false;
+    int part = -1;
+    while (true)
+    {
+      switch (expression)
+      {
+        case ParenthesizedExpressionSyntax parens:
+          expression = parens.Expression;
+          continue;
+        case PostfixUnaryExpressionSyntax suppress when suppress.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+          expression = suppress.Operand;
+          continue;
+        case AwaitExpressionSyntax wait:
+          awaited = true;
+          expression = wait.Expression;
+          continue;
+        case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax
+          { Name.Identifier.ValueText: "ConfigureAwait" } configure } when awaited:
+          expression = configure.Expression;
+          continue;
+        case IdentifierNameSyntax id when model.GetSymbolInfo(id, token).Symbol is ILocalSymbol local:
+          var declaration = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token);
+          if (declaration is VariableDeclaratorSyntax { Initializer.Value: { } initializer } && initializer.Span.End <= id.SpanStart)
+          {
+            expression = initializer;
+            continue;
+          }
+          if (declaration is SingleVariableDesignationSyntax { Parent: ParenthesizedVariableDesignationSyntax tuple } item &&
+              tuple.Parent?.Parent is AssignmentExpressionSyntax assignment && assignment.Span.End <= id.SpanStart)
+          {
+            part = tuple.Variables.IndexOf(item);
+            expression = assignment.Right;
+            continue;
+          }
+          return null;
+      }
+      break;
+    }
+
+    if (expression is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax call } invocation) return null;
+    var receiver = model.GetTypeInfo(call.Expression, token).Type?.ToDisplayString().TrimEnd('?');
+    if (!IsReceiver(receiver, out _)) return null;
+    var name = call.Name.Identifier.ValueText;
+    if (awaited != name.EndsWith("Async", StringComparison.Ordinal)) return null;
+    if (awaited) name = name.Substring(0, name.Length - 5);
+    if ((part >= 0) != (name == "QueryMultiple")) return null;
+    ITypeSymbol? row;
+    if (call.Name is GenericNameSyntax method)
+    {
+      var argument = method.TypeArgumentList.Arguments.ElementAtOrDefault(Math.Max(part, 0));
+      row = argument == null ? null : model.GetTypeInfo(argument, token).Type;
+    }
+    else if (name == "QueryInto")
+    {
+      var args = invocation.ArgumentList.Arguments;
+      var destination = args.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == "destination")
+        ?? args.ElementAtOrDefault(receiver!.EndsWith("Session", StringComparison.Ordinal) ? 1 : 0);
+      if (destination == null) return null;
+      row = Element(model.Compilation, model.GetTypeInfo(destination.Expression, token).Type, false);
+    }
+    else return null;
+    if (row == null || row.TypeKind == TypeKind.Error) return null;
+    return name switch
+    {
+      "Query" or "QueryInto" or "QueryMultiple" =>
+        model.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")?.Construct(row),
+      "QuerySingle" or "QueryFirst" or "QuerySingleOrDefault" or "QueryFirstOrDefault" => row,
+      _ => null
+    };
+  }
+
   void Read(ITypeSymbol? symbol, ExpressionSyntax argument, Compilation compilation)
   {
     if (symbol == null || symbol.TypeKind == TypeKind.Error) return;
@@ -77,10 +158,13 @@ sealed class CallSite(bool server, string method, int arity)
     };
     if (receiver == null || name.Parent?.Parent is not InvocationExpressionSyntax invocation) return null;
     var model = context.SemanticModel;
-    ITypeSymbol? Type(ExpressionSyntax node) => model.GetTypeInfo(node, token).Type;
+    ITypeSymbol? Type(ExpressionSyntax node)
+    {
+      var type = model.GetTypeInfo(node, token).Type;
+      return type is { TypeKind: TypeKind.Error } ? QueryResult(node, model, token) ?? type : type;
+    }
     var source = Type(receiver)?.ToDisplayString().TrimEnd('?');
-    bool server = source is "ZoneTree.Sql.Client.ZoneTreeSqlClientSession" or "ZoneTree.Sql.Client.ZoneTreeSqlClientStatement";
-    if (!server && source is not ("ZoneTree.Sql.ZoneTreeSqlSession" or "ZoneTree.Sql.ZoneTreeSqlStatement")) return null;
+    if (!IsReceiver(source, out bool server)) return null;
 
     bool session = source!.EndsWith("Session", StringComparison.Ordinal);
     string method = name.Identifier.ValueText;

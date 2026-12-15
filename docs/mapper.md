@@ -95,6 +95,8 @@ public readonly record struct CustomerKey(long Id);
 Named placeholders (`@Id`, `:Id`, `$Id`) match readable properties ignoring case.
 `[Column("customer_id")]` changes the name and `[NotMapped]` excludes a property.
 Properties such as `Id` and `ID` need distinct SQL names or one must be excluded.
+An override inherits the base property's mapping attributes. An explicit `[Column]`
+on the override takes precedence.
 Every placeholder needs a matching property with a supported type. Unused properties
 are skipped. The generator binds enum properties as checked integers.
 Use a concrete input type visible to the generator. Anonymous objects are unsupported.
@@ -103,6 +105,10 @@ Tuple inputs bind by position. Tuple results require exactly one column per elem
 in order. Element names in C# are for the caller. Use consistent nullability for the
 same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
+
+You can pass a query result directly to another Mapper call, including through
+a `var` local. For example, the list returned by `Query` can supply an `IN` parameter
+or the rows for `ExecuteMany`.
 
 ## Collection parameters
 
@@ -132,6 +138,8 @@ converts each non-null element once before binding and preserves NULL elements.
   a typed empty array such as `Array.Empty<long>()` or cast the SQL operand explicitly.
   Each native SQL scalar type has a collection form. `byte[]` binds a single BLOB,
   `byte[][]` binds a collection of BLOBs, and `SqlArg.List(bytes)` binds byte values as integers.
+- Enum collections bind as checked integers, including when passed through
+  `SqlArg.List`. Values above `long.MaxValue` throw `OverflowException`.
 - Duplicates never multiply rows. An empty list makes `IN` false and `NOT IN` true,
   even for a NULL operand. For a nonempty list a NULL operand gives NULL. A match
   wins over any NULL element. Without a match, a NULL element makes both tests NULL.
@@ -328,6 +336,7 @@ arrays still allocates.
 - Supported results include integer types, enums backed by integers, `float`, `double`,
   `decimal`, `bool`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `string` and `byte[]`.
   Individual parameters bind in order (`?1`, `?2`, …) using typed `SqlArg` conversions.
+  A `char` parameter binds as one character of SQL text. Read it back as a `string`.
   Session calls reject missing or extra positional arguments before execution, even
   for runtime SQL. Supply one argument per slot through the highest index. Repeating
   `?1` uses the same slot. Use `SqlArg.Null` for an untyped NULL or an unused slot.

@@ -39,11 +39,15 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return name is "Stream" or "QueryInto" or "ExecuteMany" or "QueryMultiple" || Array.IndexOf(Queries, name) >= 0;
   }
 
-  // Named tuples with the same element types share a reader and a binder.
-  internal static string TypeName(ITypeSymbol symbol) =>
+  static readonly SymbolDisplayFormat annotated = SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+    SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+  // Keep the CLR identity for typeof and dispatch. Public-facing parameters also
+  // need the caller's nested nullable annotations, including tuple elements.
+  internal static string TypeName(ITypeSymbol symbol, bool nullable = false) =>
     symbol is INamedTypeSymbol { IsTupleType: true } tuple
-      ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type))) + ")"
-      : symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+      ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type, nullable))) + ")"
+      : symbol.ToDisplayString(nullable ? annotated : SymbolDisplayFormat.FullyQualifiedFormat);
 
   static string Template(string name)
   {
@@ -56,6 +60,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
   {
     var models = new SortedDictionary<string, string>(StringComparer.Ordinal);
     var inputs = new SortedDictionary<string, Parameters>(StringComparer.Ordinal);
+    var signatures = new Dictionary<(string Method, int Arity, string Type), string?>();
     var overloads = new SortedSet<string>(StringComparer.Ordinal);
     var arities = new SortedSet<int> { 2 };
     foreach (var call in calls)
@@ -75,8 +80,18 @@ public sealed class MapperGenerator : IIncrementalGenerator
       if (call.Positional != null) overloads.Add(call.Positional);
       if (call.Input == null) continue;
       inputs[call.Input.Type] = call.Input;
-      if (call.Method is not ("ExecuteMany" or "ExecuteManyAsync"))
-        overloads.Add(InputOverload(call.Method, call.Arity, call.Input.Type));
+      if (call.Method is "ExecuteMany" or "ExecuteManyAsync") continue;
+      var key = (call.Method, call.Arity, call.Input.Type);
+      var signature = call.Input.Signature;
+      signatures[key] = signatures.TryGetValue(key, out var prior) && prior != signature ? null : signature;
+    }
+    foreach (var entry in signatures)
+    {
+      // C# cannot overload on nullability. If both annotations occur for one CLR
+      // type, leave just that parameter oblivious so either can bind without a warning.
+      var (method, arity, type) = entry.Key;
+      var signature = entry.Value ?? $"\n#nullable disable annotations\n{type}\n#nullable enable annotations\n";
+      overloads.Add(InputOverload(method, arity, signature));
     }
 
     var code = new StringBuilder();

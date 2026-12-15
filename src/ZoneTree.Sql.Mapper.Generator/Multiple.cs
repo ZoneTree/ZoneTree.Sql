@@ -7,7 +7,8 @@
     readonly int count;
     readonly int width;
 #if !MAPPER_SERVER
-    internal readonly (string Text, int[] Slots)[] Parts;
+    internal readonly int[][] Slots;
+    internal readonly string[]? Texts;
 #endif
 
     Script(string sql)
@@ -16,29 +17,37 @@
       var statements = SqlParser.Parse(sql);
       count = statements.Count;
 #if !MAPPER_SERVER
-      Parts = new (string, int[])[count];
+      Slots = new int[count][];
+      bool sharedNumbering = false;
 #endif
       for (int i = 0; i < count; ++i)
       {
         if (statements[i] is not SelectStatement query)
           throw new ArgumentException("QueryMultiple accepts only SELECT or VALUES queries.", nameof(sql));
-        foreach (var p in query.Parameters) width = Math.Max(width, p.Index);
 #if !MAPPER_SERVER
-        // A bare ? or a new name can have a different index when its query
-        // is parsed alone. Make the script's slots explicit at parser offsets.
-        var text = new global::System.Text.StringBuilder(query.End - query.Start);
-        int start = query.Start;
-        var slots = new int[query.Parameters.Count];
-        for (int j = 0; j < slots.Length; ++j)
+        var slots = Slots[i] = new int[query.Parameters.Count];
+        bool hasEarlierParameters = width != 0;
+#endif
+        for (int j = 0; j < query.Parameters.Count; ++j)
         {
           var p = query.Parameters[j];
-          text.Append(sql, start, p.Start - start).Append('?').Append(p.Index);
+          width = Math.Max(width, p.Index);
+#if !MAPPER_SERVER
           slots[j] = p.Index;
-          start = p.End;
-        }
-        Parts[i] = (text.Append(sql, start, query.End - start).ToString(), slots);
+          if (hasEarlierParameters && (p.Name != null || p.End - p.Start == 1)) sharedNumbering = true;
 #endif
+        }
       }
+#if !MAPPER_SERVER
+      // Changing a placeholder also changes its implicit column name. Lease
+      // the original statements separately only if their numbering is stable.
+      if (!sharedNumbering)
+      {
+        Texts = new string[count];
+        for (int i = 0; i < count; ++i)
+          Texts[i] = sql[statements[i].Start..statements[i].End];
+      }
+#endif
     }
 
     internal static Script For(string sql, int results, int arguments)
@@ -62,6 +71,7 @@
 #else
     readonly Session session;
     readonly Script layout;
+    readonly List<Statement>? statements;
     readonly SqlArg[] args;
 #endif
 
@@ -73,6 +83,7 @@
 #else
       this.session = session;
       layout = Script.For(sql, count, args.Length);
+      if (layout.Texts == null) statements = session.PrepareScript(sql);
       this.args = args;
 #endif
     }
@@ -94,12 +105,11 @@
       }
       return rows;
 #else
-      var (text, slots) = layout.Parts[index];
       var reader = Cache<T>.Instance;
-      var command = new Command(session, text);
+      var command = statements == null ? new Command(session, layout.Texts![index]) : new Command(statements[index]);
       try
       {
-        foreach (int slot in slots) Set(command.Statement, slot, args[slot - 1]);
+        foreach (int slot in layout.Slots[index]) Set(command.Statement, slot, args[slot - 1]);
       }
       catch
       {
@@ -115,6 +125,8 @@
 #if MAPPER_SERVER
       return command.CloseAsync();
 #else
+      if (statements != null)
+        foreach (var statement in statements) statement.Dispose();
       return default;
 #endif
     }

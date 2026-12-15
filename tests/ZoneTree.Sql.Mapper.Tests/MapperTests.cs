@@ -548,7 +548,7 @@ public class MapperTests
     Assert.That(statement.Query<int?>(), Is.EqualTo(new int?[] { 1, null }));
   }
 
-  static async Task WithServer(Func<ZoneTreeSqlClientSession, Task> run)
+  internal static async Task WithServer(Func<ZoneTreeSqlClientSession, Task> run)
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     var users = new ZoneTreeSqlUserList();
