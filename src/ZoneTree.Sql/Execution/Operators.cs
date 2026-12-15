@@ -751,7 +751,11 @@ internal sealed partial class GroupTable
 
   readonly bool singleInt64;
 
-  readonly Dictionary<long, int> longGroups = [];
+  // Integer keys already live in Keys. Index them by group id + 1 so an empty
+  // slot is zero and the index never needs its own copy of the keys.
+  int[] slots = [];
+
+  int slotShift;
 
   int nullGroup = -1;
 
@@ -779,17 +783,40 @@ internal sealed partial class GroupTable
     if (keyTypes.Length != 0 && !singleInt64)
       return -1;
     Clear();
-    // Key and null vectors, plus an estimate for dictionary entries and buckets.
-    return singleInt64 ? 9L * Keys.Columns[0].Capacity + 32L * longGroups.EnsureCapacity(0) : 0;
+    return singleInt64 ? 9L * Keys.Columns[0].Capacity + sizeof(int) * (long)slots.Length : 0;
   }
 
   public void Clear()
   {
-    longGroups.Clear();
+    Array.Clear(slots);
     byteGroups.Clear();
     nullGroup = -1;
     Count = 0;
     Keys.Clear();
+  }
+
+  const ulong HashMultiplier = 0x9E3779B97F4A7C15UL;
+
+  int FindSlot(long key)
+  {
+    var mask = slots.Length - 1;
+    // Take the high bits of the product. Dense keys spread across the table,
+    // independently of the middle bits used to partition the parallel merge.
+    var slot = (int)(((ulong)key * HashMultiplier) >> slotShift);
+    var keys = Keys.Columns[0].I64;
+    while (slots[slot] != 0 && keys[slots[slot] - 1] != key)
+      slot = (slot + 1) & mask;
+    return slot;
+  }
+
+  void GrowIndex()
+  {
+    slots = new int[Math.Max(16, checked(slots.Length * 2))];
+    slotShift = 64 - System.Numerics.BitOperations.Log2((uint)slots.Length);
+    var keys = Keys.Columns[0].I64;
+    for (var g = 0; g < Count; ++g)
+      if (g != nullGroup)
+        slots[FindSlot(keys[g])] = g + 1;
   }
 
   /// <summary>Consecutive equal, non-null primary key values form one group, even across chunks.</summary>
@@ -825,10 +852,12 @@ internal sealed partial class GroupTable
       Array.Clear(groups, 0, count);
       return;
     }
-    var keyChunk = new DataChunk(keyVectors, count);
     if (singleInt64)
     {
+      var keys = Keys.Columns[0];
       var v = keyVectors[0];
+      if (slots.Length == 0)
+        GrowIndex();
       var flat = !v.HasNulls && !v.IsConstant;
       for (var i = 0; i < count; ++i)
       {
@@ -837,27 +866,39 @@ internal sealed partial class GroupTable
           if (nullGroup < 0)
           {
             nullGroup = Count++;
-            Keys.AppendRow(keyChunk, i);
+            keys.EnsureCapacity(Count);
+            keys.SetNull(nullGroup);
           }
           groups[i] = nullGroup;
           continue;
         }
         var key = v.I64[v.IsConstant ? 0 : i];
-        if (!longGroups.TryGetValue(key, out var g))
+        var slot = FindSlot(key);
+        var g = slots[slot] - 1;
+        if (g < 0)
         {
+          // Keep the table at most three quarters full. Grow only on a miss.
+          if (Count >= slots.Length - slots.Length / 4)
+          {
+            GrowIndex();
+            slot = FindSlot(key);
+          }
           g = Count++;
-          longGroups.Add(key, g);
-          Keys.AppendRow(keyChunk, i);
+          keys.EnsureCapacity(Count);
+          keys.I64[g] = key;
+          slots[slot] = g + 1;
         }
         groups[i] = g;
         // Consecutive equal keys share the lookup even when the input as a
-        // whole is unordered. The dictionary still handles later runs.
+        // whole is unordered. The index still handles later runs.
         if (flat)
           while (i + 1 < count && v.I64[i + 1] == key)
             groups[++i] = g;
       }
+      Keys.Count = Count;
       return;
     }
+    var keyChunk = new DataChunk(keyVectors, count);
     var lookup = byteGroups.GetAlternateLookup<ReadOnlySpan<byte>>();
     for (var i = 0; i < count; ++i)
     {
@@ -889,11 +930,13 @@ internal sealed partial class GroupTable
   }
 
   /// <summary>
-  /// The bucket of each group among a power-of-two count, from a hash of its key: groups
+  /// Splits the group ids among a power-of-two count of buckets by key hash. Groups
   /// that are equal in two tables fall in the same bucket.
   /// </summary>
-  public void Buckets(int buckets, int[] output)
+  public int[][] Buckets(int buckets)
   {
+    var counts = new int[buckets];
+    var bucketOf = new int[Count];
     var mask = (uint)buckets - 1;
     var keys = Keys.Columns;
     for (var g = 0; g < Count; ++g)
@@ -910,9 +953,21 @@ internal sealed partial class GroupTable
         c.AddBytes(builder.Span);
         h = (ulong)(uint)c.ToHashCode();
       }
-      h *= 0x9E3779B97F4A7C15UL;
-      output[g] = (int)((uint)(h >> 32) & mask);
+      h *= HashMultiplier;
+      var b = (int)((uint)(h >> 32) & mask);
+      bucketOf[g] = b;
+      ++counts[b];
     }
+    // Allocate each bucket once. Filling backwards keeps the input order.
+    var members = new int[buckets][];
+    for (var b = 0; b < buckets; ++b)
+      members[b] = counts[b] == 0 ? [] : new int[counts[b]];
+    for (var g = Count - 1; g >= 0; --g)
+    {
+      var b = bucketOf[g];
+      members[b][--counts[b]] = g;
+    }
+    return members;
   }
 }
 

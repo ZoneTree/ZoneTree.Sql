@@ -1049,17 +1049,19 @@ until the scan finishes. Parallel workers scan consecutive key ranges, so only t
 group of one range and the first group of the next can need merging. With a query memory
 limit, the operator uses hash grouping to support spilling (§9.5).
 
-**Hash aggregation** can also reuse one lookup for a run of equal integer keys in a batch
-without nulls. The hash table retains earlier groups, so the same key can recur anywhere
-in the input. Each parallel merge bucket sizes its temporary key and row buffers to
-its largest input, up to one batch.
+**Hash aggregation** indexes a single 64-bit integer key by storing group IDs in a
+linear probing table. Each probe checks the key in the group's existing column.
+NULL has a separate group. Consecutive equal keys in a batch without nulls share a
+lookup. For a parallel merge, each partition counts the groups in each bucket and
+allocates exactly that many IDs. The merge reads the first batch directly from
+those IDs and reuses a temporary buffer for any later batches.
 
 **Aggregate buffer reuse** keeps a row-to-group mapping per worker. Each partition
 has its own keys and totals because a worker can process several partitions before
 the merge. When the result closes, the operator clears and retains the partition
 buffers for the same partition count if there is no grouping key or a single key
 with 64-bit integer storage, and every aggregate can reset its numeric state.
-The operator discards the set if the estimated array and dictionary storage exceeds
+The operator discards the set if the retained arrays exceed
 `PlanBufferLimit` (zero disables this check). Executions with a query memory limit
 use fresh partials so the normal memory accounting and spill rules apply.
 
@@ -1095,8 +1097,10 @@ applications that must bound a statement's memory.
     itself (foreign-key checks, `ANALYZE`) run without it.
 - **Sort:** rows go into the sort buffer while the budget allows. Past it, the buffer is sorted stably (ties
   by input position) and written as a run, and filling goes on. The runs, the last one still in memory,
-  merge k ways through a heap whose ties go to the earlier run, so the output is the in-memory sort's, ties
-  included. With more runs than one merge reads at once (a block buffer each, within a quarter of the
+  merge through a tournament tree. Each node picks the earlier run on ties, preserving stable order.
+  Advancing a run updates only its path to the root, with at most one comparison per level.
+  For in-memory runs sorted on one non-null integer or real key, the merge caches each run's current key.
+  With more runs than one merge reads at once (a block buffer each, within a quarter of the
   budget), consecutive runs merge into longer ones first. A parallel sort merges every partition's runs the
   same way, partitions in key order. `OFFSET` and `LIMIT` apply to the merged rows.
 - **Top-N** compares incoming sort keys directly against the worst row in the full heap. It copies only

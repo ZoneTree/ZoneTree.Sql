@@ -20,132 +20,132 @@
   <text x="82" y="186" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Primary key lookup</text>
   <text x="340" y="186" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="174" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="174" width="7.50" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.34×</text>
+  <rect x="393" y="174" width="7.78" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.39×</text>
   <rect x="609" y="174" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="174" width="9.74" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.74×</text>
+  <rect x="609" y="174" width="9.35" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.67×</text>
   <rect x="825" y="174" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="174" width="14.50" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.59×</text>
+  <rect x="825" y="174" width="14.73" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="186" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.63×</text>
   <text x="36" y="231" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O2</text>
   <text x="82" y="231" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Email lookup</text>
   <text x="340" y="231" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="219" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="219" width="6.16" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.10×</text>
+  <rect x="393" y="219" width="5.99" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.07×</text>
   <rect x="609" y="219" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="219" width="6.89" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.23×</text>
+  <rect x="609" y="219" width="6.50" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.16×</text>
   <rect x="825" y="219" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="219" width="9.41" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.68×</text>
+  <rect x="825" y="219" width="9.35" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.67×</text>
   <text x="36" y="276" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O3</text>
   <text x="82" y="276" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Range up to 50 rows</text>
   <text x="340" y="276" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="264" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="264" width="13.44" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.40×</text>
+  <rect x="393" y="264" width="13.94" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.49×</text>
   <rect x="609" y="264" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="264" width="21.06" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.76×</text>
+  <rect x="609" y="264" width="19.88" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.55×</text>
   <rect x="825" y="264" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="264" width="19.54" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.49×</text>
+  <rect x="825" y="264" width="19.26" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="276" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.44×</text>
   <text x="36" y="321" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O1</text>
   <text x="82" y="321" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Primary key lookup</text>
   <text x="340" y="321" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">16</text>
   <rect x="393" y="309" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="309" width="30.86" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.51×</text>
+  <rect x="393" y="309" width="32.03" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.72×</text>
   <rect x="609" y="309" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="309" width="35.78" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">6.39×</text>
+  <rect x="609" y="309" width="27.66" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">4.94×</text>
   <rect x="825" y="309" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="309" width="13.61" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.43×</text>
+  <rect x="825" y="309" width="12.21" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="321" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.18×</text>
   <text x="36" y="366" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O3</text>
   <text x="82" y="366" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Range up to 50 rows</text>
   <text x="340" y="366" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">16</text>
   <rect x="393" y="354" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="354" width="20.78" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.71×</text>
+  <rect x="393" y="354" width="59.53" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.63×</text>
   <rect x="609" y="354" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="354" width="61.82" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">11.04×</text>
+  <rect x="609" y="354" width="51.24" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.15×</text>
   <rect x="825" y="354" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="354" width="8.46" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.51×</text>
+  <rect x="825" y="354" width="12.66" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="366" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.26×</text>
   <text x="36" y="411" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O1</text>
   <text x="82" y="411" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Primary key lookup</text>
   <text x="340" y="411" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">20</text>
   <rect x="393" y="399" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="399" width="31.75" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.67×</text>
+  <rect x="393" y="399" width="32.82" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.86×</text>
   <rect x="609" y="399" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="399" width="29.62" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.29×</text>
+  <rect x="609" y="399" width="24.47" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">4.37×</text>
   <rect x="825" y="399" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="399" width="9.41" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.68×</text>
+  <rect x="825" y="399" width="11.03" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="411" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.97×</text>
   <text x="36" y="456" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O3</text>
   <text x="82" y="456" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Range up to 50 rows</text>
   <text x="340" y="456" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">20</text>
   <rect x="393" y="444" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="444" width="47.99" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.57×</text>
+  <rect x="393" y="444" width="57.18" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.21×</text>
   <rect x="609" y="444" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="444" width="59.98" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.71×</text>
+  <rect x="609" y="444" width="58.80" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.50×</text>
   <rect x="825" y="444" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="444" width="10.70" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.91×</text>
+  <rect x="825" y="444" width="13.83" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="456" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.47×</text>
   <text x="36" y="501" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O4</text>
   <text x="82" y="501" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Insert with 3 indexes</text>
   <text x="340" y="501" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="489" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="489" width="93.13" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">16.63×</text>
+  <rect x="393" y="489" width="96.71" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">17.27×</text>
   <rect x="609" y="489" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="489" width="95.93" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">17.13×</text>
+  <rect x="609" y="489" width="93.63" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">16.72×</text>
   <rect x="825" y="489" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="489" width="79.13" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">14.13×</text>
+  <rect x="825" y="489" width="81.20" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="501" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">14.50×</text>
   <text x="36" y="546" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O5</text>
   <text x="82" y="546" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Update indexed value</text>
   <text x="340" y="546" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="534" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="534" width="42.11" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.52×</text>
+  <rect x="393" y="534" width="43.12" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.70×</text>
   <rect x="609" y="534" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="534" width="47.99" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.57×</text>
+  <rect x="609" y="534" width="51.30" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.16×</text>
   <rect x="825" y="534" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="534" width="42.62" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.61×</text>
+  <rect x="825" y="534" width="44.24" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="546" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.90×</text>
   <text x="36" y="591" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O6</text>
   <text x="82" y="591" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Delete by key</text>
   <text x="340" y="591" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="579" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="579" width="72.24" height="12" rx="3" fill="#53e5c1" />
-  <text x="583" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">12.90×</text>
+  <rect x="393" y="579" width="75.49" height="12" rx="3" fill="#53e5c1" />
+  <text x="583" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">13.48×</text>
   <rect x="609" y="579" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="579" width="60.03" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.72×</text>
+  <rect x="609" y="579" width="67.93" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">12.13×</text>
   <rect x="825" y="579" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="579" width="59.02" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.54×</text>
+  <rect x="825" y="579" width="58.91" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="591" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.52×</text>
   <text x="36" y="636" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O7</text>
   <text x="82" y="636" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Bulk insert</text>
   <text x="340" y="636" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="middle">1</text>
   <rect x="393" y="624" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="393" y="624" width="5.21" height="12" rx="3" fill="#ffba76" />
-  <text x="583" y="636" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.93×</text>
+  <rect x="393" y="624" width="5.43" height="12" rx="3" fill="#ffba76" />
+  <text x="583" y="636" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.97×</text>
   <rect x="609" y="624" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="609" y="624" width="6.78" height="12" rx="3" fill="#53e5c1" />
-  <text x="799" y="636" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.21×</text>
+  <rect x="609" y="624" width="7.50" height="12" rx="3" fill="#53e5c1" />
+  <text x="799" y="636" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">1.34×</text>
   <rect x="825" y="624" width="112.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="825" y="624" width="12.94" height="12" rx="3" fill="#53e5c1" />
-  <text x="1015" y="636" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.31×</text>
+  <rect x="825" y="624" width="13.05" height="12" rx="3" fill="#53e5c1" />
+  <text x="1015" y="636" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2.33×</text>
 </svg>

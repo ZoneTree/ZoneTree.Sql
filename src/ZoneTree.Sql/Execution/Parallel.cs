@@ -535,19 +535,9 @@ internal sealed partial class ParallelAggregateOp : Operator
     while (buckets < workers)
       buckets <<= 1;
     // members[p][b]: the groups of partial p that fall in bucket b.
-    var members = new List<int>[partials.Length][];
+    var members = new int[partials.Length][][];
     ParallelScan.ForEach(workers, partials.Length, p =>
-    {
-      var groups = partials[p].Groups;
-      var of = new int[groups.Count];
-      groups.Buckets(buckets, of);
-      var lists = new List<int>[buckets];
-      for (var b = 0; b < buckets; ++b)
-        lists[b] = [];
-      for (var g = 0; g < of.Length; ++g)
-        lists[of[g]].Add(g);
-      members[p] = lists;
-    });
+        members[p] = partials[p].Groups.Buckets(buckets));
     var merged = new (GroupTable, AggregateState[])[buckets];
     var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewPartitionGroups(), serial.NewStates())).ToArray();
     var keyTypes = serial.Types.Take(serial.GroupByCount).ToArray();
@@ -556,20 +546,26 @@ internal sealed partial class ParallelAggregateOp : Operator
       var (table, states) = templates[b];
       // One batch per bucket, sized for its largest input and reused across partitions.
       var capacity = 0;
-      foreach (var lists in members)
-        capacity = Math.Max(capacity, lists[b].Count);
+      foreach (var partition in members)
+        capacity = Math.Max(capacity, partition[b].Length);
       capacity = Math.Min(capacity, DataChunk.DefaultCapacity);
       var keys = new DataChunk(keyTypes, capacity);
-      var sources = new int[capacity];
+      int[] batch = null;
       var targets = new int[capacity];
       for (var p = 0; p < partials.Length; ++p)
       {
         var rows = members[p][b];
         var partial = partials[p];
-        for (var start = 0; start < rows.Count; start += DataChunk.DefaultCapacity)
+        for (var start = 0; start < rows.Length; start += DataChunk.DefaultCapacity)
         {
-          var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - start);
-          rows.CopyTo(start, sources, 0, n);
+          var n = Math.Min(DataChunk.DefaultCapacity, rows.Length - start);
+          // Merge reads from index zero. Only later batches need a copy.
+          var sources = rows;
+          if (start > 0)
+          {
+            sources = batch ??= new int[capacity];
+            Array.Copy(rows, start, sources, 0, n);
+          }
           partial.Groups.Keys.Gather(sources.AsSpan(0, n), keys, keyTypes.Length);
           table.Assign(keys.Columns, n, targets);
           for (var a = 0; a < states.Length; ++a)

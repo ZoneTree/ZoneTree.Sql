@@ -23,7 +23,7 @@ internal sealed partial class GroupTable
         if (v.IsNull(i))
           groups[i] = nullGroup;
         else
-          groups[i] = longGroups.TryGetValue(v.I64[v.IsConstant ? 0 : i], out var g) ? g : -1;
+          groups[i] = slots.Length == 0 ? -1 : slots[FindSlot(v.I64[v.IsConstant ? 0 : i])] - 1;
       }
       return;
     }

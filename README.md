@@ -19,7 +19,7 @@ ACID transactions use **serializable isolation by default**.
 
 [Quick start](#quick-start) · [SQL docs](https://zonetree.dev/docs/sql/) · [Server docs](https://zonetree.dev/docs/server/) · [Benchmarks](#performance) · [SQL features](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell)
 
-[![Native throughput compared with SQLite. ZoneTree.Sql handled 5.67× as many primary key lookups, 16.63× as many individually committed inserts and 14.19× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
+[![Native throughput compared with SQLite. ZoneTree.Sql handled 5.86× as many primary key lookups, 17.27× as many individually committed inserts and 11.43× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
 
 On a 20-core machine, ZoneTree.Sql led SQLite in **32 of 33**
 [read and write comparisons](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
@@ -143,13 +143,13 @@ Linux x64. We used .NET 11 Release with Native AOT for the native API and ADO.NE
 
 ### Concurrent reads and writes
 
-With 20 readers, ZoneTree.Sql handled **13_354_166 primary key lookups per second** across a million
-profiles. A single writer committed **261_199 inserts per second** with three secondary indexes.
+With 20 readers, ZoneTree.Sql handled **14_039_028 primary key lookups per second** across a million
+profiles. A single writer committed **272_487 inserts per second** with three secondary indexes.
 Both engines used WAL with `synchronous=NORMAL`.
 
 At `synchronous=FULL`, ZoneTree.Sql lets concurrent commits share a disk sync. With 16 writers
-it committed **3_274 inserts per second** compared with SQLite’s **406**. With 16 clients transferring
-money between accounts, ZoneTree.Sql completed **171_073 transfers per second** at `NORMAL`.
+it committed **3_242 inserts per second** compared with SQLite’s **391**. With 16 clients transferring
+money between accounts, ZoneTree.Sql completed **154_159 transfers per second** at `NORMAL`.
 
 [Read and write results by API](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes) · [Concurrent transactions](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#concurrent-transactions)
 
@@ -171,14 +171,14 @@ With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **29_057_17
 
 ZoneTree.Sql’s vectorized engine processes rows in batches and can split joins, aggregates, sorts
 and window functions across cores. It led SQLite on **all ten analytical queries** with all 20 cores
-available. Grouping 2 million rows into ten buckets took **7.2 ms** in ZoneTree.Sql and **621.9 ms** in SQLite.
+available. Grouping 2 million rows into ten buckets took **6.7 ms** in ZoneTree.Sql and **608.7 ms** in SQLite.
 
-[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 89.0× at SF1 and 103.6× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
+[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 90.1× at SF1 and 142.4× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
 
 The TPC-H-derived workload scales from about 6 million line items at SF1 to 60 million at SF10.
-At SF1, the best times for the 22 queries add up to **908.0 ms** for ZoneTree.Sql and **80_848.2 ms**
-for SQLite. Excluding SQLite’s slowest query at each scale still gives speedups of **15.5×** and
-**23.5×**. These are project benchmarks with no official TPC-H score.
+At SF1, the best times for the 22 queries add up to **897.0 ms** for ZoneTree.Sql and **80_848.2 ms**
+for SQLite. Excluding SQLite’s slowest query at each scale still gives speedups of **15.6×** and
+**32.3×**. These are project benchmarks with no official TPC-H score.
 
 [Analytics](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics) · [All 22 queries at both scales](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#tpc-h-derived-queries) · [Reproduce the results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reproducing-the-results)
 

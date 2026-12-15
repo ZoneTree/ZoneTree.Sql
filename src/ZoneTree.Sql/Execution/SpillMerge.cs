@@ -1,5 +1,6 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -13,6 +14,40 @@ internal abstract class RowOrder
 /// <summary>A sort's order: its key columns from an offset, with directions, NULL placement and collations.</summary>
 internal sealed class KeyOrder(int offset, bool[] descending, bool[] nullsFirst, Collation[] collations) : RowOrder
 {
+  // A store keeps the same vectors for the whole run. Streamed blocks can
+  // introduce NULLs later, so only use this shortcut for in-memory runs.
+  public bool CanCacheKeys(List<MergeSource> sources)
+  {
+    if (descending.Length != 1)
+      return false;
+    foreach (var source in sources)
+    {
+      if (source is not StoreSource)
+        return false;
+      if (source.Columns == null)
+        continue;
+      var key = source.Columns[offset];
+      if (key.HasNulls || key.IsConstant || (key.I64 == null && key.F64 == null))
+        return false;
+    }
+    return true;
+  }
+
+  public ulong NumericKey(MergeSource source)
+  {
+    var key = source.Columns[offset];
+    ulong value;
+    if (key.I64 != null)
+      value = (ulong)key.I64[source.Row] ^ KeyTags.SignBit;
+    else
+    {
+      var real = key.F64[source.Row];
+      // Double.CompareTo orders NaN before every number, unlike the storage key.
+      value = double.IsNaN(real) ? 0 : KeyBuilder.OrderedDouble(real);
+    }
+    return descending[0] ? ~value : value;
+  }
+
   public override int Compare(Vector[] a, int ra, Vector[] b, int rb)
   {
     for (var k = 0; k < descending.Length; ++k)
@@ -124,7 +159,7 @@ internal sealed class StoreSource(ColumnStore store, int[] order, int count) : M
 }
 
 /// <summary>
-/// Merges sorted runs k ways through a heap. Ties go to the earlier run, so runs that hold
+/// Merges sorted runs with a tournament tree. Ties go to the earlier run, so runs that hold
 /// consecutive parts of the input, each sorted stably, merge into the stable order of the whole.
 /// </summary>
 internal sealed class RunMerger
@@ -133,44 +168,52 @@ internal sealed class RunMerger
 
   readonly RowOrder order;
 
-  readonly int[] heap;
+  // Leaves are in run order. Each internal node holds the earlier of its two
+  // children, so advancing a run costs one comparison per level. -1 means empty.
+  readonly int[] winners;
 
-  int size;
+  readonly int firstLeaf;
+
+  // Read a numeric key once when its run advances instead of chasing the row
+  // through the store again at every level of the tree.
+  readonly ulong[] keys;
 
   public RunMerger(List<MergeSource> sources, RowOrder order)
   {
     this.sources = sources;
     this.order = order;
-    heap = new int[sources.Count];
+    firstLeaf = 1;
+    while (firstLeaf < sources.Count)
+      firstLeaf <<= 1;
+    winners = new int[firstLeaf * 2];
+    Array.Fill(winners, -1, firstLeaf, firstLeaf);
     for (var s = 0; s < sources.Count; ++s)
-    {
       if (sources[s].MoveNext())
-        heap[size++] = s;
-    }
-    for (var i = size / 2 - 1; i >= 0; --i)
-      Down(i);
-  }
-
-  bool Less(int a, int b)
-  {
-    var sa = sources[a];
-    var sb = sources[b];
-    var c = order.Compare(sa.Columns, sa.Row, sb.Columns, sb.Row);
-    return c != 0 ? c < 0 : a < b;
-  }
-
-  void Down(int i)
-  {
-    while (true)
+        winners[firstLeaf + s] = s;
+    if (sources.Count > 1 && order is KeyOrder keyOrder && keyOrder.CanCacheKeys(sources))
     {
-      var l = 2 * i + 1;
-      if (l >= size)
-        return;
-      var m = l + 1 < size && Less(heap[l + 1], heap[l]) ? l + 1 : l;
-      if (!Less(heap[m], heap[i]))
-        return;
-      (heap[i], heap[m]) = (heap[m], heap[i]);
-      i = m;
+      keys = new ulong[sources.Count];
+      for (var s = 0; s < sources.Count; ++s)
+        if (winners[firstLeaf + s] >= 0)
+          keys[s] = keyOrder.NumericKey(sources[s]);
+    }
+    for (var i = firstLeaf - 1; i > 0; --i)
+      Update(i);
+  }
+
+  void Update(int i)
+  {
+    var a = winners[2 * i];
+    var b = winners[2 * i + 1];
+    if (a < 0 || b < 0)
+      winners[i] = a < 0 ? b : a;
+    else if (keys != null)
+      winners[i] = keys[a] <= keys[b] ? a : b;
+    else
+    {
+      var sa = sources[a];
+      var sb = sources[b];
+      winners[i] = order.Compare(sa.Columns, sa.Row, sb.Columns, sb.Row) <= 0 ? a : b;
     }
   }
 
@@ -178,7 +221,7 @@ internal sealed class RunMerger
   public long Skip(long count)
   {
     long skipped = 0;
-    while (skipped < count && size > 0)
+    while (skipped < count && winners[1] >= 0)
     {
       Advance();
       ++skipped;
@@ -188,22 +231,26 @@ internal sealed class RunMerger
 
   void Advance()
   {
-    var s = heap[0];
+    var s = winners[1];
+    var leaf = firstLeaf + s;
     if (!sources[s].MoveNext())
     {
       sources[s].Release();
-      heap[0] = heap[--size];
+      winners[leaf] = -1;
     }
-    Down(0);
+    else if (keys != null)
+      keys[s] = ((KeyOrder)order).NumericKey(sources[s]);
+    for (var i = leaf / 2; i > 0; i >>= 1)
+      Update(i);
   }
 
   /// <summary>Copies the next rows, up to max, into the first width columns of output; returns their count.</summary>
   public int Fill(DataChunk output, int width, int max)
   {
     var n = 0;
-    while (n < max && size > 0)
+    while (n < max && winners[1] >= 0)
     {
-      var source = sources[heap[0]];
+      var source = sources[winners[1]];
       for (var c = 0; c < width; ++c)
         output.Columns[c].CopyRow(source.Columns[c], source.Row, n);
       ++n;
