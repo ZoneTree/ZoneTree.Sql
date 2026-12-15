@@ -159,11 +159,11 @@ ZoneTree.Sql had lower median latency on **all 24 warm queries**, both with prep
 and with ad hoc SQL. Results matched across **191 inputs**. Both engines used compacted databases,
 and ZoneTree.Sql used its default parallelism.
 
-[![Prepared query speedups over SQLite, from 1.1× for filtering salaries to 36.4× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
+[![Prepared query speedups over SQLite, from 1.3× for customer payments to 41.8× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
 
-Grouping **609_283 order lines** by product took **4.76 ms** in ZoneTree.Sql and **173.18 ms** in SQLite.
-With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **29_057_174 lookups per second**,
-11.9× SQLite’s throughput.
+Grouping **609_283 order lines** by product took **4.57 ms** in ZoneTree.Sql and **191.35 ms** in SQLite.
+With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **30_825_497 lookups per second**,
+13.5× SQLite’s throughput.
 
 [Queries, timings and allocations](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md) · [SQL import results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md)
 
