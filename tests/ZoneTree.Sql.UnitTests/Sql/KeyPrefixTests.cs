@@ -8,6 +8,46 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class KeyPrefixTests : SqlTestBase
 {
+  [TestCase("ASC")]
+  [TestCase("DESC")]
+  public void LeadingIntegerProjectionPreservesSignWidthAndRangeBounds(string direction)
+  {
+    long[] ids = [long.MinValue, -65536, -256, -1, 0, 1, 255, 256, 65535, 65536, 16777215, 16777216,
+        4294967295, 4294967296, 1099511627775, 1099511627776, long.MaxValue];
+    Exec($"CREATE TABLE k (id INT, sub TEXT, payload TEXT, PRIMARY KEY (id {direction}, sub))");
+    foreach (var id in ids)
+      Exec("INSERT INTO k VALUES (?, ?, ?)", id, new string('x', 40), "payload");
+    Check();
+    Database.Checkpoint();
+    Check();
+
+    void Check()
+    {
+      Assert.That(Query("SELECT id FROM k ORDER BY id"), Is.EqualTo(string.Join("\n", ids)));
+      Assert.That(Query("SELECT id FROM k ORDER BY id DESC LIMIT 10"), Is.EqualTo(string.Join("\n", ids.Reverse().Take(10))));
+      Assert.That(Query("SELECT id FROM k WHERE id BETWEEN ? AND ? ORDER BY id", -256, 65536),
+          Is.EqualTo(string.Join("\n", ids.Where(x => x >= -256 && x <= 65536))));
+    }
+  }
+
+  [Test]
+  public void NullableIntegerAndTemporalIndexKeysMatchStoredColumns()
+  {
+    Exec("CREATE TABLE k (id INT PRIMARY KEY, a INT, b DATE, c TIMESTAMP, d TIME)");
+    Exec("CREATE INDEX k_abc ON k (a DESC, b, c, d)");
+    for (var i = 1; i <= 180; ++i)
+    {
+      if (i % 3 == 0)
+        Exec("INSERT INTO k VALUES (?, NULL, NULL, NULL, NULL)", i);
+      else
+        Exec("INSERT INTO k VALUES (?, ?, ?, ?, ?)", i, i, new DateOnly(2000, 1, 1), new DateTime(2001, 4, 3), new TimeOnly(2, 1));
+    }
+    const string sql = "SELECT a, b, c, d, id FROM k ORDER BY a DESC, b, c, d, id";
+    var indexed = Query(sql);
+    Exec("DROP INDEX k_abc");
+    Assert.That(indexed, Is.EqualTo(Query(sql)));
+  }
+
   [Test]
   public void PrefixesKeepTheKeyOrder()
   {

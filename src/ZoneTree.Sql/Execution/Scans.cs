@@ -403,13 +403,14 @@ internal sealed class TableScanOp : Operator
     Types = [.. types];
     anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
     // Resolve fixed-width fields once, optionally alongside a leading integer key.
-    if (!emitRowRefs && anyStoredNeeded)
+    if (!emitRowRefs)
     {
       var first = table.Key[0];
       if (first.Ordinal >= 0 && needed[first.Ordinal] && first.Collation == Collation.Binary &&
-          Types[first.Ordinal] == SqlType.Integer)
+          Types[first.Ordinal] == SqlType.Integer && (anyStoredNeeded || needed.Count(n => n) == 1))
         leadingInteger = first.Ordinal;
-      fixedColumns = FixedColumns();
+      if (anyStoredNeeded)
+        fixedColumns = FixedColumns();
     }
   }
 
@@ -640,7 +641,7 @@ internal sealed class TableScanOp : Operator
     // Keep the first field in locals so a single-column scan needs no per-row lookup.
     var firstSlot = fixedColumns == null ? -1 : fixedColumns[0].Slot;
     var firstVector = fixedColumns == null ? null : output.Columns[fixedColumns[0].Ordinal];
-    var leading = fixedColumns != null && leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
+    var leading = leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
     var canSkip = topSlot >= 0 || Comparisons != null;
     // A finite cache budget needs the per-row byte accounting in the regular loop.
     var readInt64 = !canSkip && leading == null && fixedColumns is { Length: 1 } &&
@@ -667,7 +668,18 @@ internal sealed class TableScanOp : Operator
         if (StoreKey.Compare(in keys[0], in upper) >= 0)
           first = 1;
       }
-      if (readInt64)
+      if (!canSkip && !anyStoredNeeded && leading != null)
+      {
+        // Only the leading key is projected. The iterator has already applied
+        // visibility and bounds. Still charge cached values to the scan budget.
+        for (; first < read; ++first)
+        {
+          if (iteratorContributes)
+            cachedBytes += values[first].Length + 16;
+          leading[n++] = codec.LeadingInteger(in keys[first]);
+        }
+      }
+      else if (readInt64)
       {
         var copied = table.Layout.ReadInt64Column(values.AsSpan(first, read - first), firstSlot, firstVector.I64.AsSpan(n));
         first += copied;

@@ -192,7 +192,20 @@ internal sealed class TableCodec
   }
 
   /// <summary>Reads just the first integer after the table's storage id.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public long LeadingInteger(in StoreKey key)
+  {
+    // The storage id and a small ascending positive key often fit in the first
+    // big-endian word. The tag gives the number of bytes following it.
+    var prefix = 1 + Math.Abs((int)(key.P0 >> 56) - KeyTags.IntegerZero);
+    var word = key.P0 << (prefix * 8);
+    var width = (int)(word >> 56) - KeyTags.IntegerZero;
+    if (width > 0 && prefix + 1 + width <= sizeof(ulong))
+      return (long)((word << 8) >> ((sizeof(ulong) - width) * 8));
+    return ReadLeadingInteger(in key);
+  }
+
+  long ReadLeadingInteger(in StoreKey key)
   {
     var bytes = KeyBytes(in key, out var length);
     var reader = new KeyReader(bytes, 0, length);
@@ -480,12 +493,32 @@ internal sealed class TableCodec
         continue;
       }
       var type = Table.Columns[c.Ordinal].Type;
+      var vector = output.Columns[c.Ordinal];
+      // These key types already have the vector's physical representation. Nullable
+      // index entries still go through the typed NULL path below.
+      if (vector.I64 != null && !reader.PeekIsNull())
+      {
+        vector.SetNotNull(row);
+        switch (type)
+        {
+          case SqlType.Integer:
+            vector.I64[row] = reader.ReadInt64();
+            continue;
+          case SqlType.Date:
+            vector.I64[row] = reader.ReadDate();
+            continue;
+          case SqlType.Timestamp:
+          case SqlType.Time:
+            vector.I64[row] = reader.ReadTicks();
+            continue;
+        }
+      }
       var v = reader.Read(type);
       if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
       else if (type == SqlType.Decimal)
         v = DecimalScale.Restore(in v, DecimalScales[c.Ordinal]);
-      output.Columns[c.Ordinal].Set(row, in v);
+      vector.Set(row, in v);
     }
   }
 
@@ -510,26 +543,7 @@ internal sealed class TableCodec
         columns[Table.RowidColumn].I64[row] = rowid;
     }
     else
-    {
-      var shortKey = key.Long == null;
-      var keyColumns = Table.Key;
-      for (var k = 0; k < keyColumns.Length; ++k)
-      {
-        var ordinal = keyColumns[k].Ordinal;
-        if (!needed[ordinal] || keyColumns[k].Collation != Collation.Binary)
-        {
-          reader.Skip();
-          continue;
-        }
-        var type = Table.Columns[ordinal].Type;
-        var v = reader.Read(type);
-        if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
-          v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
-        else if (type == SqlType.Decimal)
-          v = DecimalScale.Restore(in v, DecimalScales[ordinal]);
-        columns[ordinal].Set(row, in v);
-      }
-    }
+      DecodeKeyColumns(ref reader, Table.Key, key.Long == null, chunk, row, needed);
     if (!anyStoredNeeded)
       return;
     var layout = LayoutOf(value, out var header);
