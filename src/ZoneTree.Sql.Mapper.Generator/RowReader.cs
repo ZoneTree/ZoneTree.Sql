@@ -1,3 +1,4 @@
+#nullable enable
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -16,7 +17,7 @@ static class RowReader
     internal readonly string? Property = property;
   }
 
-  static bool Open(ITypeSymbol type) => type is ITypeParameterSymbol ||
+  internal static bool Open(ITypeSymbol type) => type is ITypeParameterSymbol ||
     type is INamedTypeSymbol n && (n.TypeArguments.Any(Open) || n.ContainingType != null && Open(n.ContainingType));
 
   static string Name(IPropertySymbol? property, string fallback)
@@ -24,6 +25,18 @@ static class RowReader
     var attribute = property?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ColumnAttribute);
     return attribute?.ConstructorArguments.FirstOrDefault().Value as string ?? fallback;
   }
+
+  internal static IEnumerable<(IPropertySymbol Property, string Name)> Properties(INamedTypeSymbol model)
+  {
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    for (var current = model; current != null; current = current.BaseType)
+      foreach (var member in current.GetMembers().OfType<IPropertySymbol>())
+        if (!member.IsStatic && !member.IsIndexer && seen.Add(member.Name))
+          yield return (member, Name(member, member.Name));
+  }
+
+  internal static bool Ignored(IPropertySymbol property) =>
+    property.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == IgnoreAttribute);
 
   static List<Field> Fields(ITypeSymbol symbol, Compilation compilation)
   {
@@ -45,11 +58,7 @@ static class RowReader
     if (ctor == null || ctor.Parameters.Any(p => p.RefKind != RefKind.None))
       throw new NotSupportedException("provide one accessible constructor or an accessible parameterless constructor");
 
-    var properties = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
-    for (var current = model; current != null; current = current.BaseType)
-      foreach (var member in current.GetMembers().OfType<IPropertySymbol>())
-        if (!member.IsStatic && !member.IsIndexer && !properties.ContainsKey(member.Name))
-          properties.Add(member.Name, member);
+    var properties = Properties(model).ToDictionary(p => p.Property.Name, p => p.Property, StringComparer.OrdinalIgnoreCase);
 
     var fields = new List<Field>();
     foreach (var parameter in ctor.Parameters)
@@ -60,8 +69,7 @@ static class RowReader
     }
     foreach (var property in properties.Values.OrderBy(p => p.Name, StringComparer.Ordinal))
     {
-      if (property.SetMethod == null || !Accessible(property.SetMethod) ||
-          property.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == IgnoreAttribute)) continue;
+      if (property.SetMethod == null || !Accessible(property.SetMethod) || Ignored(property)) continue;
       fields.Add(new Field(Name(property, property.Name), property.Type, property.Name));
     }
     if (fields.Count == 0)
@@ -71,7 +79,7 @@ static class RowReader
     return fields;
   }
 
-  static ITypeSymbol Underlying(ITypeSymbol type) =>
+  internal static ITypeSymbol Underlying(ITypeSymbol type) =>
     type is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : type;
 
   // Expressions use only native getters. In particular a UUID, timestamp or date
@@ -101,6 +109,8 @@ static class RowReader
     };
   }
 
+  internal static bool Scalar(ITypeSymbol type) => Getter(type, "0").Read != null;
+
   public static string Generate(ITypeSymbol symbol, string type, Compilation compilation)
   {
     if (Open(symbol))
@@ -109,25 +119,30 @@ static class RowReader
         symbol is INamedTypeSymbol { IsFileLocal: true })
       throw new NotSupportedException("the result type must be accessible from generated code in this assembly");
 
-    bool scalar = Getter(symbol, "0").Read != null;
-    var fields = scalar ? new List<Field> { new("value", symbol, null) } : Fields(symbol, compilation);
+    bool scalar = Scalar(symbol);
+    bool tuple = symbol.IsTupleType;
+    var fields = scalar ? new List<Field> { new("value", symbol, null) }
+      : tuple ? ((INamedTypeSymbol)symbol).TupleElements.Select(e => new Field(e.Name, e.Type, null)).ToList()
+      : Fields(symbol, compilation);
     var code = new StringBuilder();
-    if (!scalar)
+    if (!scalar && !tuple)
       for (int i = 0; i < fields.Count; i++) code.AppendLine($"    int c{i};");
     code.AppendLine("    public void Bind(Statement statement)");
     code.AppendLine("    {");
     if (scalar)
       code.AppendLine("      if (statement.ColumnCount != 1) throw new InvalidOperationException(\"A scalar query requires exactly one column.\");");
+    if (tuple)
+      code.AppendLine($"      if (statement.ColumnCount != {fields.Count}) throw new InvalidOperationException(\"The tuple requires exactly {fields.Count} columns.\");");
     var args = new List<string>();
     var setters = new List<string>();
     for (int i = 0; i < fields.Count; ++i)
     {
       var field = fields[i];
-      var index = scalar ? "0" : $"c{i}";
+      var index = scalar || tuple ? $"{i}" : $"c{i}";
       var (sql, read) = Getter(field.Type, index);
       if (read == null)
         throw new NotSupportedException($"column '{field.Name}' uses unsupported type '{field.Type}'");
-      if (!scalar)
+      if (!scalar && !tuple)
         code.AppendLine($"      {index} = Ordinal(statement, {SymbolDisplay.FormatLiteral(field.Name, true)});");
       code.AppendLine($"      CheckType(statement, {index}, SqlType.{sql});");
       bool optional = field.Type.IsReferenceType
@@ -139,7 +154,7 @@ static class RowReader
       else args.Add(value);
     }
     code.AppendLine("    }");
-    var expression = scalar ? args[0] : $"new {type}({string.Join(", ", args)})";
+    var expression = scalar ? args[0] : tuple ? $"({string.Join(", ", args)})" : $"new {type}({string.Join(", ", args)})";
     if (setters.Count > 0) expression += " { " + string.Join(", ", setters) + " }";
     code.AppendLine($"    public {type} Read(Statement statement) => {expression};");
     return code.ToString();

@@ -1,4 +1,7 @@
+#if !NETSTANDARD2_0
 using System.Collections.Frozen;
+using AsciiChar = System.Char;
+#endif
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -198,7 +201,11 @@ internal enum Keyword : byte
 
 internal static class KeywordTable
 {
+#if NETSTANDARD2_0
+  static readonly Dictionary<string, Keyword> Lookup;
+#else
   static readonly FrozenDictionary<string, Keyword>.AlternateLookup<ReadOnlySpan<char>> Lookup;
+#endif
 
   static readonly bool[] Reserved;
 
@@ -228,7 +235,11 @@ internal static class KeywordTable
   static KeywordTable()
   {
     var entries = new Dictionary<string, Keyword>(StringComparer.OrdinalIgnoreCase);
+#if NETSTANDARD2_0
+    foreach (var keyword in (Keyword[])Enum.GetValues(typeof(Keyword)))
+#else
     foreach (var keyword in Enum.GetValues<Keyword>())
+#endif
     {
       if (keyword == Keyword.None)
         continue;
@@ -241,8 +252,12 @@ internal static class KeywordTable
       };
       entries[text] = keyword;
     }
+#if NETSTANDARD2_0
+    Lookup = entries;
+#else
     Lookup = entries.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase)
         .GetAlternateLookup<ReadOnlySpan<char>>();
+#endif
     Reserved = new bool[(int)Keyword.Without + 1];
     for (var i = 1; i < Reserved.Length; ++i)
       Reserved[i] = true;
@@ -255,7 +270,11 @@ internal static class KeywordTable
   {
     if (text.Length < 2 || text.Length > 17)
       return Keyword.None;
+#if NETSTANDARD2_0
+    return Lookup.TryGetValue(text.ToString(), out var keyword) ? keyword : Keyword.None;
+#else
     return Lookup.TryGetValue(text, out var keyword) ? keyword : Keyword.None;
+#endif
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -319,7 +338,7 @@ internal static class Lexer
   public static List<Token> Tokenize(ReadOnlySpan<char> sql, List<Token> tokens = null, int offset = 0)
   {
     // A long literal or comment can occupy most of the text. Grow with the actual token count.
-    tokens ??= new List<Token>(Math.Clamp((sql.Length - offset) / 4, 16, ReusableTokenCapacity));
+    tokens ??= new List<Token>(Math.Min(ReusableTokenCapacity, Math.Max(16, (sql.Length - offset) / 4)));
     tokens.Clear();
     var n = sql.Length;
     var i = offset;
@@ -363,7 +382,7 @@ internal static class Lexer
         case '/':
           if (i + 1 < n && sql[i + 1] == '*')
           {
-            var close = sql[(i + 2)..].IndexOf("*/", StringComparison.Ordinal);
+            var close = sql.Slice(i + 2).IndexOf("*/".AsSpan());
             i = close < 0 ? n : i + 4 + close;
             continue;
           }
@@ -471,7 +490,7 @@ internal static class Lexer
           }
           continue;
         case '.':
-          if (i + 1 < n && char.IsAsciiDigit(sql[i + 1]))
+          if (i + 1 < n && AsciiChar.IsAsciiDigit(sql[i + 1]))
           {
             i = Number(sql, i, tokens);
             continue;
@@ -501,7 +520,7 @@ internal static class Lexer
           }
         case '[':
           {
-            var close = sql[(i + 1)..].IndexOf(']');
+            var close = sql.Slice(i + 1).IndexOf(']');
             if (close < 0)
               throw Unrecognized(sql, i, n);
             close += i + 1;
@@ -512,7 +531,7 @@ internal static class Lexer
         case '?':
           {
             var start = i++;
-            while (i < n && char.IsAsciiDigit(sql[i]))
+            while (i < n && AsciiChar.IsAsciiDigit(sql[i]))
               ++i;
             tokens.Add(new Token(TokenKind.Parameter, Keyword.None, start, i));
             continue;
@@ -530,7 +549,7 @@ internal static class Lexer
             continue;
           }
       }
-      if (char.IsAsciiDigit(c))
+      if (AsciiChar.IsAsciiDigit(c))
       {
         i = Number(sql, i, tokens);
         continue;
@@ -563,21 +582,21 @@ internal static class Lexer
   static SqlSyntaxException Unrecognized(ReadOnlySpan<char> sql, int start, int end)
   {
     end = Math.Min(end, sql.Length);
-    return SqlErrors.Create(sql, $"unrecognized token: \"{sql[start..end]}\"", start);
+    return SqlErrors.Create(sql, $"unrecognized token: \"{sql.Slice(start, end - start).ToString()}\"", start);
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static bool IsIdentifierStart(char c) => char.IsAsciiLetter(c) || c == '_' || c >= 0x80;
+  static bool IsIdentifierStart(char c) => AsciiChar.IsAsciiLetter(c) || c == '_' || c >= 0x80;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static bool IsIdentifierPart(char c) =>
-      char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$' || c >= 0x80;
+      AsciiChar.IsAsciiLetterOrDigit(c) || c == '_' || c == '$' || c >= 0x80;
 
   static bool IsHex(ReadOnlySpan<char> text)
   {
     foreach (var c in text)
     {
-      if (!char.IsAsciiHexDigit(c))
+      if (!AsciiChar.IsAsciiHexDigit(c))
         return false;
     }
     return true;
@@ -589,7 +608,7 @@ internal static class Lexer
     var i = start + 1;
     while (true)
     {
-      var close = sql[i..].IndexOf(quote);
+      var close = sql.Slice(i).IndexOf(quote);
       if (close < 0)
         throw Unrecognized(sql, start, sql.Length);
       close += i;
@@ -607,21 +626,21 @@ internal static class Lexer
     var n = sql.Length;
     var start = i;
     var kind = TokenKind.Integer;
-    if (sql[i] == '0' && i + 2 < n && (sql[i + 1] == 'x' || sql[i + 1] == 'X') && char.IsAsciiHexDigit(sql[i + 2]))
+    if (sql[i] == '0' && i + 2 < n && (sql[i + 1] == 'x' || sql[i + 1] == 'X') && AsciiChar.IsAsciiHexDigit(sql[i + 2]))
     {
       i += 2;
-      while (i < n && char.IsAsciiHexDigit(sql[i]))
+      while (i < n && AsciiChar.IsAsciiHexDigit(sql[i]))
         ++i;
     }
     else
     {
-      while (i < n && char.IsAsciiDigit(sql[i]))
+      while (i < n && AsciiChar.IsAsciiDigit(sql[i]))
         ++i;
       if (i < n && sql[i] == '.')
       {
         kind = TokenKind.Real;
         ++i;
-        while (i < n && char.IsAsciiDigit(sql[i]))
+        while (i < n && AsciiChar.IsAsciiDigit(sql[i]))
           ++i;
       }
       if (i < n && (sql[i] == 'e' || sql[i] == 'E'))
@@ -629,11 +648,11 @@ internal static class Lexer
         var j = i + 1;
         if (j < n && (sql[j] == '+' || sql[j] == '-'))
           ++j;
-        if (j < n && char.IsAsciiDigit(sql[j]))
+        if (j < n && AsciiChar.IsAsciiDigit(sql[j]))
         {
           kind = TokenKind.Real;
           i = j;
-          while (i < n && char.IsAsciiDigit(sql[i]))
+          while (i < n && AsciiChar.IsAsciiDigit(sql[i]))
             ++i;
         }
       }
@@ -653,9 +672,10 @@ internal static class Lexer
   public static string UnquoteString(string sql, in Token token)
   {
     var inner = sql.AsSpan(token.Start + 1, token.Length - 2);
-    return inner.Contains('\'') ? inner.ToString().Replace("''", "'") : inner.ToString();
+    return inner.IndexOf('\'') >= 0 ? inner.ToString().Replace("''", "'") : inner.ToString();
   }
 
+#if !NETSTANDARD2_0
   /// <summary>Encodes the literal directly into the stored UTF-8 bytes, collapsing doubled quotes.</summary>
   public static byte[] UnquoteStringUtf8(ReadOnlySpan<char> inner)
   {
@@ -672,6 +692,7 @@ internal static class Lexer
     return bytes;
   }
 
+#endif
   /// <summary>The name of a quoted identifier.</summary>
   public static string UnquoteIdentifier(string sql, in Token token)
   {
@@ -679,11 +700,16 @@ internal static class Lexer
     var inner = sql.AsSpan(token.Start + 1, token.Length - 2);
     if (quote == '[')
       return inner.ToString();
-    return inner.Contains(quote)
+    return inner.IndexOf(quote) >= 0
         ? inner.ToString().Replace(new string(quote, 2), quote.ToString())
         : inner.ToString();
   }
 
   public static byte[] DecodeBlob(string sql, in Token token) =>
+#if NETSTANDARD2_0
+      // The lexer already validated every hex digit. The analyzer needs only the syntax.
+      Array.Empty<byte>();
+#else
       Convert.FromHexString(sql.AsSpan(token.Start + 2, token.Length - 3));
+#endif
 }

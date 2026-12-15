@@ -5,12 +5,14 @@
     <IsPackable>false</IsPackable>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <Nullable>enable</Nullable>
+    <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
-    <Compile Remove="Queries.cs" />
-    <EmbeddedResource Include="Queries.cs" LogicalName="Queries.cs" />
+    <!-- Use the engine's grammar in the compiler without loading the engine into Roslyn. -->
+    <Compile Include="../ZoneTree.Sql/Parsing/*.cs" Exclude="../ZoneTree.Sql/Parsing/SqlNodes.cs" Link="Parsing/%(Filename)%(Extension)" />
+    <Compile Remove="Queries.cs;Commands.cs;Multiple.cs" />
+    <EmbeddedResource Include="Queries.cs;Commands.cs;Multiple.cs" LogicalName="%(Filename)%(Extension)" />
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md;AnalyzerReleases.Unshipped.md" />
   </ItemGroup>
 </Project>

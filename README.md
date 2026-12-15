@@ -74,8 +74,9 @@ Typed getters and binders avoid boxing. `GetUtf8` lets you read text without all
 
 ### Source-generated mapping
 
-[ZoneTree.Sql.Mapper](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) maps query results to records, classes, structs and scalar
-values. It uses the native API directly and runs under Native AOT without runtime reflection.
+[ZoneTree.Sql.Mapper](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) generates typed parameter binders and row readers at build time.
+It checks constant SQL for syntax and argument mistakes, uses the native API directly
+and runs under Native AOT without runtime reflection.
 Add the `ZoneTree.Sql.Mapper` package and import `ZoneTree.Sql.Mapper` to query the shop above.
 
 ```csharp
@@ -88,8 +89,9 @@ foreach (var product in products)
 public record Product(string Sku, long Stock, decimal Price);
 ```
 
-The same methods work on a ZoneTree.Sql.Server client session. See the
-[mapper guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) for asynchronous queries, streaming and prepared statements.
+The same methods work on a ZoneTree.Sql.Server client session. The
+[mapper guide](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/mapper.md) covers typed bulk writes,
+tuple projections, multiple result sets, streaming and prepared statements.
 
 ### ADO.NET and Dapper
 

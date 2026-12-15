@@ -40,6 +40,156 @@ public class MapperTests
   const string SampleInsert = "INSERT INTO samples VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
   static readonly DateTime Now = new(2026, 12, 15, 20, 33, 45, 123);
 
+  public readonly record struct Filter(decimal Min);
+  public sealed class Change
+  {
+    [Column("customer")]
+    public int CustomerId { get; set; }
+    public string? Name { get; init; }
+    public int? Rank { get; init; }
+    public State? Status { get; set; }
+    [NotMapped] public int Unused => throw new InvalidOperationException();
+  }
+
+  [Test]
+  public void PreparedTupleAndStructBindingDoNotBoxValues()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.Execute("CREATE TABLE scores(id INTEGER PRIMARY KEY, points INTEGER)");
+    session.Execute("INSERT INTO scores VALUES (1, 42)");
+    const string sql = "SELECT id, points FROM scores WHERE id = @Id";
+    using var statement = session.Prepare(sql);
+    statement.Bind(1, 1);
+    var item = new Score(1, 42);
+    // Older native libraries create a statement for each session-level call.
+    bool leased = typeof(ZoneTreeSqlSession).GetMethod("LeaseStatement") != null;
+    long Read()
+    {
+      long points = statement.QuerySingle<(long, long)>().Item2;
+      if (leased)
+      {
+        points += session.QuerySingle<(long, long)>(sql, item).Item2;
+        points += session.QuerySingleAsync<(long, long)>(sql, item).Result.Item2;
+      }
+      return points;
+    }
+    for (int i = 0; i < 100; ++i) Read();
+    long least = long.MaxValue;
+    for (int sample = 0; sample < 3; ++sample)
+    {
+      long total = 0;
+      var before = GC.GetAllocatedBytesForCurrentThread();
+      for (int i = 0; i < 100; ++i) total += Read();
+      least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+      Assert.That(total, Is.EqualTo(leased ? 12_600 : 4_200));
+    }
+    Assert.That(least, Is.Zero);
+  }
+
+  [Test]
+  public void BatchesHandleNullsInputShapesAndCollectionExpressions()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand("CREATE TABLE amounts (n INTEGER)");
+    const string sql = "INSERT INTO amounts VALUES (?1)";
+    Assert.That(session.ExecuteMany(sql, [1, 2]), Is.EqualTo(2));
+    Assert.That(session.ExecuteMany<int?>(sql, [null, 4]), Is.EqualTo(2));
+    Assert.That(session.Query<int?>("SELECT n FROM amounts ORDER BY rowid"), Is.EqualTo(new int?[] {1, 2, null, 4}));
+    var wrong = "INSERT INTO amounts VALUES (?2)";
+    Assert.Throws<ArgumentException>(() => session.ExecuteMany(wrong, new[] { 1 }));
+    Assert.Throws<ArgumentOutOfRangeException>(() => session.ExecuteMany(sql, new[] { 1 }, batchSize: 0));
+    Assert.Throws<ArgumentNullException>(() => session.ExecuteMany("INSERT INTO amounts VALUES (@Id)", new Customer[] { null! }));
+    Assert.That(session.QuerySingle<long>("SELECT COUNT(*) FROM amounts"), Is.EqualTo(4));
+  }
+
+  [Test]
+  public async Task BindsNamedParametersAndReadsPositionalTuples()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var change = new Change { CustomerId = 1, Name = null, Status = State.Active };
+    const string read = "SELECT :STATUS, @customer, $Rank, @Name, @customer";
+    var result = session.QuerySingle<(State Mode, int Id, int? Rank, string? Name, long Copy)>(read, change);
+    Assert.That(result, Is.EqualTo((State.Active, 1, (int?)null, (string?)null, 1L)));
+    change.Status = null;
+    Assert.That(await session.QuerySingleAsync<State?>("SELECT @status", change), Is.Null);
+    var pair = await session.QueryFirstAsync<(int, int)>("SELECT @customer, @customer", CancellationToken.None, change);
+    Assert.That(pair, Is.EqualTo((1, 1)));
+    var rows = new List<(int Key, int Value)>();
+    session.QueryInto("SELECT @customer, 2", rows, change);
+    Assert.That(rows.Single(), Is.EqualTo((1, 2)));
+    await session.QueryIntoAsync("SELECT @customer, 3", rows, change);
+    Assert.That(rows.Single(), Is.EqualTo((1, 3)));
+    Assert.That(session.QuerySingle<(int, int)>("SELECT ?1, ?2", (3, 4)), Is.EqualTo((3, 4)));
+    Assert.That(session.QuerySingle<(int, int, int, int, int, int, int, int)>(
+      "SELECT 1, 2, 3, 4, 5, 6, 7, 8").Item8, Is.EqualTo(8));
+    Assert.Throws<InvalidOperationException>(() => session.Query<(int, long)>("SELECT 1"));
+    Assert.Throws<InvalidOperationException>(() => session.Query<(int, long)>("SELECT 1, NULL"));
+    Assert.Throws<InvalidOperationException>(() => session.Query<(int, long)>("SELECT 1, '2'"));
+    var missing = "SELECT @Unused";
+    Assert.Throws<ArgumentException>(() => session.Query<int>(missing, change));
+    var unnamed = "SELECT ?1";
+    Assert.Throws<ArgumentException>(() => session.Query<int>(unnamed, change));
+  }
+
+  [Test]
+  public async Task BatchReusesTypedStatementsAndRespectsCallerTransaction()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    const string insert = "INSERT INTO customers (balance, name, id) VALUES (@balance, @name, @id)";
+    var customers = new[] { new Customer(1, "Alice", 25m), new Customer(2, "Bob", 105m) };
+    Assert.That(session.ExecuteMany(insert, customers), Is.EqualTo(2));
+    Assert.That(session.ExecuteMany(insert, Array.Empty<Customer>()), Is.Zero);
+    Assert.That(session.ExecuteCommand(insert, new Customer(3, "Cat", 25m)), Is.EqualTo(1));
+    Assert.That(await session.ExecuteCommandAsync(insert, new Customer(4, "Don", 1m)), Is.EqualTo(1));
+    Assert.That(session.Query<Customer>("SELECT * FROM customers WHERE balance > @min", new Filter(100m)).Single(),
+      Is.EqualTo(customers[1]));
+    var updates = new List<(decimal Price, int Id)> { (100m, 1), (200m, 2), (300m, 99) };
+    Assert.That(await session.ExecuteManyAsync("UPDATE customers SET balance = ?1 WHERE id = ?2", updates), Is.EqualTo(2));
+    const string delete = "DELETE FROM customers WHERE id = ?1";
+    using var cancel = new CancellationTokenSource();
+    cancel.Cancel();
+    Assert.CatchAsync<OperationCanceledException>(async () =>
+      await session.ExecuteManyAsync(delete, new[] { 1, 2 }, cancel.Token));
+    session.Execute("BEGIN");
+    Assert.That(session.ExecuteMany(delete, new[] { 1, 2 }), Is.EqualTo(2));
+    Assert.Throws<ZoneTreeSqlException>(() => session.ExecuteMany(insert, new[] { customers[0], customers[0] }));
+    session.Execute("ROLLBACK");
+    Assert.That(session.QuerySingle<long>("SELECT COUNT(*) FROM customers"), Is.EqualTo(4));
+    var bad = "DELETE FROM customers WHERE id = ?1; DELETE FROM customers";
+    Assert.Throws<ArgumentException>(() => session.ExecuteMany(bad, new[] { 1 }));
+    Assert.That(session.QuerySingle<long>("SELECT COUNT(*) FROM customers"), Is.EqualTo(4));
+    var invalid = "DELETE FROM customers WHERE id = ?1 RETURNING *";
+    Assert.Throws<ArgumentException>(() => session.ExecuteMany(invalid, new[] { 1 }));
+  }
+
+  [Test]
+  public async Task MultipleKeepsParametersAndEmptyResultsSeparate()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    const string script = "SELECT ?; SELECT 'a;b', ? WHERE FALSE; /* ; */ SELECT ?1, ?, ?2;";
+    var (first, empty, last) = await session.QueryMultipleAsync<int, (string, long), (int, int, int)>(script, 10, 20, 30);
+    Assert.That(first.Single(), Is.EqualTo(10));
+    Assert.That(empty, Is.Empty);
+    Assert.That(last.Single(), Is.EqualTo((10, 30, 20)));
+    var (a, b) = session.QueryMultiple<int, (string, int)>(
+      "SELECT @id; SELECT @name, @id", new Customer(7, "A", 0m));
+    Assert.That(a.Single(), Is.EqualTo(7));
+    Assert.That(b.Single(), Is.EqualTo(("A", 7)));
+    var invalid = "SELECT 1; CREATE TABLE should_not_run(id INTEGER)";
+    Assert.Throws<ArgumentException>(() => session.QueryMultiple<int, int>(invalid));
+    session.ExecuteCommand("CREATE TABLE should_not_run(id INTEGER)");
+    var wrong = "SELECT 1; SELECT 2; SELECT 3;";
+    Assert.Throws<ArgumentException>(() => session.QueryMultiple<int, int>(wrong));
+    Assert.Throws<InvalidOperationException>(() => session.QueryMultiple<int, int>("SELECT 1; SELECT 'x'"));
+    Assert.That(session.QuerySingle<int>("SELECT 42"), Is.EqualTo(42));
+  }
+
   [Test]
   public void BindsOncePerProjectionAndReusesStatements()
   {
@@ -239,7 +389,7 @@ public class MapperTests
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
-    const string sql = "SELECT ?1";
+    var sql = "SELECT ?1"; // Exercise invalid argument counts with runtime SQL.
     Assert.That(session.QuerySingle<int?>(sql, 7), Is.EqualTo(7));
     Assert.That(session.QuerySingle<int?>(sql), Is.Null);
     Assert.Throws<ZoneTreeSqlException>(() => session.QuerySingle<int>(sql, 8, 9));
@@ -313,7 +463,8 @@ public class MapperTests
     });
     await using var session = await client.OpenSessionAsync();
     session.ExecuteCommand(Create);
-    Assert.Throws<Parsing.SqlSyntaxException>(() => session.Query<int>("SELECT 1; SELECT 2"));
+    var script = "SELECT 1; SELECT 2";
+    Assert.Throws<Parsing.SqlSyntaxException>(() => session.Query<int>(script));
     Assert.That(session.QuerySingle<string>("SELECT 'a;b';"), Is.EqualTo("a;b"));
     await session.ExecuteCommandAsync(Insert, 1, "Alice", 25.75m);
     var row = await session.QuerySingleAsync<Customer>(Insert + " RETURNING *", 2, "Bob", 105.50m);
@@ -324,7 +475,8 @@ public class MapperTests
     Assert.That(rows.Single(), Is.EqualTo(row));
     Assert.That(session.QueryInto(Select, rows, 200m), Is.Empty);
     Assert.That(await session.QuerySingleAsync<int?>("SELECT ?1", 42), Is.EqualTo(42));
-    Assert.That(await session.QuerySingleAsync<int?>("SELECT ?1"), Is.Null);
+    var unbound = "SELECT ?1";
+    Assert.That(await session.QuerySingleAsync<int?>(unbound), Is.Null);
     await using var statement = session.Prepare(Select);
     statement.Bind(1, 0m);
     await foreach (var customer in statement.StreamAsync<Customer>())
@@ -358,5 +510,32 @@ public class MapperTests
     await session.ExecuteCommandAsync(SampleInsert, id, DateOnly.FromDateTime(Now), TimeOnly.FromDateTime(Now),
         Now, new byte[] { 1, 0, 3 }, true, 1.25, 123.45m);
     CheckSample(session.QuerySingle<Sample>("SELECT * FROM samples"), id);
+
+    const string namedInsert = "INSERT INTO customers VALUES (@Id, @Name, @Balance)";
+    var many = Enumerable.Range(3, 17).Select(i => new Customer(i, $"C{i}", i)).ToArray();
+    Assert.That(await session.ExecuteManyAsync(namedInsert, many, batchSize: 4), Is.EqualTo(17));
+    Assert.That(session.ExecuteMany("UPDATE customers SET balance = ?1 WHERE id = ?2",
+      new[] { (300m, 3), (400m, 4) }, batchSize: 1), Is.EqualTo(2));
+    var (all, none, tail) = await session.QueryMultipleAsync<Customer, int, (int, string)>(
+      "SELECT * FROM customers ORDER BY id; SELECT 1 WHERE FALSE; SELECT @Id, @Name", many[0]);
+    Assert.That(all.Count, Is.EqualTo(19));
+    Assert.That(all[2].Balance, Is.EqualTo(300m));
+    Assert.That(none, Is.Empty);
+    Assert.That(tail.Single(), Is.EqualTo((3, "C3")));
+    var (numbers, next) = session.QueryMultiple<int, (int, int)>(
+      "SELECT value FROM generate_series(1, ?); SELECT ?1, ?", 512, 10);
+    Assert.That(numbers, Is.EqualTo(Enumerable.Range(1, 512)));
+    Assert.That(next.Single(), Is.EqualTo((512, 10)));
+    Assert.Throws<InvalidOperationException>(() => session.QueryMultiple<int, int>(
+      "SELECT 'bad' FROM generate_series(1, 512); SELECT 2"));
+    await session.BeginTransactionAsync();
+    Assert.CatchAsync<ZoneTreeSqlException>(async () => await session.ExecuteManyAsync(namedInsert,
+      new[] { new Customer(30, "added", 3), many[0] }));
+    await session.RollbackAsync();
+    Assert.That(await session.QuerySingleAsync<int>("SELECT COUNT(*) FROM customers"), Is.EqualTo(19));
+    Assert.CatchAsync<OperationCanceledException>(async () => await session.QueryMultipleAsync<int, int>(
+      "SELECT 1; SELECT 2", cancel.Token));
+    Assert.That(await session.QuerySingleAsync<(long, string)>(
+      "SELECT id, name FROM customers WHERE id = @id", many[1]), Is.EqualTo((4L, "C4")));
   }
 }

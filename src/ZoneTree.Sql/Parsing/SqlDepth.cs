@@ -21,8 +21,12 @@ internal static class SqlDepth
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void EnsureStack()
   {
+#if NETSTANDARD2_0
+    RuntimeHelpers.EnsureSufficientExecutionStack();
+#else
     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
       throw TooDeep();
+#endif
   }
 
   /// <summary>The error of a statement nested too deeply.</summary>

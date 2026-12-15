@@ -1,3 +1,4 @@
+#nullable enable
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -9,34 +10,32 @@ namespace ZoneTree.Sql.Mapper.Generator;
 [Generator(LanguageNames.CSharp)]
 public sealed class MapperGenerator : IIncrementalGenerator
 {
-  static readonly DiagnosticDescriptor InvalidResult = new(
-    "ZTM001", "Cannot generate SQL row reader", "Cannot map '{0}': {1}",
-    "ZoneTree.Sql.Mapper", DiagnosticSeverity.Error, isEnabledByDefault: true);
-
   static readonly string[] Queries = { "Query", "QuerySingle", "QuerySingleOrDefault", "QueryFirst", "QueryFirstOrDefault" };
 
   public void Initialize(IncrementalGeneratorInitializationContext context)
   {
     var sites = context.SyntaxProvider.CreateSyntaxProvider(
-      static (node, _) => node is GenericNameSyntax { Arity: 1 } name && IsQuery(name.Identifier.ValueText)
-        || node is IdentifierNameSyntax { Identifier.ValueText: "QueryInto" or "QueryIntoAsync" },
-      static (ctx, token) => Analyze(ctx, token)).Where(static site => site != null);
+      static (node, _) => node is GenericNameSyntax name && IsQuery(name.Identifier.ValueText)
+        || node is IdentifierNameSyntax { Identifier.ValueText: "QueryInto" or "QueryIntoAsync" or
+          "ExecuteCommand" or "ExecuteCommandAsync" or "ExecuteMany" or "ExecuteManyAsync" },
+      static (ctx, token) => CallSite.Analyze(ctx, token)).Where(static site => site != null);
 
     // Keep the extension methods available to IntelliSense even before the first query is typed.
     var sessions = context.CompilationProvider.Select(static (c, _) =>
     {
       var local = c.GetTypeByMetadataName("ZoneTree.Sql.ZoneTreeSqlSession");
       var remote = c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientSession");
-      return (LocalCache: CanLease(local), Client: remote != null, RemoteCache: CanLease(remote));
+      var statement = c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientStatement");
+      return (LocalCache: CanLease(local), Client: remote != null, RemoteCache: CanLease(remote),
+        Results: statement?.GetMembers("NextResultAsync").Length > 0 && statement.GetMembers("ReadResultAsync").Length > 0);
     });
     context.RegisterSourceOutput(sites.Collect().Combine(sessions), static (ctx, input) =>
     {
       var (calls, capabilities) = input;
       foreach (var call in calls)
-        if (call!.Error != null)
-          ctx.ReportDiagnostic(call.Error);
+        foreach (var diagnostic in call!.Diagnostics) ctx.ReportDiagnostic(diagnostic);
       Emit(ctx, calls, server: false, capabilities.LocalCache);
-      if (capabilities.Client) Emit(ctx, calls, server: true, capabilities.RemoteCache);
+      if (capabilities.Client) Emit(ctx, calls, server: true, capabilities.RemoteCache, capabilities.Results);
     });
   }
 
@@ -49,76 +48,63 @@ public sealed class MapperGenerator : IIncrementalGenerator
   static bool IsQuery(string name)
   {
     if (name.EndsWith("Async", StringComparison.Ordinal)) name = name.Substring(0, name.Length - 5);
-    return name is "Stream" or "QueryInto" || Array.IndexOf(Queries, name) >= 0;
+    return name is "Stream" or "QueryInto" or "ExecuteMany" or "QueryMultiple" || Array.IndexOf(Queries, name) >= 0;
   }
 
-  sealed class Site(bool server, string type, string? reader, Diagnostic? error)
+  // Named tuples with the same element types share a reader and a binder.
+  internal static string TypeName(ITypeSymbol symbol) =>
+    symbol is INamedTypeSymbol { IsTupleType: true } tuple
+      ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type))) + ")"
+      : symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+  static string Template(string name)
   {
-    public readonly bool Server = server;
-    public readonly string Type = type;
-    public readonly string? Reader = reader;
-    public readonly Diagnostic? Error = error;
+    using var stream = typeof(MapperGenerator).Assembly.GetManifestResourceStream(name)!;
+    using var template = new StreamReader(stream);
+    return template.ReadToEnd();
   }
 
-  static Site? Analyze(GeneratorSyntaxContext context, CancellationToken token)
-  {
-    var name = (SimpleNameSyntax)context.Node;
-    var receiver = name.Parent switch
-    {
-      MemberAccessExpressionSyntax member when member.Name == name => member.Expression,
-      MemberBindingExpressionSyntax binding => binding.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression,
-      _ => null
-    };
-    if (receiver == null) return null;
-    var model = context.SemanticModel;
-    var source = model.GetTypeInfo(receiver, token).Type?.ToDisplayString();
-    if (source is null) return null;
-    source = source.TrimEnd('?');
-    bool server = source is "ZoneTree.Sql.Client.ZoneTreeSqlClientSession" or "ZoneTree.Sql.Client.ZoneTreeSqlClientStatement";
-    if (!server && source is not ("ZoneTree.Sql.ZoneTreeSqlSession" or "ZoneTree.Sql.ZoneTreeSqlStatement")) return null;
-
-    var argument = name is GenericNameSyntax generic
-      ? generic.TypeArgumentList.Arguments[0]
-      : Destination(name, source.EndsWith("Session", StringComparison.Ordinal));
-    if (argument == null) return null;
-    var symbol = model.GetTypeInfo(argument, token).Type;
-    if (name is IdentifierNameSyntax)
-    {
-      var list = symbol as INamedTypeSymbol;
-      var definition = model.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1");
-      while (list != null && !SymbolEqualityComparer.Default.Equals(list.OriginalDefinition, definition))
-        list = list.BaseType;
-      if (list == null) return null;
-      symbol = list.TypeArguments[0];
-    }
-    if (symbol == null || symbol.TypeKind == TypeKind.Error) return null;
-    var type = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-    try
-    {
-      return new Site(server, type, RowReader.Generate(symbol, type, model.Compilation), null);
-    }
-    catch (NotSupportedException error)
-    {
-      return new Site(server, type, null, Diagnostic.Create(InvalidResult, argument.GetLocation(), type, error.Message));
-    }
-  }
-
-  static ExpressionSyntax? Destination(SimpleNameSyntax name, bool session)
-  {
-    if (name.Parent?.Parent is not InvocationExpressionSyntax invocation) return null;
-    var args = invocation.ArgumentList.Arguments;
-    return (args.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == "destination")
-        ?? args.ElementAtOrDefault(session ? 1 : 0))?.Expression;
-  }
-
-  static void Emit(SourceProductionContext context, ImmutableArray<Site?> calls, bool server, bool canLease)
+  static void Emit(SourceProductionContext context, ImmutableArray<CallSite?> calls, bool server, bool canLease, bool results = false)
   {
     var models = new SortedDictionary<string, string>(StringComparer.Ordinal);
+    var inputs = new SortedDictionary<string, Parameters>(StringComparer.Ordinal);
+    var overloads = new SortedSet<string>(StringComparer.Ordinal);
+    var arities = new SortedSet<int> { 2 };
     foreach (var call in calls)
-      if (call!.Server == server && call.Reader != null)
-        models[call.Type] = call.Reader;
+    {
+      if (call!.Server != server) continue;
+      foreach (var reader in call.Readers)
+      {
+        // Nullable reference annotations are erased by typeof(T). Never let
+        // source order silently decide whether a tuple accepts NULL.
+        if (models.TryGetValue(reader.Type, out var previous) && previous != reader.Reader)
+          context.ReportDiagnostic(Diagnostic.Create(CallSite.InvalidResult, reader.Location, reader.Type,
+            "use consistent nullability for this result type, or use distinct records"));
+        else models[reader.Type] = reader.Reader;
+      }
+      if (call.Method is "QueryMultiple" or "QueryMultipleAsync" && call.Arity >= 2)
+        arities.Add(call.Arity);
+      if (call.Input == null) continue;
+      inputs[call.Input.Type] = call.Input;
+      if (call.Method is not ("ExecuteMany" or "ExecuteManyAsync"))
+        overloads.Add(InputOverload(call.Method, call.Arity, call.Input.Type));
+    }
 
     var code = new StringBuilder();
+    code.AppendLine(Template("Commands.cs"));
+    code.AppendLine(Template("Multiple.cs"));
+    foreach (var arity in arities) Multiple(code, arity);
+    foreach (var overload in overloads) code.AppendLine(overload);
+    code.AppendLine("  static Inputs<T> CreateInputs<T>(string sql)");
+    code.AppendLine("  {");
+    int binder = 0;
+    foreach (var input in inputs.Keys)
+      code.AppendLine($"    if (typeof(T) == typeof({input})) return (Inputs<T>)(object)new Parameters{binder++}(sql);");
+    code.AppendLine("    throw new NotSupportedException(\"Call the mapper extension with a concrete parameter type.\");");
+    code.AppendLine("  }");
+    binder = 0;
+    foreach (var input in inputs.Values) input.Emit(code, binder++);
+
     foreach (var query in Queries)
     {
       AppendOverloads(code, query, async: false);
@@ -144,15 +130,81 @@ public sealed class MapperGenerator : IIncrementalGenerator
       code.Append(entry.Value);
       code.AppendLine("  }");
     }
-    using var stream = typeof(MapperGenerator).Assembly.GetManifestResourceStream("Queries.cs")!;
-    using var template = new StreamReader(stream);
     var source = (server ? "#define MAPPER_SERVER\n" : "#undef MAPPER_SERVER\n") +
       (canLease ? "#define MAPPER_LEASE\n" : "#undef MAPPER_LEASE\n") +
-      template.ReadToEnd().Replace("  // Generated methods and row readers", code.ToString());
+      (results ? "#define MAPPER_RESULTS\n" : "#undef MAPPER_RESULTS\n") +
+      Template("Queries.cs").Replace("  // Generated methods and row readers", code.ToString());
     context.AddSource(server ? "ServerQueries.g.cs" : "EmbeddedQueries.g.cs", SourceText.From(source, Encoding.UTF8));
   }
 
-  static void AppendOverloads(StringBuilder code, string query, bool async)
+  static (string Args, string Result) MultipleTypes(int count)
+  {
+    var types = Enumerable.Range(1, count).Select(i => "T" + i);
+    return ("<" + string.Join(", ", types) + ">", "(" + string.Join(", ", types.Select(t => $"List<{t}>")) + ")");
+  }
+
+  static void Multiple(StringBuilder code, int count)
+  {
+    var (args, result) = MultipleTypes(count);
+    code.AppendLine($"  internal static {result} QueryMultiple{args}(this Session session, string sql, params SqlArg[] args)");
+    code.AppendLine($"    => Wait(QueryMultipleAsync{args}(session, sql, default, args));");
+    code.AppendLine($"  internal static ValueTask<{result}> QueryMultipleAsync{args}(this Session session, string sql, params SqlArg[] args)");
+    code.AppendLine($"    => QueryMultipleAsync{args}(session, sql, default, args);");
+    code.AppendLine("  [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]");
+    code.AppendLine($"  internal static async ValueTask<{result}> QueryMultipleAsync{args}(this Session session, string sql, CancellationToken cancellationToken, params SqlArg[] args)");
+    code.AppendLine("  {");
+    code.AppendLine("    cancellationToken.ThrowIfCancellationRequested();");
+    code.AppendLine($"    var batch = new Multiple(session, sql, {count}, args);");
+    code.AppendLine("    try");
+    code.AppendLine("    {");
+    for (int i = 1; i <= count; ++i)
+      code.AppendLine($"      var rows{i} = await batch.ReadAsync<T{i}>({i - 1}, cancellationToken).ConfigureAwait(false);");
+    code.AppendLine($"      return ({string.Join(", ", Enumerable.Range(1, count).Select(i => "rows" + i))});");
+    code.AppendLine("    }");
+    code.AppendLine("    finally { await batch.CloseAsync().ConfigureAwait(false); }");
+    code.AppendLine("  }");
+  }
+
+  static string InputOverload(string method, int arity, string input)
+  {
+    var code = new StringBuilder();
+    bool async = method.EndsWith("Async", StringComparison.Ordinal);
+    string name = async ? method.Substring(0, method.Length - 5) : method;
+    if (Array.IndexOf(Queries, name) >= 0)
+    {
+      AppendOverloads(code, name, async, input);
+      return code.ToString();
+    }
+    string args = name == "ExecuteCommand" ? "" : "<T>";
+    string result = name == "ExecuteCommand" ? "long" : "List<T>";
+    if (name == "QueryMultiple") (args, result) = MultipleTypes(arity);
+    if (async) result = $"ValueTask<{result}>";
+    string destination = name == "QueryInto" ? ", List<T> destination" : "";
+    string signature = $"  internal static {result} {method}{args}(this Session session, string sql{destination}";
+    if (async)
+    {
+      code.AppendLine($"{signature}, {input} parameters)");
+      code.AppendLine($"    => {method}{args}(session, sql{(destination == "" ? "" : ", destination")}, default, parameters);");
+      signature += ", CancellationToken cancellationToken";
+    }
+    code.AppendLine($"{signature}, {input} parameters)");
+    code.AppendLine("  {");
+    if (destination != "") code.AppendLine("    ArgumentNullException.ThrowIfNull(destination);");
+    string command = "BoundCommand(session, sql, parameters)";
+    string token = async ? ", cancellationToken" : "";
+    string suffix = async ? "Async" : "";
+    string call = name switch
+    {
+      "ExecuteCommand" => $"Run{suffix}({command}{token})",
+      "QueryMultiple" => $"{method}{args}(session, sql{token}, Inputs<{input}>.For(sql).Values(parameters))",
+      _ => $"Cache<T>.Instance.All{suffix}({command}{token}, destination)"
+    };
+    code.AppendLine($"    return {call};");
+    code.AppendLine("  }");
+    return code.ToString();
+  }
+
+  static void AppendOverloads(StringBuilder code, string query, bool async, string? input = null)
   {
     bool many = query == "Query";
     bool optional = query.EndsWith("OrDefault", StringComparison.Ordinal);
@@ -167,13 +219,16 @@ public sealed class MapperGenerator : IIncrementalGenerator
     }
     string signature = $"  internal static {result} {query}<T>";
     string call = $"Cache<{(optional ? "T?" : "T")}>.Instance.{method}";
-    code.AppendLine($"{signature}(this Session session, string sql, params ReadOnlySpan<SqlArg> args)");
-    code.AppendLine($"    => {call}(new Command(session, sql, args){flags}{(async ? ", default" : "")});");
+    string parameters = input == null ? "params ReadOnlySpan<SqlArg> args" : $"{input} parameters";
+    string command = input == null ? "new Command(session, sql, args)" : "BoundCommand(session, sql, parameters)";
+    code.AppendLine($"{signature}(this Session session, string sql, {parameters})");
+    code.AppendLine($"    => {call}({command}{flags}{(async ? ", default" : "")});");
     if (async)
     {
-      code.AppendLine($"{signature}(this Session session, string sql, CancellationToken cancellationToken, params ReadOnlySpan<SqlArg> args)");
-      code.AppendLine($"    => {call}(new Command(session, sql, args){flags}, cancellationToken);");
+      code.AppendLine($"{signature}(this Session session, string sql, CancellationToken cancellationToken, {parameters})");
+      code.AppendLine($"    => {call}({command}{flags}, cancellationToken);");
     }
+    if (input != null) return;
     code.AppendLine($"{signature}(this Statement statement{(async ? ", CancellationToken cancellationToken = default" : "")})");
     code.AppendLine($"    => {call}(new Command(statement){flags}{(async ? ", cancellationToken" : "")});");
     code.AppendLine();

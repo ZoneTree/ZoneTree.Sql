@@ -30,9 +30,11 @@ public abstract class Statement : SqlNode
     set => parameters = value;
   }
 
+#if !NETSTANDARD2_0
   // Reading cached syntax must not allocate an empty list or mutate the shared tree.
   internal ReadOnlySpan<ParameterExpr> ParameterSpan =>
       System.Runtime.InteropServices.CollectionsMarshal.AsSpan(parameters);
+#endif
 }
 
 public enum ConflictAction : byte
@@ -53,6 +55,7 @@ public sealed class SelectStatement : Statement
 
 public sealed class InsertStatement : Statement
 {
+#if !NETSTANDARD2_0
   internal bool IsSimpleValuesRow =>
       With == null && OrAction == ConflictAction.Default && !IsReplace && Alias == null && ParameterSpan.IsEmpty &&
       Upserts.Count == 0 && Returning == null && Values is [_];
@@ -66,6 +69,7 @@ public sealed class InsertStatement : Statement
   internal bool SameTarget(InsertStatement other) =>
       Table.Name == other.Table.Name && Table.Schema == other.Table.Schema &&
       (Columns == other.Columns || Columns != null && other.Columns != null && Columns.SequenceEqual(other.Columns));
+#endif
 
   public WithClause With { get; set; }
   public ConflictAction OrAction { get; set; }

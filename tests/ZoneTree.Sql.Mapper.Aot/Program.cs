@@ -11,16 +11,22 @@ if (RuntimeFeature.IsDynamicCodeSupported)
 using var database = ZoneTreeSqlDatabase.OpenInMemory();
 var expected = new Customer(1, "Alice", 125.75m);
 const string select = "SELECT balance, name, id FROM customers WHERE balance > ?1";
+const string insert = "INSERT INTO customers VALUES (@Id, @Name, @Balance)";
+const string script = "SELECT id, name FROM customers WHERE id = @Id; SELECT count(*) FROM customers";
 using (var embedded = database.OpenSession())
 {
   embedded.ExecuteCommand("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, balance DECIMAL)");
   embedded.ExecuteCommand("INSERT INTO customers VALUES (?1, ?2, ?3)", expected.Id, expected.Name, expected.Balance);
   if (embedded.Query<Customer>(select, 100m).Single() != expected)
     throw new InvalidOperationException("Embedded result differs.");
+  embedded.ExecuteMany(insert, new[] { new Customer(2, "Bob", 10m) });
+  var (rows, counts) = embedded.QueryMultiple<(long, string), long>(script, new Key(1));
+  if (rows.Single() != (1L, "Alice") || counts.Single() != 2)
+    throw new InvalidOperationException("Embedded batch differs.");
 }
 
 var users = new ZoneTreeSqlUserList();
-users.Set(ZoneTreeSqlServerUser.Create("app", "secret", new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Read }));
+users.Set(ZoneTreeSqlServerUser.Create("app", "secret", new Dictionary<string, ZoneTreeSqlRole> { ["shop"] = ZoneTreeSqlRole.Write }));
 var options = new ZoneTreeSqlServerOptions { Users = users };
 options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
 options.Databases["shop"] = database;
@@ -33,6 +39,11 @@ await using var client = await ZoneTreeSqlClient.ConnectAsync(new ZoneTreeSqlCli
 await using var remote = await client.OpenSessionAsync();
 if (await remote.QuerySingleAsync<Customer>(select, 100m) != expected)
   throw new InvalidOperationException("Server result differs.");
+await remote.ExecuteManyAsync(insert, new[] { new Customer(3, "Cat", 25m), new Customer(4, "Dan", 50m) });
+var (customers, totals) = await remote.QueryMultipleAsync<(long, string), long>(script, new Key(3));
+if (customers.Single() != (3L, "Cat") || totals.Single() != 4)
+  throw new InvalidOperationException("Server batch differs.");
 Console.WriteLine("Native AOT mapper passed for embedded and server sessions.");
 
 public record Customer(long Id, string Name, decimal Balance);
+public readonly record struct Key(long Id);

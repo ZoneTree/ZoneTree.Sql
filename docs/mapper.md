@@ -1,9 +1,9 @@
 # ZoneTree.Sql.Mapper
 
-Map SQL results to C# records, structs, classes and scalar values using the native APIs of
+Map SQL results to C# records, structs, classes, tuples and scalar values using the native APIs of
 [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) and
 [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server).
-A Roslyn source generator writes typed readers at build time. The same code runs under JIT
+A Roslyn source generator writes typed readers and parameter binders at build time. The same code runs under JIT
 and Native AOT, with no runtime reflection, dynamic code generation or Dapper dependency.
 
 ## Quick start
@@ -60,11 +60,13 @@ its own package reference so the compiler can generate that project's readers.
 | `QueryFirst<T>` | First row, throws for an empty result |
 | `QueryFirstOrDefault<T>` | First row or `default(T)` |
 | `ExecuteCommand` | Number of rows changed |
+| `ExecuteMany` | Total rows changed by a parameterized write over a collection |
+| `QueryMultiple<T1, T2>` | A tuple of typed lists, one per query |
 | `Stream<T>` on a prepared statement | Rows as an `IEnumerable<T>` |
 
 All have async counterparts. `StreamAsync<T>` returns `IAsyncEnumerable<T>` and the others
 return `ValueTask` results. For a session, put the cancellation token after the SQL and
-before the bind values. Use one statement per call. For a write with `RETURNING`, use a
+before the bind values. Use one statement per call except with `QueryMultiple`. For a write with `RETURNING`, use a
 query method. To distinguish an absent row from zero, use a nullable result such as
 `QuerySingleOrDefault<int?>`.
 
@@ -72,6 +74,95 @@ query method. To distinguish an absent row from zero, use a nullable result such
 var customer = await session.QuerySingleOrDefaultAsync<Customer>(
     "SELECT * FROM customers WHERE id = ?1", cancellationToken, 1);
 ```
+
+## Typed parameters and tuples
+
+Pass one class, record or struct to a session method to bind named parameters.
+Use a tuple for a short positional projection. For example, with the shop above,
+the query reads two columns in order and returns a value tuple.
+
+```csharp
+var key = new CustomerKey(1);
+var (name, balance) = session.QuerySingle<(string Name, decimal Balance)>(
+    "SELECT name, balance FROM customers WHERE id = @Id", key);
+
+public readonly record struct CustomerKey(long Id);
+```
+
+Named placeholders (`@Id`, `:Id`, `$Id`) match readable properties ignoring case.
+`[Column("customer_id")]` changes the name and `[NotMapped]` excludes a property.
+Every placeholder needs a matching property with a supported type. Unused properties
+are skipped. The generator binds enum properties as checked integers.
+Use a concrete input type visible to the generator. Anonymous objects are unsupported.
+
+Tuple inputs bind by position. Tuple results require exactly one column per element,
+in order. Element names in C# are for the caller. Use consistent nullability for the
+same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
+Use distinct record types when the required columns or nullability differ.
+
+## Bulk writes
+
+`ExecuteMany` and `ExecuteManyAsync` accept an array or `IReadOnlyList<T>` and run one
+`INSERT`, `UPDATE` or `DELETE` without `RETURNING` for each element. A scalar supplies
+one value. Tuples supply positional values and objects supply named values.
+An empty collection returns zero. The result counts affected rows.
+
+```csharp
+const string insert = """
+    INSERT INTO customers (id, name, balance) VALUES (@Id, @Name, @Balance)
+    """;
+var batch = new[] { new Customer(2, "Bob", 10m), new Customer(3, "Cat", 25m) };
+
+session.BeginTransaction();
+try
+{
+    long inserted = session.ExecuteMany(insert, batch);
+    session.Commit();
+}
+catch
+{
+    session.Rollback();
+    throw;
+}
+```
+
+For embedded SQL, Mapper reuses a single prepared statement. On the server it sends
+up to 256 rows in each native batch and reuses the binding slots. Lower `batchSize`
+for large values to stay within the request byte limit. Batch size affects only server
+requests. You can make the row type explicit with `ExecuteMany<Customer>`.
+
+```csharp
+var changed = await remote.ExecuteManyAsync(
+    "UPDATE customers SET balance = ?1 WHERE id = ?2",
+    new[] { (15m, 2L), (30m, 3L) }, cancellationToken, batchSize: 128);
+```
+
+The caller controls the transaction. Without an explicit transaction, earlier
+writes can remain committed if a later row fails or the call is cancelled.
+For atomic server writes, use `BeginTransactionAsync`, `CommitAsync` and
+`RollbackAsync` on the same client session.
+
+## Multiple result sets
+
+Use `QueryMultiple` or `QueryMultipleAsync` for two or more `SELECT` or `VALUES`
+queries. Supply one result type per query. Empty results keep their position.
+
+```csharp
+var (customers, totals) = await session.QueryMultipleAsync<Customer, long>(
+    """
+    SELECT id, name, balance FROM customers WHERE balance > ?1 ORDER BY id;
+    SELECT count(*) FROM customers WHERE balance > ?1;
+    """, cancellationToken, 10m);
+```
+
+Parameter numbers span the whole script. Repeat `?1` or the same named parameter
+to reuse a value. Each bare `?` takes the next slot. Mapper checks the query count,
+statement kinds and argument count before execution. Each result gets a separate
+buffered list. Wrap the call in a transaction when the queries need a common snapshot.
+
+The native client sends the script in one request when it supports result boundaries.
+Large results can require additional cursor requests. Embedded sessions and older
+clients run the queries individually using the same parameter numbers.
 
 ## Prepared statements
 
@@ -136,9 +227,28 @@ Materializing classes, strings and byte arrays still allocates.
   checked. Use an explicit SQL `CAST` for different storage types.
 - Supported results include integer types, enums backed by integers, `float`, `double`,
   `decimal`, `bool`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `string` and `byte[]`.
-  Parameters bind in order (`?1`, `?2`, …) using typed `SqlArg` conversions.
-  Use `SqlArg.Null` for an untyped NULL and cast enum parameters to an integer.
+  Individual parameters bind in order (`?1`, `?2`, …) using typed `SqlArg` conversions.
+  Use `SqlArg.Null` for an untyped NULL and cast individual enum parameters to an integer.
   For custom bindings, prepare and bind with the native API.
+
+## Compiler diagnostics
+
+The generator checks constant SQL passed to Mapper session methods using the
+ZoneTree.Sql grammar. It needs no database connection or schema. Runtime SQL is
+supported and checked at execution. Column names, storage types and schema validity
+are checked at runtime.
+
+| Code | Severity | How to resolve it |
+| --- | --- | --- |
+| `ZTM001` | Error | Use a supported, accessible result type with an unambiguous constructor and consistent nullability. |
+| `ZTM002` | Warning | Fix the SQL syntax at the reported line and column. |
+| `ZTM003` | Warning | Match the highest parameter slot. Pass `SqlArg.Null` for an intentional NULL. |
+| `ZTM004` | Error | Use a concrete input type with readable supported properties or specify the batch row type. |
+| `ZTM005` | Warning | Check statement kinds, result count and placeholder names against the selected method and model. |
+
+Argument counts are checked when the generator can determine them. Arrays and spans
+of arguments supplied at runtime can have variable lengths. To fail builds on SQL
+warnings, add `ZTM002;ZTM003;ZTM005` to `WarningsAsErrors` in the project.
 
 ## Native AOT
 

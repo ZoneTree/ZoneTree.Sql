@@ -8,6 +8,7 @@ using global::System.Runtime.CompilerServices;
 using global::System.Threading;
 using global::System.Threading.Tasks;
 using global::ZoneTree.Sql.Types;
+using global::ZoneTree.Sql.Parsing;
 #if MAPPER_SERVER
 using Session = global::ZoneTree.Sql.Client.ZoneTreeSqlClientSession;
 using Statement = global::ZoneTree.Sql.Client.ZoneTreeSqlClientStatement;
@@ -331,11 +332,7 @@ internal static class EmbeddedQueries
       try
       {
         for (int i = 0; i < args.Length; i++)
-        {
-          ref readonly var arg = ref args[i];
-          if (arg.Text is string text) Statement.Bind(i + 1, text);
-          else Statement.Bind(i + 1, arg.Value);
-        }
+          Set(Statement, i + 1, args[i]);
       }
       catch
       {
@@ -377,12 +374,13 @@ internal static class EmbeddedQueries
   }
 
   internal static long ExecuteCommand(this Session session, string sql, params ReadOnlySpan<SqlArg> args)
+    => Run(new Command(session, sql, args));
+
+  static long Run(Command command)
   {
 #if MAPPER_SERVER
-    var result = ExecuteCommandAsync(session, sql, args);
-    return result.IsCompletedSuccessfully ? result.Result : result.AsTask().GetAwaiter().GetResult();
+    return Wait(RunAsync(command, default));
 #else
-    var command = new Command(session, sql, args);
     try { return command.Statement.Execute(); }
     finally { command.Close(); }
 #endif

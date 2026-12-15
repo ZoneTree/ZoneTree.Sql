@@ -1,7 +1,6 @@
 #pragma warning disable CS1591
 
 using System.Globalization;
-using ZoneTree.Sql.Execution;
 
 namespace ZoneTree.Sql.Parsing;
 
@@ -32,7 +31,7 @@ public static class SqlParser
 
   static Statement ParseCore(string sql, List<Statement> script)
   {
-    ArgumentNullException.ThrowIfNull(sql);
+    if (sql == null) throw new ArgumentNullException(nameof(sql));
     var tokens = spareTokens;
     spareTokens = null;
     tokens = Lexer.Tokenize(sql, tokens);
@@ -89,7 +88,7 @@ internal sealed class Parser
   Token Peek(int offset)
   {
     var i = position + offset;
-    return i < tokens.Count ? tokens[i] : tokens[^1];
+    return i < tokens.Count ? tokens[i] : tokens[tokens.Count - 1];
   }
 
   int PreviousEnd => position == 0 ? 0 : tokens[position - 1].End;
@@ -148,7 +147,7 @@ internal sealed class Parser
   {
     var t = Peek(offset);
     return t.Kind == TokenKind.Identifier &&
-        sql.AsSpan(t.Start, t.Length).Equals(word, StringComparison.OrdinalIgnoreCase);
+        sql.AsSpan(t.Start, t.Length).Equals(word.AsSpan(), StringComparison.OrdinalIgnoreCase);
   }
 
   bool AcceptWord(string word)
@@ -169,7 +168,7 @@ internal sealed class Parser
   {
     if (token.Kind == TokenKind.End)
       return SqlErrors.Create(sql, "incomplete input", token.Start);
-    return SqlErrors.Create(sql, $"near \"{sql[token.Start..token.End]}\": syntax error", token.Start);
+    return SqlErrors.Create(sql, $"near \"{sql.Substring(token.Start, token.Length)}\": syntax error", token.Start);
   }
 
   SqlSyntaxException Error(string message, Token token) => SqlErrors.Create(sql, message, token.Start);
@@ -2075,8 +2074,8 @@ internal sealed class Parser
         if (t.Kind is not (TokenKind.Integer or TokenKind.Real))
           throw ErrorNear(t);
         var literal = (LiteralExpr)ParseLiteral();
-        if (!AdministrationStatements.TryShutdownTimeout(literal.Kind == LiteralKind.Integer ? literal.Integer : literal.Real, out var timeout))
-          throw Error(AdministrationStatements.ShutdownTimeoutRange, t);
+        if (!ShutdownTimeout.TryConvert(literal.Kind == LiteralKind.Integer ? literal.Integer : literal.Real, out var timeout))
+          throw Error(ShutdownTimeout.Range, t);
         shutdown.Timeout = timeout;
       }
     }
@@ -2466,7 +2465,7 @@ internal sealed class Parser
           ++position;
           var next = Current;
           if (next.Kind == TokenKind.Integer &&
-              sql.AsSpan(next.Start, next.Length).SequenceEqual(MinInt64Magnitude))
+              sql.AsSpan(next.Start, next.Length).SequenceEqual(MinInt64Magnitude.AsSpan()))
           {
             ++position;
             return Node(new LiteralExpr
@@ -2741,7 +2740,11 @@ internal sealed class Parser
             if (text.Length - 2 > 16)
               throw Error($"hex literal too big: {text}", t);
             literal.Kind = LiteralKind.Integer;
+#if NETSTANDARD2_0
+            literal.Integer = (long)ulong.Parse(text.Substring(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+#else
             literal.Integer = (long)ulong.Parse(text.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+#endif
           }
           else if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
           {
@@ -2791,7 +2794,12 @@ internal sealed class Parser
       }
       else
       {
-        if (!int.TryParse(sql.AsSpan(t.Start + 1, t.Length - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
+#if NETSTANDARD2_0
+        var digits = sql.Substring(t.Start + 1, t.Length - 1);
+#else
+        var digits = sql.AsSpan(t.Start + 1, t.Length - 1);
+#endif
+        if (!int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
             number < 1 || number > 32766)
           throw Error("variable number must be between ?1 and ?32766", t);
         parameter.Index = number;

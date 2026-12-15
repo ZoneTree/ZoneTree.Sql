@@ -14,7 +14,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <ProjectReference Include="../../src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj" />
     <ProjectReference Include="../../src/ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj"
-                      OutputItemType="Analyzer" />
+                      OutputItemType="Analyzer" Aliases="generator" />
   </ItemGroup>
   <Choose>
     <When Condition="'$(UsePackages)' != 'true' and Exists('$(ServerSrc)/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj')">

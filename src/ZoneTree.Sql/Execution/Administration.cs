@@ -13,22 +13,6 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal static class AdministrationStatements
 {
-  /// <summary>The longest SHUTDOWN WITH TIMEOUT, in seconds: int.MaxValue milliseconds, the range of a busy timeout.</summary>
-  public const double MaxShutdownSeconds = int.MaxValue / 1000.0;
-
-  public static readonly string ShutdownTimeoutRange =
-      $"SHUTDOWN WITH TIMEOUT takes seconds, from 0 to {MaxShutdownSeconds.ToString(CultureInfo.InvariantCulture)}";
-
-  /// <summary>SHUTDOWN's seconds as a timeout, to the millisecond; false out of range, NaN included.</summary>
-  public static bool TryShutdownTimeout(double seconds, out TimeSpan timeout)
-  {
-    timeout = default;
-    if (!(seconds >= 0 && seconds <= MaxShutdownSeconds))
-      return false;
-    timeout = TimeSpan.FromMilliseconds(Math.Round(seconds * 1000));
-    return true;
-  }
-
   /// <summary>
   /// Runs a statement. Its token is cancelled by the session's interrupt, by the async method's token, or once the
   /// timeout passes, and the statement then fails as any stopped statement does. Returns the result's columns and
@@ -101,7 +85,7 @@ internal static class AdministrationStatements
         break;
       case ShutdownStatement s:
         {
-          var timeout = s.TimeoutParameter == null ? s.Timeout : ShutdownTimeout(s.TimeoutParameter, parameters);
+          var timeout = s.TimeoutParameter == null ? s.Timeout : ReadShutdownTimeout(s.TimeoutParameter, parameters);
           return Row("interrupted", SqlValue.Integer(await host.ShutdownAsync(timeout, cancellationToken).ConfigureAwait(false)));
         }
       default:
@@ -131,7 +115,7 @@ internal static class AdministrationStatements
     return value.Int64;
   }
 
-  static TimeSpan ShutdownTimeout(ParameterExpr parameter, SqlValue[] parameters)
+  static TimeSpan ReadShutdownTimeout(ParameterExpr parameter, SqlValue[] parameters)
   {
     var value = parameters[parameter.Index - 1];
     double seconds;
@@ -141,8 +125,8 @@ internal static class AdministrationStatements
       seconds = value.Double;
     else
       seconds = double.NaN;
-    if (!TryShutdownTimeout(seconds, out var timeout))
-      throw ZoneTreeSqlException.Error($"{ShutdownTimeoutRange}: {Named(parameter)} is {Described(value)}");
+    if (!ShutdownTimeout.TryConvert(seconds, out var timeout))
+      throw ZoneTreeSqlException.Error($"{ShutdownTimeout.Range}: {Named(parameter)} is {Described(value)}");
     return timeout;
   }
 
