@@ -125,14 +125,21 @@ internal sealed class Vector
     var i = IsConstant ? 0 : row;
     if (HasNulls && Nulls[i] != 0)
       return SqlValue.NullOf(Type);
-    return Type.Physical() switch
+    // Exactly one array is allocated. Direct returns avoid a temporary
+    // SqlValue and a second copy of the result in Native AOT.
+    if (I64 != null)
+      return SqlValue.FromInt64(Type, I64[i]);
+    if (Bytes != null)
     {
-      PhysicalType.Int64 => SqlValue.FromInt64(Type, I64[i]),
-      PhysicalType.Double => SqlValue.Real(F64[i]),
-      PhysicalType.Decimal => SqlValue.Decimal(Dec[i]),
-      PhysicalType.Guid => SqlValue.Uuid(Guids[i]),
-      _ => Type == SqlType.Text ? SqlValue.Text(Bytes[i]) : SqlValue.Blob(Bytes[i]),
-    };
+      if (Type == SqlType.Text)
+        return SqlValue.Text(Bytes[i]);
+      return SqlValue.Blob(Bytes[i]);
+    }
+    if (F64 != null)
+      return SqlValue.Real(F64[i]);
+    if (Dec != null)
+      return SqlValue.Decimal(Dec[i]);
+    return SqlValue.Uuid(Guids[i]);
   }
 
   /// <summary>Writes one row from a value of this vector's type, or a NULL.</summary>

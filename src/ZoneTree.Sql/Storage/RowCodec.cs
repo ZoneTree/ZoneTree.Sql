@@ -107,10 +107,12 @@ internal sealed class RowLayout
   }
 
   /// <summary>
-  /// Selects the positions of non-null 64-bit values in an inclusive range.
+  /// Selects positions in a batch of 64-bit values in an inclusive range.
+  /// A sort can also retain nulls for its own null ordering.
   /// A different schema version needs the scan's layout-aware path for this batch.
   /// </summary>
-  public int SelectInt64Range(ReadOnlySpan<byte[]> rows, int slot, long low, long high, Span<int> selection)
+  public int SelectInt64Range(ReadOnlySpan<byte[]> rows, int slot, long low, long high, Span<ushort> selection,
+      bool keepNulls = false)
   {
     if (low > high)
       return 0;
@@ -129,12 +131,18 @@ internal sealed class RowLayout
       var row = rows[i];
       if (row[1] != version)
         return -1;
+      // On a miss the next row overwrites this position. This avoids
+      // branching on the distribution of values in the column.
+      selection[count] = (ushort)i;
       if ((row[nullByte] & bit) != 0)
+      {
+        if (keepNulls)
+          ++count;
         continue;
+      }
       var offset = (row[0] & Overflow.RowFlag) == 0 ? at : at + nullBytes;
-      var value = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(offset));
-      if (unchecked((ulong)(value - low)) <= width)
-        selection[count++] = i;
+      var value = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(offset, sizeof(long)));
+      count += unchecked((ulong)(value - low)) <= width ? 1 : 0;
     }
     return count;
   }

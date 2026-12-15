@@ -409,12 +409,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   Vector Value(int column)
   {
     var v = Current(column);
-    if (v.Type.Physical() != PhysicalType.Bytes)
+    if (v.Bytes == null || v.IsNull(row))
       return v;
     var r = v.IsConstant ? 0 : row;
-    if (v.HasNulls && v.Nulls[r] != 0)
-      return v;
-    Read(v, r);
+    if (Storage.Overflow.IsReference(in v.Bytes[r]))
+      Read(v, r);
     return v;
   }
 

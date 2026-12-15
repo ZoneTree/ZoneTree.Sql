@@ -537,14 +537,16 @@ internal sealed class TableScanOp : Operator
 
   int rangeSlot = -1;
   long rangeLow, rangeHigh;
-  int[] selection;
+
+  bool CanSelectInt64(int slot) => table.Layout.HasShortHeader &&
+      table.Layout.Types[slot] is SqlType.Integer or SqlType.Time or SqlType.Timestamp;
 
   public void SetComparisons(StoredComparison[] tests)
   {
     Comparisons = tests;
     rangeSlot = -1;
     var slot = tests[0].Slot;
-    if (!table.Layout.HasShortHeader || table.Layout.Types[slot] is not (SqlType.Integer or SqlType.Time or SqlType.Timestamp))
+    if (!CanSelectInt64(slot))
       return;
     foreach (ref readonly var test in tests.AsSpan())
       if (test.Slot != slot || !test.IsRangeBound)
@@ -568,18 +570,22 @@ internal sealed class TableScanOp : Operator
     topDescending = descending;
   }
 
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  bool SkipOlderRow(byte[] value)
+  {
+    // Older rows can have different slots or use an added column's default.
+    if (Comparisons != null)
+      foreach (ref readonly var comparison in Comparisons.AsSpan())
+        if (!comparison.Matches(codec.ReadOlderFixedColumn(value, comparison.Slot)))
+          return true;
+    return false;
+  }
+
   bool SkipRow(byte[] value)
   {
     var layout = table.Layout;
     if (RowLayout.ReadVersion(value, out var header) != layout.Version)
-    {
-      // Older rows can have different slots or use an added column's default.
-      if (Comparisons != null)
-        foreach (ref readonly var comparison in Comparisons.AsSpan())
-          if (!comparison.Matches(codec.ReadOlderFixedColumn(value, comparison.Slot)))
-            return true;
-      return false;
-    }
+      return SkipOlderRow(value);
     var row = new RowReader(value, layout, header);
     if (Comparisons != null)
       foreach (ref readonly var comparison in Comparisons.AsSpan())
@@ -724,7 +730,11 @@ internal sealed class TableScanOp : Operator
     var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
         cacheBudget is 0 or long.MaxValue;
-    var selectRange = topSlot < 0 && CanSelectRange(cacheBudget);
+    // A batch tests one range. If a heap bound and a WHERE predicate are
+    // both active, the per-row path below checks both.
+    var selectRange = topSlot < 0
+        ? CanSelectRange(cacheBudget)
+        : Comparisons == null && !emitRowRefs && cacheBudget is 0 or long.MaxValue && CanSelectInt64(topSlot);
     while (n < limit && rangeIndex < ranges.Count)
     {
       var (lower, upper) = ranges[rangeIndex];
@@ -834,8 +844,14 @@ internal sealed class TableScanOp : Operator
     var layout = table.Layout;
     var keys = buffer.Keys;
     var values = buffer.Values;
-    var positions = selection ??= new int[DataChunk.DefaultCapacity];
-    var count = layout.SelectInt64Range(values.AsSpan(first, read - first), rangeSlot, rangeLow, rangeHigh, positions);
+    var rows = values.AsSpan(first, read - first);
+    // At most one batch (4 KiB). A top-N bound is inclusive because later sort
+    // keys can break ties. Leave null ordering to the heap.
+    Span<ushort> positions = stackalloc ushort[rows.Length];
+    var count = topSlot < 0
+        ? layout.SelectInt64Range(rows, rangeSlot, rangeLow, rangeHigh, positions)
+        : layout.SelectInt64Range(rows, topSlot, topDescending ? topBound : long.MinValue,
+            topDescending ? long.MaxValue : topBound, positions, keepNulls: true);
     if (count < 0)
       return false;
     if (!anyStoredNeeded && leading != null)

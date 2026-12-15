@@ -65,6 +65,31 @@ public sealed class StoredFilterTests : SqlTestBase
   [TestCase(0)]
   [TestCase(100)]
   [TestCase(long.MaxValue)]
+  public void TopNIncludesLateNullsTiesAndOlderRowsAfterTheHeapFills(long cacheBudget)
+  {
+    Database.Options.ScanCacheBudget = cacheBudget;
+    Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, active INTEGER, note TEXT)");
+    Exec("INSERT INTO t VALUES (5000, 1, 'old')");
+    Exec("ALTER TABLE t ADD COLUMN score INTEGER DEFAULT 5");
+    // The first batch fills the heap with zeroes. The old layout is in the last batch.
+    Exec("INSERT INTO t SELECT value, 1, NULL, 0 FROM generate_series(1, 4096)");
+    var note = new string('x', 8192);
+    Exec("UPDATE t SET score = NULL WHERE id = 3000");
+    Exec("UPDATE t SET score = ?, note = ?, active = 0 WHERE id = 3100", long.MaxValue, note);
+    Exec("UPDATE t SET score = ? WHERE id = 3200", long.MinValue);
+
+    Assert.That(Query("SELECT id FROM t ORDER BY score DESC NULLS FIRST, id DESC LIMIT 4"),
+        Is.EqualTo("3000\n3100\n5000\n4096"));
+    Assert.That(Query("SELECT id FROM t ORDER BY score ASC NULLS LAST, id DESC LIMIT 2"),
+        Is.EqualTo("3200\n4096"));
+    Assert.That(Query("SELECT id FROM t WHERE active = 1 ORDER BY score DESC NULLS LAST, id DESC LIMIT 2"),
+        Is.EqualTo("5000\n4096"));
+    Assert.That(Query("SELECT note FROM t ORDER BY score DESC NULLS LAST LIMIT 1"), Is.EqualTo(note));
+  }
+
+  [TestCase(0)]
+  [TestCase(100)]
+  [TestCase(long.MaxValue)]
   public void ReverseRangePreservesBoundsAcrossEmptyBatches(long cacheBudget)
   {
     Database.Options.ScanCacheBudget = cacheBudget;
