@@ -83,6 +83,33 @@ public class BindingTests
     public new int Secret { get; init; }
   }
 
+  public class StoredKey
+  {
+    [Column("mapped")] public int Id { get; set; }
+  }
+
+  public sealed class HiddenKey : StoredKey
+  {
+    [NotMapped] public new int Id;
+    public string? Label { get; init; }
+  }
+
+  [Test]
+  public void HiddenFieldCannotRedirectPropertyReadsOrWrites()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    session.ExecuteCommand("INSERT INTO t VALUES (1, 'one'), (2, 'two')");
+    var key = new HiddenKey { Id = 2 };
+    ((StoredKey)key).Id = 1;
+    Assert.That(session.ExecuteCommand("DELETE FROM t WHERE id = @mapped", key), Is.EqualTo(1));
+    var row = session.QuerySingle<HiddenKey>("SELECT id AS mapped, label FROM t");
+    Assert.That(((StoredKey)row).Id, Is.EqualTo(2));
+    Assert.That(row.Id, Is.Zero);
+    Assert.That(row.Label, Is.EqualTo("two"));
+  }
+
   [Test]
   public void MappingAttributesFollowOverridesOnReadsAndWrites()
   {
@@ -173,6 +200,45 @@ public class BindingTests
   const string InsertLocal = "INSERT INTO t VALUES (2, 'local')";
   const string SelectKey = "SELECT 1 AS tenant_id, 2 AS Id";
   const string DeleteKey = "DELETE FROM t WHERE id = @Id";
+
+  public record RemainingKey(int Id);
+
+  [Test]
+  public async Task ProjectedReceiverResolvesTheDerivedBinderAndResultReader()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    // Keep the derived async overload and reader exclusive to the projected receiver.
+    await session.ExecuteCommandAsync(InsertParent, new ParentKey { Id = 1 });
+    session.ExecuteCommand(InsertLocal);
+    var keys = session.Query<TenantKey>(SelectKey);
+    foreach (var (db, key) in keys.Select(key => (session, key)))
+    {
+      Assert.That(await db.ExecuteCommandAsync(DeleteKey, key), Is.EqualTo(1));
+      Assert.That(db.QuerySingle<RemainingKey>("SELECT id FROM t").Id, Is.EqualTo(1));
+    }
+    Assert.That(session.QuerySingle<int>("SELECT id FROM t"), Is.EqualTo(1));
+  }
+
+  public record BatchKey(int Id);
+  public sealed record LocalKey(int Id) : BatchKey(Id);
+
+  [Test]
+  public async Task BatchSpreadsUseTheCommonRowTypeSelectedByTheCompiler()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    const string sql = "INSERT INTO t VALUES (?1, 'number')";
+    long[] numbers = [2, 3];
+    Assert.That(session.ExecuteMany(sql, [1, ..numbers]), Is.EqualTo(3));
+    BatchKey[] keys = [new(5)];
+    Assert.That(await session.ExecuteManyAsync(InsertParent, [new LocalKey(4), ..keys]), Is.EqualTo(2));
+    var more = session.Query<Item>("SELECT 6 AS Id, 'six' AS Name");
+    Assert.That(session.ExecuteMany("INSERT INTO t VALUES (@Id, @Name)", [..more]), Is.EqualTo(1));
+    Assert.That(session.Query<int>("SELECT id FROM t ORDER BY id"), Is.EqualTo(new[] { 1, 2, 3, 4, 5, 6 }));
+  }
 
   [Test]
   public void IndexedResultUsesDerivedBinderEvenWhenBaseOverloadExists()

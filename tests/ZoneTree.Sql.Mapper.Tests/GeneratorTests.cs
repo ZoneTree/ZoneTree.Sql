@@ -14,6 +14,7 @@ public class GeneratorTests
   [TestCase("session.Query<RequiredCtor>(sql)", "ZTM001", "SetsRequiredMembers")]
   [TestCase("session.Query<RequiredIgnored>(sql)", "ZTM001", "cannot be initialized")]
   [TestCase("session.Query<RequiredField>(sql)", "ZTM001", "required field")]
+  [TestCase("session.Query<HiddenInit>(sql)", "ZTM001", "hidden property")]
   [TestCase("session.Query<int>(sql, new[] { Hidden.One })", "ZTM004", "accessible element type")]
   public void InvalidMembersAndInputsAreReportedAtTheCallSite(string call, string id, string reason)
   {
@@ -40,6 +41,8 @@ public class GeneratorTests
               [NotMapped] public required string Name { get; init; }
           }
           public class RequiredField { public required int Id; }
+          public class InitBase { public int Id { get; init; } }
+          public class HiddenInit : InitBase { [NotMapped] public new int Id; }
           public class Test
           {
               private enum Hidden { One }

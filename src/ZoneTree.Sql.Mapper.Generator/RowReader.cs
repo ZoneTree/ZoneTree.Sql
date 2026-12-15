@@ -10,12 +10,13 @@ static class RowReader
   const string ColumnAttribute = "System.ComponentModel.DataAnnotations.Schema.ColumnAttribute";
   const string IgnoreAttribute = "System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute";
 
-  sealed class Field(string name, ITypeSymbol type, string? property, string? argument = null)
+  sealed class Field(string name, ITypeSymbol type, string? property, string? argument = null, string? baseType = null)
   {
     internal readonly string Name = name;
     internal readonly ITypeSymbol Type = type;
     internal readonly string? Property = property;
     internal readonly string? Argument = argument;
+    internal readonly string? BaseType = baseType;
   }
 
   internal static bool Open(ITypeSymbol type) => type is ITypeParameterSymbol ||
@@ -58,6 +59,18 @@ static class RowReader
 
   internal static bool Ignored(IPropertySymbol property) =>
     MappingAttribute(property, IgnoreAttribute) != null;
+
+  // Property discovery skips fields, but C# member lookup does not. Qualify
+  // hidden properties so reads and writes address the symbol we mapped.
+  internal static string? HiddenBase(INamedTypeSymbol model, IPropertySymbol property, Compilation compilation)
+  {
+    for (var current = model; current != null && !SymbolEqualityComparer.Default.Equals(current, property.ContainingType);
+         current = current.BaseType)
+      if (current.GetMembers(property.Name).Any(m => m.CanBeReferencedByName &&
+          compilation.IsSymbolAccessibleWithin(m, compilation.Assembly)))
+        return MapperGenerator.TypeName(property.ContainingType, nullable: true);
+    return null;
+  }
 
   static string OptionalArgument(IParameterSymbol parameter)
   {
@@ -151,7 +164,10 @@ static class RowReader
           throw new NotSupportedException($"required property '{property.Name}' cannot be initialized by the mapper");
         continue;
       }
-      fields.Add(new Field(Name(property, property.Name), property.Type, property.Name));
+      var baseType = HiddenBase(model, property, compilation);
+      if (baseType != null && (property.SetMethod.IsInitOnly || property.IsRequired && !setsRequired))
+        throw new NotSupportedException($"hidden property '{property.Name}' needs a constructor parameter or a different member name");
+      fields.Add(new Field(Name(property, property.Name), property.Type, property.Name, baseType: baseType));
     }
     if (fields.Count == 0)
       throw new NotSupportedException("no constructor arguments or writable properties were found");
@@ -169,7 +185,7 @@ static class RowReader
   {
     var t = Underlying(type);
     if (t.TypeKind == TypeKind.Enum)
-      return ("Integer", $"checked(({t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})statement.GetInt64({index}))");
+      return ("Integer", $"checked(({MapperGenerator.TypeName(t)})statement.GetInt64({index}))");
     return t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) switch
     {
       "long" => ("Integer", $"statement.GetInt64({index})"),
@@ -216,6 +232,7 @@ static class RowReader
     if (tuple)
       code.AppendLine($"      if (statement.ColumnCount != {fields.Count}) throw new InvalidOperationException(\"The tuple requires exactly {fields.Count} columns.\");");
     var setters = new List<string>();
+    List<string>? baseSetters = null;
     for (int i = 0; i < fields.Count; ++i)
     {
       var field = fields[i];
@@ -233,13 +250,25 @@ static class RowReader
         : !SymbolEqualityComparer.Default.Equals(field.Type, Underlying(field.Type));
       var missing = optional ? "null!" : $"throw UnexpectedNull(statement, {index})";
       var value = $"statement.IsNull({index}) ? {missing} : {read}";
-      if (field.Property != null) setters.Add($"@{field.Property} = {value}");
+      if (field.BaseType != null)
+        (baseSetters ??= new()).Add($"      (({field.BaseType})result).@{field.Property} = {value};");
+      else if (field.Property != null) setters.Add($"@{field.Property} = {value}");
       else args.Add(field.Argument == null ? value : $"@{field.Argument}: {value}");
     }
     code.AppendLine("    }");
     var expression = scalar ? args[0] : tuple ? $"({string.Join(", ", args)})" : $"new {type}({string.Join(", ", args)})";
     if (setters.Count > 0) expression += " { " + string.Join(", ", setters) + " }";
-    code.AppendLine($"    public {type} Read(Statement statement) => {expression};");
+    if (baseSetters == null)
+      code.AppendLine($"    public {type} Read(Statement statement) => {expression};");
+    else
+    {
+      code.AppendLine($"    public {type} Read(Statement statement)");
+      code.AppendLine("    {");
+      code.AppendLine($"      var result = {expression};");
+      foreach (var setter in baseSetters) code.AppendLine(setter);
+      code.AppendLine("      return result;");
+      code.AppendLine("    }");
+    }
     return code.ToString();
   }
 }

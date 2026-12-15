@@ -49,7 +49,9 @@ sealed class Parameters
       {
         if (RowReader.Ignored(property) || property.GetMethod == null || !compilation.IsSymbolAccessibleWithin(property.GetMethod, compilation.Assembly))
           continue;
-        Add(property.Type, "row.@" + property.Name, name);
+        var baseType = RowReader.HiddenBase(model, property, compilation);
+        var receiver = baseType == null ? "row" : $"(({baseType})row)";
+        Add(property.Type, receiver + ".@" + property.Name, name);
       }
     }
     if (members.Count == 0)

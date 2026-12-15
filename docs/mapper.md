@@ -96,7 +96,9 @@ Named placeholders (`@Id`, `:Id`, `$Id`) match readable properties ignoring case
 `[Column("customer_id")]` changes the name and `[NotMapped]` excludes a property.
 Properties such as `Id` and `ID` need distinct SQL names or one must be excluded.
 An override inherits the base property's mapping attributes. An explicit `[Column]`
-on the override takes precedence.
+on the override takes precedence. If a derived field hides a mapped base property,
+Mapper reads and writes the base property. To populate a hidden `init` property,
+provide a matching constructor parameter or rename the field.
 Every placeholder needs a matching property with a supported type. Unused properties
 are skipped. The generator binds enum properties as checked integers.
 Use a concrete input type visible to the generator. Anonymous objects are unsupported.
@@ -195,6 +197,8 @@ The generator resolves the conversion at build time. It reads the native scalar
 before calling `FromSql` and calls `ToSql` before binding. No registration is
 required. The same conversion works for scalar results, members, tuples, named
 and positional parameters, bulk writes, streams and multiple results.
+If `CustomerId` accepts an implicit conversion from `int`, passing an `int` still
+binds its original value. Pass a `CustomerId` to apply its converter.
 
 - Use the implementing type as `TSelf` and one supported non-nullable scalar as
   `TStorage`. Mapper rejects multiple conversions and converter chains.
@@ -236,6 +240,8 @@ For embedded SQL, Mapper reuses a single prepared statement. On the server it se
 up to 256 rows in each native batch and reuses the binding slots. Lower `batchSize`
 for large values to stay within the request byte limit. Batch size affects only server
 requests. You can make the row type explicit with `ExecuteMany<Customer>`.
+For a collection expression such as `[first, ..remaining]`, Mapper uses the
+common row type inferred by the C# compiler, including the spread elements.
 
 ```csharp
 var changed = await remote.ExecuteManyAsync(

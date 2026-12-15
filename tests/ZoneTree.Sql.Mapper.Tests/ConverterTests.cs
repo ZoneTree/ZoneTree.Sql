@@ -54,6 +54,53 @@ public sealed class ConverterTests
   public record Filter(Token<string?> Id, Token<string?>[] Keys);
   public record Entry(Token<string?> Id);
 
+  public readonly record struct DomainKey(int Id) : ISqlConverter<DomainKey, int>
+  {
+    public static implicit operator DomainKey(int id) => new(id);
+    public static DomainKey FromSql(int value) => new(value - 100);
+    public static int ToSql(DomainKey key) => key.Id + 100;
+  }
+
+  [Test]
+  public async Task ImplicitDomainConversionDoesNotChangeNativeScalarBinding()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    int number = 1;
+    DomainKey domain = number;
+    Assert.That(session.QuerySingle<int>("SELECT ?1", domain), Is.EqualTo(101));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", number), Is.EqualTo(1));
+    const string pair = "SELECT ?1, ?2";
+    Assert.That(session.QuerySingle<(int, int)>(pair, number, domain), Is.EqualTo((1, 101)));
+    Assert.That(session.QuerySingle<(int, int)>(pair, domain, number), Is.EqualTo((101, 1)));
+    Assert.That(session.QuerySingle<(int, int)>(pair, number, number), Is.EqualTo((1, 1)));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT ?1", default, domain), Is.EqualTo(101));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT ?1", default, number), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", (SqlArg)number), Is.EqualTo(1));
+  }
+
+  public record Tagged<T>(int Id)
+  {
+    public enum Status { None, Active }
+  }
+
+  [Test]
+  public void NestedTupleNamesShareOneModelAndConverterSignature()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var left = new Tagged<(int Left, string? Right)>(1);
+    var start = new Tagged<(int Start, string? End)>(2);
+    Assert.That(session.QuerySingle<int>("SELECT @Id", left), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT @Id", start), Is.EqualTo(2));
+    var first = new Token<(int Left, int Right)[]>(3, null);
+    var second = new Token<(int Start, int End)[]>(4, null);
+    Assert.That(session.QuerySingle<int>("SELECT ?1", first), Is.EqualTo(3));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", second), Is.EqualTo(4));
+    var status = session.QuerySingle<Tagged<(int Left, int Right)>.Status>("SELECT 1");
+    Assert.That(session.QuerySingle<Tagged<(int Start, int End)>.Status>("SELECT 1"), Is.EqualTo(status));
+  }
+
   [Test]
   public void GenericConvertersShareOverloadsAcrossNestedNullability()
   {

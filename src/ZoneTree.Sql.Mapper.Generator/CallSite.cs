@@ -27,8 +27,11 @@ sealed class CallSite(bool server, string method, int arity)
   internal readonly List<(string Type, string Reader, Location Location)> Readers = new();
   internal readonly List<Diagnostic> Diagnostics = new();
   internal Parameters? Input;
-  internal string? Positional;
-  bool?[]? shapes;
+  internal (string? Type, string? Value, bool? IsList)[]? Positional;
+  internal bool WithToken;
+  internal bool HasImplicitConverter;
+  internal (string Method, int Results, bool WithToken, int Count) OverloadKey =>
+    (Method, Method is "QueryMultiple" or "QueryMultipleAsync" ? Arity : 0, WithToken, Positional!.Length);
 
   // The target overload does not exist until generation. An untyped default in
   // the token position must agree with the overload the compiler will choose.
@@ -61,6 +64,7 @@ sealed class CallSite(bool server, string method, int arity)
   // Roslyn can know the outer array or tuple type while an element still
   // depends on a generated query. Rebind the entire call in that case.
   internal SimpleNameSyntax? Pending;
+  internal bool PendingReceiver;
   static bool Unresolved(ITypeSymbol? type) => type is { TypeKind: TypeKind.Error } ||
     type is IArrayTypeSymbol array && Unresolved(array.ElementType) ||
     type is INamedTypeSymbol named && named.TypeArguments.Any(Unresolved);
@@ -88,10 +92,16 @@ sealed class CallSite(bool server, string method, int arity)
       _ => null
     };
     if (receiver == null || name.Parent?.Parent is not InvocationExpressionSyntax invocation) return null;
-    var source = model.GetTypeInfo(receiver, token).Type?.ToDisplayString().TrimEnd('?');
+    // A query projection can carry the session or statement as well as a row.
+    // Defer identification until its type is known. Unrelated methods with the
+    // same name must not receive Mapper diagnostics or generate overloads.
+    var receiverType = model.GetTypeInfo(receiver, token).Type;
+    if (receiverType == null || receiverType.TypeKind == TypeKind.Error)
+      return new CallSite(false, name.Identifier.ValueText, name.Arity) { Pending = name, PendingReceiver = true };
+    var source = receiverType.ToDisplayString().TrimEnd('?');
     if (!IsReceiver(source, out bool server)) return null;
 
-    bool session = source!.EndsWith("Session", StringComparison.Ordinal);
+    bool session = source.EndsWith("Session", StringComparison.Ordinal);
     string method = name.Identifier.ValueText;
     bool batch = method is "ExecuteMany" or "ExecuteManyAsync";
     bool into = method is "QueryInto" or "QueryIntoAsync";
@@ -126,7 +136,6 @@ sealed class CallSite(bool server, string method, int arity)
     }
 
     int start = into ? 2 : 1;
-    bool withToken = false;
     var values = new List<ArgumentSyntax>();
     for (int i = 0; !batch && i < args.Count; ++i)
     {
@@ -134,17 +143,16 @@ sealed class CallSite(bool server, string method, int arity)
       if (key is "sql" or "destination" || key == null && i < start) continue;
       if (key == "cancellationToken" || key == null && i == start &&
           method.EndsWith("Async", StringComparison.Ordinal) && IsToken(args[i].Expression, model, token))
-        withToken = true;
+        result.WithToken = true;
       else
         values.Add(args[i]);
     }
     int? count = values.Count;
     if (!batch && count > 0)
     {
-      result.shapes = new bool?[count.Value];
-      // Domain scalars and collections need a typed positional overload.
-      // Ordinary arguments still use the existing SqlArg conversions.
-      Dictionary<int, (string Type, string Value)>? converted = null;
+      // Keep native types until we know whether another call introduces an
+      // implicit conversion that competes with the normal SqlArg conversion.
+      result.Positional = new (string?, string?, bool?)[count.Value];
       for (int index = 0; index < values.Count; ++index)
       {
         string parameter = count == 1 ? "parameters" : "arg" + index;
@@ -161,17 +169,23 @@ sealed class CallSite(bool server, string method, int arity)
           // overload when another call in this project binds a list of bytes.
           if (type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte })
           {
-            result.shapes[index] = false;
-            (converted ??= new())[index] = ("byte[]?", parameter);
+            result.Positional[index] = ("byte[]?", parameter, false);
             continue;
           }
           var converter = Converter.Find(type, model.Compilation);
           var value = converter?.Write(type, parameter, index) ?? Parameters.Collection(type, parameter, model.Compilation);
-          result.shapes[index] = Parameters.Shape(type, converter == null && value != null);
-          if (value == null) continue;
+          var isList = Parameters.Shape(type, converter == null && value != null);
+          if (value == null)
+          {
+            bool native = isList != null && Parameters.IsValue(type) && RowReader.Underlying(type).TypeKind != TypeKind.Enum;
+            var scalar = native ? MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "") : null;
+            result.Positional[index] = (scalar, null, isList);
+            continue;
+          }
+          if (converter?.AcceptsImplicitConversion == true) result.HasImplicitConverter = true;
           var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
             MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
-          (converted ??= new())[index] = (declared, value);
+          result.Positional[index] = (declared, value, isList);
         }
         catch (NotSupportedException error)
         {
@@ -179,8 +193,6 @@ sealed class CallSite(bool server, string method, int arity)
           return result;
         }
       }
-      if (converted != null)
-        result.Positional = MapperGenerator.PositionalOverload(method, name.Arity, withToken, count.Value, converted);
     }
     ExpressionSyntax? input = null;
     ITypeSymbol? inputType = null;
@@ -195,28 +207,20 @@ sealed class CallSite(bool server, string method, int arity)
       else if (Argument("rows", 1) is { } rows)
       {
         input = rows;
-        inputType = Element(model.Compilation, Type(rows), true);
-        // Collection expressions have no target type until the generated extension is visible.
-        if (inputType == null && rows is CollectionExpressionSyntax collection)
+        // Only overload resolution knows the common row type of a collection
+        // expression, including spread elements and implicit conversions.
+        var type = model.GetTypeInfo(rows, token);
+        inputType = Element(model.Compilation, type.ConvertedType ?? type.Type, true);
+        if (inputType == null || Unresolved(inputType))
         {
-          foreach (var item in collection.Elements.OfType<ExpressionElementSyntax>())
-          {
-            var element = Type(item.Expression);
-            if (element == null) continue;
-            if (inputType != null && !SymbolEqualityComparer.Default.Equals(inputType, element))
-            {
-              inputType = null;
-              break;
-            }
-            inputType = element;
-          }
-        }
-        if (result.Pending == null && (inputType == null || inputType.TypeKind == TypeKind.Error))
+          result.Pending = name;
+          inputType = null;
           result.Diagnostics.Add(Diagnostic.Create(InvalidInput, rows.GetLocation(), rows.ToString(),
             $"specify the row type explicitly with {method}<TRow>"));
+        }
       }
     }
-    else if (result.Positional == null && count == 1)
+    else if (count == 1 && result.Positional![0].Value == null)
     {
       input = values[0].Expression;
       var candidate = Type(input);
@@ -266,9 +270,9 @@ sealed class CallSite(bool server, string method, int arity)
         int slots = parameters.Select(p => p.Index).DefaultIfEmpty().Max();
         if (slots != values)
           Diagnostics.Add(Diagnostic.Create(ParameterCount, location, slots, values));
-        else if (shapes != null)
+        else if (Positional != null)
           foreach (var p in parameters)
-            Parameters.ValidateShape(p, shapes[p.Index - 1]);
+            Parameters.ValidateShape(p, Positional[p.Index - 1].IsList);
       }
     }
     catch (NotSupportedException e)

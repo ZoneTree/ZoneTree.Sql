@@ -44,7 +44,8 @@ public sealed class MapperGenerator : IIncrementalGenerator
     int previous = int.MaxValue;
     while (true)
     {
-      int pending = calls.Count(c => c.Pending != null);
+      // Resolving a receiver can expose a second dependency on an input type.
+      int pending = calls.Sum(c => c.PendingReceiver ? 2 : c.Pending != null ? 1 : 0);
       if (pending == 0 || pending >= previous) return calls;
       previous = pending;
       var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
@@ -69,15 +70,19 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return name is "Stream" or "QueryInto" or "ExecuteMany" or "QueryMultiple" || Array.IndexOf(Queries, name) >= 0;
   }
 
-  static readonly SymbolDisplayFormat annotated = SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
-    SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+  // Tuple names do not participate in overload identity, even when nested in
+  // a generic model or an array. Expand those tuples to their ValueTuple types.
+  static readonly SymbolDisplayFormat identity = SymbolDisplayFormat.FullyQualifiedFormat
+    .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.ExpandValueTuple);
+  static readonly SymbolDisplayFormat annotated = identity
+    .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
   // Keep the CLR identity for typeof and dispatch. Public-facing parameters also
   // need the caller's nested nullable annotations, including tuple elements.
   internal static string TypeName(ITypeSymbol symbol, bool nullable = false) =>
     symbol is INamedTypeSymbol { IsTupleType: true } tuple
       ? "(" + string.Join(", ", tuple.TupleElements.Select(e => TypeName(e.Type, nullable))) + ")"
-      : symbol.ToDisplayString(nullable ? annotated : SymbolDisplayFormat.FullyQualifiedFormat);
+      : symbol.ToDisplayString(nullable ? annotated : identity);
 
   static string Oblivious(string type) => $"\n#nullable disable annotations\n{type}\n#nullable enable annotations\n";
 
@@ -103,9 +108,11 @@ public sealed class MapperGenerator : IIncrementalGenerator
     var signatures = new Dictionary<(string Method, int Arity, string Type), string?>();
     var overloads = new SortedSet<string>(StringComparer.Ordinal);
     var arities = new SortedSet<int> { 2 };
+    var exact = calls.Where(c => c.Server == server && c.HasImplicitConverter)
+      .Select(c => c.OverloadKey).ToImmutableHashSet();
     foreach (var call in calls)
     {
-      if (call.Server != server) continue;
+      if (call.PendingReceiver || call.Server != server) continue;
       foreach (var reader in call.Readers)
       {
         // Nullable reference annotations are erased by typeof(T). Never let
@@ -117,7 +124,14 @@ public sealed class MapperGenerator : IIncrementalGenerator
       }
       if (call.Method is "QueryMultiple" or "QueryMultipleAsync" && call.Arity >= 2)
         arities.Add(call.Arity);
-      if (call.Positional != null) overloads.Add(call.Positional);
+      if (call.Positional is { } args)
+      {
+        // An int can convert to both a domain ID and SqlArg. Emit exact native
+        // parameters only for signatures where such a converter is in scope.
+        bool specialize = exact.Contains(call.OverloadKey);
+        if (args.Any(a => a.Value != null || specialize && a.Type != null))
+          overloads.Add(PositionalOverload(call, specialize));
+      }
       if (call.Input == null) continue;
       inputs[call.Input.Type] = call.Input;
       if (call.Method is "ExecuteMany" or "ExecuteManyAsync") continue;
@@ -211,9 +225,10 @@ public sealed class MapperGenerator : IIncrementalGenerator
   // in the project generated an overload with a SqlArg in the same position.
   const string TokenPriority = "  [OverloadResolutionPriority(1)]";
 
-  internal static string PositionalOverload(string method, int arity, bool withToken, int count,
-    Dictionary<int, (string Type, string Value)> converted)
+  static string PositionalOverload(CallSite site, bool specialize)
   {
+    string method = site.Method;
+    var parameters = site.Positional!;
     bool async = method.EndsWith("Async", StringComparison.Ordinal);
     string name = async ? method.Substring(0, method.Length - 5) : method;
     string args = name == "ExecuteCommand" ? "" : "<T>";
@@ -224,10 +239,10 @@ public sealed class MapperGenerator : IIncrementalGenerator
       "QuerySingleOrDefault" or "QueryFirstOrDefault" => "T?",
       _ => "T"
     };
-    if (name == "QueryMultiple") (args, result) = MultipleTypes(arity);
+    if (name == "QueryMultiple") (args, result) = MultipleTypes(site.Arity);
     if (async) result = $"ValueTask<{result}>";
     var signature = new StringBuilder();
-    if (withToken) signature.AppendLine(TokenPriority);
+    if (site.WithToken) signature.AppendLine(TokenPriority);
     signature.Append($"  internal static {result} {method}{args}(this Session session, string sql");
     var call = new StringBuilder($"    => {method}{args}(session, sql");
     if (name == "QueryInto")
@@ -235,19 +250,20 @@ public sealed class MapperGenerator : IIncrementalGenerator
       signature.Append(", List<T> destination");
       call.Append(", destination");
     }
-    if (withToken)
+    if (site.WithToken)
     {
       signature.Append(", CancellationToken cancellationToken");
       call.Append(", cancellationToken");
     }
     call.Append(name == "QueryMultiple" ? ", (SqlArg[])[" : ", (ReadOnlySpan<SqlArg>)[");
-    for (int i = 0; i < count; ++i)
+    for (int i = 0; i < parameters.Length; ++i)
     {
-      string parameter = count == 1 ? "parameters" : "arg" + i;
-      if (!converted.TryGetValue(i, out var item)) item = ("SqlArg", parameter);
-      signature.Append($", {item.Type} {parameter}");
+      string parameter = parameters.Length == 1 ? "parameters" : "arg" + i;
+      var (type, value, _) = parameters[i];
+      if (value == null && !specialize) type = null;
+      signature.Append($", {type ?? "SqlArg"} {parameter}");
       if (i != 0) call.Append(", ");
-      call.Append(item.Value);
+      call.Append(value ?? parameter);
     }
     return signature.AppendLine(")").Append(call).AppendLine("]);").ToString();
   }
