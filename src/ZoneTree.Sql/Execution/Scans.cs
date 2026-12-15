@@ -350,7 +350,9 @@ internal sealed class TableScanOp : Operator
 
   readonly bool expectLarge;
 
-  readonly (int Ordinal, int Slot)[] fixedColumns;
+  readonly (int Ordinal, int Slot)[] inlineColumns;
+
+  readonly bool readsVariable;
 
   readonly int leadingInteger = -1;
 
@@ -402,7 +404,7 @@ internal sealed class TableScanOp : Operator
       types.Add(SqlType.Integer);
     Types = [.. types];
     anyStoredNeeded = emitRowRefs || table.StoredOrdinals.Any(o => needed[o]) || table.Columns.Any(c => needed[c.Ordinal] && table.KeyPositionOfOrdinal[c.Ordinal] >= 0 && table.LayoutPositionOfOrdinal[c.Ordinal] >= 0);
-    // Resolve fixed-width fields once, optionally alongside a leading integer key.
+    // Resolve stored fields once, optionally alongside a leading integer key.
     if (!emitRowRefs)
     {
       var first = table.Key[0];
@@ -410,19 +412,22 @@ internal sealed class TableScanOp : Operator
           Types[first.Ordinal] == SqlType.Integer && (anyStoredNeeded || needed.Count(n => n) == 1))
         leadingInteger = first.Ordinal;
       if (anyStoredNeeded)
-        fixedColumns = FixedColumns();
+      {
+        inlineColumns = InlineColumns();
+        readsVariable = inlineColumns != null && inlineColumns.Any(c => Types[c.Ordinal].IsVariableWidth());
+      }
     }
   }
 
-  (int Ordinal, int Slot)[] FixedColumns()
+  (int Ordinal, int Slot)[] InlineColumns()
   {
     var columns = new List<(int, int)>();
     for (var i = 0; i < needed.Length; ++i)
     {
       if (!needed[i] || i == leadingInteger)
         continue;
-      // Rowids, other key components and variable-length fields need the full decoder.
-      if (i >= table.Columns.Length || table.LayoutPositionOfOrdinal[i] < 0 || Types[i].Physical() == PhysicalType.Bytes)
+      // Rowids and other key components need the full decoder.
+      if (i >= table.Columns.Length || table.LayoutPositionOfOrdinal[i] < 0)
         return null;
       columns.Add((i, table.LayoutPositionOfOrdinal[i]));
     }
@@ -430,7 +435,7 @@ internal sealed class TableScanOp : Operator
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static void ReadFixed(in RowReader row, int slot, Vector vector, int n)
+  static void ReadInline(in RowReader row, int slot, Vector vector, int n)
   {
     if (row.IsNull(slot))
       vector.SetNull(n);
@@ -438,6 +443,8 @@ internal sealed class TableScanOp : Operator
       vector.I64[n] = row.GetInt64(slot);
     else if (vector.F64 != null)
       vector.F64[n] = row.GetDouble(slot);
+    else if (vector.Bytes != null)
+      vector.Bytes[n] = row.GetBytes(slot);
     else if (vector.Dec != null)
       vector.Dec[n] = row.GetDecimal(slot);
     else
@@ -639,12 +646,12 @@ internal sealed class TableScanOp : Operator
     var keys = buffer.Keys;
     var values = buffer.Values;
     // Keep the first field in locals so a single-column scan needs no per-row lookup.
-    var firstSlot = fixedColumns == null ? -1 : fixedColumns[0].Slot;
-    var firstVector = fixedColumns == null ? null : output.Columns[fixedColumns[0].Ordinal];
+    var firstSlot = inlineColumns == null ? -1 : inlineColumns[0].Slot;
+    var firstVector = inlineColumns == null ? null : output.Columns[inlineColumns[0].Ordinal];
     var leading = leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
     var canSkip = topSlot >= 0 || Comparisons != null;
     // A finite cache budget needs the per-row byte accounting in the regular loop.
-    var readInt64 = !canSkip && leading == null && fixedColumns is { Length: 1 } &&
+    var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
         cacheBudget is 0 or long.MaxValue;
     while (n < limit && rangeIndex < ranges.Count)
@@ -694,16 +701,18 @@ internal sealed class TableScanOp : Operator
           cachedBytes += value.Length + 16;
         if (canSkip && SkipRow(value))
           continue;
-        if (fixedColumns != null && RowLayout.ReadVersion(value, out var header) == table.Layout.Version)
+        // Overflow descriptors need the full decoder when we read variable fields.
+        if (inlineColumns != null && RowLayout.ReadVersion(value, out var header) == table.Layout.Version &&
+            (!readsVariable || (value[0] & Overflow.RowFlag) == 0))
         {
           if (leading != null)
             leading[n] = codec.LeadingInteger(in key);
           var row = new RowReader(value, table.Layout, header);
-          ReadFixed(in row, firstSlot, firstVector, n);
-          for (var c = 1; c < fixedColumns.Length; ++c)
+          ReadInline(in row, firstSlot, firstVector, n);
+          for (var c = 1; c < inlineColumns.Length; ++c)
           {
-            var (ordinal, slot) = fixedColumns[c];
-            ReadFixed(in row, slot, output.Columns[ordinal], n);
+            var (ordinal, slot) = inlineColumns[c];
+            ReadInline(in row, slot, output.Columns[ordinal], n);
           }
           ++n;
           continue;

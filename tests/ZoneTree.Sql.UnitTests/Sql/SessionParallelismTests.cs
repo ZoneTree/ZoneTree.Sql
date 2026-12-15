@@ -130,6 +130,48 @@ public sealed partial class SessionParallelismTests
   }
 
   [Test]
+  public void ReusedFilteredPartitionsForgetRowsAndNullsAfterPartialReads()
+  {
+    session.Execute("ALTER TABLE t ADD COLUMN note TEXT DEFAULT 'old'");
+    session.Execute("ALTER TABLE t ADD COLUMN data BLOB");
+    session.Execute("UPDATE t SET note = NULL, data = X'0102' WHERE g = 1");
+    session.Execute("UPDATE t SET note = 'new' WHERE g = 2");
+    const string Sql = "SELECT id, note, data FROM t WHERE g = ?1";
+    Assert.That(ScanLoops("SELECT id, note, data FROM t WHERE g = 1"), Is.GreaterThan(1));
+    using var q = session.Prepare(Sql);
+    q.Bind(1, 1);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.IsNull(1), Is.True);
+    Assert.That(q.GetBlob(2), Is.EqualTo(new byte[] { 1, 2 }));
+    q.Reset();
+
+    // Alternate populated, empty and old-layout rows on the same prepared plan.
+    foreach (var group in new[] { 2, 4, 1, 0, 2 })
+    {
+      q.Bind(1, group);
+      var first = group == 0 ? 3 : group;
+      var count = 0;
+      while (q.Step())
+      {
+        Assert.That(q.GetInt64(0), Is.EqualTo(first + 3L * count));
+        if (group == 1)
+        {
+          Assert.That(q.IsNull(1), Is.True);
+          Assert.That(q.GetBlob(2), Is.EqualTo(new byte[] { 1, 2 }));
+        }
+        else
+        {
+          Assert.That(q.GetString(1), Is.EqualTo(group == 0 ? "old" : "new"));
+          Assert.That(q.IsNull(2), Is.True);
+        }
+        ++count;
+      }
+      Assert.That(count, Is.EqualTo(group == 4 ? 0 : (RowCount - first) / 3 + 1));
+      q.Reset();
+    }
+  }
+
+  [Test]
   public void FilteredResultsKeepTheSnapshotWhenAnotherSessionUpdatesAnOverflowValue()
   {
     session.Execute("ALTER TABLE t ADD COLUMN note TEXT");

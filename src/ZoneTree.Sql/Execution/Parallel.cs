@@ -132,10 +132,14 @@ internal static class ParallelScan
   /// </summary>
   public static bool TryShareJoins(ExecContext context, IReadOnlyList<Operator> pipelines, out Action unshare)
   {
-    var joins = pipelines.Select(Joins).ToList();
     unshare = static () => { };
-    if (joins[0].Count == 0)
+    // The pipelines are copies. A plain scan needs no walk of the other copies.
+    var first = Joins(pipelines[0]);
+    if (first.Count == 0)
       return true;
+    var joins = new List<List<HashJoinOp>>(pipelines.Count) { first };
+    for (var i = 1; i < pipelines.Count; ++i)
+      joins.Add(Joins(pipelines[i]));
     var tables = new List<HashJoinOp.Table>();
     void Undo()
     {
@@ -297,16 +301,23 @@ internal static class ParallelScan
     }
     try
     {
-      Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, w =>
+      Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, (w, loop) =>
       {
         var was = inWorker;
         inWorker = true;
         try
         {
-          var worker = WorkerContext(context, transactions[w], shared);
+          ExecContext worker = null;
           int p;
           while (Volatile.Read(ref failure) == null && (p = Interlocked.Increment(ref next)) < partitions)
+          {
+            // Short scans can drain the queue before every worker starts. Once
+            // the last partition is claimed, only the running workers are needed.
+            if (p == partitions - 1)
+              loop.Stop();
+            worker ??= WorkerContext(context, transactions[w], shared);
             work(w, p, worker);
+          }
         }
         catch (Exception e)
         {
@@ -901,6 +912,9 @@ internal sealed class ParallelGatherOp : Operator
 
   ColumnStore[] results;
 
+  // Only selective results without a query memory budget may keep their empty buffers.
+  ColumnStore[] reusable;
+
   /// <summary>What each partition's rows reserved, returned as the consumer reads past them.</summary>
   long[] charges;
 
@@ -936,7 +950,7 @@ internal sealed class ParallelGatherOp : Operator
     var workers = Math.Min(degree, partitions.Count);
     while (pipelines.Count < workers)
       pipelines.Add(factory());
-    var used = pipelines.GetRange(0, workers);
+    var used = pipelines.Count == workers ? pipelines : pipelines.GetRange(0, workers);
     if (!ParallelScan.TryShareJoins(context, used, out var unshare))
     {
       useSerial = true;
@@ -951,8 +965,10 @@ internal sealed class ParallelGatherOp : Operator
       serial.Open(context);
       return;
     }
-    results = new ColumnStore[partitions.Count];
     var memory = context.Memory;
+    results = memory == null && reusable?.Length == partitions.Count
+        ? reusable : new ColumnStore[partitions.Count];
+    reusable = null;
     var rowBytes = MemoryEstimate.RowBytes(Types);
     var hasBytes = MemoryEstimate.HasBytes(Types);
     var remaining = MaxResultBytes;
@@ -968,7 +984,7 @@ internal sealed class ParallelGatherOp : Operator
           return;
         var op = used[w];
         ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper);
-        ColumnStore rows = null;
+        var rows = results[p];
         op.Open(worker);
         try
         {
@@ -1026,7 +1042,8 @@ internal sealed class ParallelGatherOp : Operator
       context.CheckCancellation();
     while (part < results.Length && (results[part] == null || position >= results[part].Count))
     {
-      results[part] = null;
+      if (!filteredResult || charges != null)
+        results[part] = null;
       if (charges != null)
       {
         chargedMemory.Release(charges[part]);
@@ -1066,6 +1083,28 @@ internal sealed class ParallelGatherOp : Operator
     // A caller can reset or dispose a reader before it reaches the last partition.
     if (charges != null)
       chargedMemory.Release(charges.Sum());
+    else if (filteredResult && results != null && Types.Length != 0)
+    {
+      // The plan budgets one batch per pipeline. Keep at most that much
+      // vector space, even if a skewed partition grew past a batch.
+      var width = MemoryEstimate.RowBytes(Types);
+      var remaining = Math.Min(MaxResultBytes, width * DataChunk.DefaultCapacity * pipelines.Count);
+      foreach (var rows in results)
+      {
+        if (rows == null)
+          continue;
+        remaining -= width * rows.Columns[0].Capacity;
+        if (remaining < 0)
+          break;
+        // Text and blob slices would otherwise keep entire stored rows alive.
+        foreach (var column in rows.Columns)
+          if (column.Bytes != null)
+            Array.Clear(column.Bytes, 0, rows.Count);
+        rows.Clear();
+      }
+      if (remaining >= 0)
+        reusable = results;
+    }
     charges = null;
     chargedMemory = null;
     results = null;
