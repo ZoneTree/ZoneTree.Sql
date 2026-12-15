@@ -109,8 +109,9 @@ when you want automatic row IDs.
 | `REVERSE(text)` | Reverses Unicode code points. A combining mark counts separately from the character it modifies. |
 | `REPEAT(text,n)`, `REPLICATE(text,n)` | Repeat text `n` times. Zero or negative counts give empty text. Results over the engine's 1_000_000_000-byte limit fail. |
 
-Conditional functions bind both results to a common type. They evaluate
-only the selected result for each row. Unknown functions and type errors
+Conditional expressions bind their results to a common type. For each row,
+`CASE` stops at the first matching branch and evaluates only its result.
+`COALESCE` stops at the first non-NULL argument. Unknown functions and type errors
 can still fail during binding. The string operations above return NULL
 when an argument is NULL.
 

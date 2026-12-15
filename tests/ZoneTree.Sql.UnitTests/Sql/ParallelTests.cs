@@ -26,6 +26,7 @@ public sealed class ParallelAggregateTests
     "SELECT g, MAX(+70), sum(2) FROM t GROUP BY g",
     "SELECT g, count(*) FROM t WHERE v > 100 AND EXISTS (SELECT 1 FROM t t2 WHERE t2.g = t.g AND t2.v > t.v) GROUP BY g",
     "SELECT count(*), sum(v) FROM t WHERE v > (SELECT avg(v) FROM t t2 WHERE t2.g = t.g)",
+    "SELECT sum((WITH a AS (SELECT t.id AS v) SELECT v FROM a)) FROM t",
     "SELECT g, count(*) FROM t WHERE NOT EXISTS (SELECT 1 FROM t t2 WHERE t2.s = t.s AND t2.id < t.id) GROUP BY g",
     "SELECT count(*) FROM t WHERE g IN (SELECT g FROM t t2 WHERE t2.v < 50) AND v > (SELECT avg(v) FROM t)",
   ];

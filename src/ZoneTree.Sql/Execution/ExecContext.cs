@@ -11,7 +11,8 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal sealed class ExecContext
 {
-  List<(DataChunk Chunk, int Row)> outerRows;
+  List<(DataChunk Chunk, int Row, long Id)> outerRows;
+  long nextOuterId;
 
   KeyBuilder keys;
 
@@ -79,11 +80,41 @@ internal sealed class ExecContext
   /// <summary>The working tables of the recursive CTEs being evaluated.</summary>
   public Dictionary<Planning.CteDefinition, ColumnStore> WorkingTables => workingTables ??= [];
 
-  public void PushOuter(DataChunk chunk, int row) => (outerRows ??= []).Add((chunk, row));
+  public void PushOuter(DataChunk chunk, int row) => (outerRows ??= []).Add((chunk, row, ++nextOuterId));
 
   public void PopOuter() => outerRows.RemoveAt(outerRows.Count - 1);
 
-  public (DataChunk Chunk, int Row) OuterRow(int depth) => outerRows[outerRows.Count - depth];
+  public (DataChunk Chunk, int Row) OuterRow(int depth)
+  {
+    var frame = outerRows[^depth];
+    return (frame.Chunk, frame.Row);
+  }
+
+  // Chunks and row positions are reused. The id identifies the actual row
+  // for which a correlated WITH definition was materialized.
+  public long OuterRowId(int offset) => outerRows[outerRows.Count - 1 - offset].Id;
+
+  /// <summary>A nested reader evaluates a CTE in its defining scope.</summary>
+  public readonly struct OuterScope : IDisposable
+  {
+    readonly ExecContext context;
+    readonly List<(DataChunk, int, long)> saved;
+
+    public OuterScope(ExecContext context, int offset)
+    {
+      if (offset == 0)
+        return;
+      this.context = context;
+      saved = context.outerRows;
+      context.outerRows = saved.GetRange(0, saved.Count - offset);
+    }
+
+    public void Dispose()
+    {
+      if (saved != null)
+        context.outerRows = saved;
+    }
+  }
 
   public void CheckCancellation() => Interruption.Check();
 }

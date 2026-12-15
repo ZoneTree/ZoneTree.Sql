@@ -1044,19 +1044,20 @@ internal sealed class VCast : VExpr
   }
 }
 
+/// <summary>CASE and IIF evaluate each branch on the rows that still need it.
+/// COALESCE and IFNULL have no separate THEN arms: the first non-null test is the result.</summary>
 internal sealed class VCase : VExpr
 {
   readonly VExpr operand;
-
   readonly VExpr[] whens;
-
   readonly VExpr[] thens;
-
   readonly VExpr otherwise;
-
   readonly Collation collation;
+  int[] remaining;
+  int[] selected;
+  DataChunk subset;
 
-  public VCase(VExpr operand, VExpr[] whens, VExpr[] thens, VExpr otherwise, SqlType type, Collation collation)
+  public VCase(VExpr operand, VExpr[] whens, VExpr[] thens, VExpr otherwise, SqlType type, Collation collation = Collation.Binary)
   {
     this.operand = operand;
     this.whens = whens;
@@ -1069,117 +1070,95 @@ internal sealed class VCase : VExpr
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {
     var count = input.Count;
-    var o = Result(Math.Max(count, 1));
-    var operandVector = operand?.Evaluate(input, context);
-    var whenVectors = new Vector[whens.Length];
-    var thenVectors = new Vector[thens.Length];
-    for (var w = 0; w < whens.Length; ++w)
-    {
-      whenVectors[w] = whens[w].Evaluate(input, context);
-      thenVectors[w] = thens[w].Evaluate(input, context);
-    }
-    var elseVector = otherwise?.Evaluate(input, context);
-    var allConstant = (operandVector?.IsConstant ?? true) && whenVectors.All(x => x.IsConstant) && thenVectors.All(x => x.IsConstant) && (elseVector?.IsConstant ?? true);
-    if (allConstant)
-    {
-      count = 1;
-      o.IsConstant = true;
-    }
-    for (var i = 0; i < count; ++i)
-    {
-      var matched = -1;
-      for (var w = 0; w < whenVectors.Length; ++w)
-      {
-        var wv = whenVectors[w];
-        if (operandVector != null)
-        {
-          if (operandVector.IsNull(i) || wv.IsNull(i))
-            continue;
-          var a = operandVector.Get(i);
-          var b = wv.Get(i);
-          if (Comparison.Compare(in a, in b, collation) == 0)
-          {
-            matched = w;
-            break;
-          }
-        }
-        else if (!wv.IsNull(i) && wv.I64[wv.IsConstant ? 0 : i] != 0)
-        {
-          matched = w;
-          break;
-        }
-      }
-      if (matched >= 0)
-        o.CopyRow(thenVectors[matched], i, i);
-      else if (elseVector != null)
-        o.CopyRow(elseVector, i, i);
-      else
-        o.SetNull(i);
-    }
-    return o;
-  }
-}
-
-/// <summary>For IIF and IFNULL, evaluate each arm only on the rows that need it.
-/// IFNULL uses its first argument as both the test and the non-null result.</summary>
-internal sealed class VConditional : VExpr
-{
-  readonly VExpr test;
-  readonly VExpr whenTrue;
-  readonly VExpr whenFalse;
-  int[] selection;
-  DataChunk subset;
-
-  public VConditional(VExpr test, VExpr whenTrue, VExpr whenFalse, SqlType type)
-  {
-    this.test = test;
-    this.whenTrue = whenTrue;
-    this.whenFalse = whenFalse;
-    Type = type;
-  }
-
-  public override Vector Evaluate(DataChunk input, ExecContext context)
-  {
-    var condition = test.Evaluate(input, context);
-    var count = input.Count;
     if (count == 0)
       return Result(0);
-    bool Matches(int i) => !condition.IsNull(i) && (whenTrue == null || condition.I64[condition.IsConstant ? 0 : i] != 0);
-    if (condition.IsConstant || count == 1)
-      return Matches(0) ? whenTrue?.Evaluate(input, context) ?? condition : whenFalse.Evaluate(input, context);
+    var key = operand?.Evaluate(input, context);
+    var pending = count;
+    Vector output = null;
+    for (var w = 0; w < whens.Length; ++w)
+    {
+      var test = whens[w];
+      var direct = pending == count || test is VColumn or VConstant;
+      var condition = test.Evaluate(direct ? input : Gather(input, remaining.AsSpan(0, pending)), context);
+      if (pending == count)
+      {
+        if (thens == null && !condition.HasNulls)
+          return condition;
+        if (count == 1 || (condition.IsConstant && (key == null || key.IsConstant)))
+        {
+          if (Matches(key, 0, condition, 0))
+            return thens == null ? condition : thens[w].Evaluate(input, context);
+          continue;
+        }
+        if (remaining == null || remaining.Length < count)
+        {
+          remaining = new int[count];
+          if (thens != null)
+            selected = new int[count];
+        }
+      }
 
-    if (selection == null || selection.Length < count)
-      selection = new int[count];
-    var yes = 0;
-    for (var i = 0; i < count; ++i)
-      if (Matches(i))
-        selection[yes++] = i;
-    if (yes == 0)
-      return whenFalse.Evaluate(input, context);
-    if (yes == count)
-      return whenTrue?.Evaluate(input, context) ?? condition;
+      // Keep original positions for the result and the once-evaluated CASE operand.
+      // Only a gathered test uses positions relative to the pending rows.
+      var next = 0;
+      var matches = 0;
+      for (var j = 0; j < pending; ++j)
+      {
+        var row = pending == count ? j : remaining[j];
+        var index = direct ? row : j;
+        if (!Matches(key, row, condition, index))
+          remaining[next++] = row;
+        else if (thens == null)
+          (output ??= Result(count)).CopyRow(condition, index, row);
+        else
+          selected[matches++] = row;
+      }
+      if (matches == count)
+        return thens[w].Evaluate(input, context);
+      if (matches > 0)
+        Write(thens[w], selected.AsSpan(0, matches), input, context, output ??= Result(count));
+      pending = next;
+      if (pending == 0)
+        return output;
+    }
 
-    var output = Result(count);
-    if (whenTrue != null)
-      EvaluateSelected(whenTrue, input, context, selection.AsSpan(0, yes), output);
+    if (pending == count && otherwise != null)
+      return otherwise.Evaluate(input, context);
+    output ??= Result(count);
+    if (otherwise != null)
+      Write(otherwise, remaining.AsSpan(0, pending), input, context, output);
     else
-      for (var i = 0; i < yes; ++i)
-        output.CopyRow(condition, selection[i], selection[i]);
-    var no = 0;
-    for (var i = 0; i < count; ++i)
-      if (!Matches(i))
-        selection[no++] = i;
-    EvaluateSelected(whenFalse, input, context, selection.AsSpan(0, no), output);
+      for (var i = 0; i < pending; ++i)
+        output.SetNull(pending == count ? i : remaining[i]);
     return output;
   }
 
-  void EvaluateSelected(VExpr arm, DataChunk input, ExecContext context, ReadOnlySpan<int> rows, Vector output)
+  bool Matches(Vector key, int row, Vector condition, int index)
+  {
+    if (condition.IsNull(index))
+      return false;
+    if (key == null)
+      return thens == null || condition.I64[condition.IsConstant ? 0 : index] != 0;
+    if (key.IsNull(row))
+      return false;
+    var a = key.Get(row);
+    var b = condition.Get(index);
+    return Comparison.Compare(in a, in b, collation) == 0;
+  }
+
+  DataChunk Gather(DataChunk input, ReadOnlySpan<int> rows)
   {
     subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
     subset.Gather(input, rows);
-    var values = arm.Evaluate(subset, context);
+    return subset;
+  }
+
+  void Write(VExpr arm, ReadOnlySpan<int> rows, DataChunk input, ExecContext context, Vector output)
+  {
+    var direct = arm is VColumn or VConstant;
+    var values = arm.Evaluate(direct ? input : Gather(input, rows), context);
     for (var i = 0; i < rows.Length; ++i)
-      output.CopyRow(values, i, rows[i]);
+      output.CopyRow(values, direct ? rows[i] : i, rows[i]);
   }
 }
 

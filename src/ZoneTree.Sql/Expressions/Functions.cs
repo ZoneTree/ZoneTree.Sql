@@ -107,7 +107,8 @@ internal static class Functions
   public static bool Exists(string name) => Scalars.ContainsKey(name);
 
   public static bool IsConditional(string name) =>
-      Scalars.TryGetValue(name, out var resolver) && (resolver == Scalars["iif"] || resolver == Scalars["ifnull"]);
+      Scalars.TryGetValue(name, out var resolver) &&
+      (resolver == Scalars["iif"] || resolver == Scalars["ifnull"] || resolver == Scalars["coalesce"]);
 
   public static ScalarFunction Resolve(string name, SqlType[] argumentTypes)
   {

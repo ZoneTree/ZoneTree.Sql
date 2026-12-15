@@ -811,9 +811,9 @@ each entry.
 ### 8.1 Rewrites, in order
 
 1. Constant folding and predicate normalization.
-2. View and CTE inlining (a CTE marked `MATERIALIZED` stays).
-3. Subquery unnesting: dependent joins are removed (Neumann and Kemper, *Unnesting Arbitrary Queries*, BTW
-   2015). What cannot be unnested runs correlated, memoized per distinct outer value.
+2. View expansion and shared materialization of common table expressions.
+3. Subquery planning. An uncorrelated subquery can reuse its result for the execution.
+   A correlated subquery reads the current outer row.
 4. Outer-join simplification when a predicate rejects NULLs.
 5. Predicate pushdown, including through joins and into scans.
 6. Projection pruning, down to the columns the row decoder reads.
@@ -1008,7 +1008,7 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 | `IndexNestedLoopJoin` | Batched seeks per chunk |
 | `MergeJoin`, `NestedLoopJoin` | §8.4 |
 | `Union`, `Intersect`, `Except`, `Distinct` | Hash-based |
-| `Window` | Partition and sort, with segment trees for frames |
+| `Window` | Partition and sort, with peer groups and binary search for numeric `RANGE` bounds |
 | `Limit`, `Offset` | Termination propagates upstream and stops the scans |
 | `Spool`, `Materialize`, `RecursiveCte` | CTE reuse, Halloween protection (§8.5), the working table of a recursive CTE |
 | `Insert`, `Update`, `Delete` sinks | Constraints (§5.3), index maintenance (§2.5), the undo log (§5.2), `RETURNING` |
@@ -1017,7 +1017,12 @@ probes, not the hash, decide the cost of grouping and joining, so the hash stays
 After `FILTER`, `DISTINCT` keeps the first occurrence of each argument tuple in its group.
 The sort respects each key's collation, direction and NULL placement. Ties keep their input order.
 The aggregate processes rows in that order within each group. Window functions use `ORDER BY` in
-the `OVER` clause.
+the `OVER` clause. Aggregate windows accept `FILTER`. The binder rejects `DISTINCT` in
+window calls and `FILTER` on scalar, ranking and other non-aggregate functions.
+
+**Correlated subqueries** in the select list, `HAVING` and `ORDER BY` of a grouped query
+read the grouped row. A common table expression that reads an outer row shares its
+materialized result across references for that row. The next outer row gets a fresh result.
 
 **Table scans** resolve the positions of requested fixed-width fields once and read those fields
 directly into result vectors. For example, a scan of customer IDs and decimal payment amounts

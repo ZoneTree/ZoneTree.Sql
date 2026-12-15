@@ -253,6 +253,9 @@ for large values to stay within the request byte limit. Batch size affects only 
 requests. You can make the row type explicit with `ExecuteMany<Customer>`.
 For a collection expression such as `[first, ..remaining]`, Mapper uses the
 common row type inferred by the C# compiler, including the spread elements.
+If a row type defines an implicit conversion to `SqlArg`, both `ExecuteCommand`
+and `ExecuteMany` use it before looking for named properties. The converted
+value fills one parameter slot.
 
 ```csharp
 var changed = await remote.ExecuteManyAsync(

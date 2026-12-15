@@ -159,6 +159,9 @@ internal sealed class LogicalCteRef : LogicalNode
 {
   public CteDefinition Cte { get; set; }
 
+  /// <summary>Enclosing rows between this use and a correlated WITH definition.</summary>
+  public int? OuterOffset { get; set; }
+
   public override IEnumerable<LogicalNode> Inputs => [];
 }
 

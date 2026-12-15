@@ -2204,7 +2204,7 @@ internal sealed partial class SetOperationOp : Operator
 /// <summary>Reads a materialized common table expression.</summary>
 internal sealed class CteScanOp : Operator
 {
-  readonly CteDefinition cte;
+  readonly LogicalCteRef reference;
 
   readonly Planner planner;
 
@@ -2214,16 +2214,16 @@ internal sealed class CteScanOp : Operator
 
   DataChunk output;
 
-  public CteScanOp(CteDefinition cte, Planner planner, SqlType[] types)
+  public CteScanOp(LogicalCteRef reference, Planner planner)
   {
-    this.cte = cte;
+    this.reference = reference;
     this.planner = planner;
-    Types = types;
+    Types = reference.Types;
   }
 
   protected override void OpenCore(ExecContext context)
   {
-    rows = planner.MaterializeCte(cte, context);
+    rows = planner.MaterializeCte(reference, context);
     position = 0;
   }
 
@@ -2242,7 +2242,7 @@ internal sealed class CteScanOp : Operator
     return output;
   }
 
-  public override string Describe() => $"CTE SCAN {cte.Name}";
+  public override string Describe() => $"CTE SCAN {reference.Cte.Name}";
 }
 
 /// <summary>Reads the working table of a recursive CTE inside its recursive part.</summary>

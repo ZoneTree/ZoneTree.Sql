@@ -141,6 +141,7 @@ internal sealed class Binder
   readonly HashSet<TableDef> tables = [];
 
   readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
+  Dictionary<CteDefinition, Scope> correlatedCtes;
 
   /// <summary>
   /// By recursive CTE: the types of its columns over both its parts, where an earlier binding found them wider
@@ -273,8 +274,17 @@ internal sealed class Binder
     public bool Hidden;
     /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
     public bool MergedAway;
+    /// <summary>Value of an unqualified USING key. Qualified references still read this table's slot.</summary>
+    public BoundExpr Merged;
     /// <summary>A column of a derived table or view, not of a table itself.</summary>
     public bool Derived;
+
+    public BoundExpr Read(bool qualified)
+    {
+      if (!qualified && Merged != null)
+        return Merged;
+      return new BoundColumn { Index = Index, Type = Type, Name = Name, Source = Source, Collation = Collation };
+    }
   }
 
   sealed class Scope(Scope parent)
@@ -351,9 +361,14 @@ internal sealed class Binder
       if (depth > 0)
       {
         ++scope.OuterHits;
+        if (table == null && found.Merged != null)
+          return BoundExprs.MapColumns(found.Merged, c => new BoundOuterColumn
+          {
+            Depth = depth, Index = c.Index, Type = c.Type, Name = c.Name, Collation = c.Collation,
+          });
         return new BoundOuterColumn { Depth = depth, Index = found.Index, Type = found.Type, Name = found.Name, Collation = found.Collation };
       }
-      return new BoundColumn { Index = found.Index, Type = found.Type, Name = found.Name, Source = found.Source, Collation = found.Collation };
+      return found.Read(table != null);
     }
     if (scope.Parent != null)
     {
@@ -459,7 +474,10 @@ internal sealed class Binder
     // How deeply the CTE's binding nested, the CTEs it reads included: a query that reads it nests as deeply.
     var outerDeepest = deepest;
     deepest = depth;
+    var before = OuterHits(outer);
     BindCteQuery(cte, definition, recursiveAllowed, outer);
+    if (OuterHits(outer) != before)
+      (correlatedCtes ??= [])[definition] = outer;
     definition.Depth = deepest - depth;
     deepest = Math.Max(outerDeepest, deepest);
   }
@@ -795,12 +813,13 @@ internal sealed class Binder
             var c = scope.Columns[i];
             if (c.Hidden || (rc.StarTable == null && c.MergedAway))
               continue;
+            var value = c.Read(rc.StarTable != null);
             items.Add(new SelectItem
             {
-              Expr = new BoundColumn { Index = c.Index, Type = c.Type, Name = c.Name, Source = c.Source, Collation = c.Collation },
+              Expr = value,
               Name = c.Name,
               Table = c.Table,
-              Source = c.Source,
+              Source = (value as BoundColumn)?.Source,
             });
             any = true;
           }
@@ -1035,7 +1054,9 @@ internal sealed class Binder
       case BoundConstant or BoundParameter or BoundOuterColumn:
         return e;
       case BoundSubquery s:
-        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = Lift(s.Operand, groups, aggregates), Not = s.Not, Correlated = s.Correlated, Type = s.Type };
+        if (s.Correlated)
+          LiftOuterColumns(s.Plan, groups, aggregates);
+        return s.WithOperand(Lift(s.Operand, groups, aggregates));
       case BoundWindow w:
         return new BoundWindow
         {
@@ -1052,6 +1073,20 @@ internal sealed class Binder
       default:
         return MapChildren(e, x => Lift(x, groups, aggregates));
     }
+  }
+
+  // Subqueries in the projection, HAVING and ORDER BY see the grouped row.
+  // References in WHERE and aggregate arguments still see the original input.
+  void LiftOuterColumns(LogicalNode plan, List<BoundExpr> groups, List<BoundAggregate> aggregates)
+  {
+    BoundExprs.VisitOuterColumns(plan, 1, outer =>
+    {
+      if (outer.Lifted)
+        return;
+      var column = new BoundColumn { Index = outer.Index, Name = outer.Name, Type = outer.Type, Collation = outer.Collation };
+      outer.Index = ((BoundColumn)Lift(column, groups, aggregates)).Index;
+      outer.Lifted = true;
+    });
   }
 
   static BoundExpr MapChildren(BoundExpr e, Func<BoundExpr, BoundExpr> map)
@@ -1233,9 +1268,22 @@ internal sealed class Binder
           throw SqlDepth.TooDeep();
         if (reached > deepest)
           deepest = reached;
-        LogicalNode node = cte.Recursive && cte.Plan == null
-            ? new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }
-            : new LogicalCteRef { Cte = cte, Columns = cte.Columns };
+        if (cte.Recursive && cte.Plan == null)
+          return AddDerived(new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }, cte.Columns, alias, scope);
+        var node = new LogicalCteRef { Cte = cte, Columns = cte.Columns };
+        if (correlatedCtes != null && correlatedCtes.TryGetValue(cte, out var owner))
+        {
+          // A nested reader depends on the same row as the WITH definition.
+          ++owner.OuterHits;
+          var offset = 0;
+          for (var s = scope.Parent; s != owner; s = s.Parent)
+          {
+            if (s == null)
+              throw ZoneTreeSqlException.Error($"correlated CTE {name} is outside its defining scope");
+            ++offset;
+          }
+          node.OuterOffset = offset;
+        }
         return AddDerived(node, cte.Columns, alias, scope);
       }
     }
@@ -1414,6 +1462,11 @@ internal sealed class Binder
     foreach (var c in rightScope.Columns)
     {
       c.Index += leftWidth;
+      if (c.Merged != null)
+        c.Merged = BoundExprs.MapColumns(c.Merged, x => new BoundColumn
+        {
+          Index = x.Index + leftWidth, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation,
+        });
       scope.Columns.Add(c);
     }
     foreach (var (alias, start, count) in rightScope.Tables)
@@ -1439,13 +1492,25 @@ internal sealed class Binder
       {
         var l = scope.Columns.Take(leftCount).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
-        var r = scope.Columns.Skip(rightStart).FirstOrDefault(c => !c.Hidden && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+        var r = scope.Columns.Skip(rightStart).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
+        var lhs = l.Read(false);
+        var rhs = r.Read(false);
+        condition = BoundExprs.And(condition, Compare(BinaryOp.Equal, lhs, rhs));
         r.MergedAway = true;
-        var eq = Compare(BinaryOp.Equal,
-            new BoundColumn { Index = l.Index, Type = l.Type, Name = l.Name, Collation = l.Collation },
-            new BoundColumn { Index = r.Index, Type = r.Type, Name = r.Name, Collation = r.Collation });
-        condition = BoundExprs.And(condition, eq);
+        if (kind == JoinKind.Right)
+          l.Merged = rhs;
+        else if (kind == JoinKind.Full)
+        {
+          var type = ComparisonType(lhs, rhs);
+          l.Merged = new BoundFunction
+          {
+            Function = Functions.Resolve("coalesce", [type, type]),
+            Arguments = [Coerce(lhs, type), Coerce(rhs, type)],
+            Type = type,
+            Collation = lhs.Collation,
+          };
+        }
       }
     }
     if (j.On != null)
@@ -2132,6 +2197,23 @@ internal sealed class Binder
 
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
   {
+    // Folding a branch before its condition can execute an unused function.
+    var previous = deferFolding;
+    deferFolding = true;
+    BoundExpr result;
+    try
+    {
+      result = BindCaseBranches(c, scope, mode);
+    }
+    finally
+    {
+      deferFolding = previous;
+    }
+    return Fold(result);
+  }
+
+  BoundExpr BindCaseBranches(CaseExpr c, Scope scope, ExprMode mode)
+  {
     var operand = c.Operand == null ? null : Settle(BindExpr(c.Operand, scope, mode));
     var whens = new List<BoundExpr>();
     var thens = new List<BoundExpr>();
@@ -2166,7 +2248,7 @@ internal sealed class Binder
       thens[i] = Coerce(thens[i], type);
     if (otherwise != null)
       otherwise = Coerce(otherwise, type);
-    return Fold(new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, Collation = operand?.Collation ?? Collation.Binary });
+    return new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, Collation = operand?.Collation ?? Collation.Binary };
   }
 
   /// <summary>The functions the application registered, or null when there are none.</summary>
@@ -2243,6 +2325,8 @@ internal sealed class Binder
       throw ZoneTreeSqlException.Error($"ORDER BY is only allowed in aggregate functions: {f.Name}");
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is only allowed in aggregate functions: {f.Name}");
+    if (f.Filter != null)
+      throw ZoneTreeSqlException.Error($"FILTER is only allowed in aggregate functions: {f.Name}");
     var resolved = UserFunctions?.Scalar(f.Name, f.Arguments.Count);
     // Folding a deterministic call here could run an unused branch before
     // the conditional has even seen its test. Fold the whole call instead.
@@ -2347,6 +2431,10 @@ internal sealed class Binder
   {
     if (mode != ExprMode.AllowAggregates)
       throw ZoneTreeSqlException.Error($"misuse of window function {f.Name}()");
+    if (f.Distinct)
+      throw ZoneTreeSqlException.Error($"DISTINCT is not supported for window functions: {f.Name}");
+    if (f.Filter != null && WindowOnly.Contains(f.Name))
+      throw ZoneTreeSqlException.Error($"FILTER is only allowed in aggregate functions: {f.Name}");
     var spec = ResolveWindow(f.Over, f.OverName);
     var name = f.Name.ToLowerInvariant();
     var window = new BoundWindow { Name = name };
@@ -2374,6 +2462,8 @@ internal sealed class Binder
       }
       else
         frame.EndKind = FrameBoundKind.CurrentRow;
+      if (frame.Unit == FrameUnit.Range && (frame.StartOffset != null || frame.EndOffset != null) && window.OrderBy.Count != 1)
+        throw ZoneTreeSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
       frame.Exclude = spec.Frame.Exclude;
     }
     else if (window.OrderBy.Count == 0)

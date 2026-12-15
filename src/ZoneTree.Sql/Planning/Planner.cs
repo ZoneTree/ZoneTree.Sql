@@ -169,7 +169,7 @@ internal sealed partial class Planner
   /// </summary>
   public bool ResultReferences { get; init; }
 
-  readonly Dictionary<CteDefinition, (long Execution, ColumnStore Rows)> cteResults = [];
+  readonly Dictionary<CteDefinition, (long Execution, long OuterId, ColumnStore Rows, MemoryHold Held)> cteResults = [];
 
   public Planner(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
   {
@@ -492,64 +492,8 @@ internal sealed partial class Planner
           x is BoundFunction { Function.Deterministic: false } ||
           x is BoundSubquery s && Varies(s.Plan, level + 1));
 
-  /// <summary>Collects the indexes of outer columns at a depth that a plan's expressions read.</summary>
-  static void OuterReferences(LogicalNode node, int depth, HashSet<int> result)
-  {
-    SqlDepth.EnsureStack();
-    void Visit(BoundExpr e) => VisitAt(e, depth);
-    void VisitAt(BoundExpr e, int d)
-    {
-      BoundExprs.Any(e, x =>
-      {
-        if (x is BoundOuterColumn o && o.Depth == d)
-          result.Add(o.Index);
-        if (x is BoundSubquery s)
-          OuterReferences(s.Plan, d + 1, result);
-        return false;
-      });
-    }
-    switch (node)
-    {
-      // A lateral function's arguments see the FROM rows before it at depth 1: the
-      // enclosing queries are one level further out.
-      case LogicalJsonEach je:
-        je.Arguments.ForEach(a => VisitAt(a, je.Lateral ? depth + 1 : depth));
-        break;
-      case LogicalGenerateSeries gs:
-        gs.Arguments.ForEach(a => VisitAt(a, gs.Lateral ? depth + 1 : depth));
-        break;
-      case LogicalHostTableFunction h:
-        h.Arguments.ForEach(a => VisitAt(a, h.Lateral ? depth + 1 : depth));
-        break;
-      case LogicalFilter f:
-        Visit(f.Predicate);
-        break;
-      case LogicalProject p:
-        p.Expressions.ForEach(Visit);
-        break;
-      case LogicalJoin j:
-        Visit(j.Condition);
-        break;
-      case LogicalAggregate a:
-        a.GroupBy.ForEach(Visit);
-        a.Aggregates.ForEach(Visit);
-        break;
-      case LogicalSort s:
-        foreach (var k in s.Keys)
-          Visit(k.Expression);
-        break;
-      case LogicalLimit l:
-        Visit(l.Limit);
-        Visit(l.Offset);
-        break;
-      case LogicalValues v:
-        foreach (var r in v.Rows)
-          r.ForEach(Visit);
-        break;
-    }
-    foreach (var input in node.Inputs)
-      OuterReferences(input, depth, result);
-  }
+  static void OuterReferences(LogicalNode node, int depth, HashSet<int> result) =>
+      BoundExprs.VisitOuterColumns(node, depth, column => result.Add(column.Index));
 
   bool[] NeededOf(LogicalScan scan)
   {
@@ -621,7 +565,7 @@ internal sealed partial class Planner
       case LogicalTrim t:
         return new TrimOp(BuildOperator(t.Input), t.Count);
       case LogicalCteRef c:
-        return new CteScanOp(c.Cte, this, c.Types);
+        return new CteScanOp(c, this);
       case LogicalRecursiveRef r:
         return new WorkingTableScanOp(r.Cte, r.Types);
       case LogicalGenerateSeries g:
@@ -851,13 +795,16 @@ internal sealed partial class Planner
   /// current row, and its subqueries read no row beyond it. Correlated subqueries run per
   /// row on the worker, with the worker's context.
   /// </summary>
-  static bool RowLocal(BoundExpr e) => !BoundExprs.Any(e, x => x is BoundOuterColumn || x is BoundSubquery s && ReadsBeyondRow(s));
+  static bool RowLocal(BoundExpr e) => !BoundExprs.Any(e, x => x is BoundOuterColumn || x is BoundSubquery s && !CanRunOnWorker(s));
 
-  static bool ReadsBeyondRow(BoundSubquery s)
+  static bool CanRunOnWorker(BoundSubquery s)
   {
-    var deeper = new HashSet<int>();
-    OuterReferences(s.Plan, 2, deeper);
-    return deeper.Count > 0;
+    // The operator and materialized rows of a correlated CTE are shared
+    // by this planner, so independent workers cannot replace them per row.
+    var ctes = new HashSet<CteDefinition>();
+    var deeper = false;
+    BoundExprs.VisitOuterColumns(s.Plan, 2, _ => deeper = true, ctes);
+    return !deeper && ctes.Count == 0;
   }
 
   /// <summary>True while building a pipeline for one partition of a parallel scan.</summary>
@@ -2044,12 +1991,20 @@ internal sealed partial class Planner
 
   readonly Dictionary<CteDefinition, Operator> cteOperators = [];
 
-  public ColumnStore MaterializeCte(CteDefinition cte, ExecContext context)
+  public ColumnStore MaterializeCte(LogicalCteRef reference, ExecContext context)
   {
     // The CTE's plan runs inside the plan that reads it: CTEs that read CTEs recurse as deep as they nest.
     SqlDepth.EnsureStack();
-    if (cteResults.TryGetValue(cte, out var cached) && cached.Execution == context.ExecutionId)
-      return cached.Rows;
+    var cte = reference.Cte;
+    var outerId = reference.OuterOffset is int offset ? context.OuterRowId(offset) : 0;
+    if (cteResults.TryGetValue(cte, out var cached))
+    {
+      if (cached.Execution == context.ExecutionId && cached.OuterId == outerId)
+        return cached.Rows;
+      cached.Held.Release();
+      cteResults.Remove(cte);
+    }
+    using var scope = new ExecContext.OuterScope(context, reference.OuterOffset ?? 0);
     if (!cteOperators.TryGetValue(cte, out var op))
     {
       op = cte.Recursive
@@ -2059,6 +2014,7 @@ internal sealed partial class Planner
       cteOperators[cte] = op;
     }
     var rows = new ColumnStore(cte.Columns.Select(c => c.Type).ToArray());
+    MemoryHold held = default;
     op.Open(context);
     try
     {
@@ -2067,8 +2023,8 @@ internal sealed partial class Planner
       {
         if (chunk.Count == 0)
           continue;
-        // A materialized CTE lives for the execution: past a memory limit the statement fails cleanly.
-        context.Memory?.Reserve(MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), MemoryEstimate.HasBytes(rows.Types)));
+        if (context.Memory != null)
+          held.Add(context.Memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), MemoryEstimate.HasBytes(rows.Types)));
         rows.Append(chunk);
       }
     }
@@ -2076,7 +2032,7 @@ internal sealed partial class Planner
     {
       op.Close();
     }
-    cteResults[cte] = (context.ExecutionId, rows);
+    cteResults[cte] = (context.ExecutionId, outerId, rows, held);
     return rows;
   }
 

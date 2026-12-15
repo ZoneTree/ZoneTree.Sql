@@ -36,10 +36,20 @@ sealed class Parameters
     {
       var scalar = IsValue(type) ? Native(type, value) : Converter.Find(type, compilation)?.Write(type, value, members.Count);
       var binding = scalar ?? Collection(type, value, compilation);
-      if (binding == null) return false;
+      var isList = Shape(type, scalar == null);
+      if (binding == null)
+      {
+        // Match positional arguments before considering the row's properties.
+        // A user-defined SqlArg conversion can return either a scalar or a list.
+        if (compilation.GetTypeByMetadataName("ZoneTree.Sql.Mapper.SqlArg") is not { } arg ||
+            !compilation.ClassifyCommonConversion(type, arg).IsImplicit)
+          return false;
+        binding = $"(SqlArg){value}!";
+        isList = null;
+      }
       if (name != null && members.Any(m => string.Equals(name, m.Name, StringComparison.OrdinalIgnoreCase)))
         throw new NotSupportedException($"more than one property maps to '{name}'");
-      members.Add((name, binding, Shape(type, scalar == null)));
+      members.Add((name, binding, isList));
       return true;
     }
 

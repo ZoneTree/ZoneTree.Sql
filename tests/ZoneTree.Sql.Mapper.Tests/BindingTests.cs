@@ -236,6 +236,34 @@ public class BindingTests
     public static implicit operator ImplicitKey(int id) => new(id + 100);
   }
 
+  public sealed record ExternalId(int Id)
+  {
+    public static implicit operator SqlArg(ExternalId key) => key.Id + 100;
+  }
+
+  [Test]
+  public void SingleAndBatchUseTheSameSqlArgConversion()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand("CREATE TABLE saved(id INTEGER)");
+    var key = new ExternalId(2);
+    const string sql = "INSERT INTO saved VALUES (@Id)";
+    session.ExecuteCommand(sql, key);
+    session.ExecuteMany(sql, new[] { key });
+    Assert.That(session.Query<int>("SELECT id FROM saved ORDER BY rowid"), Is.EqualTo(new[] { 102, 102 }));
+  }
+
+  [Test]
+  public Task ServerBatchesUseSqlArgConversionsForRowsAndMembers() => MapperTests.WithServer(async session =>
+  {
+    session.ExecuteCommand("CREATE TABLE saved(id INTEGER)");
+    var key = new ExternalId(2);
+    await session.ExecuteManyAsync("INSERT INTO saved VALUES (@Id)", new[] { key });
+    await session.ExecuteManyAsync("INSERT INTO saved VALUES (@Value)", new[] { new Pair<ExternalId>(1, key) });
+    Assert.That(session.Query<int>("SELECT id FROM saved ORDER BY rowid"), Is.EqualTo(new[] { 102, 102 }));
+  });
+
   public sealed class ScalarKey : ParentKey
   {
     public static implicit operator SqlArg(ScalarKey? key) => key == null ? SqlArg.Null : key.Id + 100;

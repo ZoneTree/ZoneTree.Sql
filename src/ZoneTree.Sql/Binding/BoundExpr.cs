@@ -46,6 +46,9 @@ internal sealed class BoundOuterColumn : BoundExpr
 
   public int Index { get; set; }
 
+  /// <summary>A shared reference only needs to move to its grouped slot once.</summary>
+  public bool Lifted { get; set; }
+
   public string Name { get; set; }
 }
 
@@ -317,6 +320,13 @@ internal sealed class BoundSubquery : BoundExpr
   /// <summary>x IN (SELECT ...) where x is of a storage class no result value has.</summary>
   public bool NeverMatches { get; set; }
 
+  public BoundSubquery WithOperand(BoundExpr operand)
+  {
+    var copy = (BoundSubquery)MemberwiseClone();
+    copy.Operand = operand;
+    return copy;
+  }
+
   public override IEnumerable<BoundExpr> Children => Operand == null ? [] : [Operand];
 }
 
@@ -483,9 +493,78 @@ internal static class BoundExprs
       if (Any(child, predicate))
         return true;
     }
-    if (expr is BoundSubquery sub && sub.Operand != null && Any(sub.Operand, predicate))
-      return true;
     return false;
+  }
+
+  /// <summary>Visits references to the same enclosing row through nested subqueries.</summary>
+  public static void VisitOuterColumns(LogicalNode node, int depth, Action<BoundOuterColumn> visitColumn,
+      HashSet<CteDefinition> visited = null)
+  {
+    SqlDepth.EnsureStack();
+    void Visit(BoundExpr e) => VisitAt(e, depth);
+    void VisitAt(BoundExpr e, int d)
+    {
+      Any(e, x =>
+      {
+        if (x is BoundOuterColumn o && o.Depth == d)
+          visitColumn(o);
+        if (x is BoundSubquery s)
+          VisitOuterColumns(s.Plan, d + 1, visitColumn, visited);
+        return false;
+      });
+    }
+    switch (node)
+    {
+      case LogicalCteRef { OuterOffset: int offset } c:
+        if ((visited ??= []).Add(c.Cte) && depth > offset)
+        {
+          if (c.Cte.Initial != null)
+            VisitOuterColumns(c.Cte.Initial, depth - offset, visitColumn, visited);
+          VisitOuterColumns(c.Cte.Plan, depth - offset, visitColumn, visited);
+        }
+        break;
+      // A lateral function's arguments see the FROM rows before it at depth 1: the
+      // enclosing queries are one level further out.
+      case LogicalJsonEach je:
+        je.Arguments.ForEach(a => VisitAt(a, je.Lateral ? depth + 1 : depth));
+        break;
+      case LogicalGenerateSeries gs:
+        gs.Arguments.ForEach(a => VisitAt(a, gs.Lateral ? depth + 1 : depth));
+        break;
+      case LogicalHostTableFunction h:
+        h.Arguments.ForEach(a => VisitAt(a, h.Lateral ? depth + 1 : depth));
+        break;
+      case LogicalFilter f:
+        Visit(f.Predicate);
+        break;
+      case LogicalProject p:
+        p.Expressions.ForEach(Visit);
+        break;
+      case LogicalJoin j:
+        Visit(j.Condition);
+        break;
+      case LogicalAggregate a:
+        a.GroupBy.ForEach(Visit);
+        a.Aggregates.ForEach(Visit);
+        break;
+      case LogicalWindow w:
+        w.Windows.ForEach(Visit);
+        break;
+      case LogicalSort s:
+        foreach (var k in s.Keys)
+          Visit(k.Expression);
+        break;
+      case LogicalLimit l:
+        Visit(l.Limit);
+        Visit(l.Offset);
+        break;
+      case LogicalValues v:
+        foreach (var r in v.Rows)
+          r.ForEach(Visit);
+        break;
+    }
+    foreach (var input in node.Inputs)
+      VisitOuterColumns(input, depth, visitColumn, visited);
   }
 
   /// <summary>Collects the input column indexes an expression reads.</summary>
@@ -546,7 +625,7 @@ internal static class BoundExprs
           Collation = a.Collation,
         };
       case BoundSubquery s:
-        return new BoundSubquery { Kind = s.Kind, Plan = s.Plan, Operand = MapColumns(s.Operand, map), Not = s.Not, Correlated = s.Correlated, Type = s.Type, NeverMatches = s.NeverMatches };
+        return s.WithOperand(MapColumns(s.Operand, map));
       default:
         return expr;
     }

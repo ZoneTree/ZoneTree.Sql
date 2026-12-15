@@ -408,35 +408,19 @@ internal sealed partial class WindowOp : Operator
   static (int Start, int End) Frame(WindowSpecPlan spec, int i, int count, int[] groupOf, List<int> groupStart,
       Vector[] orderVectors, int[] order, int ps, long startOffset, long endOffset)
   {
-    long start, end;
+    int start, end;
     switch (spec.Unit)
     {
       case FrameUnit.Rows:
         start = Bound(spec.StartKind, i, startOffset, count, true);
-        end = Bound(spec.EndKind, i, endOffset, count, false) + 1;
+        end = Bound(spec.EndKind, i, endOffset, count, false);
         break;
       case FrameUnit.Groups:
         {
           var g = groupOf[i];
           var groups = groupStart.Count - 1;
-          var sg = spec.StartKind switch
-          {
-            FrameBoundKind.UnboundedPreceding => 0,
-            FrameBoundKind.Preceding => Math.Max(0, g - startOffset),
-            FrameBoundKind.CurrentRow => g,
-            FrameBoundKind.Following => g + startOffset,
-            _ => groups,
-          };
-          var eg = spec.EndKind switch
-          {
-            FrameBoundKind.UnboundedFollowing => groups - 1,
-            FrameBoundKind.Following => Math.Min(groups - 1, g + endOffset),
-            FrameBoundKind.CurrentRow => g,
-            FrameBoundKind.Preceding => g - endOffset,
-            _ => -1,
-          };
-          start = sg >= groups ? count : groupStart[(int)sg];
-          end = eg < 0 ? 0 : groupStart[(int)eg + 1];
+          start = groupStart[Bound(spec.StartKind, g, startOffset, groups, true)];
+          end = groupStart[Bound(spec.EndKind, g, endOffset, groups, false)];
           break;
         }
       default:
@@ -447,67 +431,87 @@ internal sealed partial class WindowOp : Operator
             FrameBoundKind.UnboundedPreceding => 0,
             FrameBoundKind.CurrentRow => groupStart[groupOf[i]],
             FrameBoundKind.UnboundedFollowing => count,
-            _ => RangeBound(spec, i, count, orderVectors, order, ps, startOffset, spec.StartKind == FrameBoundKind.Preceding, true),
+            _ => RangeBound(spec, i, count, orderVectors[0], order, ps, startOffset, groupStart[groupOf[i]], true),
           };
           end = spec.EndKind switch
           {
             FrameBoundKind.UnboundedFollowing => count,
             FrameBoundKind.CurrentRow => groupStart[groupOf[i] + 1],
             FrameBoundKind.UnboundedPreceding => 0,
-            _ => RangeBound(spec, i, count, orderVectors, order, ps, endOffset, spec.EndKind == FrameBoundKind.Preceding, false),
+            _ => RangeBound(spec, i, count, orderVectors[0], order, ps, endOffset, groupStart[groupOf[i] + 1], false),
           };
           break;
         }
     }
-    start = Math.Clamp(start, 0, count);
-    end = Math.Clamp(end, 0, count);
-    return ((int)start, (int)Math.Max(start, end));
+    return (start, Math.Max(start, end));
   }
 
-  static long Bound(FrameBoundKind kind, int i, long offset, int count, bool isStart) => kind switch
+  // Both ROWS and GROUPS use half-open boundaries. Limit the displacement
+  // before adding it, since even long.MaxValue is a valid offset.
+  static int Bound(FrameBoundKind kind, int i, long offset, int count, bool isStart)
   {
-    FrameBoundKind.UnboundedPreceding => isStart ? 0 : -1,
-    FrameBoundKind.Preceding => i - offset,
-    FrameBoundKind.CurrentRow => i,
-    FrameBoundKind.Following => i + offset,
-    _ => isStart ? count : count - 1,
-  };
+    var at = isStart ? i : i + 1;
+    return kind switch
+    {
+      FrameBoundKind.UnboundedPreceding => 0,
+      FrameBoundKind.Preceding => at - (int)Math.Min(offset, at),
+      FrameBoundKind.CurrentRow => at,
+      FrameBoundKind.Following => at + (int)Math.Min(offset, count - at),
+      _ => count,
+    };
+  }
 
-  /// <summary>RANGE n PRECEDING / FOLLOWING over a numeric ORDER BY value.</summary>
-  static long RangeBound(WindowSpecPlan spec, int i, int count, Vector[] orderVectors, int[] order, int ps, long offset, bool preceding, bool isStart)
+  static int RangeBound(WindowSpecPlan spec, int i, int count, Vector v, int[] order, int ps, long offset, int peer, bool isStart)
   {
-    if (orderVectors.Length != 1)
-      throw ZoneTreeSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
-    var v = orderVectors[0];
-    double Value(int k) => Comparison.ToDouble(v.Get(order[ps + k]));
-    if (v.IsNull(order[ps + i]))
-      return isStart ? 0 : count;
+    var current = order[ps + i];
+    if (offset == 0 || v.IsNull(current) || v.Type.Physical() is PhysicalType.Bytes or PhysicalType.Guid)
+      return peer;
+
     var descending = spec.Descending[0];
-    var x = Value(i);
-    var target = preceding != descending ? x - offset : x + offset;
-    // Positions where the value is past the bound in the scan direction.
-    if (isStart)
+    var preceding = (isStart ? spec.StartKind : spec.EndKind) == FrameBoundKind.Preceding;
+    var delta = preceding != descending ? -offset : offset;
+    // A shifted integer may exceed Int64. For DECIMAL keep the fractional
+    // part separate so adding a large integral offset cannot round it away.
+    var real = v.F64 == null ? 0 : v.F64[current] + delta;
+    var whole = v.Dec == null ? 0 : decimal.Floor(v.Dec[current]);
+    var fraction = v.Dec == null ? 0 : v.Dec[current] - whole;
+    var target = (v.I64 != null ? (Int128)v.I64[current] : (Int128)whole) + delta;
+
+    // Lower bound for the start and upper bound for the exclusive end.
+    var lo = 0;
+    var hi = count;
+    while (lo < hi)
     {
-      for (var k = 0; k < count; ++k)
+      var mid = lo + (hi - lo) / 2;
+      var row = order[ps + mid];
+      if (v.IsNull(row))
       {
-        if (v.IsNull(order[ps + k]))
-          continue;
-        var y = Value(k);
-        if (descending ? y <= target : y >= target)
-          return k;
-      }
-      return count;
-    }
-    var last = -1;
-    for (var k = 0; k < count; ++k)
-    {
-      if (v.IsNull(order[ps + k]))
+        if (spec.NullsFirst[0])
+          lo = mid + 1;
+        else
+          hi = mid;
         continue;
-      var y = Value(k);
-      if (descending ? y >= target : y <= target)
-        last = k;
+      }
+      int cmp;
+      if (v.I64 != null)
+        cmp = ((Int128)v.I64[row]).CompareTo(target);
+      else if (v.F64 != null)
+        cmp = v.F64[row].CompareTo(real);
+      else
+      {
+        var integral = decimal.Floor(v.Dec[row]);
+        cmp = ((Int128)integral).CompareTo(target);
+        if (cmp == 0)
+          cmp = (v.Dec[row] - integral).CompareTo(fraction);
+      }
+      if (descending)
+        cmp = -cmp;
+      if (cmp < 0 || (!isStart && cmp == 0))
+        lo = mid + 1;
+      else
+        hi = mid;
     }
-    return last + 1;
+    return lo;
   }
 
   /// <summary>The frame's positions after EXCLUDE and FILTER.</summary>
