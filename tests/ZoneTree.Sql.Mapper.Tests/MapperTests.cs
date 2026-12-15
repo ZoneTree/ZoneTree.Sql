@@ -62,16 +62,11 @@ public class MapperTests
     using var statement = session.Prepare(sql);
     statement.Bind(1, 1);
     var item = new Score(1, 42);
-    // Older native libraries create a statement for each session-level call.
-    bool leased = typeof(ZoneTreeSqlSession).GetMethod("LeaseStatement") != null;
     long Read()
     {
       long points = statement.QuerySingle<(long, long)>().Item2;
-      if (leased)
-      {
-        points += session.QuerySingle<(long, long)>(sql, item).Item2;
-        points += session.QuerySingleAsync<(long, long)>(sql, item).Result.Item2;
-      }
+      points += session.QuerySingle<(long, long)>(sql, item).Item2;
+      points += session.QuerySingleAsync<(long, long)>(sql, item).Result.Item2;
       return points;
     }
     for (int i = 0; i < 100; ++i) Read();
@@ -82,7 +77,7 @@ public class MapperTests
       var before = GC.GetAllocatedBytesForCurrentThread();
       for (int i = 0; i < 100; ++i) total += Read();
       least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
-      Assert.That(total, Is.EqualTo(leased ? 12_600 : 4_200));
+      Assert.That(total, Is.EqualTo(12_600));
     }
     Assert.That(least, Is.Zero);
   }

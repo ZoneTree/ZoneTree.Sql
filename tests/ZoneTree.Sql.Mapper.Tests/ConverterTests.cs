@@ -155,18 +155,12 @@ public sealed class ConverterTests
     var rank = new Rank(3);
     query.Bind(1, CustomerId.ToSql(id));
     query.Bind(2, Rank.ToSql(rank));
-    bool leased = typeof(ZoneTreeSqlSession).GetMethod("LeaseStatement") != null;
 
     long Read()
     {
       var (key, value) = query.QuerySingle<(CustomerId, Rank)>();
-      long sum = key.Value + value.Value;
-      if (leased)
-      {
-        var (other, number) = session.QuerySingle<(CustomerId, Rank)>(sql, id, rank);
-        sum += other.Value + number.Value;
-      }
-      return sum;
+      var (other, number) = session.QuerySingle<(CustomerId, Rank)>(sql, id, rank);
+      return key.Value + value.Value + other.Value + number.Value;
     }
 
     for (int i = 0; i < 100; ++i) Read();
@@ -177,7 +171,7 @@ public sealed class ConverterTests
       long before = GC.GetAllocatedBytesForCurrentThread();
       for (int i = 0; i < 100; ++i) total += Read();
       least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
-      Assert.That(total, Is.EqualTo(leased ? 2_000 : 1_000));
+      Assert.That(total, Is.EqualTo(2_000));
     }
     Assert.That(least, Is.Zero);
   }

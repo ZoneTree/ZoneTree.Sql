@@ -21,29 +21,17 @@ public sealed class MapperGenerator : IIncrementalGenerator
       static (ctx, token) => CallSite.Analyze(ctx, token)).Where(static site => site != null);
 
     // Keep the extension methods available to IntelliSense even before the first query is typed.
-    var sessions = context.CompilationProvider.Select(static (c, _) =>
+    var hasClient = context.CompilationProvider.Select(static (c, _) =>
+      c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientSession") != null);
+    context.RegisterSourceOutput(sites.Collect().Combine(hasClient), static (ctx, input) =>
     {
-      var local = c.GetTypeByMetadataName("ZoneTree.Sql.ZoneTreeSqlSession");
-      var remote = c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientSession");
-      var statement = c.GetTypeByMetadataName("ZoneTree.Sql.Client.ZoneTreeSqlClientStatement");
-      return (LocalCache: CanLease(local), Client: remote != null, RemoteCache: CanLease(remote),
-        Results: statement?.GetMembers("NextResultAsync").Length > 0 && statement.GetMembers("ReadResultAsync").Length > 0);
-    });
-    context.RegisterSourceOutput(sites.Collect().Combine(sessions), static (ctx, input) =>
-    {
-      var (calls, capabilities) = input;
+      var (calls, client) = input;
       foreach (var call in calls)
         foreach (var diagnostic in call!.Diagnostics) ctx.ReportDiagnostic(diagnostic);
-      Emit(ctx, calls, server: false, capabilities.LocalCache);
-      if (capabilities.Client) Emit(ctx, calls, server: true, capabilities.RemoteCache, capabilities.Results);
+      Emit(ctx, calls, server: false);
+      if (client) Emit(ctx, calls, server: true);
     });
   }
-
-  // The mapper can ship independently of either native library.
-  static bool CanLease(INamedTypeSymbol? session) =>
-    session?.GetMembers("LeaseStatement").OfType<IMethodSymbol>().Any(m =>
-      m.DeclaredAccessibility == Accessibility.Public && m.Parameters.Length == 1 &&
-      m.Parameters[0].Type.SpecialType == SpecialType.System_String && m.ReturnType.Name == "StatementLease") == true;
 
   static bool IsQuery(string name)
   {
@@ -64,7 +52,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
     return template.ReadToEnd();
   }
 
-  static void Emit(SourceProductionContext context, ImmutableArray<CallSite?> calls, bool server, bool canLease, bool results = false)
+  static void Emit(SourceProductionContext context, ImmutableArray<CallSite?> calls, bool server)
   {
     var models = new SortedDictionary<string, string>(StringComparer.Ordinal);
     var inputs = new SortedDictionary<string, Parameters>(StringComparer.Ordinal);
@@ -132,8 +120,6 @@ public sealed class MapperGenerator : IIncrementalGenerator
       code.AppendLine("  }");
     }
     var source = (server ? "#define MAPPER_SERVER\n" : "#undef MAPPER_SERVER\n") +
-      (canLease ? "#define MAPPER_LEASE\n" : "#undef MAPPER_LEASE\n") +
-      (results ? "#define MAPPER_RESULTS\n" : "#undef MAPPER_RESULTS\n") +
       Template("Queries.cs").Replace("  // Generated methods and row readers", code.ToString());
     context.AddSource(server ? "ServerQueries.g.cs" : "EmbeddedQueries.g.cs", SourceText.From(source, Encoding.UTF8));
   }

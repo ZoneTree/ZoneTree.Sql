@@ -318,27 +318,20 @@ internal static class EmbeddedQueries
 #endif
   }
 
-  // A caller's prepared statement is reset, keeping its bindings. For a session
-  // call we own a lease, or a fresh statement on older native libraries.
+  // Session calls return their lease. Caller-owned statements keep their bindings.
   readonly struct Command
   {
     internal readonly Statement Statement;
     readonly bool owns;
-#if MAPPER_LEASE
     readonly Session.StatementLease lease;
-#endif
 
     internal Command(Statement statement) => Statement = statement;
 
     internal Command(Session session, string sql, ReadOnlySpan<SqlArg> args)
     {
       owns = true;
-#if MAPPER_LEASE
       lease = session.LeaseStatement(sql);
       Statement = lease.Statement;
-#else
-      Statement = session.Prepare(sql);
-#endif
       try
       {
         for (int i = 0; i < args.Length; i++)
@@ -358,24 +351,15 @@ internal static class EmbeddedQueries
       if (close.IsCompletedSuccessfully) close.GetAwaiter().GetResult();
       else close.AsTask().GetAwaiter().GetResult();
 #else
-      if (!owns) Statement.Reset();
-#if MAPPER_LEASE
-      else lease.Dispose();
-#else
-      else Statement.Dispose();
-#endif
+      if (owns) lease.Dispose();
+      else Statement.Reset();
 #endif
     }
 
     internal ValueTask CloseAsync()
     {
 #if MAPPER_SERVER
-      if (!owns) return Statement.ResetAsync();
-#if MAPPER_LEASE
-      return lease.DisposeAsync();
-#else
-      return Statement.DisposeAsync();
-#endif
+      return owns ? lease.DisposeAsync() : Statement.ResetAsync();
 #else
       Close();
       return ValueTask.CompletedTask;

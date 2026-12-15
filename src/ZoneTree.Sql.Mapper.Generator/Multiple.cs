@@ -6,7 +6,7 @@
     readonly string sql;
     readonly int count;
     readonly int width;
-#if !MAPPER_RESULTS
+#if !MAPPER_SERVER
     internal readonly (string Text, int[] Slots)[] Parts;
 #endif
 
@@ -15,7 +15,7 @@
       this.sql = sql;
       var statements = SqlParser.Parse(sql);
       count = statements.Count;
-#if !MAPPER_RESULTS
+#if !MAPPER_SERVER
       Parts = new (string, int[])[count];
 #endif
       for (int i = 0; i < count; ++i)
@@ -23,7 +23,7 @@
         if (statements[i] is not SelectStatement query)
           throw new ArgumentException("QueryMultiple accepts only SELECT or VALUES queries.", nameof(sql));
         foreach (var p in query.Parameters) width = Math.Max(width, p.Index);
-#if !MAPPER_RESULTS
+#if !MAPPER_SERVER
         // A bare ? or a new name can have a different index when its query
         // is parsed alone. Make the script's slots explicit at parser offsets.
         var text = new global::System.Text.StringBuilder(query.End - query.Start);
@@ -57,7 +57,7 @@
 
   readonly struct Multiple
   {
-#if MAPPER_RESULTS
+#if MAPPER_SERVER
     readonly Command command;
 #else
     readonly Session session;
@@ -67,12 +67,12 @@
 
     internal Multiple(Session session, string sql, int count, SqlArg[] args)
     {
-      var script = Script.For(sql, count, args.Length);
-#if MAPPER_RESULTS
+#if MAPPER_SERVER
+      Script.For(sql, count, args.Length);
       command = new Command(session, sql, args);
 #else
       this.session = session;
-      layout = script;
+      layout = Script.For(sql, count, args.Length);
       this.args = args;
 #endif
     }
@@ -81,7 +81,7 @@
     internal async ValueTask<List<T>> ReadAsync<T>(int index, CancellationToken token)
     {
       token.ThrowIfCancellationRequested();
-#if MAPPER_RESULTS
+#if MAPPER_SERVER
       var statement = command.Statement;
       if (!await statement.NextResultAsync(token).ConfigureAwait(false))
         throw new InvalidOperationException($"Missing result {index + 1}.");
@@ -112,7 +112,7 @@
 
     internal ValueTask CloseAsync()
     {
-#if MAPPER_RESULTS
+#if MAPPER_SERVER
       return command.CloseAsync();
 #else
       return default;

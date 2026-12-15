@@ -251,9 +251,9 @@ to reuse a value. Each bare `?` takes the next slot. Mapper checks the query cou
 statement kinds and argument count before execution. Each result gets a separate
 buffered list. Wrap the call in a transaction when the queries need a common snapshot.
 
-The native client sends the script in one request when it supports result boundaries.
-Large results can require additional cursor requests. Embedded sessions and older
-clients run the queries individually using the same parameter numbers.
+The native client sends the script in one request and reads each result in order.
+Large results can require additional cursor requests. Embedded sessions run the
+queries individually using the script's parameter numbers.
 
 ## Prepared statements
 
@@ -296,10 +296,10 @@ For one pass, use `foreach` over `query.Stream<Customer>()` or `await foreach` o
 stream through an interface or LINQ can allocate. Streams reuse the last column layout
 for each result type. Each active stream keeps its own view of the layout.
 
-Session methods reuse the native statement cache when the referenced library exposes
-`LeaseStatement`. The generator detects support independently for embedded and server
-sessions at build time. With earlier libraries, prepare explicitly to reuse a statement.
-Materializing classes, strings and byte arrays still allocates.
+Embedded and server queries use `LeaseStatement` to borrow a prepared statement from
+the session cache and return it after use. When you supply a prepared statement,
+Mapper resets it and keeps its bindings. Materializing classes, strings and byte
+arrays still allocates.
 
 ## Mapping rules
 
