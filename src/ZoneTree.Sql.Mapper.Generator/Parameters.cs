@@ -14,6 +14,13 @@ sealed class Parameters
   internal readonly string Type;
   internal readonly string Signature;
 
+  internal static bool AcceptsImplicitConversion(ITypeSymbol type)
+  {
+    var model = RowReader.Underlying(type);
+    return model.GetMembers("op_Implicit").OfType<IMethodSymbol>()
+      .Any(op => SymbolEqualityComparer.Default.Equals(RowReader.Underlying(op.ReturnType), model));
+  }
+
   internal static bool IsValue(ITypeSymbol symbol) =>
     RowReader.Scalar(symbol) || RowReader.Underlying(symbol).SpecialType == SpecialType.System_Char ||
     symbol.ToDisplayString() is "ZoneTree.Sql.Mapper.SqlArg" or "ZoneTree.Sql.Types.SqlValue";

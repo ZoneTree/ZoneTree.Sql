@@ -2,6 +2,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Mapper.Generator;
@@ -20,6 +21,10 @@ sealed class CallSite(bool server, string method, int arity)
     "ZTM004", "Cannot generate SQL parameter binder", "Cannot bind '{0}': {1}", Category, DiagnosticSeverity.Error, true);
   static readonly DiagnosticDescriptor InvalidOperation = new(
     "ZTM005", "SQL does not match the Mapper method", "{0}", Category, DiagnosticSeverity.Warning, true);
+  static readonly DiagnosticDescriptor IndirectCall = new(
+    "ZTM006", "Call Mapper methods directly",
+    "Call '{0}' directly on the session or statement so Mapper can generate the correct binder and reader. Use a lambda for a delegate.",
+    Category, DiagnosticSeverity.Error, true);
 
   internal readonly bool Server = server;
   internal readonly string Method = method;
@@ -29,9 +34,20 @@ sealed class CallSite(bool server, string method, int arity)
   internal Parameters? Input;
   internal (string? Type, string? Value, bool? IsList)[]? Positional;
   internal bool WithToken;
-  internal bool HasImplicitConverter;
-  internal (string Method, int Results, bool WithToken, int Count) OverloadKey =>
-    (Method, Method is "QueryMultiple" or "QueryMultipleAsync" ? Arity : 0, WithToken, Positional!.Length);
+  internal bool HasImplicitConversion;
+  internal int ResultArity => Method is "QueryMultiple" or "QueryMultipleAsync" ? Arity : 0;
+  internal (string Method, int Results, int Count) OverloadKey => (Method, ResultArity, Positional!.Length);
+
+  static bool IsArgumentBuffer(ITypeSymbol type, INamedTypeSymbol arg, Compilation compilation)
+  {
+    var comparer = SymbolEqualityComparer.Default;
+    if (type is IArrayTypeSymbol { IsSZArray: true } array)
+      return comparer.Equals(array.ElementType, arg);
+    if (type is not INamedTypeSymbol { Arity: 1 } span || !comparer.Equals(span.TypeArguments[0], arg))
+      return false;
+    return comparer.Equals(span.OriginalDefinition, compilation.GetTypeByMetadataName("System.Span`1")) ||
+      comparer.Equals(span.OriginalDefinition, compilation.GetTypeByMetadataName("System.ReadOnlySpan`1"));
+  }
 
   // The target overload does not exist until generation. An untyped default in
   // the token position must agree with the overload the compiler will choose.
@@ -60,6 +76,29 @@ sealed class CallSite(bool server, string method, int arity)
     server = type is "ZoneTree.Sql.Client.ZoneTreeSqlClientSession" or "ZoneTree.Sql.Client.ZoneTreeSqlClientStatement";
     return server || type is "ZoneTree.Sql.ZoneTreeSqlSession" or "ZoneTree.Sql.ZoneTreeSqlStatement";
   }
+
+  static bool IsGenerated(string type) =>
+    type is "ZoneTree.Sql.Mapper.EmbeddedQueries" or "ZoneTree.Sql.Mapper.ServerQueries";
+
+  // A method group or static call can silently reuse a different call's base
+  // overload. Check the actual target once generated methods are in scope.
+  static CallSite? CheckIndirect(SimpleNameSyntax name, SemanticModel model, CancellationToken token)
+  {
+    ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax member && member.Name == name ? member : name;
+    var expression = access.Parent is InvocationExpressionSyntax call && call.Expression == access ? call : access;
+    var symbol = model.GetSymbolInfo(expression, token).Symbol;
+    if (symbol == null)
+      return Deferred(name);
+    if (symbol is not IMethodSymbol method || !IsGenerated(method.ContainingType.ToDisplayString())) return null;
+    if (expression == access && model.GetOperation(access, token) is not IMethodReferenceOperation)
+      return null;
+    var result = new CallSite(false, name.Identifier.ValueText, 0);
+    result.Diagnostics.Add(Diagnostic.Create(IndirectCall, name.GetLocation(), result.Method));
+    return result;
+  }
+
+  static CallSite Deferred(SimpleNameSyntax name) =>
+    new(false, name.Identifier.ValueText, name.Arity) { Pending = name, PendingReceiver = true };
 
   // Roslyn can know the outer array or tuple type while an element still
   // depends on a generated query. Rebind the entire call in that case.
@@ -91,15 +130,19 @@ sealed class CallSite(bool server, string method, int arity)
       MemberBindingExpressionSyntax binding => binding.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression,
       _ => null
     };
-    if (receiver == null || name.Parent?.Parent is not InvocationExpressionSyntax invocation) return null;
+    if (receiver == null || name.Parent?.Parent is not InvocationExpressionSyntax invocation)
+      return CheckIndirect(name, model, token);
     // A query projection can carry the session or statement as well as a row.
     // Defer identification until its type is known. Unrelated methods with the
     // same name must not receive Mapper diagnostics or generate overloads.
     var receiverType = model.GetTypeInfo(receiver, token).Type;
-    if (receiverType == null || receiverType.TypeKind == TypeKind.Error)
-      return new CallSite(false, name.Identifier.ValueText, name.Arity) { Pending = name, PendingReceiver = true };
+    if (receiverType == null || receiverType.TypeKind == TypeKind.Error) return Deferred(name);
     var source = receiverType.ToDisplayString().TrimEnd('?');
-    if (!IsReceiver(source, out bool server)) return null;
+    if (!IsReceiver(source, out bool server)) return IsGenerated(source) ? CheckIndirect(name, model, token) : null;
+    // Another library may expose Query<T> on this session too. Let Roslyn
+    // choose again with our overloads visible before inspecting its arguments.
+    if (model.GetSymbolInfo(invocation, token).Symbol is IMethodSymbol target && !IsGenerated(target.ContainingType.ToDisplayString()))
+      return Deferred(name);
 
     bool session = source.EndsWith("Session", StringComparison.Ordinal);
     string method = name.Identifier.ValueText;
@@ -147,6 +190,8 @@ sealed class CallSite(bool server, string method, int arity)
       else
         values.Add(args[i]);
     }
+    ExpressionSyntax? input = null;
+    ITypeSymbol? inputType = null;
     int? count = values.Count;
     if (!batch && count > 0)
     {
@@ -162,7 +207,11 @@ sealed class CallSite(bool server, string method, int arity)
           argument = values.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == parameter) ?? argument;
         var expression = argument.Expression;
         var type = Type(expression);
-        if (type == null) continue;
+        if (type == null)
+        {
+          if (count == 1) count = null;
+          continue;
+        }
         try
         {
           // A byte[] is also an IReadOnlyList<byte>. Keep the exact scalar
@@ -175,17 +224,41 @@ sealed class CallSite(bool server, string method, int arity)
           var converter = Converter.Find(type, model.Compilation);
           var value = converter?.Write(type, parameter, index) ?? Parameters.Collection(type, parameter, model.Compilation);
           var isList = Parameters.Shape(type, converter == null && value != null);
-          if (value == null)
+          if (value != null)
           {
-            bool native = isList != null && Parameters.IsValue(type) && RowReader.Underlying(type).TypeKind != TypeKind.Enum;
+            if (Parameters.AcceptsImplicitConversion(type)) result.HasImplicitConversion = true;
+            var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
+              MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
+            result.Positional[index] = (declared, value, isList);
+            continue;
+          }
+          if (Parameters.IsValue(type))
+          {
+            bool native = isList != null && RowReader.Underlying(type).TypeKind != TypeKind.Enum;
             var scalar = native ? MapperGenerator.TypeName(type) + (type.IsReferenceType ? "?" : "") : null;
             result.Positional[index] = (scalar, null, isList);
             continue;
           }
-          if (converter?.AcceptsImplicitConversion == true) result.HasImplicitConverter = true;
-          var declared = converter == null ? Parameters.CollectionType(type, model.Compilation) :
-            MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
-          result.Positional[index] = (declared, value, isList);
+          if (model.Compilation.GetTypeByMetadataName("ZoneTree.Sql.Mapper.SqlArg") is not { } arg) continue;
+          if (IsArgumentBuffer(type, arg, model.Compilation))
+          {
+            if (count == 1) count = null;
+          }
+          else if (model.Compilation.ClassifyCommonConversion(type, arg).IsImplicit)
+          {
+            // A user-defined SqlArg conversion can compete with a named
+            // overload for a base class. Preserve the explicit scalar binding.
+            if (!RowReader.CanName(type, model.Compilation)) continue;
+            var declared = MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
+            result.Positional[index] = (declared, $"(SqlArg){parameter}!", null);
+            if (Parameters.AcceptsImplicitConversion(type)) result.HasImplicitConversion = true;
+          }
+          else if (count == 1)
+          {
+            input = expression;
+            inputType = type;
+            result.HasImplicitConversion = Parameters.AcceptsImplicitConversion(type);
+          }
         }
         catch (NotSupportedException error)
         {
@@ -194,8 +267,6 @@ sealed class CallSite(bool server, string method, int arity)
         }
       }
     }
-    ExpressionSyntax? input = null;
-    ITypeSymbol? inputType = null;
     if (batch)
     {
       count = null;
@@ -219,18 +290,6 @@ sealed class CallSite(bool server, string method, int arity)
             $"specify the row type explicitly with {method}<TRow>"));
         }
       }
-    }
-    else if (count == 1 && result.Positional![0].Value == null)
-    {
-      input = values[0].Expression;
-      var candidate = Type(input);
-      if (candidate == null || candidate.TypeKind == TypeKind.Error ||
-          candidate is IArrayTypeSymbol { ElementType.Name: "SqlArg" } ||
-          candidate is INamedTypeSymbol { Name: "Span" or "ReadOnlySpan" })
-        count = null;
-      else if (!Parameters.IsValue(candidate) && model.Compilation.GetTypeByMetadataName("ZoneTree.Sql.Mapper.SqlArg") is { } arg &&
-               !model.Compilation.ClassifyCommonConversion(candidate, arg).IsImplicit)
-        inputType = candidate;
     }
     if (inputType != null && inputType.TypeKind != TypeKind.Error && input != null)
     {

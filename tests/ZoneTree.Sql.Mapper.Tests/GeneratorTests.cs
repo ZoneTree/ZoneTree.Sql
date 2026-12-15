@@ -7,6 +7,69 @@ namespace ZoneTree.Sql.Mapper.Tests;
 
 public class GeneratorTests
 {
+  [TestCase("Func<string, Child, long> run = session.ExecuteCommand;")]
+  [TestCase("var db = session.Query<int>(sql).ConvertAll(_ => session)[0]; Func<string, Child, long> run = db.ExecuteCommand;")]
+  [TestCase("Func<ZoneTreeSqlSession, string, Child, long> run = EmbeddedQueries.ExecuteCommand;")]
+  [TestCase("EmbeddedQueries.ExecuteCommand(session, sql, new Child());")]
+  public void IndirectCallsCannotBorrowAnotherModelsBinder(string usage)
+  {
+    var tree = CSharpSyntaxTree.ParseText($$"""
+      using System;
+      using ZoneTree.Sql.Mapper;
+      namespace ZoneTree.Sql.Mapper { public struct SqlArg { } }
+      namespace ZoneTree.Sql
+      {
+          public class ZoneTreeSqlSession { }
+          public class Parent { public int Id { get; set; } }
+          public class Child : Parent { public new int Id { get; set; } }
+          public class Test
+          {
+              void Run(ZoneTreeSqlSession session, string sql)
+              {
+                  session.ExecuteCommand(sql, new Parent());
+                  {{usage}}
+              }
+          }
+      }
+      """);
+    var compilation = CSharpCompilation.Create("Example", [tree],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var driver = CSharpGeneratorDriver.Create(new MapperGenerator()).RunGenerators(compilation);
+    var error = driver.GetRunResult().Diagnostics.Single();
+    Assert.That(error.Id, Is.EqualTo("ZTM006"), error.GetMessage());
+    Assert.That(error.Location.SourceTree, Is.SameAs(tree));
+    Assert.That(error.Severity, Is.EqualTo(DiagnosticSeverity.Error));
+  }
+
+  [Test]
+  public void OtherSessionExtensionsKeepTheirOwnSignatures()
+  {
+    var tree = CSharpSyntaxTree.ParseText("""
+      using System;
+      using ZoneTree.Sql.Mapper;
+      namespace ZoneTree.Sql.Mapper { public struct SqlArg { } }
+      namespace ZoneTree.Sql
+      {
+          public class ZoneTreeSqlSession { }
+          public static class OtherExtensions
+          {
+              public static int Query<T>(this ZoneTreeSqlSession session, int n) => n;
+              public static bool ExecuteCommand(this ZoneTreeSqlSession session, double n) => true;
+              static void Run(ZoneTreeSqlSession session)
+              {
+                  _ = session.Query<object>(43);
+                  Func<double, bool> run = session.ExecuteCommand;
+                  _ = session.Query<int>("SELECT 1");
+              }
+          }
+      }
+      """);
+    var compilation = CSharpCompilation.Create("Example", [tree],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var driver = CSharpGeneratorDriver.Create(new MapperGenerator()).RunGenerators(compilation);
+    Assert.That(driver.GetRunResult().Diagnostics, Is.Empty);
+  }
+
   [TestCase("session.Query<Two>(sql)", "ZTM001", "same column")]
   [TestCase("session.ExecuteCommand(sql, new Two())", "ZTM004", "more than one property")]
   [TestCase("session.ExecuteCommand(sql, missing[0])", "ZTM004", "could not resolve the type")]

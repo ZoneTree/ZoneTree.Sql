@@ -102,11 +102,20 @@ provide a matching constructor parameter or rename the field.
 Every placeholder needs a matching property with a supported type. Unused properties
 are skipped. The generator binds enum properties as checked integers.
 Use a concrete input type visible to the generator. Anonymous objects are unsupported.
+When an input model accepts an implicit conversion from a scalar, passing the scalar
+still binds its original value. Pass a model instance to bind its named properties.
 
 Tuple inputs bind by position. Tuple results require exactly one column per element,
 in order. Element names in C# are for the caller. Use consistent nullability for the
 same tuple shape, since `(int, string)` and `(int, string?)` share a runtime type.
 Use distinct record types when the required columns or nullability differ.
+
+Call Mapper extensions directly on the session or statement. If you need a
+delegate, use a lambda so the generator can see the exact input and result types.
+
+```csharp
+Func<string, CustomerKey, long> execute = (sql, key) => session.ExecuteCommand(sql, key);
+```
 
 You can pass a query result directly to another Mapper call. The list returned by
 `Query` can supply an `IN` parameter or the rows for `ExecuteMany`. For a single
@@ -366,6 +375,7 @@ are checked at runtime.
 | `ZTM003` | Warning | Match the highest parameter slot. Pass `SqlArg.Null` for an intentional NULL. |
 | `ZTM004` | Error | Use a concrete input type with readable supported properties or specify the batch row type. |
 | `ZTM005` | Warning | Check statement kinds, result count, placeholder names and scalar or collection arguments. |
+| `ZTM006` | Error | Call the extension directly. Use a lambda for a delegate so another call's overload cannot choose the wrong binder. |
 
 Argument counts are checked when the generator can determine them. Arrays and spans
 of arguments supplied at runtime can have variable lengths. To fail builds on SQL

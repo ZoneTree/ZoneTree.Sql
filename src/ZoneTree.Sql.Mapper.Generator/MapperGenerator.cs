@@ -108,7 +108,9 @@ public sealed class MapperGenerator : IIncrementalGenerator
     var signatures = new Dictionary<(string Method, int Arity, string Type), string?>();
     var overloads = new SortedSet<string>(StringComparer.Ordinal);
     var arities = new SortedSet<int> { 2 };
-    var exact = calls.Where(c => c.Server == server && c.HasImplicitConverter)
+    // Named input overloads are emitted in both cancellation forms. Match by
+    // the number of SQL values, independently of the optional token.
+    var exact = calls.Where(c => c.Server == server && c.HasImplicitConversion)
       .Select(c => c.OverloadKey).ToImmutableHashSet();
     foreach (var call in calls)
     {
@@ -135,7 +137,7 @@ public sealed class MapperGenerator : IIncrementalGenerator
       if (call.Input == null) continue;
       inputs[call.Input.Type] = call.Input;
       if (call.Method is "ExecuteMany" or "ExecuteManyAsync") continue;
-      var key = (call.Method, call.Arity, call.Input.Type);
+      var key = (call.Method, call.ResultArity, call.Input.Type);
       var signature = call.Input.Signature;
       signatures[key] = signatures.TryGetValue(key, out var prior) && prior != signature ? null : signature;
     }

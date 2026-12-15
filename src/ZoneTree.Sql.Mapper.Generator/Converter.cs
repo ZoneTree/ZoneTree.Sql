@@ -10,9 +10,6 @@ sealed class Converter(ITypeSymbol model, ITypeSymbol storage)
   internal readonly ITypeSymbol Storage = storage;
   readonly string types = $"<{MapperGenerator.ConverterType(model)}, {MapperGenerator.TypeName(storage)}>";
 
-  internal bool AcceptsImplicitConversion => model.GetMembers("op_Implicit").OfType<IMethodSymbol>()
-    .Any(op => SymbolEqualityComparer.Default.Equals(RowReader.Underlying(op.ReturnType), model));
-
   internal static Converter? Find(ITypeSymbol symbol, Compilation compilation)
   {
     if (RowReader.Underlying(symbol) is not INamedTypeSymbol type || type.SpecialType != SpecialType.None)

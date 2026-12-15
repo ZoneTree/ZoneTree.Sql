@@ -201,6 +201,71 @@ public class BindingTests
   const string SelectKey = "SELECT 1 AS tenant_id, 2 AS Id";
   const string DeleteKey = "DELETE FROM t WHERE id = @Id";
 
+  public sealed class Span : ParentKey
+  {
+    [Column("trace_id")] public override int Id { get; init; }
+    [Column("Id")] public int LocalId { get; init; }
+  }
+
+  public sealed record ReadOnlySpan<T>(int Id);
+
+  [Test]
+  public void OnlyRealSqlArgBuffersBypassModelBinding()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.ExecuteCommand(Create);
+    session.ExecuteCommand(InsertParent, new ParentKey { Id = 1 });
+    session.ExecuteCommand(InsertLocal);
+    Func<string, Span, long> delete = (sql, key) => session.ExecuteCommand(sql, key);
+    Assert.That(delete(DeleteKey, new Span { Id = 1, LocalId = 2 }), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT id FROM t"), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT @Id", new ReadOnlySpan<SqlArg>(7)), Is.EqualTo(7));
+
+    SqlArg[] args = [1, 2];
+    System.Span<SqlArg> buffer = args;
+    System.ReadOnlySpan<SqlArg> view = buffer;
+    const string sum = "SELECT ?1 + ?2";
+    Assert.That(session.QuerySingle<int>(sum, args), Is.EqualTo(3));
+    Assert.That(session.QuerySingle<int>(sum, buffer), Is.EqualTo(3));
+    Assert.That(session.QuerySingle<int>(sum, view), Is.EqualTo(3));
+  }
+
+  public sealed record ImplicitKey(int Id)
+  {
+    public static implicit operator ImplicitKey(int id) => new(id + 100);
+  }
+
+  public sealed class ScalarKey : ParentKey
+  {
+    public static implicit operator SqlArg(ScalarKey? key) => key == null ? SqlArg.Null : key.Id + 100;
+  }
+
+  [Test]
+  public async Task NamedModelConversionsDoNotCaptureOrdinaryArguments()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    int number = 4;
+    ImplicitKey model = number;
+    Assert.That(session.QuerySingle<int>("SELECT @Id", model), Is.EqualTo(104));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", number), Is.EqualTo(4));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT @Id", model), Is.EqualTo(104));
+    Assert.That(await session.QuerySingleAsync<int>("SELECT ?1", default, number), Is.EqualTo(4));
+    Assert.That(await session.QueryFirstAsync<int>("SELECT @Id", default, model), Is.EqualTo(104));
+    Assert.That(await session.QueryFirstAsync<int>("SELECT ?1", number), Is.EqualTo(4));
+  }
+
+  [Test]
+  public void UserDefinedSqlArgConversionSurvivesABaseModelOverload()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    Assert.That(session.QuerySingle<int>("SELECT @Id", new ParentKey { Id = 1 }), Is.EqualTo(1));
+    Assert.That(session.QuerySingle<int>("SELECT ?1", new ScalarKey { Id = 2 }), Is.EqualTo(102));
+    Assert.That(session.QuerySingle<int?>("SELECT ?1", (ScalarKey?)null), Is.Null);
+  }
+
   public record RemainingKey(int Id);
 
   [Test]
