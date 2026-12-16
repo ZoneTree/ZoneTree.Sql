@@ -395,7 +395,7 @@ internal sealed class TableWriter
       if (i == entryAdded)
         continue;
       var index = Table.Indexes[i];
-      if (index.Where != null && !database.PartialIndexMatches(index, row))
+      if (index.Where != null && !index.Partial.PrepareEntry(database, row))
         continue;
       Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
       tx.Put(in entryKey, entryValue, null);
@@ -421,7 +421,7 @@ internal sealed class TableWriter
   /// condition matches. A row outside a partial index's condition takes no entry, so it conflicts with none, as in SQLite.
   /// </summary>
   public bool ChecksUnique(IndexDef index, SqlValue[] row) =>
-      index.Unique && !Codec.HasNullIn(index, row) && (index.Where == null || database.PartialIndexMatches(index, row));
+      index.Unique && (index.Where == null || index.Partial.PrepareEntry(database, row)) && !Codec.HasNullIn(index, row);
 
   // A later IGNORE or FAIL must leave this row and its children intact.
   // Explicit OR REPLACE applies to every key and needs no extra probes.
@@ -653,7 +653,7 @@ internal sealed class TableWriter
       var suffix = keys.Span[prefix..];
       foreach (var index in Table.Indexes)
       {
-        if (index.Where != null && !database.PartialIndexMatches(index, row))
+        if (index.Where != null && !index.Partial.PrepareEntry(database, row))
           continue;
         Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
         tx.Delete(in entryKey, entryValue);
@@ -715,8 +715,8 @@ internal sealed class TableWriter
         if (!ChecksUnique(index, newRow))
           continue;
         // An entry that stays as it was conflicts with nothing new; one the row newly enters can.
-        if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow)
-            && (index.Where == null || database.PartialIndexMatches(index, oldRow)))
+        if (!keyChanged && (index.Where == null || index.Partial.PrepareEntry(database, oldRow))
+            && !IndexColumnsChanged(index, oldRow, newRow))
           continue;
         var entryKey = Codec.UniqueLookupKey(index, newRow);
         if (!tx.TryGetForInsert(in entryKey, out var entryValue))
@@ -772,10 +772,10 @@ internal sealed class TableWriter
       tx.Put(in oldKey, newValue, oldValue);
     foreach (var index in Table.Indexes)
     {
-      if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow) && index.Where == null)
+      if (!keyChanged && index.Where == null && !IndexColumnsChanged(index, oldRow, newRow))
         continue;
-      var oldIn = index.Where == null || database.PartialIndexMatches(index, oldRow);
-      var newIn = index.Where == null || database.PartialIndexMatches(index, newRow);
+      var oldIn = index.Where == null || index.Partial.PrepareEntry(database, oldRow);
+      var newIn = index.Where == null || index.Partial.PrepareEntry(database, newRow);
       StoreKey oldEntryKey = default, newEntryKey = default;
       byte[] oldEntryValue = null, newEntryValue = null;
       if (oldIn)

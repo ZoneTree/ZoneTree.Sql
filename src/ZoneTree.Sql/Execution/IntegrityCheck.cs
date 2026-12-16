@@ -94,7 +94,7 @@ internal static class IntegrityCheck
           var suffix = key.ToArray().AsSpan(prefixLength).ToArray();
           foreach (var index in table.Indexes)
           {
-            if (index.Where != null && !database.PartialIndexMatches(index, row))
+            if (index.Where != null && !index.Partial.PrepareEntry(database, row))
               continue;
             ++expected[index];
             codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);

@@ -275,45 +275,20 @@ internal sealed class TableCodec
     {
       if (only != null && index != only)
         continue;
-      foreach (var c in index.Columns)
+      if (!includeGuarded && index.Where != null && table.HasVirtualColumns)
       {
-        if (!c.IsExpression)
-          result[c.Ordinal] = true;
-      }
-      foreach (var o in index.Include)
-        result[o] = true;
-      // Function invalidation must see even guarded references. For evaluation,
-      // use the bound inputs so a skipped branch never forces a virtual value.
-      if (includeGuarded)
-      {
-        if (index.HasExpressions)
-          foreach (var expression in index.Expressions)
-            if (expression != null)
-              IncludeNames(expression);
-        if (index.Where != null)
-          IncludeNames(index.Where);
+        foreach (var i in index.Partial.Inputs)
+          result[i] = true;
         continue;
       }
-      if (index.HasExpressions)
-      {
-        var columns = new HashSet<int>();
-        foreach (var e in index.KeyExpressions.Bound)
-        {
-          if (e != null)
-            Binding.BoundExprs.Columns(e, columns);
-        }
-        foreach (var o in columns)
-        {
-          if (o >= 0 && o < result.Length)
-            result[o] = true;
-        }
-      }
-      if (index.Where != null && table.HasVirtualColumns)
-      {
-        foreach (var ordinal in index.PredicateInputs)
-          result[ordinal] = true;
-      }
-      else if (index.Where != null)
+      IncludeEntry(index, result, includeExpressions: !includeGuarded);
+      // Function invalidation must see even guarded references. For evaluation,
+      // use the bound inputs so a skipped branch never forces a virtual value.
+      if (includeGuarded && index.HasExpressions)
+        foreach (var expression in index.Expressions)
+          if (expression != null)
+            IncludeNames(expression);
+      if (index.Where != null)
         IncludeNames(index.Where);
     }
     return result;
@@ -324,6 +299,24 @@ internal sealed class TableCodec
         if (node is Parsing.ColumnExpr ce && table.FindColumn(ce.Column) is { } column)
           result[column.Ordinal] = true;
     }
+  }
+
+  internal static void IncludeEntry(IndexDef index, bool[] result, bool includeExpressions = true)
+  {
+    foreach (var column in index.Columns)
+      if (!column.IsExpression)
+        result[column.Ordinal] = true;
+    foreach (var ordinal in index.Include)
+      result[ordinal] = true;
+    if (!includeExpressions || !index.HasExpressions)
+      return;
+    var read = new HashSet<int>();
+    foreach (var e in index.KeyExpressions.Bound)
+      if (e != null)
+        Binding.BoundExprs.Columns(e, read);
+    foreach (var ordinal in read)
+      if ((uint)ordinal < (uint)result.Length)
+        result[ordinal] = true;
   }
 
   /// <summary>Writes the key prefix of the chunks of a row's value in a column into the builder; returns its length.</summary>

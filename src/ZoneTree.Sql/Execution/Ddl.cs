@@ -1052,7 +1052,7 @@ internal sealed class DdlExecutor
         Interruption.Check();
       var value = it.CurrentValue;
       codec.DecodeRow(in key, value, row, reader, referenceUnindexed: needed == null, needed: needed, virtuals: virtuals);
-      if (index.Where != null && !database.PartialIndexMatches(index, row))
+      if (index.Where != null && !index.Partial.PrepareEntry(database, row))
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
       codec.IndexEntry(index, row, bytes.AsSpan(prefixLength, length - prefixLength), out var entryKey, out var entryValue);

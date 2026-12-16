@@ -298,6 +298,71 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void PartialIndexComputesVirtualKeysOnlyForMembers()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER,v INTEGER AS(abs(x)) VIRTUAL);
+        INSERT INTO t(x) VALUES(-9223372036854775808),(5);
+        CREATE INDEX ix ON t(v) WHERE x>0;
+        REINDEX ix;
+        INSERT INTO t(x) VALUES(-9223372036854775808),(NULL);
+        UPDATE t SET x=6 WHERE rowid=3;
+        UPDATE t SET x=-9223372036854775808 WHERE rowid=2;
+        DELETE FROM t WHERE rowid=1;
+        """);
+    Assert.That(Query("SELECT x,v FROM t WHERE x>0"), Is.EqualTo("6|6"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX bad ON t(v) WHERE x<0"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX bad ON t(x) WHERE v>0"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX bad ON t(v)"));
+  }
+
+  [TestCase("v")]
+  [TestCase("v+1")]
+  [TestCase("abs(x)")]
+  public void PartialUniqueKeyIsCheckedOnlyAfterMembership(string key)
+  {
+    Exec($"""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,5);
+        CREATE UNIQUE INDEX ix ON t({key}) WHERE x>0;
+        INSERT INTO t VALUES(3,-9223372036854775808);
+        UPDATE t SET x=-9223372036854775808 WHERE id=1;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=5 WHERE id=1")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+    Exec("""
+        UPDATE t SET x=-9223372036854775808 WHERE id=2;
+        UPDATE t SET x=5 WHERE id=1;
+        INSERT INTO t VALUES(4,5) ON CONFLICT DO NOTHING;
+        INSERT OR REPLACE INTO t VALUES(3,6);
+        DELETE FROM t WHERE id=2;
+        REINDEX ix;
+        """);
+    Assert.That(Query("SELECT id,v FROM t WHERE x>0 ORDER BY id"), Is.EqualTo("1|5\n3|6"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void PartialIndexKeyReadsStoredDependenciesAndRollsBackMemberErrors()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,s TEXT,active BOOLEAN AS(x<>0),
+                       n INTEGER AS(length(s)),v INTEGER AS(abs(x)+n));
+        INSERT INTO t VALUES(1,1,repeat('a',8192)),(2,0,repeat('b',8193));
+        CREATE UNIQUE INDEX ix ON t(v) WHERE active;
+        REINDEX ix;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES(3,2,repeat('c',8191))")).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES(3,7,'ok'),(4,-9223372036854775808,'bad')")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
+    Exec("UPDATE t SET x=1 WHERE id=2; DELETE FROM t WHERE id=1");
+    Assert.That(Query("SELECT v FROM t"), Is.EqualTo("8194"));
+  }
+
+  [Test]
   public void ConditionalIndexInputsStayLazyDuringBackfillAndMaintenance()
   {
     Exec("""
@@ -540,6 +605,7 @@ public sealed class VirtualColumnStorageTests
             INSERT INTO t VALUES(-9223372036854775808),(-5);
             CREATE INDEX ex ON t(if(x<-10,0,v));
             CREATE UNIQUE INDEX part ON t(x) WHERE if(x<-10,0,v>0);
+            CREATE UNIQUE INDEX part_v ON t(v) WHERE x>=-10;
             """);
       }
       using (var db = ZoneTreeSqlDatabase.Open(path))
@@ -548,6 +614,8 @@ public sealed class VirtualColumnStorageTests
         db.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
         Assert.That(s.ExecuteScalar("SELECT x FROM t WHERE if(x<-10,0,v)=5"), Is.EqualTo(-5L));
         s.Execute("INSERT INTO t VALUES(-9223372036854775808); REINDEX t");
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(5)")).Constraint,
+            Is.EqualTo(ZoneTreeSqlConstraint.Unique));
         Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(-5)"));
         Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
       }

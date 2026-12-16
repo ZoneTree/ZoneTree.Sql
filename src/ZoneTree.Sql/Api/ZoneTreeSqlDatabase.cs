@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Expressions;
@@ -28,8 +27,6 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   /// <summary>Held by the thread that turns the parse cache's generations (<see cref="TurnParseCache"/>).</summary>
   readonly Lock parseCacheTurn = new();
-
-  readonly ConcurrentDictionary<IndexDef, VExpr> partialIndexPredicates = new();
 
   long executionId;
 
@@ -457,39 +454,6 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     statistics[table.StorageId] = value;
   }
 
-  internal bool PartialIndexMatches(IndexDef index, SqlValue[] row)
-  {
-    var predicate = partialIndexPredicates.GetOrAdd(index, static (i, database) =>
-    {
-      var version = database.functions.Version;
-      var binder = new Binder(database.catalog, null, null, false);
-      var bound = binder.BindPartialIndex(i);
-      Interlocked.CompareExchange(ref i.PredicateVersion, version, -1);
-      return new ExpressionCompiler(null).Compile(bound);
-    }, this);
-    // Rebinding alone cannot change membership of rows already indexed.
-    // Inspect dependencies only when the function registry changes.
-    var previous = Volatile.Read(ref index.PredicateVersion);
-    var current = functions.Version;
-    if (previous != current)
-    {
-      foreach (var node in SqlNodes.Descendants(index.Where))
-        if (node is FunctionExpr call && functions.ScalarChangedSince(call.Name, previous))
-          throw ZoneTreeSqlException.Error($"function {call.Name} changed. Run REINDEX on partial index {index.Name}");
-      Volatile.Write(ref index.PredicateVersion, current);
-    }
-    var types = index.Table.Columns.Select(c => c.Type).Append(SqlType.Integer).ToArray();
-    var chunk = new DataChunk(types, 1);
-    for (var c = 0; c < types.Length && c < row.Length; ++c)
-      chunk.Columns[c].Set(0, in row[c]);
-    chunk.Count = 1;
-    lock (predicate)
-    {
-      var v = predicate.Evaluate(chunk, new ExecContext { Database = this, StatementTime = DateTime.UtcNow });
-      return !v.IsNull(0) && v.I64[0] != 0;
-    }
-  }
-
   /// <summary>
   /// Publishes a catalog after the DDL transaction that made it committed. Called under
   /// the schema lock held exclusive.
@@ -507,7 +471,6 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     }
     foreach (var t in snapshot.Tables.Values)
       t.IsCurrent = true;
-    partialIndexPredicates.Clear();
     catalog = snapshot;
     SchedulePurge();
   }

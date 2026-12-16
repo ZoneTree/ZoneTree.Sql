@@ -289,6 +289,8 @@ bytes   variable-width data: inline values, and the descriptors of out-of-row va
 - **Generated columns** default to `VIRTUAL`. Reads compute the requested expressions in dependency
   order. A base row contains only the `STORED` results. A covering index can supply an indexed virtual
   value directly. Writes compute values needed for stored expressions, indexes and constraints.
+  Partial indexes test their predicate before computing virtual values needed only for the entry.
+  The same rule applies when creating or rebuilding an index and when checking its integrity.
   Upserts and triggers request additional values from each row as their conditions and actions
   run. `RETURNING` computes its values only for rows that the statement actually changes.
 - A key column with a binary collation lives in the key alone. Other collations also keep the

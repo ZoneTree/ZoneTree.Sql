@@ -236,19 +236,10 @@ internal sealed class IndexDef
   public bool HasExpressions => Expressions != null;
 
   IndexKeyExpressions keyExpressions;
-  int[] predicateInputs;
+  PartialIndex partial;
 
-  public int[] PredicateInputs
-  {
-    get
-    {
-      if (predicateInputs != null)
-        return predicateInputs;
-      var read = new HashSet<int>();
-      Binding.BoundExprs.Columns(new Binding.Binder(Functions).BindPartialIndex(this), read);
-      return Interlocked.CompareExchange(ref predicateInputs, [.. read], null) ?? predicateInputs;
-    }
-  }
+  public PartialIndex Partial =>
+      partial ?? Interlocked.CompareExchange(ref partial, new PartialIndex(this), null) ?? partial;
 
   /// <summary>The expression columns bound over the table and compiled, made when first needed.</summary>
   public IndexKeyExpressions KeyExpressions =>
@@ -270,7 +261,7 @@ internal sealed class IndexDef
   public void Rebind()
   {
     keyExpressions = null;
-    predicateInputs = null;
+    partial = null;
   }
 
   /// <summary>A copy that binds its expressions again: the table's columns may change.</summary>

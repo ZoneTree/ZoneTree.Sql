@@ -139,7 +139,7 @@ internal sealed class VirtualColumns
 
   public void Evaluate(DataChunk chunk, ExecContext context) => Evaluate(expressions, chunk, context);
 
-  static void Evaluate((ColumnDef Column, VExpr Value)[] expressions, DataChunk chunk, ExecContext context)
+  internal static void Evaluate((ColumnDef Column, VExpr Value)[] expressions, DataChunk chunk, ExecContext context)
   {
     chunk.ResetDeferred();
     foreach (var (column, expression) in expressions)
