@@ -1049,7 +1049,7 @@ internal sealed class DdlExecutor
   {
     if (Session?.ForeignKeys != true)
       return;
-    var snapshot = visible ?? catalog.Build();
+    var snapshot = catalog.Build();
     foreach (var other in snapshot.Tables.Values)
     {
       if (other == table || !other.ForeignKeys.Exists(f => string.Equals(f.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase)))

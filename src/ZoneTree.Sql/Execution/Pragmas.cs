@@ -242,7 +242,8 @@ internal static class Pragmas
           return (r.Columns, r.Rows);
         }
       case "foreign_key_check":
-        return ForeignKeyCheck(session, catalog, argument, interruption);
+        var temp = string.Equals(pragma.Name.Schema, "temp", StringComparison.OrdinalIgnoreCase);
+        return ForeignKeyCheck(session, session.ConstraintCatalog(temp), argument, interruption);
       case "write_concurrency":
         {
           if (argument != null)

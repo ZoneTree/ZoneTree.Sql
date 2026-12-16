@@ -89,4 +89,36 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(99)"));
     Exec("ROLLBACK");
   }
+
+  [TestCase("CREATE TEMP TABLE c(val INTEGER)")]
+  [TestCase("CREATE TEMP TABLE p(k INTEGER PRIMARY KEY); INSERT INTO p VALUES(1)")]
+  public void TemporaryNamesCannotHidePendingMainViolations(string shadow)
+  {
+    Exec(Pending + shadow);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|1|p|0"));
+    Exec("ROLLBACK");
+  }
+
+  [Test]
+  public void MainChildUsesMainParentAndRemainsVisibleToDelete()
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); CREATE TABLE c(k INTEGER REFERENCES p(k)); " +
+         "CREATE TEMP TABLE p(k INTEGER PRIMARY KEY); INSERT INTO p VALUES(1)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(1)"));
+    Exec("DROP TABLE temp.p; INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); CREATE TEMP TABLE c(x INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM p"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void TemporaryChildResolvesOnlyTemporaryParents()
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); INSERT INTO p VALUES(1); " +
+         "CREATE TEMP TABLE c(pid INTEGER REFERENCES p(k))");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(1)"));
+    Exec("CREATE TEMP TABLE p(k INTEGER PRIMARY KEY); PRAGMA foreign_keys=OFF; INSERT INTO c(rowid,pid) VALUES(7,1)");
+    Assert.That(Query("PRAGMA temp.foreign_key_check"), Is.EqualTo("c|7|p|0"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 }

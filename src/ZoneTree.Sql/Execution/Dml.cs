@@ -69,14 +69,15 @@ internal sealed class DmlExecutor
   ForeignKeyEnforcer foreignKeys;
 
   /// <summary>The foreign-key enforcer for the session's schema, or null when PRAGMA foreign_keys is off.</summary>
-  ForeignKeyEnforcer Keys(ExecContext context)
+  ForeignKeyEnforcer Keys(ExecContext context, TableDef table)
   {
     var session = context.Session;
     if (session == null || !session.ForeignKeys)
       return null;
-    if (foreignKeys == null || !ReferenceEquals(foreignKeysCatalog, session.Catalog))
+    var catalog = session.ConstraintCatalog(table.Temporary);
+    if (foreignKeys == null || !ReferenceEquals(foreignKeysCatalog, catalog))
     {
-      foreignKeysCatalog = session.Catalog;
+      foreignKeysCatalog = catalog;
       foreignKeys = new ForeignKeyEnforcer(database, foreignKeysCatalog);
     }
     return foreignKeys;
@@ -499,7 +500,7 @@ internal sealed class DmlExecutor
       if (generated != null)
       {
         if (table.ForeignKeys.Count > 0)
-          Keys(context)?.CheckParents(table, row, context, oldRow);
+          Keys(context, table)?.CheckParents(table, row, context, oldRow);
         w.Update(tx, in key, value, oldRow, row, ConflictAction.Abort, null);
       }
     }
@@ -509,7 +510,7 @@ internal sealed class DmlExecutor
 
   Action<SqlValue[], SqlValue[]> ReplacementActions(ExecContext context, TableDef table)
   {
-    var keys = Keys(context);
+    var keys = Keys(context, table);
     if (keys == null || keys.Referencing(table).Count == 0)
       return null;
     return (old, incoming) => keys.ParentChanged(table, old, null, context, incoming);
@@ -652,7 +653,7 @@ internal sealed class DmlExecutor
     if (!w.Insert(tx, values, action, fresh, replaced))
       return;
     if (table.ForeignKeys.Count > 0)
-      Keys(context)?.CheckParents(table, values, context);
+      Keys(context, table)?.CheckParents(table, values, context);
     ++result.Changes;
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
@@ -885,7 +886,7 @@ internal sealed class DmlExecutor
     foreach (var trigger in context.Session?.Catalog.TriggersOf(table.Name) ?? [])
       if (trigger.Event == action)
         return true;
-    if (Keys(context) is { } keys)
+    if (Keys(context, table) is { } keys)
       foreach (var (_, fk) in keys.Referencing(table))
         if ((action == TriggerEvent.Update ? fk.OnUpdate : fk.OnDelete)
             is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull or ForeignKeyAction.SetDefault)
@@ -980,7 +981,7 @@ internal sealed class DmlExecutor
     }
     if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context))
       return;
-    var keys = Keys(context);
+    var keys = Keys(context, table);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
     var outcome = writer.Update(context.Transaction, in key, value, old, updated, action, replaced);
@@ -1075,14 +1076,14 @@ internal sealed class DmlExecutor
       // The chunks go with the row: whatever reads a value the scan left unread reads it first.
       if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
         ResolveReferences(tx, old, null, null);
-      if (Keys(context) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
+      if (Keys(context, table) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
       if (before.Length > 0 && (!Fire(context, table, before, old, null, null) ||
           !Refresh(context, in key, ref value, old, out _)))
         continue;
       w.Delete(tx, in key, value, old);
       ++result.Changes;
-      var keys = Keys(context);
+      var keys = Keys(context, table);
       if (keys != null && keys.Referencing(table).Count > 0)
         keys.ParentChanged(table, old, null, context);
       if (after.Length > 0)

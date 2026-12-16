@@ -260,13 +260,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
   {
     if (deferredKeys == null || deferredKeys.Count == 0)
       return;
-    var enforcer = new ForeignKeyEnforcer(Database, schema ?? Catalog);
+    ForeignKeyEnforcer main = null, temp = null;
     var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
     context.NewExecution(Database.NextExecutionId());
     var seen = deferredKeys.Count > 1 ? new HashSet<DeferredKey>() : null;
     foreach (var entry in deferredKeys)
     {
-      if ((seen == null || seen.Add(entry)) && enforcer.Violated(entry.Child, entry.Key, entry.Values, context))
+      if (seen != null && !seen.Add(entry))
+        continue;
+      ref var enforcer = ref (entry.Child.Temporary ? ref temp : ref main);
+      enforcer ??= new ForeignKeyEnforcer(Database, schema ?? ConstraintCatalog(entry.Child.Temporary));
+      if (enforcer.Violated(entry.Child, entry.Key, entry.Values, context))
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
     deferredKeys = null;
@@ -552,6 +556,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   CatalogSnapshot mergedTemporary;
 
   CatalogSnapshot merged;
+
+  // REFERENCES always names a table in the declaring table's own schema.
+  internal CatalogSnapshot ConstraintCatalog(bool temp) => temp ? temporary : pendingSnapshot ?? Database.Catalog;
 
   bool HasTemporary => temporary.Tables.Count + temporary.Views.Count + temporary.Indexes.Count + temporary.Triggers.Count > 0;
 
@@ -1572,7 +1579,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var catalog = Catalog;
     if (catalog.TriggersOf(table.Name).Any(t => t.Event == TriggerEvent.Delete))
       return false;
-    if (ForeignKeys && catalog.Tables.Values.Any(t => t.ForeignKeys.Any(fk => string.Equals(fk.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase))))
+    if (ForeignKeys && ConstraintCatalog(false).Tables.Values.Any(t => t.ForeignKeys.Any(fk => string.Equals(fk.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase))))
       return false;
     // A transaction that already read the table would fail with Schema after the swap,
     // where SQLite's reader keeps its snapshot: with one open, rows are deleted one by one.
