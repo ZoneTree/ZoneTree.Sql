@@ -738,25 +738,22 @@ internal static class Utf8
     return new BytesRef(value.Array, value.Offset + start, end - start);
   }
 
-  public static byte[] Replace(BytesRef value, ReadOnlySpan<byte> find, ReadOnlySpan<byte> replacement)
+  public static BytesRef Replace(BytesRef value, ReadOnlySpan<byte> find, ReadOnlySpan<byte> replacement)
   {
     var s = value.Span;
-    if (find.IsEmpty)
-      return s.ToArray();
+    var i = find.IsEmpty ? -1 : s.IndexOf(find);
+    if (i < 0)
+      return value;
     var writer = new ArrayBufferWriter<byte>(s.Length);
-    while (true)
+    do
     {
-      var i = s.IndexOf(find);
-      if (i < 0)
-      {
-        writer.Write(s);
-        break;
-      }
       writer.Write(s[..i]);
       writer.Write(replacement);
       s = s[(i + find.Length)..];
-    }
-    return writer.WrittenSpan.ToArray();
+      i = s.IndexOf(find);
+    } while (i >= 0);
+    writer.Write(s);
+    return new BytesRef(writer.WrittenSpan.ToArray());
   }
 }
 

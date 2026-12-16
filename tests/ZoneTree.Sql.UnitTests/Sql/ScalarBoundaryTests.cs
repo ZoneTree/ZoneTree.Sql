@@ -4,6 +4,14 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
 {
+  [Test]
+  public void ReplacePreservesEmptyAndUnmatchedText()
+  {
+    Assert.That(Query("""
+        SELECT replace('', 'a', 'b'), replace(NULL, 'a', 'b'), replace('abc', '', 'x'),
+               replace(substr('abcde',2,3),'x','y'), replace('ababa','ab','é'), replace('abc','abc','')
+        """), Is.EqualTo("|NULL|abc|bcd|ééa|"));
+  }
 
   [Test]
   public void ShiftClampsBeforeNegatingTheMinimumInteger()
