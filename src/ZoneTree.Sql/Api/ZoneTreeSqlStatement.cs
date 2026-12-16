@@ -1564,18 +1564,29 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var result = new DmlResult();
     try
     {
-      return plan switch
+      var completed = plan switch
       {
         InsertPlan p => dml.Insert(p, ctx, result),
         UpdatePlan p => dml.Update(p, ctx, result),
         DeletePlan p => dml.Delete(p, ctx, result),
         _ => throw new InvalidOperationException(),
       };
+      if (ctx.ImmediateKeys != null)
+        session.CheckKeys(ctx, ctx.ImmediateKeys);
+      return completed;
     }
     catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
     {
+      // FAIL preserves earlier rows only if that prefix satisfies its foreign keys.
+      if (ctx.ImmediateKeys != null)
+        session.CheckKeys(ctx, ctx.ImmediateKeys);
       e.CompletedChanges = result.Changes;
       throw;
+    }
+    finally
+    {
+      // A retry or the next execution can reuse this context.
+      ctx.ImmediateKeys = null;
     }
   }
 

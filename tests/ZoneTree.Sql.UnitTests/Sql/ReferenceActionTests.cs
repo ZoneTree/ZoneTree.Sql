@@ -4,6 +4,113 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
 {
+  const string Tree = "CREATE TABLE tree(id INT PRIMARY KEY, parent INT REFERENCES tree(id)); ";
+
+  [TestCase("INSERT INTO tree VALUES(2,1),(1,NULL)", "1|NULL\n2|1")]
+  [TestCase("INSERT INTO tree VALUES(1,2),(2,1)", "1|2\n2|1")]
+  [TestCase("INSERT INTO tree VALUES(1,NULL),(2,1); UPDATE tree SET id=id+10,parent=parent+10", "11|NULL\n12|11")]
+  [TestCase("INSERT INTO tree VALUES(1,NULL),(2,1); DELETE FROM tree WHERE id>0", "")]
+  public void ImmediateReferencesSeeTheWholeStatement(string change, string expected)
+  {
+    Exec(Tree + change);
+    Assert.That(Query("SELECT * FROM tree ORDER BY id"), Is.EqualTo(expected));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void ImmediateChecksFinishBeforeReturningAndKeepEarlierDeferredKeys()
+  {
+    Exec(Tree + "CREATE TABLE later(k INT REFERENCES tree DEFERRABLE INITIALLY DEFERRED); " +
+         "BEGIN; INSERT INTO later VALUES(7); INSERT INTO tree VALUES(1,NULL); SAVEPOINT s");
+    const string sql = "INSERT INTO tree VALUES (2,?1),(3,1) RETURNING id";
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql, 4));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("SELECT id FROM tree"), Is.EqualTo("1"));
+    Assert.That(Query(sql, 3), Is.EqualTo("2\n3"));
+    Exec("RELEASE s");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
+    Exec("INSERT INTO tree VALUES(7,1); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void FailCannotKeepAPrefixWithAnImmediateOrphan(bool transaction)
+  {
+    Exec(Tree + (transaction ? "BEGIN" : ""));
+    const string insert = "INSERT OR FAIL INTO tree VALUES(1,2),(1,NULL)";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(insert)).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("SELECT id FROM tree"), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR FAIL INTO tree VALUES(1,2),(2,NULL),(1,NULL)"));
+    Assert.That(Query("SELECT id FROM tree ORDER BY id"), Is.EqualTo("1\n2"));
+    if (transaction)
+      Exec("COMMIT");
+  }
+
+  [Test]
+  public void TriggerStepsCanRepairEitherSideBeforeTheStatementEnds()
+  {
+    Exec("""
+        CREATE TABLE p(id INT PRIMARY KEY);
+        CREATE TABLE c(pid INT REFERENCES p);
+        CREATE TRIGGER add_parent AFTER INSERT ON c BEGIN INSERT INTO p VALUES(NEW.pid); END;
+        CREATE TRIGGER remove_child AFTER DELETE ON p BEGIN DELETE FROM c WHERE pid=OLD.id; END;
+        BEGIN;
+        INSERT INTO c VALUES(1);
+        DELETE FROM p;
+        COMMIT;
+        """);
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void RestrictStillFailsBeforeAnAfterTriggerCanRepairTheKey()
+  {
+    Exec("""
+        CREATE TABLE p(id INT PRIMARY KEY);
+        CREATE TABLE c(pid INT REFERENCES p ON DELETE RESTRICT);
+        INSERT INTO p VALUES(1);
+        INSERT INTO c VALUES(1);
+        CREATE TRIGGER restore AFTER DELETE ON p BEGIN INSERT INTO p VALUES(OLD.id); END;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM p")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+  }
+
+  [TestCase("")]
+  [TestCase("TEMP")]
+  public void AddingAGeneratedReferenceChecksTheNewSchema(string schema)
+  {
+    Exec($"CREATE {schema} TABLE p(id INT PRIMARY KEY); CREATE {schema} TABLE c(v INT); " +
+         "INSERT INTO c VALUES(1); BEGIN");
+    const string add = "ALTER TABLE c ADD pid INT AS (v+1) REFERENCES p(id)";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(add)).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("INSERT INTO p VALUES(2); " + add + "; COMMIT");
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void ImmediateDropCascadeChecksNestedWritesBeforePublishing()
+  {
+    Exec("""
+        CREATE TABLE p(id INT PRIMARY KEY);
+        CREATE TABLE c(pid INT REFERENCES p ON DELETE CASCADE);
+        CREATE TABLE log(pid INT REFERENCES p);
+        INSERT INTO p VALUES(1);
+        INSERT INTO c VALUES(1);
+        CREATE TRIGGER archive AFTER DELETE ON c BEGIN INSERT INTO log VALUES(OLD.pid); END;
+        BEGIN;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE p")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("COMMIT");
+    Assert.That(Query("SELECT * FROM p JOIN c ON p.id=c.pid"), Is.EqualTo("1|1"));
+    Assert.That(Query("SELECT * FROM log"), Is.Empty);
+  }
+
   [TestCase("CREATE TABLE c(x INT REFERENCES p(a,b))")]
   [TestCase("CREATE TABLE c(x INT, FOREIGN KEY(x) REFERENCES p(a,b))")]
   [TestCase("CREATE TABLE c(x INT, y INT, FOREIGN KEY(x,y) REFERENCES p(a))")]

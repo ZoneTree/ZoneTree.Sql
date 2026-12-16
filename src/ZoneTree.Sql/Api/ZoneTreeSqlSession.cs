@@ -239,12 +239,12 @@ public sealed class ZoneTreeSqlSession : IDisposable
     DeferForeignKeys = false;
   }
 
-  /// <summary>Deferred foreign keys to check at commit: a child table, its key and the values.</summary>
-  readonly record struct DeferredKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values, int ParentId)
+  /// <summary>A possible violation to check at statement end or commit.</summary>
+  internal readonly record struct PendingKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values, int ParentId)
   {
     // The same constraint may be queued by either side. Keep distinct types
     // separate and compare the actual values, including embedded zero bytes.
-    public bool Equals(DeferredKey other)
+    public bool Equals(PendingKey other)
     {
       if (Key != other.Key || Child != other.Child || ParentId != other.ParentId)
         return false;
@@ -266,22 +266,38 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
-  List<DeferredKey> deferredKeys;
+  List<PendingKey> deferredKeys;
 
-  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values, int parentId) =>
-      (deferredKeys ??= []).Add(new(child, key, values, parentId));
+  internal void QueueKey(ExecContext context, TableDef child, ForeignKeyDef key, SqlValue[] values,
+      int parentId, ForeignKeyAction action = ForeignKeyAction.NoAction)
+  {
+    var pending = new PendingKey(child, key, values, parentId);
+    if (DeferForeignKeys || (key.Deferred && action != ForeignKeyAction.Restrict))
+      (deferredKeys ??= []).Add(pending);
+    else if (action == ForeignKeyAction.Restrict)
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+    else
+      (context.ImmediateKeys ??= []).Add(pending);
+  }
 
   /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
   void CheckDeferredKeys(Transaction tx, CatalogSnapshot mainSchema = null, CatalogSnapshot tempSchema = null)
   {
     if (deferredKeys == null || deferredKeys.Count == 0)
       return;
-    ForeignKeyEnforcer main = null, temp = null;
     var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
     context.NewExecution(Database.NextExecutionId());
-    var seen = deferredKeys.Count > 1 ? new HashSet<DeferredKey>() : null;
-    foreach (var entry in deferredKeys)
+    CheckKeys(context, deferredKeys, mainSchema, tempSchema);
+    deferredKeys = null;
+  }
+
+  internal void CheckKeys(ExecContext context, List<PendingKey> keys, CatalogSnapshot mainSchema = null, CatalogSnapshot tempSchema = null)
+  {
+    ForeignKeyEnforcer main = null, temp = null;
+    var seen = keys.Count > 1 ? new HashSet<PendingKey>() : null;
+    foreach (var entry in keys)
     {
+      context.CheckCancellation();
       if (seen != null && !seen.Add(entry))
         continue;
       // A TEMP trigger can write across schemas during a DROP cascade.
@@ -291,7 +307,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (enforcer.Violated(entry.Child, entry.Key, entry.Values, context, entry.ParentId))
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
-    deferredKeys = null;
   }
 
   TimeSpan busyTimeout;

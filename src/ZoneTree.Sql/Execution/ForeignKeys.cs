@@ -15,7 +15,7 @@ namespace ZoneTree.Sql.Execution;
 /// A child row needs its parent row. Deleting a parent row, or changing its key, applies
 /// the foreign key's action to its children. Parent checks probe the unique key directly.
 /// Child actions use SQL plans so they use indexes, fire triggers and cascade further.
-/// Constraints are checked per row, the strictest reading of immediate constraints.
+/// Only unresolved references need a second check when the statement or transaction ends.
 /// </remarks>
 internal sealed class ForeignKeyEnforcer
 {
@@ -255,15 +255,10 @@ internal sealed class ForeignKeyEnforcer
       // Rows restored by cascade triggers disappear with the dropped table.
       if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, row, fk.Columns))
         continue;
-      if (IsDeferred(fk, context))
-      {
-        var args = new SqlValue[fk.Columns.Length];
-        for (var i = 0; i < args.Length; ++i)
-          args[i] = row[fk.Columns[i]];
-        context.Session.DeferKey(child, fk, args, lookup.Parent.ObjectId);
-        continue;
-      }
-      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+      var args = new SqlValue[fk.Columns.Length];
+      for (var i = 0; i < args.Length; ++i)
+        args[i] = row[fk.Columns[i]];
+      context.Session.QueueKey(context, child, fk, args, lookup.Parent.ObjectId);
     }
   }
 
@@ -282,15 +277,7 @@ internal sealed class ForeignKeyEnforcer
   }
 
   /// <summary>
-  /// A deferred key is checked when the transaction commits, or when an autocommit
-  /// statement ends. Only PRAGMA defer_foreign_keys can defer a RESTRICT action.
-  /// </summary>
-  static bool IsDeferred(ForeignKeyDef fk, ExecContext context, ForeignKeyAction action = ForeignKeyAction.NoAction) =>
-      context.Session is { } session && (session.DeferForeignKeys || (fk.Deferred && action != ForeignKeyAction.Restrict));
-
-  /// <summary>
-  /// Whether a deferred key is violated now: rows of the child hold the values and no
-  /// parent row has them. Later statements of the transaction may have fixed either side.
+  /// Whether a queued key is violated now. Later rows or statements may have fixed either side.
   /// </summary>
   public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context, int parentId = 0)
   {
@@ -331,10 +318,13 @@ internal sealed class ForeignKeyEnforcer
       lookup.CheckedAllRows = true;
       return false;
     }
+    // A later row may have supplied the parent. Probe its unique key before
+    // looking for children, which can require a scan for every missing key.
+    if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, values, null))
+      return false;
     var where = ChildPredicate(child, fk, lookup.Parent, lookup.Columns);
     var (childPlan, _) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
-    return Exists((QueryPlan)childPlan, values, context) &&
-        (lookup.Parent.ObjectId == context.DroppingTableId || !lookup.Exists(context.Transaction, values, null));
+    return Exists((QueryPlan)childPlan, values, context);
   }
 
   bool Exists(QueryPlan plan, SqlValue[] args, ExecContext context)
@@ -473,12 +463,8 @@ internal sealed class ForeignKeyEnforcer
             Array.Copy(oldKey, args, oldKey.Length);
             if (!Exists((QueryPlan)plan, args, context))
               break;
-            if (IsDeferred(fk, context, action))
-            {
-              context.Session.DeferKey(child, fk, oldKey, parent.ObjectId);
-              break;
-            }
-            throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+            context.Session.QueueKey(context, child, fk, oldKey, parent.ObjectId, action);
+            break;
           }
       }
       // A BEFORE trigger can suppress a cascade. SET DEFAULT can also
@@ -512,9 +498,7 @@ internal sealed class ForeignKeyEnforcer
   {
     if (!Violated(child, fk, key, context))
       return;
-    if (!IsDeferred(fk, context))
-      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
-    context.Session.DeferKey(child, fk, key, ParentKey(child, fk).Parent.ObjectId);
+    context.Session.QueueKey(context, child, fk, key, ParentKey(child, fk).Parent.ObjectId);
   }
 
   void RunDml(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)

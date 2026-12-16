@@ -445,8 +445,11 @@ These are SQLite's semantics.
 | `REPLACE` | Delete the conflicting rows (with index maintenance, foreign-key and trigger rules), then write |
 | `ROLLBACK` | Roll back the transaction |
 
-Each row is checked in this order: `NOT NULL`, `CHECK`, `PRIMARY KEY` and `UNIQUE`, then foreign keys.
-Deferred checks record the affected keys and recheck them against the final rows at commit.
+Each row is checked for `NOT NULL`, `CHECK`, `PRIMARY KEY` and `UNIQUE` constraints, then foreign keys.
+Immediate foreign keys allow a later row or trigger in the same statement to supply the parent or
+remove the reference. Only unresolved keys need a second check. The check runs before `RETURNING`
+exposes rows and also covers any prefix that `FAIL` would keep. A remaining violation rolls back
+the statement. Deferred keys are checked against the final rows at commit.
 `RESTRICT` acts immediately even on a `DEFERRABLE INITIALLY DEFERRED` constraint.
 `PRAGMA defer_foreign_keys = ON` also defers `RESTRICT` until commit. Cascades, `SET NULL`
 and `SET DEFAULT` still run during the modifying statement.

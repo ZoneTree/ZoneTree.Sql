@@ -1130,6 +1130,8 @@ internal sealed class DdlExecutor
         Interruption = Interruption, Memory = memory, DroppingTableId = table.ObjectId,
       };
       new DmlExecutor(database).Delete(plan, context);
+      if (context.ImmediateKeys != null)
+        Session.CheckKeys(context, context.ImmediateKeys);
       break;
     }
   }
@@ -1368,8 +1370,11 @@ internal sealed class DdlExecutor
               Database = database, Session = Session, Transaction = tx, ExecutionId = database.NextExecutionId(),
               Interruption = Interruption, Memory = memory,
             };
-            var planner = new Planner(database, catalog.Build());
+            var schema = catalog.Build();
+            var planner = new Planner(database, schema);
             new DmlExecutor(database).ValidateAddedColumn(table, planner, context);
+            if (context.ImmediateKeys != null)
+              Session.CheckKeys(context, context.ImmediateKeys, temp ? null : schema, temp ? schema : null);
           }
           WriteTable(table);
           break;
