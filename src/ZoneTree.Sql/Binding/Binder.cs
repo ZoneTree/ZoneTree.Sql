@@ -98,7 +98,7 @@ internal sealed class BoundDelete : BoundStatement
 /// </summary>
 internal sealed class Binder
 {
-  readonly CatalogSnapshot catalog;
+  CatalogSnapshot catalog;
 
   readonly string sql;
 
@@ -1356,21 +1356,9 @@ internal sealed class Binder
     var view = source.FindView(name);
     if (view != null)
     {
-      // A view is bound as a subquery; CTE scopes of the referencing query do not apply.
-      var saved = cteScopes.ToList();
-      cteScopes.Clear();
-      ++insideView;
-      try
-      {
-        var (plan, columns) = BindQuery(view.Query, null);
-        var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, alias);
-        return AddDerived(plan, renamed, alias, scope);
-      }
-      finally
-      {
-        --insideView;
-        cteScopes.AddRange(saved);
-      }
+      var (plan, columns) = BindViewQuery(view);
+      var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, alias);
+      return AddDerived(plan, renamed, alias, scope);
     }
     throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
   }
@@ -3129,38 +3117,51 @@ internal sealed class Binder
   /// </summary>
   TableDef ViewTable(ViewDef view)
   {
+    var (plan, columns) = BindViewQuery(view);
+    var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, view.Name);
+    var visible = Enumerable.Range(0, renamed.Count).Where(i => !renamed[i].Hidden).ToList();
+    if (visible.Count != renamed.Count)
+    {
+      plan = new LogicalProject
+      {
+        Input = plan,
+        Expressions = visible.Select(i => (BoundExpr)new BoundColumn { Index = i, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToList(),
+        Columns = visible.Select(i => renamed[i]).ToList(),
+      };
+    }
+    var table = new TableDef
+    {
+      Name = view.Name,
+      View = view,
+      Temporary = view.Temporary,
+      ObjectId = view.ObjectId,
+      Columns = visible.Select((i, o) => new ColumnDef { Name = renamed[i].Name, Ordinal = o, ColumnId = o, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToArray(),
+      Key = [],
+      IsRowidTable = false,
+    };
+    table.BuildLayout(0);
+    viewSources[table] = plan;
+    return table;
+  }
+
+  (LogicalNode Plan, List<OutputColumn> Columns) BindViewQuery(ViewDef view)
+  {
+    // Stored views resolve in main, independent of the caller's TEMP tables
+    // and CTEs. A temporary view can see both schemas.
     var saved = cteScopes.ToList();
+    var outerCatalog = catalog;
     cteScopes.Clear();
+    if (!view.Temporary)
+      catalog = catalog.Main ?? catalog;
     ++insideView;
     try
     {
-      var (plan, columns) = BindQuery(view.Query, null);
-      var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, view.Name);
-      var visible = Enumerable.Range(0, renamed.Count).Where(i => !renamed[i].Hidden).ToList();
-      if (visible.Count != renamed.Count)
-      {
-        plan = new LogicalProject
-        {
-          Input = plan,
-          Expressions = visible.Select(i => (BoundExpr)new BoundColumn { Index = i, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToList(),
-          Columns = visible.Select(i => renamed[i]).ToList(),
-        };
-      }
-      var table = new TableDef
-      {
-        Name = view.Name,
-        View = view,
-        Columns = visible.Select((i, o) => new ColumnDef { Name = renamed[i].Name, Ordinal = o, ColumnId = o, Type = renamed[i].Type, Collation = renamed[i].Collation }).ToArray(),
-        Key = [],
-        IsRowidTable = false,
-      };
-      table.BuildLayout(0);
-      viewSources[table] = plan;
-      return table;
+      return BindQuery(view.Query, null);
     }
     finally
     {
       --insideView;
+      catalog = outerCatalog;
       cteScopes.AddRange(saved);
     }
   }

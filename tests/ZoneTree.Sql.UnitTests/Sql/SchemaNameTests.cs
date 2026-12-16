@@ -50,4 +50,12 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Exec("INSERT INTO main.t VALUES(1)");
     Assert.That(Query("SELECT name FROM main.sqlite_schema"), Is.EqualTo("t"));
   }
+
+  [Test]
+  public void StoredViewKeepsItsMainBindingsWithoutChangingOuterResolution()
+  {
+    Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(3); CREATE VIEW v AS SELECT * FROM t; " +
+         "CREATE TEMP TABLE t(k INTEGER); INSERT INTO t VALUES(4); CREATE TEMP VIEW w AS SELECT * FROM t");
+    Assert.That(Query("SELECT v.k,t.k,w.k FROM v CROSS JOIN t CROSS JOIN w"), Is.EqualTo("3|4|4"));
+  }
 }
