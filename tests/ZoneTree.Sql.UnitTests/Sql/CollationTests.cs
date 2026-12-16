@@ -89,15 +89,22 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
-  public void SearchedCaseInheritsTheFirstExplicitCollationInItsTest()
+  public void CaseTestCollationsStayLocalToTheComparison()
   {
     Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('B')");
     Assert.That(Query("""
-        SELECT (CASE WHEN k COLLATE NOCASE='b' THEN 'Y' ELSE 'N' END)='y',
+        SELECT CASE WHEN k COLLATE NOCASE='b' THEN 'Y' ELSE 'N' END,
                (CASE WHEN k='b' COLLATE NOCASE AND 1 THEN 'Y' ELSE 'N' END)='y',
-               (CASE WHEN k COLLATE NOCASE='b' THEN 'Y' ELSE 'N' END) COLLATE BINARY='y'
+               (CASE WHEN 1 THEN 'Y' WHEN k COLLATE NOCASE='b' THEN 'N' END)='y',
+               (CASE k COLLATE NOCASE WHEN 'b' THEN 'Y' END)='y',
+               (CASE k WHEN 'b' COLLATE NOCASE THEN 'Y' END)='y'
         FROM c
-        """), Is.EqualTo("1|1|0"));
+        """), Is.EqualTo("Y|0|0|0|0"));
+    Assert.That(Query("""
+        SELECT (CASE WHEN 'A' COLLATE NOCASE='a' THEN 'Y' END)='y',
+               (CASE WHEN 0 THEN 'N' ELSE 'Y' COLLATE NOCASE END)='y',
+               (CASE WHEN 1 THEN 'Y' COLLATE NOCASE END) COLLATE BINARY='y'
+        """), Is.EqualTo("0|1|0"));
   }
 
   [Test]

@@ -2778,19 +2778,9 @@ internal sealed class Binder
     var result = new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, WhenCollations = whenCollations };
     if (type == SqlType.Text)
     {
-      // Only a written COLLATE carries out of CASE. The operand's column
-      // default applies to WHEN comparisons, never to the selected text.
-      result.InheritCollation(operand);
-      for (var i = 0; i < whens.Count && !result.ExplicitCollation; ++i)
-      {
-        // A searched WHEN can contain COLLATE inside a predicate. Keep the
-        // first explicit one without changing the predicate's comparison.
-        if (operand == null)
-          result.InheritTestCollation(whens[i]);
-        else
-          result.InheritCollation(whens[i]);
+      // The operand and WHEN collations govern comparisons only.
+      for (var i = 0; i < thens.Count && !result.ExplicitCollation; ++i)
         result.InheritCollation(thens[i]);
-      }
       result.InheritCollation(otherwise);
     }
     return result;

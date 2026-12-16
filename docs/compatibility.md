@@ -118,7 +118,10 @@ when an argument is NULL.
 ### Text comparisons
 
 Each `WHEN` in `CASE x WHEN y THEN ... END` compares `x` and `y` using the
-same collation rules as `x = y`. A `COLLATE` after `END` applies to the result.
+same collation rules as `x = y`. Collations in the operand and conditions
+affect only those tests. The first explicit `COLLATE` in a `THEN` or `ELSE`
+value governs the text result. A `COLLATE` after `END` overrides it.
+
 For `x IN (SELECT y ...)`, both expressions participate in choosing the
 collation. An explicit `COLLATE`, including `BINARY`, takes precedence over
 a column's default. The left operand wins a tie.

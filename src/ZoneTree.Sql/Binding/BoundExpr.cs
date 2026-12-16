@@ -30,19 +30,6 @@ internal abstract class BoundExpr
     }
   }
 
-  public void InheritTestCollation(BoundExpr test)
-  {
-    SqlDepth.EnsureStack();
-    InheritCollation(test);
-    if (!ExplicitCollation)
-      foreach (var child in test.Children)
-      {
-        InheritTestCollation(child);
-        if (ExplicitCollation)
-          break;
-      }
-  }
-
   public BoundExpr WithCollation(Collation collation)
   {
     // Applying COLLATE to a boolean result cannot change how the predicate compared its inputs.
