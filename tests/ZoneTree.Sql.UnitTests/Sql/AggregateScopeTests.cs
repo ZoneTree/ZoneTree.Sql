@@ -39,4 +39,17 @@ public sealed class AggregateScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT s,min(x) FILTER (WHERE 0) FROM t"), Is.EqualTo("a|NULL"));
     Assert.That(Query("SELECT s,max(x) FROM t WHERE 0"), Is.EqualTo("NULL|NULL"));
   }
+
+  [Test]
+  public void CorrelatedScalarArgumentsContributeTheirOuterDependencies()
+  {
+    Exec("CREATE TABLE a(x INTEGER); INSERT INTO a VALUES(1),(2),(3); CREATE TABLE b(y INTEGER); INSERT INTO b VALUES(4),(5)");
+    Assert.That(Query("SELECT (SELECT sum((SELECT x UNION SELECT 1234)) FROM b) FROM a"), Is.EqualTo("6"));
+    Assert.That(Query("SELECT (SELECT sum((SELECT x+y)) FROM b) FROM a ORDER BY x"), Is.EqualTo("11\n13\n15"));
+    Assert.That(Query("SELECT (SELECT sum((SELECT (SELECT x))) FROM b) FROM a"), Is.EqualTo("6"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT (SELECT sum((SELECT max(x)))) FROM a"));
+    Exec("DELETE FROM a");
+    Assert.That(Query("SELECT sum(x) OVER (ORDER BY (SELECT max(x) OVER (ORDER BY sum((SELECT x UNION SELECT 1))))) FROM a"),
+        Is.EqualTo("NULL"));
+  }
 }

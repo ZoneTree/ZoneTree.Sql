@@ -545,7 +545,7 @@ internal static class BoundExprs
 
   /// <summary>Visits references to the same enclosing row through nested subqueries.</summary>
   public static void VisitOuterColumns(LogicalNode node, int depth, Action<BoundOuterColumn> visitColumn,
-      HashSet<CteDefinition> visited = null)
+      HashSet<CteDefinition> visited = null, Action<BoundOuterColumn, int> beyond = null)
   {
     SqlDepth.EnsureStack();
     void Visit(BoundExpr e) => VisitAt(e, depth);
@@ -553,10 +553,15 @@ internal static class BoundExprs
     {
       Any(e, x =>
       {
-        if (x is BoundOuterColumn o && o.Depth == d)
-          visitColumn(o);
+        if (x is BoundOuterColumn o)
+        {
+          if (o.Depth == d)
+            visitColumn(o);
+          else if (o.Depth > d)
+            beyond?.Invoke(o, o.Depth - d);
+        }
         if (x is BoundSubquery s)
-          VisitOuterColumns(s.Plan, d + 1, visitColumn, visited);
+          VisitOuterColumns(s.Plan, d + 1, visitColumn, visited, beyond);
         return false;
       });
     }
@@ -568,8 +573,8 @@ internal static class BoundExprs
         if ((visited ??= []).Add(c.Cte) && c.OuterOffset is int offset && depth > offset)
         {
           if (c.Cte.Initial != null)
-            VisitOuterColumns(c.Cte.Initial, depth - offset, visitColumn, visited);
-          VisitOuterColumns(c.Cte.Plan, depth - offset, visitColumn, visited);
+            VisitOuterColumns(c.Cte.Initial, depth - offset, visitColumn, visited, beyond);
+          VisitOuterColumns(c.Cte.Plan, depth - offset, visitColumn, visited, beyond);
         }
         break;
       // A lateral function's arguments see the FROM rows before it at depth 1: the
@@ -613,7 +618,7 @@ internal static class BoundExprs
         break;
     }
     foreach (var input in node.Inputs)
-      VisitOuterColumns(input, depth, visitColumn, visited);
+      VisitOuterColumns(input, depth, visitColumn, visited, beyond);
   }
 
   /// <summary>Collects the input column indexes an expression reads.</summary>

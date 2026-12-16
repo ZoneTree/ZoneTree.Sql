@@ -2580,19 +2580,36 @@ internal sealed class Binder
   static BoundOuterColumn MoveAggregate(BoundAggregate aggregate, Scope scope)
   {
     var depth = int.MaxValue;
+    HashSet<BoundOuterColumn> nested = null;
+    var nestedAggregate = int.MaxValue;
     if (BoundExprs.Any(aggregate, e =>
     {
       if (e is BoundOuterColumn outer)
         depth = Math.Min(depth, outer.Depth);
-      return e is BoundColumn or BoundSubquery;
+      if (e is BoundSubquery { Correlated: true } subquery)
+      {
+        // Count only dependencies that escape the scalar argument's own
+        // query. Each reference keeps its depth within the argument.
+        BoundExprs.VisitOuterColumns(subquery.Plan, 1, _ => depth = 0, beyond: (column, distance) =>
+        {
+          (nested ??= []).Add(column);
+          depth = Math.Min(depth, distance);
+          if (column.Lifted)
+            nestedAggregate = Math.Min(nestedAggregate, distance);
+        });
+      }
+      return e is BoundColumn || depth == 0;
     }) || depth == int.MaxValue)
       return null;
 
     var owner = scope;
     for (var i = 0; i < depth; ++i)
       owner = owner.Parent;
-    if (!owner.CanAggregate)
+    if (!owner.CanAggregate || depth == nestedAggregate)
       throw ZoneTreeSqlException.Error($"misuse of aggregate function {aggregate.Function.Name}()");
+    if (nested != null)
+      foreach (var column in nested)
+        column.Depth -= depth;
 
     BoundExpr Rebase(BoundExpr expression)
     {
@@ -2607,6 +2624,8 @@ internal sealed class Binder
         column.Depth -= depth;
         return column;
       }
+      if (expression is BoundSubquery { Operand: not null } subquery)
+        return subquery.WithOperand(Rebase(subquery.Operand));
       return MapChildren(expression, Rebase);
     }
 
