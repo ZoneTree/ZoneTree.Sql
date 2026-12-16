@@ -13,6 +13,9 @@ namespace ZoneTree.Sql;
 /// </summary>
 public sealed class ZoneTreeSqlSession : IDisposable
 {
+  // Independent sessions can run nested writes on the same thread through a SQL function.
+  internal HashSet<TriggerDef> ActiveTriggers;
+
   bool explicitActive;
 
   bool explicitReadOnly;

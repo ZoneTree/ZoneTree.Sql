@@ -173,9 +173,6 @@ internal sealed class DmlExecutor
   /// <summary>The PRAGMA case_sensitive_like the trigger programs were bound with.</summary>
   bool programCaseSensitiveLike;
 
-  [ThreadStatic]
-  static HashSet<TriggerDef> active;
-
   /// <summary>Returns the triggers of a table for an event and time, or an empty array.</summary>
   static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev, List<SetClause> assignments = null)
   {
@@ -271,7 +268,7 @@ internal sealed class DmlExecutor
   {
     if (triggers.Length == 0)
       return true;
-    active ??= [];
+    var active = context.Session.ActiveTriggers ??= [];
     foreach (var trigger in triggers)
     {
       // Without recursive triggers a trigger does not fire itself.

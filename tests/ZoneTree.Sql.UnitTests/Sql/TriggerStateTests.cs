@@ -113,4 +113,25 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
         """);
     Assert.That(Query("SELECT count(*),count(DISTINCT first),sum(first=second) FROM log"), Is.EqualTo("2|1|2"));
   }
+
+  [Test]
+  public void RecursionGuardDoesNotSuppressTriggersInAnIndependentSession()
+  {
+    using var other = Database.OpenSession();
+    Database.CreateFunction("insert_other", 1, Types.SqlType.Integer, args =>
+    {
+      if (args[0].Int64 == 1)
+        other.Execute("INSERT INTO t VALUES(2)");
+      return args[0];
+    }, deterministic: false);
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY);
+        CREATE TABLE log(n INTEGER PRIMARY KEY);
+        CREATE TRIGGER ti AFTER INSERT ON t BEGIN
+          INSERT INTO log VALUES(insert_other(new.id));
+        END;
+        INSERT INTO t VALUES(1);
+        """);
+    Assert.That(Query("SELECT n FROM log ORDER BY n"), Is.EqualTo("1\n2"));
+  }
 }
