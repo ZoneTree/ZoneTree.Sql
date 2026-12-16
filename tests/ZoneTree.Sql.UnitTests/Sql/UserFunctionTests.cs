@@ -120,4 +120,14 @@ public sealed class UserFunctionTests : SqlTestBase
         """), Is.EqualTo("a|1\nb|0"));
     Assert.That(calls, Is.EqualTo(4));
   }
+
+  [Test]
+  public void StarUsesTheZeroArgumentOverloadForScalarsAggregatesAndWindows()
+  {
+    Database.CreateFunction("answer", 0, SqlType.Integer, _ => SqlValue.Integer(42));
+    Database.CreateAggregate<long>("pairs", 0, SqlType.Integer, () => 0, (n, _) => n + 2, n => SqlValue.Integer(n));
+    Assert.That(Query("SELECT answer(*), changes(*)=changes(), count(*), count(), pairs(*) FROM t"), Is.EqualTo("42|1|4|4|8"));
+    Assert.That(Query("SELECT pairs(*) OVER () FROM t LIMIT 1"), Is.EqualTo("8"));
+    Assert.That(() => Query("SELECT upper(*) FROM t"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("wrong number"));
+  }
 }

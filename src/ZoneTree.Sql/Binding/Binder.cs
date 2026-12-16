@@ -2703,15 +2703,15 @@ internal sealed class Binder
         throw ZoneTreeSqlException.Error($"place ORDER BY in the OVER clause of {f.Name}()");
       return BindWindow(f, scope, mode);
     }
-    if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
+    // The parser represents f(*) and f() with the same empty argument list.
+    // Resolve both by name and arity, including application registrations.
+    if (IsAggregateCall(f.Name, f.Arguments.Count))
     {
       // An aggregate in an inner WHERE can still belong to an enclosing SELECT.
       var allowed = scope.CanAggregate;
       scope.CanAggregate = false;
       var args = BindArguments(f.Arguments, scope, ExprMode.Plain);
-      if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
-        f.Star = true;
-      var function = (f.Star ? null : UserFunctions?.Aggregate(f.Name, args.Count)) ?? Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray(), f.Star);
+      var function = UserFunctions?.Aggregate(f.Name, args.Count) ?? Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray());
       for (var i = 0; i < args.Count && i < function.ArgumentTypes.Length; ++i)
       {
         if (function.ArgumentTypes[i] != SqlType.Null)
@@ -3153,9 +3153,10 @@ internal sealed class Binder
       InheritFunctionCollation(window, window.Arguments);
       return window;
     }
-    if (!IsAggregateCall(f.Name, f.Arguments.Count) && !f.Star)
+    if (!IsAggregateCall(f.Name, f.Arguments.Count))
       throw ZoneTreeSqlException.Error($"{f.Name}() may not be used as a window function");
-    var aggregate = (f.Star ? null : UserFunctions?.Aggregate(f.Name, window.Arguments.Count)) ?? Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray(), f.Star || (name == "count" && window.Arguments.Count == 0));
+    var aggregate = UserFunctions?.Aggregate(f.Name, window.Arguments.Count) ??
+        Aggregates.Resolve(f.Name, window.Arguments.Select(a => a.Type).ToArray());
     for (var i = 0; i < window.Arguments.Count && i < aggregate.ArgumentTypes.Length; ++i)
     {
       if (aggregate.ArgumentTypes[i] != SqlType.Null)

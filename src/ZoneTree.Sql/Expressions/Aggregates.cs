@@ -126,12 +126,12 @@ internal static class Aggregates
     CreateState = _ => new AnyValueState(type),
   };
 
-  public static AggregateFunction Resolve(string name, SqlType[] types, bool star)
+  public static AggregateFunction Resolve(string name, SqlType[] types)
   {
     switch (name.ToLowerInvariant())
     {
       case "count":
-        if (star || types.Length == 0)
+        if (types.Length == 0)
           return new AggregateFunction { Name = "count", ReturnType = SqlType.Integer, ArgumentTypes = [], IsCountStar = true, CreateState = _ => new CountState(true) };
         Expect(name, types, 1);
         return new AggregateFunction { Name = "count", ReturnType = SqlType.Integer, ArgumentTypes = [SqlType.Null], CreateState = _ => new CountState(false) };
