@@ -3556,12 +3556,7 @@ internal sealed class Binder
       return SqlType.Null;
     var name = type.Name;
     if (!SqlTypes.TryParse(name, out var t))
-    {
-      // SQLite also accepts extra words, as in INT UNSIGNED.
-      name = type.Name.Split(' ')[0];
-      if (name.Equals("NUMBER", StringComparison.OrdinalIgnoreCase) || !SqlTypes.TryParse(name, out t))
-        throw ZoneTreeSqlException.Error($"unknown datatype: {type.Name}");
-    }
+      throw ZoneTreeSqlException.Error($"unknown datatype: {name}");
     if (t == SqlType.Decimal && type.Arguments.Count > 0)
     {
       scale = 0;

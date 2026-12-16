@@ -36,6 +36,14 @@ These names work in column declarations and `CAST`. The catalog keeps the
 declared spelling except for bare `NUMBER` columns. The second column gives
 the type used for storage, comparisons, expression binding and `typeof()`.
 
+The complete name must match a supported type or alias. For example,
+`DOUBLE PRECISION` is a recognized alias for `REAL`. `INT UNSIGNED` and
+`TIMESTAMP WITH TIME ZONE` are rejected. The recognized alias
+`UNSIGNED BIG INT` still maps to signed `INTEGER`. To require nonnegative
+values, declare `n INTEGER CHECK (n >= 0)`. Normalize time zones before
+loading timestamps. Existing columns retain their stored types. Check
+stored expressions and dumps for unsupported type names before reuse.
+
 | Accepted names | ZoneTree.Sql type | What to expect |
 | --- | --- | --- |
 | `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. Lengths such as `NVARCHAR2(100)` are advisory. |

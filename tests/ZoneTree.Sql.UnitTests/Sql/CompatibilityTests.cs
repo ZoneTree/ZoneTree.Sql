@@ -11,7 +11,7 @@ public sealed class CompatibilityTests : SqlTestBase
         "NATIONAL CHARACTER", "national char(5)", "NATIONAL VARCHAR", "NATIONAL CHARACTER VARYING",
         "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT");
     Check("blob", "X'01F0'", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW(3)", "LONG RAW", "IMAGE");
-    Check("real", "1.25", "FLOAT4", "float8");
+    Check("real", "1.25", "FLOAT4", "float8", "double precision");
     Check("decimal", "42", "number(12)", "NUMBER(18, 3)");
     Check("timestamp", "'2024-02-29 12:00:00.1234567'", "DATETIME2(7)", "SMALLDATETIME", "DateTime64(6)");
 
@@ -33,6 +33,10 @@ public sealed class CompatibilityTests : SqlTestBase
   [TestCase("NUMBER(5,6)")]
   [TestCase("NUMBER(1.5)")]
   [TestCase("NUMBER UNSIGNED")]
+  [TestCase("INT UNSIGNED")]
+  [TestCase("TIMESTAMP WITH TIME ZONE")]
+  [TestCase("INTEGER MISSPELLED")]
+  [TestCase("TEXT SURPRISE")]
   [TestCase("DATETIME2(-1)")]
   [TestCase("DATETIME2(8)")]
   [TestCase("DateTime64(9)")]
@@ -42,6 +46,14 @@ public sealed class CompatibilityTests : SqlTestBase
   {
     Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TABLE t(v {type})"));
     Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST(1 AS {type})"));
+  }
+
+  [Test]
+  public void UnrecognizedTypeSuffixCannotAlterExistingRows()
+  {
+    Exec("CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN n INT UNSIGNED DEFAULT -1"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
   }
 
   [Test]
