@@ -230,14 +230,18 @@ internal sealed class TableWriter
       {
         if (value.Double == 0)
           value = SqlValue.Real(0);
+        continue;
       }
-      else if (c.DecimalPrecision >= 0)
+      if (c.DecimalPrecision >= 0)
         value = DecimalScale.Assign(value, c);
       else if (value.DecimalValue.Scale != 0)
       {
         // Division by one at maximum scale removes only trailing zeros.
         value = SqlValue.Decimal(value.DecimalValue / 1.0000000000000000000000000000m);
       }
+      // Rounding can itself produce negative zero. Keep the assigned scale.
+      if (c.IsPrimaryKey && value.DecimalValue == 0m)
+        value = SqlValue.Decimal(decimal.Abs(value.DecimalValue));
     }
   }
 

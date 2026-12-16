@@ -55,6 +55,23 @@ public sealed class ExpressionIndexTests : SqlTestBase
     Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
   }
 
+  [TestCase("DECIMAL", "-0.00", "0")]
+  [TestCase("DECIMAL(8,2)", "-0.001", "0.00")]
+  public void DecimalKeyZeroHasTheStoredSignBeforeIndexing(string type, string input, string stored)
+  {
+    const string sign = "CAST(CAST(k AS REAL) AS TEXT)";
+    Exec($"""
+        CREATE TABLE keys(k {type} PRIMARY KEY, s TEXT AS ({sign}) STORED);
+        CREATE INDEX ix ON keys({sign});
+        """);
+    Assert.That(Query($"INSERT INTO keys(k) VALUES('{input}') RETURNING CAST(k AS TEXT),s"),
+        Is.EqualTo($"{stored}|0.0"));
+    Assert.That(Query($"SELECT s FROM keys WHERE {sign}='0.0'"), Is.EqualTo("0.0"));
+    Exec($"UPDATE keys SET k=1; UPDATE keys SET k='{input}'");
+    Assert.That(Query($"SELECT {sign},s FROM keys"), Is.EqualTo("0.0|0.0"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [Test]
   public void NumericConstantRepresentationMattersForAggregateSharing()
   {
