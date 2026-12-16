@@ -201,6 +201,11 @@ internal sealed class TableWriter
 
   readonly TableRuntime runtime;
 
+  readonly bool replacesKeys;
+
+  public bool MayReplace(ConflictAction action) =>
+      action == ConflictAction.Replace || action == ConflictAction.Default && replacesKeys;
+
   /// <summary>The DECIMAL(p, s) columns, whose values are rounded and checked on write.</summary>
   readonly ColumnDef[] scaledDecimals;
 
@@ -211,17 +216,16 @@ internal sealed class TableWriter
     Codec = new TableCodec(table);
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
+    replacesKeys = table.PrimaryKeyAction == ConflictAction.Replace;
+    foreach (var index in table.Indexes)
+      replacesKeys |= index.UniqueAction == ConflictAction.Replace;
     scaledDecimals = table.Columns.Where(c => c.Generated == null && DecimalScale.Of(c) >= 0).ToArray();
     threshold = database.Options.OutOfRowThreshold;
   }
 
   /// <summary>Rounds the values of DECIMAL(p, s) columns to their scale and checks their precision.</summary>
-  public void PrepareValues(SqlValue[] row, ConflictAction action)
+  public void PrepareValues(SqlValue[] row)
   {
-    if (action == ConflictAction.Replace)
-      foreach (var c in Table.Columns)
-        if (c.NotNull && c.Default != null && c.Generated == null && row[c.Ordinal].IsNull && c.Ordinal != Table.RowidColumn)
-          row[c.Ordinal] = Codec.MissingValue(c);
     foreach (var c in scaledDecimals)
       row[c.Ordinal] = DecimalScale.Assign(in row[c.Ordinal], c);
   }
@@ -251,6 +255,8 @@ internal sealed class TableWriter
         continue;
       if (c.Ordinal == Table.RowidColumn)
         continue;
+      if (action == ConflictAction.Default)
+        action = c.NotNullAction;
       if (action == ConflictAction.Ignore)
         return false;
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}") { Resolution = action };
@@ -259,7 +265,7 @@ internal sealed class TableWriter
   }
 
   /// <summary>Assign the stored key before evaluating dependent expressions.</summary>
-  public bool PrepareInsert(Transaction tx, SqlValue[] row, ConflictAction action)
+  public bool PrepareInsert(Transaction tx, SqlValue[] row)
   {
     var fresh = false;
     if (Table.IsRowidTable)
@@ -286,7 +292,7 @@ internal sealed class TableWriter
         row[Table.RowidColumn] = row[Codec.RowidSlot];
       LastRowid = rowid;
     }
-    PrepareValues(row, action);
+    PrepareValues(row);
     return fresh;
   }
 
@@ -296,7 +302,7 @@ internal sealed class TableWriter
   public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action, bool fresh, Action<SqlValue[], SqlValue[]> replaced = null)
   {
     // A REPLACE deletes stored rows, whose keys an ingest cannot take.
-    if (action != ConflictAction.Replace)
+    if (!MayReplace(action))
       tx.RequestIngest();
     var prefix = Codec.WriteRowKey(keys, row);
     var rowKey = keys.ToKey();
@@ -321,18 +327,21 @@ internal sealed class TableWriter
         present = tx.TryGetForInsert(in rowKey, out current);
       if (present)
       {
-        switch (action)
+        var policy = action == ConflictAction.Default ? Table.PrimaryKeyAction : action;
+        switch (policy)
         {
           case ConflictAction.Ignore:
             return false;
           case ConflictAction.Replace:
+            if (action == ConflictAction.Default && !CheckBeforeReplace(tx, row, 0))
+              return false;
             DeleteExisting(tx, in rowKey, current, row, replaced);
             // The deletion reused the key builder: rebuild the row key's bytes.
             Codec.WriteRowKey(keys, row);
             suffix = keys.Span[prefix..];
             break;
           default:
-            throw PrimaryKeyViolation(action);
+            throw PrimaryKeyViolation(policy);
         }
       }
     }
@@ -355,12 +364,15 @@ internal sealed class TableWriter
         present = tx.TryGetForInsert(in entryKey, out entryValue);
       if (!present)
         continue;
-      switch (action)
+      var policy = action == ConflictAction.Default ? index.UniqueAction : action;
+      switch (policy)
       {
         case ConflictAction.Ignore:
           return false;
         case ConflictAction.Replace:
           {
+            if (action == ConflictAction.Default && !CheckBeforeReplace(tx, row, i + 1))
+              return false;
             var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
             if (tx.TryGet(in otherKey, out var otherValue))
               DeleteExisting(tx, in otherKey, otherValue, row, replaced);
@@ -369,7 +381,7 @@ internal sealed class TableWriter
             break;
           }
         default:
-          throw UniqueViolation(index, action);
+          throw UniqueViolation(index, policy);
       }
     }
     if (!rowAdded)
@@ -412,6 +424,31 @@ internal sealed class TableWriter
   /// </summary>
   public bool ChecksUnique(IndexDef index, SqlValue[] row) =>
       index.Unique && !Codec.HasNullIn(index, row) && (index.Where == null || database.PartialIndexMatches(index, row));
+
+  // A later IGNORE or FAIL must leave this row and its children intact.
+  // Explicit OR REPLACE applies to every key and needs no extra probes.
+  bool CheckBeforeReplace(Transaction tx, SqlValue[] row, int start, StoreKey? original = null)
+  {
+    for (var i = start; i < Table.Indexes.Count; ++i)
+    {
+      var index = Table.Indexes[i];
+      if (index.UniqueAction == ConflictAction.Replace || !ChecksUnique(index, row))
+        continue;
+      Codec.IndexEntry(index, row, [], out var entry, out _);
+      if (!tx.TryGetForInsert(in entry, out var value))
+        continue;
+      if (original is { } ownKey)
+      {
+        var other = Codec.RowKeyFromIndexEntry(index, in entry, value, keys2);
+        if (StoreKey.Compare(in other, in ownKey) == 0)
+          continue;
+      }
+      if (index.UniqueAction == ConflictAction.Ignore)
+        return false;
+      throw UniqueViolation(index, index.UniqueAction);
+    }
+    return true;
+  }
 
   void DeleteExisting(Transaction tx, in StoreKey key, byte[] value, SqlValue[] incoming, Action<SqlValue[], SqlValue[]> replaced)
   {
@@ -620,15 +657,18 @@ internal sealed class TableWriter
     // The new key and the new entries are written below, which protects the keys found absent.
     if (keyChanged && tx.TryGetForInsert(in newKey, out var current))
     {
-      switch (action)
+      var policy = action == ConflictAction.Default ? Table.PrimaryKeyAction : action;
+      switch (policy)
       {
         case ConflictAction.Ignore:
           return false;
         case ConflictAction.Replace:
+          if (action == ConflictAction.Default && !CheckBeforeReplace(tx, newRow, 0, oldKey))
+            return false;
           DeleteExisting(tx, in newKey, current, newRow, replaced);
           break;
         default:
-          throw PrimaryKeyViolation(action);
+          throw PrimaryKeyViolation(policy);
       }
     }
     byte[] oldSuffix = null;
@@ -636,8 +676,9 @@ internal sealed class TableWriter
     {
       var oldPrefix = Codec.WriteRowKey(keys2, oldRow);
       oldSuffix = keys2.Span[oldPrefix..].ToArray();
-      foreach (var index in Table.Indexes)
+      for (var i = 0; i < Table.Indexes.Count; ++i)
       {
+        var index = Table.Indexes[i];
         if (!ChecksUnique(index, newRow))
           continue;
         // An entry that stays as it was conflicts with nothing new; one the row newly enters can.
@@ -650,16 +691,19 @@ internal sealed class TableWriter
         var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
         if (StoreKey.Compare(in otherKey, in oldKey) == 0)
           continue;
-        switch (action)
+        var policy = action == ConflictAction.Default ? index.UniqueAction : action;
+        switch (policy)
         {
           case ConflictAction.Ignore:
             return false;
           case ConflictAction.Replace:
+            if (action == ConflictAction.Default && !CheckBeforeReplace(tx, newRow, i + 1, oldKey))
+              return false;
             if (tx.TryGet(in otherKey, out var otherValue))
               DeleteExisting(tx, in otherKey, otherValue, newRow, replaced);
             break;
           default:
-            throw UniqueViolation(index, action);
+            throw UniqueViolation(index, policy);
         }
       }
     }

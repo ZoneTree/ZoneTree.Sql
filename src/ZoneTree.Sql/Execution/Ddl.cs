@@ -206,7 +206,7 @@ internal sealed class DdlExecutor
     var columns = new List<ColumnDef>();
     var primaryKey = new List<KeyColumn>();
     var primaryAutoIncrement = false;
-    var uniqueSets = new List<(List<KeyColumn> Columns, string Name)>();
+    var uniqueSets = new List<(List<KeyColumn> Columns, ConflictAction Action)>();
     var primaryDeclared = false;
     var primaryIsDescending = false;
     var primaryTypeName = (string)null;
@@ -224,13 +224,14 @@ internal sealed class DdlExecutor
             if (primaryDeclared)
               throw ZoneTreeSqlException.Error($"table \"{table.Name}\" has more than one primary key");
             primaryDeclared = true;
+            table.PrimaryKeyAction = cc.OnConflict;
             primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.Collation));
             primaryAutoIncrement = cc.AutoIncrement;
             primaryIsDescending = cc.Descending;
             primaryTypeName = cd.Type?.Name;
             break;
           case ColumnConstraintKind.Unique:
-            uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.Collation)], cc.Name));
+            uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.Collation)], cc.OnConflict));
             break;
           case ColumnConstraintKind.Check:
             table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
@@ -250,6 +251,7 @@ internal sealed class DdlExecutor
           if (primaryDeclared)
             throw ZoneTreeSqlException.Error($"table \"{table.Name}\" has more than one primary key");
           primaryDeclared = true;
+          table.PrimaryKeyAction = tc.OnConflict;
           primaryKey = tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList();
           primaryAutoIncrement = tc.AutoIncrement;
           if (primaryKey.Count == 1)
@@ -259,7 +261,7 @@ internal sealed class DdlExecutor
           }
           break;
         case TableConstraintKind.Unique:
-          uniqueSets.Add((tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList(), tc.Name));
+          uniqueSets.Add((tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList(), tc.OnConflict));
           break;
         case TableConstraintKind.Check:
           table.Checks.Add(new CheckDef { Name = tc.Name, Expression = tc.Check, Sql = Text(tc.Check) });
@@ -311,24 +313,54 @@ internal sealed class DdlExecutor
     if (s.WithoutRowid && table.IsRowidTable && table.RowidColumn < 0)
       throw ZoneTreeSqlException.Error($"PRIMARY KEY missing on table {table.Name}");
     var autoIndexNumber = 0;
-    foreach (var (keyColumns, constraintName) in uniqueSets)
+    foreach (var (keyColumns, action) in uniqueSets)
     {
       // A UNIQUE constraint that repeats the primary key needs no index.
-      if (!table.IsRowidTable && keyColumns.Select(k => k.Ordinal).SequenceEqual(table.Key.Select(k => k.Ordinal)))
+      if (!table.IsRowidTable && SameKey(keyColumns, table.Key))
+      {
+        table.PrimaryKeyAction = MergeActions(table.PrimaryKeyAction, action);
         continue;
+      }
       if (table.IsRowidTable && table.RowidColumn >= 0 && keyColumns.Count == 1 && keyColumns[0].Ordinal == table.RowidColumn)
         continue;
+      var repeated = table.Indexes.Find(i => SameKey(keyColumns, i.Columns));
+      if (repeated != null)
+      {
+        repeated.UniqueAction = MergeActions(repeated.UniqueAction, action);
+        continue;
+      }
       table.Indexes.Add(new IndexDef
       {
         Name = $"sqlite_autoindex_{table.Name}_{++autoIndexNumber}",
         Columns = [.. keyColumns],
         Unique = true,
         IsAutoIndex = true,
+        UniqueAction = action,
       });
     }
     table.NextColumnId = table.Columns.Length;
     table.BuildLayout(1);
     return table;
+  }
+
+  // Sort direction does not affect uniqueness, but collation does.
+  static bool SameKey(List<KeyColumn> columns, KeyColumn[] key)
+  {
+    if (columns.Count != key.Length)
+      return false;
+    for (var i = 0; i < key.Length; ++i)
+      if (columns[i].Ordinal != key[i].Ordinal || columns[i].Collation != key[i].Collation)
+        return false;
+    return true;
+  }
+
+  static ConflictAction MergeActions(ConflictAction first, ConflictAction second)
+  {
+    if (first == ConflictAction.Default)
+      return second;
+    if (second != ConflictAction.Default && first != second)
+      throw ZoneTreeSqlException.Error("conflicting ON CONFLICT clauses specified");
+    return first;
   }
 
   static KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
@@ -384,6 +416,7 @@ internal sealed class DdlExecutor
       {
         case ColumnConstraintKind.NotNull:
           column.NotNull = true;
+          column.NotNullAction = cc.OnConflict;
           break;
         case ColumnConstraintKind.Default:
           column.Default = cc.Expression;
@@ -463,7 +496,7 @@ internal sealed class DdlExecutor
             row[c] = v.IsNull || v.Type == table.Columns[c].Type ? (v.IsNull ? SqlValue.NullOf(table.Columns[c].Type) : v) : Expressions.Conversions.ConvertImplicit(in v, table.Columns[c].Type);
           }
           row[writer.Codec.RowidSlot] = SqlValue.NullOf(SqlType.Integer);
-          writer.Insert(tx, row, ConflictAction.Abort, writer.PrepareInsert(tx, row, ConflictAction.Abort));
+          writer.Insert(tx, row, ConflictAction.Abort, writer.PrepareInsert(tx, row));
         }
       }
     }

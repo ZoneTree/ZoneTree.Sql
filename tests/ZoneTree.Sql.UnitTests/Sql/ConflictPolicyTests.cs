@@ -46,4 +46,74 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
     Exec("ROLLBACK TO s; RELEASE s");
     Assert.That(Query("SELECT * FROM p"), Is.Empty);
   }
+
+  [Test]
+  public void DeclaredActionsSurviveReopenAndYieldToStatementOverrides()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT FAIL, k INTEGER NOT NULL ON CONFLICT IGNORE, UNIQUE(k) ON CONFLICT REPLACE)");
+    Exec("INSERT INTO t VALUES(1,10),(2,NULL),(3,20)");
+    if (Database.Options.SingleFile)
+    {
+      var options = Database.Options;
+      Session.Dispose();
+      Database.Dispose();
+      Database = ZoneTreeSqlDatabase.Open(options);
+      Session = Database.OpenSession();
+    }
+    Exec("INSERT INTO t VALUES(4,10),(5,NULL)");
+    Exec("UPDATE t SET k=NULL WHERE id=3");
+    Exec("INSERT OR IGNORE INTO t VALUES(6,20)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE OR ABORT t SET k=NULL WHERE id=3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(7,70),(3,30)"));
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("3|20\n4|10\n7|70"));
+  }
+
+  [Test]
+  public void DeclaredReplaceUsesForeignKeyActionsAndRefreshesPendingUpdates()
+  {
+    Exec("CREATE TABLE p(id INTEGER PRIMARY KEY, k INTEGER UNIQUE ON CONFLICT REPLACE)");
+    Exec("CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE CASCADE)");
+    Exec("INSERT INTO p VALUES(1,10),(2,20); INSERT INTO c VALUES(2)");
+    Exec("UPDATE p SET k=k+10");
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("1|20"));
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+  }
+
+  [TestCase("INSERT INTO t VALUES(1,20)")]
+  [TestCase("UPDATE t SET id=1,k=20 WHERE id=3")]
+  public void IgnoreDoesNotDisplaceAnEarlierConflictingRow(string sql)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT REPLACE, k INTEGER UNIQUE ON CONFLICT IGNORE)");
+    Exec("INSERT INTO t VALUES(1,10),(2,20),(3,30)");
+    Exec(sql);
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|10\n2|20\n3|30"));
+  }
+
+  [Test]
+  public void ReplaceUsesTheCompiledDefaultOnlyForTheConstrainedColumn()
+  {
+    Exec("CREATE TABLE t(x INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT (abs(-7)), y INTEGER DEFAULT 42)");
+    Exec("INSERT INTO t VALUES(NULL,NULL),(5,5); UPDATE t SET x=NULL WHERE x=5");
+    Assert.That(Query("SELECT * FROM t ORDER BY rowid"), Is.EqualTo("7|NULL\n7|5"));
+  }
+
+  [Test]
+  public void CompositePrimaryKeyCanRollBackTheTransaction()
+  {
+    Exec("CREATE TABLE t(a INTEGER, b INTEGER, PRIMARY KEY(a,b) ON CONFLICT ROLLBACK)");
+    Exec("BEGIN; INSERT INTO t VALUES(1,2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(1,2)"));
+    Assert.That(Session.InTransaction, Is.False);
+    Assert.That(Query("SELECT * FROM t"), Is.Empty);
+  }
+
+  [Test]
+  public void RepeatedKeysShareTheirActionOnlyWhenCollationsAgree()
+  {
+    Exec("CREATE TABLE t(k TEXT PRIMARY KEY, UNIQUE(k) ON CONFLICT IGNORE, UNIQUE(k COLLATE NOCASE) ON CONFLICT FAIL)");
+    Exec("INSERT INTO t VALUES('a'),('a')");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('A')"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad(k TEXT UNIQUE ON CONFLICT IGNORE, UNIQUE(k) ON CONFLICT ABORT)"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("a"));
+  }
 }

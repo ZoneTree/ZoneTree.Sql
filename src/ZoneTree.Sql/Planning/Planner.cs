@@ -61,6 +61,8 @@ internal sealed class InsertPlan : ExecutablePlan
 
   public VExpr[] Defaults { get; init; }
 
+  public (int Ordinal, VExpr Value)[] ReplaceDefaults { get; init; }
+
   public ConflictAction Action { get; init; }
 
   public VExpr[] Checks { get; init; }
@@ -113,6 +115,8 @@ internal sealed class UpdatePlan : ExecutablePlan
   public Operator Source { get; init; }
 
   public (int Ordinal, VExpr Value)[] Sets { get; init; }
+
+  public (int Ordinal, VExpr Value)[] ReplaceDefaults { get; init; }
 
   public ConflictAction Action { get; init; }
 
@@ -2080,6 +2084,28 @@ internal sealed partial class Planner
   ReturningPlan BuildReturning(BoundReturning returning) =>
       returning == null ? null : new ReturningPlan { Expressions = returning.Expressions.Select(Compile).ToArray(), Columns = returning.Columns };
 
+  (int Ordinal, VExpr Value)[] CompileReplaceDefaults(TableDef table, ConflictAction action, VExpr[] defaults = null)
+  {
+    if (action is not (ConflictAction.Replace or ConflictAction.Default))
+      return null;
+    List<(int, VExpr)> values = null;
+    Binder binder = null;
+    foreach (var column in table.Columns)
+    {
+      if (!column.NotNull || column.Default == null || column.Generated != null || column.Ordinal == table.RowidColumn ||
+          action == ConflictAction.Default && column.NotNullAction != ConflictAction.Replace)
+        continue;
+      var expression = defaults?[column.Ordinal];
+      if (expression == null)
+      {
+        binder ??= new Binder(catalog, table.Sql, null, false);
+        expression = Compile(binder.BindStandalone(column.Default, column.Type));
+      }
+      (values ??= []).Add((column.Ordinal, expression));
+    }
+    return values?.ToArray();
+  }
+
   InsertPlan BuildInsert(BoundInsert i)
   {
     Require(i.Source, AllColumns(i.Source));
@@ -2112,6 +2138,7 @@ internal sealed partial class Planner
     foreach (var t in i.TargetOrdinals)
       targeted[t] = true;
     var source = BuildOperator(i.Source);
+    var defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray();
     return new InsertPlan
     {
       Bound = i,
@@ -2120,7 +2147,8 @@ internal sealed partial class Planner
       Targeted = targeted,
       ValuesRows = (source as ValuesOp)?.Rows,
       Source = source,
-      Defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray(),
+      Defaults = defaults,
+      ReplaceDefaults = CompileReplaceDefaults(i.Table, i.Action, defaults),
       Action = i.Action,
       Checks = checks,
       CheckNames = names,
@@ -2396,6 +2424,7 @@ internal sealed partial class Planner
       Source = source,
       Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
       Action = u.Action,
+      ReplaceDefaults = CompileReplaceDefaults(table, u.Action),
       Materialize = materialize,
       UpdateOnce = u.HasFrom,
       RefreshSets = !snapshotSets,

@@ -509,7 +509,7 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
-    var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
+    var replaced = w.MayReplace(plan.Action) ? ReplacementActions(context, table) : null;
     if (plan.ValuesRows != null)
     {
       // INSERT ... VALUES: each row is evaluated straight into the row buffer.
@@ -590,13 +590,20 @@ internal sealed class DmlExecutor
     }
   }
 
+  static void ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ExecContext context)
+  {
+    foreach (var (ordinal, expression) in defaults)
+      if (values[ordinal].IsNull)
+        values[ordinal] = expression.EvaluateRow(DataChunk.OneRow, 0, context);
+  }
+
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
       Action<SqlValue[], SqlValue[]> replaced)
   {
     var table = plan.Table;
     var w = writer;
     var tx = context.Transaction;
-    var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
+    var action = plan.Action;
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert);
     if (before.Length > 0)
     {
@@ -612,7 +619,9 @@ internal sealed class DmlExecutor
       if (!Fire(context, table, before, null, preview, null))
         return;
     }
-    var fresh = w.PrepareInsert(tx, values, action);
+    if (plan.ReplaceDefaults != null)
+      ApplyReplaceDefaults(plan.ReplaceDefaults, values, context);
+    var fresh = w.PrepareInsert(tx, values);
     ComputeGenerated(plan.Generated, values, context);
     if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
       return;
@@ -738,8 +747,8 @@ internal sealed class DmlExecutor
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
-    var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
-    var revisit = plan.Action == ConflictAction.Replace || MayChangeTargets(context, table, TriggerEvent.Update);
+    var replaced = w.MayReplace(plan.Action) ? ReplacementActions(context, table) : null;
+    var revisit = w.MayReplace(plan.Action) || MayChangeTargets(context, table, TriggerEvent.Update);
     var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
     try
@@ -897,9 +906,11 @@ internal sealed class DmlExecutor
         CopyUnassigned(plan, old, updated);
       }
     }
-    writer.PrepareValues(updated, plan.Action);
+    if (plan.ReplaceDefaults != null)
+      ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context);
+    writer.PrepareValues(updated);
     ComputeGenerated(plan.Generated, updated, context);
-    var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
+    var action = plan.Action;
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
     HashSet<int> setOrdinals = null;

@@ -140,6 +140,8 @@ internal sealed class ColumnDef
 
   public bool NotNull { get; set; }
 
+  public ConflictAction NotNullAction { get; set; }
+
   public Collation Collation { get; set; }
 
   /// <summary>The DEFAULT expression, or null.</summary>
@@ -194,6 +196,8 @@ internal sealed class IndexDef
   public KeyColumn[] Columns { get; set; }
 
   public bool Unique { get; set; }
+
+  public ConflictAction UniqueAction { get; set; }
 
   /// <summary>True when a UNIQUE or PRIMARY KEY constraint created the index.</summary>
   public bool IsAutoIndex { get; set; }
@@ -302,6 +306,8 @@ internal sealed class TableDef
   /// INTEGER PRIMARY KEY, is keyed by its rowid: one Integer key column.
   /// </summary>
   public KeyColumn[] Key { get; set; }
+
+  public ConflictAction PrimaryKeyAction { get; set; }
 
   /// <summary>
   /// True when the key is a rowid: the table has no primary key (a hidden rowid)

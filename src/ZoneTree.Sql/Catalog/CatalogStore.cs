@@ -230,6 +230,13 @@ internal static class CatalogStore
         }
       }
       w.Write(table.Layout.Version);
+      // Optional suffix. Existing records and ordinary tables end at the layout version.
+      if (table.PrimaryKeyAction != ConflictAction.Default || table.Columns.Any(c => c.NotNullAction != ConflictAction.Default))
+      {
+        w.Write((byte)table.PrimaryKeyAction);
+        foreach (var column in table.Columns)
+          w.Write((byte)column.NotNullAction);
+      }
     }
     Put(tx, table.ObjectId, ms.ToArray());
   }
@@ -303,6 +310,8 @@ internal static class CatalogStore
       w.Write(index.Include.Length);
       foreach (var i in index.Include)
         w.Write(i);
+      if (index.UniqueAction != ConflictAction.Default)
+        w.Write((byte)index.UniqueAction);
     }
     Put(tx, index.ObjectId, ms.ToArray());
   }
@@ -402,6 +411,8 @@ internal static class CatalogStore
             index.Include = new int[includes];
             for (var i = 0; i < includes; ++i)
               index.Include[i] = r.ReadInt32();
+            if (r.BaseStream.Position < r.BaseStream.Length)
+              index.UniqueAction = (ConflictAction)r.ReadByte();
             // Expression columns keep their expressions in the CREATE INDEX statement.
             if (index.Columns.Any(c => c.IsExpression))
             {
@@ -529,6 +540,12 @@ internal static class CatalogStore
       t.Layouts[version] = new RowLayout(version, ids, types);
     }
     var current = r.ReadInt32();
+    if (r.BaseStream.Position < r.BaseStream.Length)
+    {
+      t.PrimaryKeyAction = (ConflictAction)r.ReadByte();
+      foreach (var column in t.Columns)
+        column.NotNullAction = (ConflictAction)r.ReadByte();
+    }
     t.BuildDerived(current);
     return t;
   }
