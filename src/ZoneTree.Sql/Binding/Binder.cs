@@ -2109,9 +2109,15 @@ internal sealed class Binder
       case BinaryOperator.GreaterOrEqual:
         return Compare(BinaryOp.GreaterOrEqual, left, right);
       case BinaryOperator.Is:
-        return Compare(BinaryOp.Is, left, right);
       case BinaryOperator.IsNot:
-        return Compare(BinaryOp.IsNot, left, right);
+        // Only a literal TRUE or FALSE on the right selects the truth test.
+        // Retain IS comparison for its two-valued NULL semantics.
+        var rhs = b.Right;
+        while (rhs is CollateExpr collate)
+          rhs = collate.Operand;
+        if (rhs is LiteralExpr { Kind: LiteralKind.True or LiteralKind.False })
+          left = ToCondition(left);
+        return Compare(b.Operator == BinaryOperator.Is ? BinaryOp.Is : BinaryOp.IsNot, left, right);
       case BinaryOperator.JsonExtract:
         return JsonOperator("->", left, right);
       case BinaryOperator.JsonExtractText:

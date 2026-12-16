@@ -24,4 +24,13 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("0|0"));
     Assert.That(Query("SELECT 6 IN ((SELECT x FROM t WHERE 0))"), Is.EqualTo("0"));
   }
+
+  [Test]
+  public void IsBooleanLiteralTestsTruthAndKeepsNullDistinctFromFalse()
+  {
+    Exec("CREATE TABLE t(x REAL); INSERT INTO t VALUES(0.5),(-3.0),(0.0),(NULL)");
+    Assert.That(Query("SELECT x IS TRUE,x IS NOT TRUE,x IS FALSE,x IS NOT FALSE FROM t ORDER BY rowid"),
+        Is.EqualTo("1|0|0|1\n1|0|0|1\n0|1|1|0\n0|1|0|1"));
+    Assert.That(Query("SELECT 0.5 IS TRUE COLLATE NOCASE,2 IS (1=1),?1 IS TRUE", -0.5), Is.EqualTo("1|0|1"));
+  }
 }
