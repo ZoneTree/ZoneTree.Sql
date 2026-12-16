@@ -34,6 +34,27 @@ public sealed class ExpressionIndexTests : SqlTestBase
     return string.Join("\n", lines);
   }
 
+  [TestCase("DECIMAL", "1.00", "1", "2")]
+  [TestCase("DECIMAL", "-10.012300", "-10.0123", "2")]
+  [TestCase("DECIMAL", "0.000", "0", "2")]
+  [TestCase("DECIMAL", "0.0000000000000000000000000001", "0.0000000000000000000000000001", "2")]
+  [TestCase("DECIMAL", "7922816251426433759354395033.5", "7922816251426433759354395033.5", "2")]
+  [TestCase("DECIMAL(8,2)", "1", "1.00", "2.00")]
+  [TestCase("REAL", "-0.0", "0.0", "2.0")]
+  public void PrimaryKeyExpressionsSeeTheValueThatWillBeReadBack(string type, string input, string stored, string updated)
+  {
+    Exec($"""
+        CREATE TABLE keys(tenant INTEGER, k {type}, s TEXT AS (CAST(k AS TEXT)) STORED, PRIMARY KEY(tenant,k DESC));
+        CREATE INDEX ix ON keys(CAST(k AS TEXT));
+        """);
+    Assert.That(Query($"INSERT INTO keys(tenant,k) VALUES(1,'{input}') RETURNING CAST(k AS TEXT),s"),
+        Is.EqualTo($"{stored}|{stored}"));
+    Assert.That(Query($"SELECT s FROM keys WHERE CAST(k AS TEXT)='{stored}'"), Is.EqualTo(stored));
+    Assert.That(Query("UPDATE keys SET k='2.00' RETURNING CAST(k AS TEXT),s"), Is.EqualTo($"{updated}|{updated}"));
+    Assert.That(Query("SELECT CAST(k AS TEXT),s FROM keys"), Is.EqualTo($"{updated}|{updated}"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [Test]
   public void Seeks()
   {

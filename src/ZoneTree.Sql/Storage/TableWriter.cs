@@ -195,8 +195,7 @@ internal sealed class TableWriter
   public bool MayReplace(ConflictAction action) =>
       action == ConflictAction.Replace || action == ConflictAction.Default && replacesKeys;
 
-  /// <summary>The DECIMAL(p, s) columns, whose values are rounded and checked on write.</summary>
-  readonly ColumnDef[] scaledDecimals;
+  readonly ColumnDef[] preparedNumbers;
 
   public TableWriter(ZoneTreeSqlDatabase database, TableDef table)
   {
@@ -212,15 +211,34 @@ internal sealed class TableWriter
         VirtualColumns.RequireCurrentIndex(index, database.Catalog);
       replacesKeys |= index.UniqueAction == ConflictAction.Replace;
     }
-    scaledDecimals = table.Columns.Where(c => c.Generated == null && DecimalScale.Of(c) >= 0).ToArray();
+    preparedNumbers = table.Columns.Where(static c => c.Generated == null &&
+        (DecimalScale.Of(c) >= 0 || c.IsPrimaryKey && c.Type is SqlType.Real or SqlType.Decimal)).ToArray();
     threshold = database.Options.OutOfRowThreshold;
   }
 
-  /// <summary>Rounds the values of DECIMAL(p, s) columns to their scale and checks their precision.</summary>
+  /// <summary>Use the stored representation before evaluating constraints, generated values and indexes.</summary>
   public void PrepareValues(SqlValue[] row)
   {
-    foreach (var c in scaledDecimals)
-      row[c.Ordinal] = DecimalScale.Assign(in row[c.Ordinal], c);
+    foreach (var c in preparedNumbers)
+    {
+      ref var value = ref row[c.Ordinal];
+      if (value.IsNull)
+        continue;
+      // Primary keys live only in the key codec, which drops the sign of
+      // zero and trailing decimal zeros. A declared scale is restored on read.
+      if (c.Type == SqlType.Real)
+      {
+        if (value.Double == 0)
+          value = SqlValue.Real(0);
+      }
+      else if (c.DecimalPrecision >= 0)
+        value = DecimalScale.Assign(value, c);
+      else if (value.DecimalValue.Scale != 0)
+      {
+        // Division by one at maximum scale removes only trailing zeros.
+        value = SqlValue.Decimal(value.DecimalValue / 1.0000000000000000000000000000m);
+      }
+    }
   }
 
   public long LastRowid { get; private set; }

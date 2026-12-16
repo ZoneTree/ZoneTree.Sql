@@ -104,6 +104,24 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("DECIMAL", "1.0", "1")]
+  [TestCase("REAL", "-0.0", "0.0")]
+  public void TextParentMustMatchTheStoredPrimaryKey(string type, string input, string stored)
+  {
+    Exec($"""
+        CREATE TABLE p(k TEXT PRIMARY KEY);
+        INSERT INTO p VALUES('{input}');
+        CREATE TABLE c(k {type} PRIMARY KEY REFERENCES p(k) ON DELETE CASCADE);
+        """);
+    var insert = $"INSERT INTO c VALUES('{input}')";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(insert)).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec($"INSERT INTO p VALUES('{stored}'); {insert}");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+    Exec($"DELETE FROM p WHERE k='{stored}'");
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
+  }
+
   [TestCase("CASCADE", "")]
   [TestCase("SET NULL", "NULL")]
   public void ChildActionsUseParentConversion(string action, string expected)
