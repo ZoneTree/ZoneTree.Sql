@@ -3,6 +3,7 @@ using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Storage;
+using ZoneTree.Sql.Transactions;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -12,8 +13,8 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 /// <remarks>
 /// A child row needs its parent row. Deleting a parent row, or changing its key, applies
-/// the foreign key's action to its children. Checks and actions run as SQL statements
-/// planned once per statement, so they use indexes, fire triggers and cascade further.
+/// the foreign key's action to its children. Parent checks probe the unique key directly.
+/// Child actions use SQL plans so they use indexes, fire triggers and cascade further.
 /// Constraints are checked per row, the strictest reading of immediate constraints.
 /// </remarks>
 internal sealed class ForeignKeyEnforcer
@@ -35,19 +36,61 @@ internal sealed class ForeignKeyEnforcer
 
   static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
-  readonly Dictionary<ForeignKeyDef, (TableDef Parent, int[] Columns)> parentKeys = [];
+  readonly Dictionary<ForeignKeyDef, ParentLookup> parentKeys = [];
 
   /// <summary>The parent's referenced columns: the named ones, or its primary key.</summary>
-  (TableDef Parent, int[] Columns) ParentKey(TableDef child, ForeignKeyDef fk)
+  ParentLookup ParentKey(TableDef child, ForeignKeyDef fk)
   {
     if (parentKeys.TryGetValue(fk, out var cached))
       return cached;
     var parent = catalog.FindTable(fk.ParentTable)
         ?? throw ZoneTreeSqlException.Error($"no such table: main.{fk.ParentTable}");
-    return parentKeys[fk] = (parent, ResolveColumns(child, fk, parent));
+    return parentKeys[fk] = new ParentLookup(child, fk, parent);
   }
 
-  internal static int[] ResolveColumns(TableDef child, ForeignKeyDef fk, TableDef parent)
+  // Shared by write checks and foreign_key_check. The referenced columns can
+  // be in a different order than their unique index. Reuse its codec and row.
+  internal sealed class ParentLookup
+  {
+    public readonly TableDef Parent;
+    public readonly int[] Columns;
+    readonly IndexDef index;
+    readonly TableCodec codec;
+    readonly SqlValue[] keyRow;
+
+    public ParentLookup(TableDef child, ForeignKeyDef fk, TableDef parent)
+    {
+      Parent = parent;
+      Columns = ResolveColumns(child, fk, parent, out index);
+      codec = new TableCodec(parent);
+      keyRow = new SqlValue[codec.RowWidth];
+    }
+
+    public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, bool checking = false)
+    {
+      for (var i = 0; i < Columns.Length; ++i)
+      {
+        ref readonly var value = ref values[ordinals == null ? i : ordinals[i]];
+        var ordinal = Columns[i];
+        var type = Parent.Columns[ordinal].Type;
+        if (value.Type == type)
+          keyRow[ordinal] = value;
+        else if (checking)
+        {
+          if (!Expressions.Conversions.TryConvertImplicit(value, type, out keyRow[ordinal]))
+            return false;
+        }
+        else
+          keyRow[ordinal] = Expressions.Conversions.ConvertImplicit(value, type);
+      }
+      if (index == null && Parent.IsRowidTable)
+        keyRow[codec.RowidSlot] = keyRow[Parent.RowidColumn];
+      var key = index == null ? codec.RowKey(keyRow) : codec.UniqueLookupKey(index, keyRow);
+      return !checking && tx.SnapshotIsolation ? tx.TryGetForUpdate(in key, out _) : tx.TryGet(in key, out _);
+    }
+  }
+
+  static int[] ResolveColumns(TableDef child, ForeignKeyDef fk, TableDef parent, out IndexDef index)
   {
     int[] columns;
     if (fk.ParentColumns == null)
@@ -62,8 +105,9 @@ internal sealed class ForeignKeyEnforcer
     bool Matches(KeyColumn[] key) => key.Length == columns.Length &&
         key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].Collation == k.Collation) &&
         columns.All(c => key.Any(k => k.Ordinal == c));
-    if (columns.Length != fk.Columns.Length || (fk.ParentColumns != null &&
-        !Matches(parent.Key) && !parent.Indexes.Any(ix => ix.Unique && ix.Where == null && Matches(ix.Columns))))
+    index = null;
+    if (columns.Length != fk.Columns.Length || (fk.ParentColumns != null && !Matches(parent.Key) &&
+        (index = parent.Indexes.Find(ix => ix.Unique && ix.Where == null && Matches(ix.Columns))) == null))
       throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
     return columns;
   }
@@ -93,8 +137,6 @@ internal sealed class ForeignKeyEnforcer
         return $"{name} = ?{i + 1}";
       }));
 
-  KeyBuilder parentKey;
-
   /// <summary>Checks that a child row's parents exist.</summary>
   public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null)
   {
@@ -114,32 +156,16 @@ internal sealed class ForeignKeyEnforcer
       }
       if (!changed)
         continue;
-      var (parent, columns) = ParentKey(child, fk);
-      if (parent == child && ReferencesSelf(row, fk, parent, columns))
+      var lookup = ParentKey(child, fk);
+      if (lookup.Parent == child && ReferencesSelf(row, fk, child, lookup.Columns))
         continue;
-      var tx = context.Transaction;
-      var args = new SqlValue[columns.Length];
-      for (var i = 0; i < fk.Columns.Length; ++i)
-        args[i] = row[fk.Columns[i]];
-      if (tx.SnapshotIsolation && columns.Length == 1 && columns[0] == parent.RowidColumn && args[0].Type == SqlType.Integer)
-      {
-        // Protect just the referenced row, including against a concurrent DELETE.
-        var key = TableCodec.RowidKey(parentKey ??= new(), parent.StorageId, args[0].Int64);
-        if (tx.TryGetForUpdate(in key, out _))
-          continue;
-      }
-      else
-      {
-        if (tx.SnapshotIsolation)
-          tx.ProtectTable(parent);
-        var (plan, _) = Plan(child, fk, "parent", () =>
-            $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
-            string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
-        if (Exists((QueryPlan)plan, args, context))
-          continue;
-      }
+      if (lookup.Exists(context.Transaction, row, fk.Columns))
+        continue;
       if (IsDeferred(fk, context))
       {
+        var args = new SqlValue[fk.Columns.Length];
+        for (var i = 0; i < args.Length; ++i)
+          args[i] = row[fk.Columns[i]];
         context.Session.DeferKey(child, fk, args);
         continue;
       }
@@ -196,19 +222,10 @@ internal sealed class ForeignKeyEnforcer
           string.Join(" AND ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} IS NOT NULL")) + " LIMIT 1", context);
       return Exists((QueryPlan)remaining, [], context);
     }
-    var (parent, columns) = ParentKey(child, fk);
-    var where = ChildPredicate(child, fk, parent, columns);
-    var (childPlan, childCount) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
-    var args = new SqlValue[childCount];
-    Array.Copy(values, args, Math.Min(values.Length, childCount));
-    if (!Exists((QueryPlan)childPlan, args, context))
-      return false;
-    var (parentPlan, parentCount) = Plan(child, fk, "parent", () =>
-        $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
-        string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
-    args = new SqlValue[parentCount];
-    Array.Copy(values, args, Math.Min(values.Length, parentCount));
-    return !Exists((QueryPlan)parentPlan, args, context);
+    var lookup = ParentKey(child, fk);
+    var where = ChildPredicate(child, fk, lookup.Parent, lookup.Columns);
+    var (childPlan, _) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
+    return Exists((QueryPlan)childPlan, values, context) && !lookup.Exists(context.Transaction, values, null);
   }
 
   bool Exists(QueryPlan plan, SqlValue[] args, ExecContext context)
@@ -301,7 +318,7 @@ internal sealed class ForeignKeyEnforcer
   {
     foreach (var (child, fk) in Referencing(parent))
     {
-      var (_, columns) = ParentKey(child, fk);
+      var columns = ParentKey(child, fk).Columns;
       var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
       // A NULL parent key cannot be referenced. A replacement restoring the
       // same key satisfies NO ACTION, but still runs RESTRICT and cascades.

@@ -1305,7 +1305,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         break;
       case ZoneTreeSqlStatementKind.Pragma:
         session.Restrictions?.Authorize(Syntax);
-        SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql));
+        SetBuffered(Pragmas.Execute(session, (PragmaStatement)Syntax, Sql, interruption));
         break;
       case ZoneTreeSqlStatementKind.Explain:
         SetBuffered(((ExplainStatement)Syntax).Analyze ? ExplainAnalyze((ExplainStatement)Syntax) : Explain((ExplainStatement)Syntax));

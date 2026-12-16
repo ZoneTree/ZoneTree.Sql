@@ -50,4 +50,33 @@ public sealed class ForeignKeyPragmaTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM p"), Is.EqualTo("2"));
     Assert.That(() => Exec("PRAGMA write_concurrency = fast"), Throws.TypeOf<ZoneTreeSqlException>());
   }
+
+  [Test]
+  public void ReportsActualRowidWhenEveryAliasIsShadowed()
+  {
+    Exec("CREATE TABLE shadow(rowid TEXT, oid BLOB, _rowid_ INTEGER, k INTEGER REFERENCES p(id)); " +
+         "INSERT INTO shadow VALUES('wrong',X'00',99,1); BEGIN; INSERT INTO shadow VALUES(NULL,NULL,NULL,2)");
+    Assert.That(Query("PRAGMA foreign_key_check(shadow)"), Is.EqualTo("shadow|1|p|0\nshadow|2|p|0"));
+    Exec("ROLLBACK");
+    Assert.That(Query("PRAGMA foreign_key_check(shadow)"), Is.EqualTo("shadow|1|p|0"));
+  }
+
+  [Test]
+  public void ParentLookupUsesIndexOrderCollationAndParentTypes()
+  {
+    Exec("CREATE TABLE parent(a INTEGER,b TEXT COLLATE NOCASE,UNIQUE(b,a)); " +
+         "CREATE TABLE child(a TEXT,b TEXT,FOREIGN KEY(a,b) REFERENCES parent(a,b)); " +
+         "INSERT INTO parent VALUES(1,'A'); INSERT INTO child VALUES('01','a'),('1x','a'),(NULL,'b')");
+    Assert.That(Query("PRAGMA foreign_key_check(child)"), Is.EqualTo("child|2|parent|0"));
+    Exec("PRAGMA foreign_keys=ON; INSERT INTO child VALUES('1','a')");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO child VALUES('1','c')"));
+  }
+
+  [Test]
+  public void MissingParentAndWithoutRowidAreReported()
+  {
+    Exec("CREATE TABLE child(x TEXT PRIMARY KEY, k INTEGER REFERENCES missing(id)) WITHOUT ROWID; " +
+         "INSERT INTO child VALUES('one',1),('two',NULL)");
+    Assert.That(Query("PRAGMA foreign_key_check(child)"), Is.EqualTo("child|NULL|missing|0"));
+  }
 }

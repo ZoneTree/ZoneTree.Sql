@@ -1,6 +1,7 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -126,14 +127,12 @@ internal static class Pragmas
     _ => "NO ACTION",
   };
 
-  static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
-
   /// <summary>
   /// PRAGMA foreign_key_check: the child rows, of one table or all, whose keys have no
   /// parent row; by table, rowid and key id as SQLite lists them. A WITHOUT ROWID table
   /// reports NULL rowids.
   /// </summary>
-  static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneTreeSqlSession session, CatalogSnapshot catalog, string argument)
+  static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneTreeSqlSession session, CatalogSnapshot catalog, string argument, Interruption interruption)
   {
     var r = new Result(("table", SqlType.Text), ("rowid", SqlType.Integer), ("parent", SqlType.Text), ("fkid", SqlType.Integer));
     IEnumerable<TableDef> tables;
@@ -141,39 +140,64 @@ internal static class Pragmas
       tables = [catalog.FindTable(argument) ?? throw ZoneTreeSqlException.Error($"no such table: {argument}")];
     else
       tables = catalog.Tables.Values.OrderBy(t => t.ObjectId);
-    foreach (var table in tables)
+    var explicitTx = session.ExplicitTransaction(write: false);
+    var tx = explicitTx ?? session.AcquireReadTransaction();
+    try
     {
-      var found = new List<(long Rowid, bool HasRowid, int Id, string Parent)>();
-      for (var id = 0; id < table.ForeignKeys.Count; ++id)
+      foreach (var table in tables)
       {
-        var fk = table.ForeignKeys[table.ForeignKeys.Count - 1 - id];
-        var parent = catalog.FindTable(fk.ParentTable);
-        var parentColumns = parent == null ? null : ForeignKeyEnforcer.ResolveColumns(table, fk, parent)
-            .Select(c => parent.Columns[c].Name).ToArray();
-        var children = fk.Columns.Select(c => "c." + Quote(table.Columns[c].Name)).ToArray();
-        var sql = $"SELECT {(table.IsRowidTable ? "c.rowid" : "NULL")} FROM {Quote(table.Name)} AS c WHERE " +
-            string.Join(" AND ", children.Select(c => c + " IS NOT NULL"));
-        if (parent != null && parentColumns != null)
+        if (table.ForeignKeys.Count == 0)
+          continue;
+        var codec = new TableCodec(table);
+        var needed = new bool[codec.RowWidth];
+        var row = new SqlValue[codec.RowWidth];
+        var lookups = new ForeignKeyEnforcer.ParentLookup[table.ForeignKeys.Count];
+        for (var i = 0; i < lookups.Length; ++i)
         {
-          if (parentColumns.Length != children.Length)
-            throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{table.Name}\" referencing \"{fk.ParentTable}\"");
-          sql += $" AND NOT EXISTS (SELECT 1 FROM {Quote(parent.Name)} AS p WHERE " +
-              string.Join(" AND ", parentColumns.Select((p, i) => $"p.{Quote(p)} = {children[i]}")) + ")";
+          var fk = table.ForeignKeys[i];
+          foreach (var c in fk.Columns)
+            needed[c] = true;
+          if (catalog.FindTable(fk.ParentTable) is { } parent)
+            lookups[i] = new(table, fk, parent);
         }
-        using var statement = session.Prepare(sql);
-        while (statement.Step())
+        // Scan once in rowid order. Even rowid, oid and _rowid_ can all be
+        // ordinary user columns, so read the actual rowid from the storage key.
+        var prefix = new KeyBuilder();
+        prefix.WriteInt64(table.StorageId);
+        using var it = tx.CreateIterator(false, 64, false);
+        it.Seek(prefix.ToKey());
+        prefix.AppendPrefixEnd();
+        var upper = prefix.ToKey();
+        while (it.Next())
         {
-          var v = statement.GetValue(0);
-          found.Add((v.IsNull ? 0 : v.Int64, !v.IsNull, id, fk.ParentTable));
+          var key = it.CurrentKey;
+          if (StoreKey.Compare(in key, in upper) >= 0)
+            break;
+          interruption.Check();
+          codec.DecodeRow(in key, it.CurrentValue, row, tx, needed: needed);
+          for (var i = lookups.Length - 1; i >= 0; --i)
+          {
+            var fk = table.ForeignKeys[i];
+            var missing = false;
+            foreach (var c in fk.Columns)
+              missing |= row[c].IsNull;
+            if (missing || lookups[i]?.Exists(tx, row, fk.Columns, checking: true) == true)
+              continue;
+            r.Add(SqlValue.Text(table.Name), table.IsRowidTable ? row[codec.RowidSlot] : SqlValue.NullOf(SqlType.Integer),
+                SqlValue.Text(fk.ParentTable), SqlValue.Integer(lookups.Length - 1 - i));
+          }
         }
       }
-      foreach (var (rowid, hasRowid, id, parentName) in found.OrderBy(f => f.Rowid).ThenBy(f => f.Id))
-        r.Add(SqlValue.Text(table.Name), hasRowid ? SqlValue.Integer(rowid) : SqlValue.NullOf(SqlType.Integer), SqlValue.Text(parentName), SqlValue.Integer(id));
+    }
+    finally
+    {
+      if (explicitTx == null)
+        session.ReleaseReadTransaction(tx);
     }
     return (r.Columns, r.Rows);
   }
 
-  public static (List<OutputColumn>, ColumnStore) Execute(ZoneTreeSqlSession session, PragmaStatement pragma, string sql)
+  public static (List<OutputColumn>, ColumnStore) Execute(ZoneTreeSqlSession session, PragmaStatement pragma, string sql, Interruption interruption)
   {
     var name = pragma.Name.Name.ToLowerInvariant();
     var argument = Argument(pragma);
@@ -218,7 +242,7 @@ internal static class Pragmas
           return (r.Columns, r.Rows);
         }
       case "foreign_key_check":
-        return ForeignKeyCheck(session, catalog, argument);
+        return ForeignKeyCheck(session, catalog, argument, interruption);
       case "write_concurrency":
         {
           if (argument != null)
