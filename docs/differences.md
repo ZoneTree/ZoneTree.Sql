@@ -15,6 +15,7 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | The columns of `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`, and of a recursive CTE's two parts | Each value keeps its type | The common type of both sides, as for `COALESCE`: numbers widen, and other types meet in `TEXT`. `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 0.5 FROM c WHERE x < 3)` is `REAL`, so its first row reads `1.0` |
 | `ORDER BY` in a recursive CTE | Picks the queued row the recursion takes next, one row at a time | Refused: the recursion takes each step's rows at once. `LIMIT` and `OFFSET` there are SQLite's: `LIMIT` bounds the rows the CTE produces and stops the recursion, and `OFFSET`'s rows are skipped from its result but still recur |
 | `'1' + 1` | 2 | 2: an untyped literal adapts to its context |
+| Concatenating two BLOBs | The result is TEXT | The result is a BLOB. All bytes are preserved, including zeros. Concatenation with TEXT still returns TEXT. |
 | `text_column = integer_column` | Compares by affinity | A type error that suggests a `CAST` |
 | A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |

@@ -616,4 +616,22 @@ public sealed class OutOfRowTests : SqlTestBase
     Assert.That(KeysOf(db, db.Catalog.Tables["t"].OverflowStorageId), Has.Count.EqualTo(28000));
     Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
   }
+
+  [Test]
+  public void BinaryConcatenationPreservesBytesAndType()
+  {
+    Exec("CREATE TABLE b(v BLOB); INSERT INTO b VALUES(X'FF00'), (NULL)");
+    Assert.That(Query("SELECT typeof(v || X'41'), length(v || X'41'), CASE WHEN v IS NOT NULL THEN hex(v || X'41') END FROM b ORDER BY rowid"),
+        Is.EqualTo("blob|3|FF0041\nnull|NULL|NULL"));
+    Assert.That(Query("SELECT typeof(X'FF' || X'00'), typeof(X'41' || 'z')"), Is.EqualTo("blob|text"));
+    using var read = Session.Prepare("SELECT ?1 || ?2");
+    read.Bind(1, new byte[] { 255, 0 });
+    read.Bind(2, new byte[] { 65 });
+    Assert.That(read.Step(), Is.True);
+    Assert.That(read.GetValue(0).ToObject(), Is.EqualTo(new byte[] { 255, 0, 65 }));
+    read.Reset();
+    read.Bind(1, "A");
+    Assert.That(read.Step(), Is.True);
+    Assert.That(read.GetValue(0).ToObject(), Is.EqualTo("AA"));
+  }
 }

@@ -2275,6 +2275,10 @@ internal sealed class Binder
         return Fold(new BoundBinary { Op = BinaryOp.Or, Left = ToCondition(left), Right = ToCondition(right), Type = SqlType.Boolean });
       case BinaryOperator.Concat:
         {
+          left = Settle(left);
+          right = Settle(right);
+          if (left.Type == SqlType.Blob && right.Type == SqlType.Blob)
+            return Fold(new BoundBinary { Op = BinaryOp.Concat, Left = left, Right = right, Type = SqlType.Blob });
           var concat = new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text };
           concat.InheritCollation(left);
           concat.InheritCollation(right);

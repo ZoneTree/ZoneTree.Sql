@@ -982,7 +982,7 @@ internal sealed class VConcat : VExpr
   {
     this.left = left;
     this.right = right;
-    Type = SqlType.Text;
+    Type = left.Type;
   }
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
