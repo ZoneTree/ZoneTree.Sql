@@ -241,6 +241,43 @@ public class BindingTests
     public static implicit operator SqlArg(ExternalId key) => key.Id + 100;
   }
 
+  public record DomainKey(int Id)
+  {
+    public static implicit operator SqlArg(DomainKey key) => key.Id + 100;
+  }
+
+  public sealed record DerivedKey(int Id) : DomainKey(Id)
+  {
+    public static explicit operator SqlArg(DerivedKey key) => key.Id + 200;
+  }
+
+  [Test]
+  public void MapperUsesTheImplicitOperatorEvenWhenAnExplicitOneIsMoreSpecific()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    var key = new DerivedKey(2);
+    SqlArg expected = key;
+    Assert.That(session.QuerySingle<long>("SELECT ?1", key), Is.EqualTo(expected.Value.Int64));
+    session.ExecuteCommand("CREATE TABLE saved(id INTEGER)");
+    const string sql = "INSERT INTO saved VALUES (@Id)";
+    session.ExecuteCommand(sql, key);
+    session.ExecuteMany(sql, new[] { key });
+    session.ExecuteMany("INSERT INTO saved VALUES (@Value)", new[] { new Pair<DerivedKey>(1, key) });
+    Assert.That(session.Query<int>("SELECT id FROM saved"), Is.EqualTo(new[] { 102, 102, 102 }));
+  }
+
+  [Test]
+  public Task ServerConversionsAlsoUseTheImplicitOperator() => MapperTests.WithServer(async session =>
+  {
+    var key = new DerivedKey(2);
+    session.ExecuteCommand("CREATE TABLE saved(id INTEGER)");
+    const string sql = "INSERT INTO saved VALUES (@Id)";
+    await session.ExecuteCommandAsync(sql, key);
+    await session.ExecuteManyAsync(sql, new[] { key });
+    Assert.That(session.Query<int>("SELECT id FROM saved"), Is.EqualTo(new[] { 102, 102 }));
+  });
+
   [Test]
   public void SingleAndBatchUseTheSameSqlArgConversion()
   {

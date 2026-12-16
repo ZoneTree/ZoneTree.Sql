@@ -164,10 +164,8 @@ internal sealed partial class WindowOp : Operator
     var filterVector = spec.Filter == null ? null : store.Columns[offset + p + o + spec.Arguments.Length];
     var partitionComparer = new RowComparer(partitionVectors, new bool[p], Enumerable.Repeat(true, p).ToArray(), spec.PartitionCollations);
     var orderComparer = new RowComparer(orderVectors, spec.Descending, spec.NullsFirst, spec.Collations);
-    var startOffset = spec.StartOffset == null ? 0 : LimitOp.Evaluate(spec.StartOffset, context, 0);
-    var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
-    if (startOffset < 0 || endOffset < 0)
-      throw ZoneTreeSqlException.Error("frame starting offset must be a non-negative integer");
+    var startOffset = ReadOffset(spec.StartOffset, spec.Unit, context);
+    var endOffset = ReadOffset(spec.EndOffset, spec.Unit, context);
     var degree = ParallelScan.Degree(context);
     if (degree > 1 && (n >= ParallelRows || context.Database.Options.ForceParallelPartitions > 1))
       return EvaluateInParallel(spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
@@ -204,7 +202,7 @@ internal sealed partial class WindowOp : Operator
   /// order, then by input position.
   /// </summary>
   int[] EvaluateInParallel(WindowSpecPlan spec, Vector[] partitionVectors, RowComparer partitionComparer, RowComparer orderComparer,
-      Vector[] args, Vector filter, Vector[] orderVectors, long startOffset, long endOffset, SqlValue[] result, int degree)
+      Vector[] args, Vector filter, Vector[] orderVectors, FrameOffset startOffset, FrameOffset endOffset, SqlValue[] result, int degree)
   {
     var n = store.Count;
     var groups = new GroupTable(partitionVectors.Select(v => v.Type).ToArray(), spec.PartitionCollations);
@@ -260,7 +258,7 @@ internal sealed partial class WindowOp : Operator
   }
 
   void EvaluatePartition(WindowSpecPlan spec, int[] order, int ps, int pe, RowComparer orderComparer, Vector[] args, Vector filter,
-      Vector[] orderVectors, long startOffset, long endOffset, SqlValue[] result)
+      Vector[] orderVectors, FrameOffset startOffset, FrameOffset endOffset, SqlValue[] result)
   {
     var count = pe - ps;
     // Peer groups: rows with equal order keys.
@@ -299,14 +297,16 @@ internal sealed partial class WindowOp : Operator
         return;
       case "ntile":
         {
+          if (count == 0)
+            return;
+          var buckets = args[0].Get(order[ps]);
+          if (buckets.IsNull || buckets.Int64 <= 0)
+            throw ZoneTreeSqlException.Error("argument of ntile must be a positive integer");
+          var k = Math.Min(buckets.Int64, count);
+          var size = count / k;
+          var extra = count % k;
           for (var i = 0; i < count; ++i)
           {
-            var buckets = args[0].Get(order[ps + i]);
-            if (buckets.IsNull || buckets.Int64 <= 0)
-              throw ZoneTreeSqlException.Error("argument of ntile must be a positive integer");
-            var k = Math.Min(buckets.Int64, count);
-            var size = count / k;
-            var extra = count % k;
             long bucket = i < (size + 1) * extra ? i / (size + 1) : extra + (i - (size + 1) * extra) / size;
             result[order[ps + i]] = SqlValue.Integer(bucket + 1);
           }
@@ -320,12 +320,7 @@ internal sealed partial class WindowOp : Operator
           {
             var row = order[ps + i];
             var off = args.Length > 1 ? args[1].Get(row) : SqlValue.Integer(1);
-            if (off.IsNull)
-            {
-              result[row] = SqlValue.NullOf(spec.Type);
-              continue;
-            }
-            var target = forward ? i + off.Int64 : i - off.Int64;
+            var target = off.IsNull ? -1 : forward ? i + off.Int64 : i - off.Int64;
             if (target >= 0 && target < count)
               result[row] = args[0].Get(order[ps + (int)target]);
             else
@@ -404,23 +399,50 @@ internal sealed partial class WindowOp : Operator
     state.Update(single, vectors, 1);
   }
 
+  // Split once per window. Exact keys can be near the limit of their type,
+  // while a REAL ordering key uses floating-point arithmetic throughout.
+  readonly record struct FrameOffset(Int128 Whole, decimal Fraction, double Real, bool HasFraction = false);
+
+  static FrameOffset ReadOffset(VExpr expression, FrameUnit unit, ExecContext context)
+  {
+    if (expression == null)
+      return default;
+    var value = expression.Evaluate(DataChunk.OneRow, context).Get(0);
+    if (value.IsNull || Comparison.ToDouble(value) < 0)
+      throw ZoneTreeSqlException.Error(unit == FrameUnit.Range
+          ? "RANGE offset must be a non-negative number"
+          : "frame offset must be a non-negative integer");
+    if (value.Type == SqlType.Integer)
+      return new(value.Int64, 0, value.Int64);
+    if (value.Type == SqlType.Decimal)
+    {
+      var whole = decimal.Truncate(value.DecimalValue);
+      return new((Int128)whole, value.DecimalValue - whole, (double)value.DecimalValue, whole != value.DecimalValue);
+    }
+    // For integral keys a REAL offset only needs to distinguish an exact
+    // boundary from one between two integers. Any larger gap spans all keys.
+    var real = value.Double;
+    var integral = Math.Floor(real);
+    return new((Int128)Math.Min(integral, (double)ulong.MaxValue), 0, real, integral != real);
+  }
+
   /// <summary>The frame of row i, as a half-open range of partition positions.</summary>
   static (int Start, int End) Frame(WindowSpecPlan spec, int i, int count, int[] groupOf, List<int> groupStart,
-      Vector[] orderVectors, int[] order, int ps, long startOffset, long endOffset)
+      Vector[] orderVectors, int[] order, int ps, in FrameOffset startOffset, in FrameOffset endOffset)
   {
     int start, end;
     switch (spec.Unit)
     {
       case FrameUnit.Rows:
-        start = Bound(spec.StartKind, i, startOffset, count, true);
-        end = Bound(spec.EndKind, i, endOffset, count, false);
+        start = Bound(spec.StartKind, i, (long)startOffset.Whole, count, true);
+        end = Bound(spec.EndKind, i, (long)endOffset.Whole, count, false);
         break;
       case FrameUnit.Groups:
         {
           var g = groupOf[i];
           var groups = groupStart.Count - 1;
-          start = groupStart[Bound(spec.StartKind, g, startOffset, groups, true)];
-          end = groupStart[Bound(spec.EndKind, g, endOffset, groups, false)];
+          start = groupStart[Bound(spec.StartKind, g, (long)startOffset.Whole, groups, true)];
+          end = groupStart[Bound(spec.EndKind, g, (long)endOffset.Whole, groups, false)];
           break;
         }
       default:
@@ -461,21 +483,38 @@ internal sealed partial class WindowOp : Operator
     };
   }
 
-  static int RangeBound(WindowSpecPlan spec, int i, int count, Vector v, int[] order, int ps, long offset, int peer, bool isStart)
+  static int RangeBound(WindowSpecPlan spec, int i, int count, Vector v, int[] order, int ps, in FrameOffset offset, int peer, bool isStart)
   {
     var current = order[ps + i];
-    if (offset == 0 || v.IsNull(current) || v.Type.Physical() is PhysicalType.Bytes or PhysicalType.Guid)
+    if (offset.Real == 0 || v.IsNull(current) || v.Type.Physical() is PhysicalType.Bytes or PhysicalType.Guid)
       return peer;
 
     var descending = spec.Descending[0];
     var preceding = (isStart ? spec.StartKind : spec.EndKind) == FrameBoundKind.Preceding;
-    var delta = preceding != descending ? -offset : offset;
+    var subtract = preceding != descending;
     // A shifted integer may exceed Int64. For DECIMAL keep the fractional
     // part separate so adding a large integral offset cannot round it away.
-    var real = v.F64 == null ? 0 : v.F64[current] + delta;
-    var whole = v.Dec == null ? 0 : decimal.Floor(v.Dec[current]);
-    var fraction = v.Dec == null ? 0 : v.Dec[current] - whole;
-    var target = (v.I64 != null ? (Int128)v.I64[current] : (Int128)whole) + delta;
+    var real = v.F64 == null ? 0 : v.F64[current] + (subtract ? -offset.Real : offset.Real);
+    var target = subtract ? -offset.Whole : offset.Whole;
+    decimal fraction = 0;
+    if (v.I64 != null)
+      target += v.I64[current];
+    else if (v.Dec != null)
+    {
+      var whole = decimal.Floor(v.Dec[current]);
+      target += (Int128)whole;
+      fraction = v.Dec[current] - whole + (subtract ? -offset.Fraction : offset.Fraction);
+      if (fraction < 0)
+      {
+        --target;
+        ++fraction;
+      }
+      else if (fraction >= 1)
+      {
+        ++target;
+        --fraction;
+      }
+    }
 
     // Lower bound for the start and upper bound for the exclusive end.
     var lo = 0;
@@ -494,7 +533,11 @@ internal sealed partial class WindowOp : Operator
       }
       int cmp;
       if (v.I64 != null)
+      {
         cmp = ((Int128)v.I64[row]).CompareTo(target);
+        if (cmp == 0 && offset.HasFraction)
+          cmp = subtract ? 1 : -1;
+      }
       else if (v.F64 != null)
         cmp = v.F64[row].CompareTo(real);
       else

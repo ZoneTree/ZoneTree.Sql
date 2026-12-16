@@ -17,6 +17,30 @@ internal abstract class BoundExpr
   /// <summary>The collation the expression carries, for comparisons and ordering.</summary>
   public Collation Collation { get; set; }
 
+  /// <summary>Even an explicit BINARY takes precedence over a column's declared collation.</summary>
+  public bool ExplicitCollation { get; set; }
+
+  /// <summary>The first explicit COLLATE in a text expression wins.</summary>
+  public void InheritCollation(BoundExpr child)
+  {
+    if (!ExplicitCollation && child is { ExplicitCollation: true })
+    {
+      Collation = child.Collation;
+      ExplicitCollation = true;
+    }
+  }
+
+  public BoundExpr WithCollation(Collation collation)
+  {
+    // Applying COLLATE to a boolean result cannot change how the predicate compared its inputs.
+    if (Type == SqlType.Boolean)
+      return this;
+    var copy = (BoundExpr)MemberwiseClone();
+    copy.Collation = collation;
+    copy.ExplicitCollation = true;
+    return copy;
+  }
+
   /// <summary>True when the expression reads no column, outer column or volatile function.</summary>
   public virtual bool IsConstant => false;
 
@@ -77,6 +101,9 @@ internal sealed class BoundParameter : BoundExpr
 {
   /// <summary>The 0-based parameter slot.</summary>
   public int Index { get; set; }
+
+  public BoundParameter WithType(SqlType type) =>
+      new() { Index = Index, Type = type, Collation = Collation, ExplicitCollation = ExplicitCollation };
 
   public override bool IsConstant => true;
 }
@@ -219,6 +246,9 @@ internal sealed class BoundCast : BoundExpr
 
 internal sealed class BoundCase : BoundExpr
 {
+  /// <summary>Simple CASE compares its operand with each WHEN as a separate equality.</summary>
+  public Collation[] WhenCollations { get; set; }
+
   /// <summary>CASE x WHEN ...: the operand, or null for CASE WHEN ...</summary>
   public BoundExpr Operand { get; set; }
 
@@ -515,8 +545,10 @@ internal static class BoundExprs
     }
     switch (node)
     {
-      case LogicalCteRef { OuterOffset: int offset } c:
-        if ((visited ??= []).Add(c.Cte) && depth > offset)
+      case LogicalCteRef c:
+        // A worker can reach a shared CTE even when only its reader is correlated.
+        // Only correlated definitions have outer columns to visit.
+        if ((visited ??= []).Add(c.Cte) && c.OuterOffset is int offset && depth > offset)
         {
           if (c.Cte.Initial != null)
             VisitOuterColumns(c.Cte.Initial, depth - offset, visitColumn, visited);
@@ -590,16 +622,18 @@ internal static class BoundExprs
       case BoundColumn c:
         return map(c);
       case BoundUnary u:
-        return new BoundUnary { Op = u.Op, Operand = MapColumns(u.Operand, map), Type = u.Type, Collation = u.Collation };
+        return new BoundUnary { Op = u.Op, Operand = MapColumns(u.Operand, map), Type = u.Type, Collation = u.Collation, ExplicitCollation = u.ExplicitCollation };
       case BoundBinary b:
-        return new BoundBinary { Op = b.Op, Left = MapColumns(b.Left, map), Right = MapColumns(b.Right, map), Type = b.Type, Collation = b.Collation };
+        return new BoundBinary { Op = b.Op, Left = MapColumns(b.Left, map), Right = MapColumns(b.Right, map), Type = b.Type, Collation = b.Collation, ExplicitCollation = b.ExplicitCollation };
       case BoundIsNull n:
         return new BoundIsNull { Operand = MapColumns(n.Operand, map), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
+        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
       case BoundCase c:
         return new BoundCase
         {
+          WhenCollations = c.WhenCollations,
+          ExplicitCollation = c.ExplicitCollation,
           Operand = MapColumns(c.Operand, map),
           Whens = c.Whens.Select(x => MapColumns(x, map)).ToList(),
           Thens = c.Thens.Select(x => MapColumns(x, map)).ToList(),
@@ -612,7 +646,7 @@ internal static class BoundExprs
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = MapColumns(l.Operand, map), Pattern = MapColumns(l.Pattern, map), Escape = MapColumns(l.Escape, map), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:
-        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(x => MapColumns(x, map)).ToList(), Type = f.Type, Collation = f.Collation };
+        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(x => MapColumns(x, map)).ToList(), Type = f.Type, Collation = f.Collation, ExplicitCollation = f.ExplicitCollation };
       case BoundAggregate a:
         return new BoundAggregate
         {
@@ -623,6 +657,7 @@ internal static class BoundExprs
           OrderBy = a.OrderBy?.Select(k => new SortKey { Expression = MapColumns(k.Expression, map), Descending = k.Descending, Nulls = k.Nulls }).ToList(),
           Type = a.Type,
           Collation = a.Collation,
+          ExplicitCollation = a.ExplicitCollation,
         };
       case BoundSubquery s:
         return s.WithOperand(MapColumns(s.Operand, map));

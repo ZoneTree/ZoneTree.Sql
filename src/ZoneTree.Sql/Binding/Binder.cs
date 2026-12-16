@@ -696,7 +696,8 @@ internal sealed class Binder
         if (t != SqlType.Null && !(results && r[c].Type == t))
           r[c] = Coerce(r[c], t);
       }
-      columns.Add(new OutputColumn("column" + (c + 1), t));
+      var first = bound[0][c];
+      columns.Add(new OutputColumn("column" + (c + 1), t, Collation: first.Collation) { ExplicitCollation = first.ExplicitCollation });
     }
     return new LogicalValues { Rows = bound, Columns = columns };
   }
@@ -765,6 +766,7 @@ internal sealed class Binder
   sealed class SelectItem
   {
     public BoundExpr Expr;
+    public bool Aliased;
     public string Name;
     public string Table;
     public ColumnDef Source;
@@ -836,7 +838,7 @@ internal sealed class Binder
       // A result column gives a parameter no type: it takes a context's, or its value's, as in SQLite.
       var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregates));
       var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
-      items.Add(new SelectItem { Expr = e, Name = name, Source = (e as BoundColumn)?.Source, Table = rc.Expression is ColumnExpr ? (e as BoundColumn)?.Source != null ? null : null : null });
+      items.Add(new SelectItem { Expr = e, Name = name, Aliased = rc.Alias != null, Source = (e as BoundColumn)?.Source });
     }
 
     // ORDER BY terms: positions and aliases refer to the select list; anything else is an expression over FROM.
@@ -857,19 +859,16 @@ internal sealed class Binder
         if (inner is ColumnExpr { Table: null } aliasRef)
         {
           var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
-          // An unaliased select item is the column itself: the term names it too (OnColumn).
-          if (index >= 0 && core.Columns.Count > index && core.Columns[index].Alias == null)
+          // A qualified column or a table.* item can share its name with
+          // a different, merged USING key. Only an explicit alias shadows it.
+          BoundExpr direct = null;
+          if (index >= 0 && !items[index].Aliased)
+          {
             resolving = aliasRef;
-          BoundExpr direct;
-          try
-          {
-            direct = index >= 0 && core.Columns.Count > index && core.Columns[index].Alias == null ? ResolveColumn(scope, null, aliasRef.Column) : null;
+            try { direct = ResolveColumn(scope, null, aliasRef.Column); }
+            finally { resolving = null; }
           }
-          finally
-          {
-            resolving = null;
-          }
-          if (index >= 0 && !(direct is BoundColumn bc && !ExprEquals(bc, items[index].Expr)))
+          if (index >= 0 && (direct == null || ExprEquals(direct, items[index].Expr)))
           {
             orderItems.Add((index, null, term));
             continue;
@@ -964,7 +963,10 @@ internal sealed class Binder
     foreach (var item in items)
     {
       projection.Expressions.Add(item.Expr);
-      projection.Columns.Add(new OutputColumn(item.Name, item.Expr.Type, item.Table, item.Source, item.Expr.Collation));
+      projection.Columns.Add(new OutputColumn(item.Name, item.Expr.Type, item.Table, item.Source, item.Expr.Collation)
+      {
+        ExplicitCollation = item.Expr.ExplicitCollation,
+      });
     }
     var visibleCount = items.Count;
     var sortKeys = new List<SortKey>();
@@ -1026,7 +1028,7 @@ internal sealed class Binder
     for (var i = 0; i < groups.Count; ++i)
     {
       if (ExprEquals(e, groups[i]))
-        return new BoundColumn { Index = i, Type = e.Type, Name = (e as BoundColumn)?.Name, Collation = e.Collation, Source = (e as BoundColumn)?.Source };
+        return new BoundColumn { Index = i, Type = e.Type, Name = (e as BoundColumn)?.Name, Collation = e.Collation, ExplicitCollation = e.ExplicitCollation, Source = (e as BoundColumn)?.Source };
     }
     switch (e)
     {
@@ -1038,7 +1040,7 @@ internal sealed class Binder
             index = aggregates.Count;
             aggregates.Add(a);
           }
-          return new BoundColumn { Index = groups.Count + index, Type = a.Type, Collation = a.Collation };
+          return new BoundColumn { Index = groups.Count + index, Type = a.Type, Collation = a.Collation, ExplicitCollation = a.ExplicitCollation };
         }
       case BoundColumn c:
         {
@@ -1048,6 +1050,7 @@ internal sealed class Binder
             Arguments = [c],
             Type = c.Type,
             Collation = c.Collation,
+            ExplicitCollation = c.ExplicitCollation,
           };
           return Lift(any, groups, aggregates);
         }
@@ -1069,6 +1072,7 @@ internal sealed class Binder
           Filter = w.Filter == null ? null : Lift(w.Filter, groups, aggregates),
           Type = w.Type,
           Collation = w.Collation,
+          ExplicitCollation = w.ExplicitCollation,
         };
       default:
         return MapChildren(e, x => Lift(x, groups, aggregates));
@@ -1095,16 +1099,18 @@ internal sealed class Binder
     switch (e)
     {
       case BoundUnary u:
-        return new BoundUnary { Op = u.Op, Operand = map(u.Operand), Type = u.Type, Collation = u.Collation };
+        return new BoundUnary { Op = u.Op, Operand = map(u.Operand), Type = u.Type, Collation = u.Collation, ExplicitCollation = u.ExplicitCollation };
       case BoundBinary b:
-        return new BoundBinary { Op = b.Op, Left = map(b.Left), Right = map(b.Right), Type = b.Type, Collation = b.Collation };
+        return new BoundBinary { Op = b.Op, Left = map(b.Left), Right = map(b.Right), Type = b.Type, Collation = b.Collation, ExplicitCollation = b.ExplicitCollation };
       case BoundIsNull n:
         return new BoundIsNull { Operand = map(n.Operand), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
+        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
       case BoundCase c:
         return new BoundCase
         {
+          WhenCollations = c.WhenCollations,
+          ExplicitCollation = c.ExplicitCollation,
           Operand = c.Operand == null ? null : map(c.Operand),
           Whens = c.Whens.Select(map).ToList(),
           Thens = c.Thens.Select(map).ToList(),
@@ -1117,7 +1123,7 @@ internal sealed class Binder
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = map(l.Operand), Pattern = map(l.Pattern), Escape = l.Escape == null ? null : map(l.Escape), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:
-        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(map).ToList(), Type = f.Type, Collation = f.Collation };
+        return new BoundFunction { Function = f.Function, Arguments = f.Arguments.Select(map).ToList(), Type = f.Type, Collation = f.Collation, ExplicitCollation = f.ExplicitCollation };
       default:
         return e;
     }
@@ -1172,7 +1178,8 @@ internal sealed class Binder
       case BoundCase x:
         {
           var y = (BoundCase)b;
-          return ExprEquals(x.Operand, y.Operand) && ListEquals(x.Whens, y.Whens) && ListEquals(x.Thens, y.Thens) && ExprEquals(x.Else, y.Else);
+          return x.WhenCollations.AsSpan().SequenceEqual(y.WhenCollations) &&
+              ExprEquals(x.Operand, y.Operand) && ListEquals(x.Whens, y.Whens) && ListEquals(x.Thens, y.Thens) && ExprEquals(x.Else, y.Else);
         }
       case BoundInList x:
         {
@@ -1597,12 +1604,7 @@ internal sealed class Binder
           return Fold(cast);
         }
       case CollateExpr c:
-        {
-          var operand = BindExpr(c.Operand, scope, mode);
-          var copy = BoundExprs.MapColumns(operand, x => new BoundColumn { Index = x.Index, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation });
-          copy.Collation = ParseCollation(c.Collation);
-          return copy;
-        }
+        return BindExpr(c.Operand, scope, mode).WithCollation(ParseCollation(c.Collation));
       case FunctionExpr f:
         return BindFunction(f, scope, mode);
       case ExistsExpr e:
@@ -1735,11 +1737,11 @@ internal sealed class Binder
     if (hint == SqlType.Null)
       return e;
     if (context)
-      return new BoundParameter { Index = slot, Type = hint, Collation = p.Collation };
+      return p.WithType(hint);
     // Binding again, the occurrence has the parameter's fixed type, so no occurrence reads the value as another:
     // its value's type, or the type its contexts agreed on, this occurrence's own context included.
     var fixedType = Fixed(slot);
-    var typed = new BoundParameter { Index = slot, Type = fixedType != SqlType.Null ? fixedType : hint, Collation = p.Collation };
+    var typed = p.WithType(fixedType != SqlType.Null ? fixedType : hint);
     if (fixedType == SqlType.Null)
       (valueTyped ??= []).Add(typed);
     return typed;
@@ -1763,7 +1765,7 @@ internal sealed class Binder
         return e;
       parameterTypes[slot] = type;
     }
-    return new BoundParameter { Index = slot, Type = type, Collation = p.Collation };
+    return p.WithType(type);
   }
 
   /// <summary>
@@ -1777,13 +1779,13 @@ internal sealed class Binder
     var fixedType = Fixed(slot);
     if (fixedType != SqlType.Null)
     {
-      BoundExpr typed = p.Type == fixedType ? p : new BoundParameter { Index = slot, Type = fixedType, Collation = p.Collation };
-      return fixedType == target ? typed : new BoundCast { Operand = typed, Type = target, Implicit = true, Collation = p.Collation };
+      BoundExpr typed = p.Type == fixedType ? p : p.WithType(fixedType);
+      return fixedType == target ? typed : new BoundCast { Operand = typed, Type = target, Implicit = true, Collation = p.Collation, ExplicitCollation = p.ExplicitCollation };
     }
     // An occurrence that took its value's type takes its context's instead.
     valueTyped?.Remove(p);
     GiveType(slot, target);
-    return p.Type == target ? p : new BoundParameter { Index = slot, Type = target, Collation = p.Collation };
+    return p.Type == target ? p : p.WithType(target);
   }
 
   /// <summary>
@@ -1893,7 +1895,12 @@ internal sealed class Binder
       case BinaryOperator.Or:
         return Fold(new BoundBinary { Op = BinaryOp.Or, Left = ToCondition(left), Right = ToCondition(right), Type = SqlType.Boolean });
       case BinaryOperator.Concat:
-        return Fold(new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text });
+        {
+          var concat = new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text };
+          concat.InheritCollation(left);
+          concat.InheritCollation(right);
+          return Fold(concat);
+        }
       case BinaryOperator.Add:
         return Arithmetic(BinaryOp.Add, left, right);
       case BinaryOperator.Subtract:
@@ -2039,7 +2046,11 @@ internal sealed class Binder
   static Collation PickCollation(BoundExpr left, BoundExpr right)
   {
     // An explicit COLLATE wins, then a column's collation (left first), then BINARY.
-    if (left.Collation != Collation.Binary)
+    if (left.ExplicitCollation)
+      return left.Collation;
+    if (right.ExplicitCollation)
+      return right.Collation;
+    if (left is BoundColumn or BoundOuterColumn || left.Collation != Collation.Binary)
       return left.Collation;
     return right.Collation;
   }
@@ -2126,12 +2137,14 @@ internal sealed class Binder
       var visible = sub.Columns.Where(c => !c.Hidden).ToList();
       if (visible.Count != 1)
         throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
-      if (Unmatchable(operand, new BoundColumn { Type = visible[0].Type }) != null)
+      var projected = new BoundColumn { Type = visible[0].Type, Collation = visible[0].Collation, ExplicitCollation = visible[0].ExplicitCollation };
+      if (Unmatchable(operand, projected) != null)
       {
         // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.
         return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = BoundExprs.Constant(SqlValue.NullOf(visible[0].Type)), Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, NeverMatches = true };
       }
-      var type = operand.Type == SqlType.Null ? visible[0].Type : visible[0].Type == SqlType.Null ? operand.Type : ComparisonType(operand, new BoundColumn { Type = visible[0].Type });
+      var collation = PickCollation(operand, projected);
+      var type = operand.Type == SqlType.Null ? projected.Type : projected.Type == SqlType.Null ? operand.Type : ComparisonType(operand, projected);
       operand = Coerce(operand, type);
       if (visible[0].Type != type && visible[0].Type != SqlType.Null)
       {
@@ -2142,7 +2155,7 @@ internal sealed class Binder
           Columns = [visible[0] with { Type = type }],
         };
       }
-      return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = operand.Collation };
+      return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = collation };
     }
     if (i.Values is [ParameterExpr { IsList: true } list])
     {
@@ -2226,6 +2239,7 @@ internal sealed class Binder
     var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));
     var results = otherwise == null ? thens : [.. thens, otherwise];
     var type = Functions.CommonType(TogetherTypes(results));
+    Collation[] whenCollations = null;
     if (operand != null)
     {
       var compareType = operand.Type;
@@ -2240,6 +2254,12 @@ internal sealed class Binder
           typed = new BoundColumn { Type = compareType };
         }
       }
+      if (compareType == SqlType.Text)
+      {
+        whenCollations = new Collation[whens.Count];
+        for (var i = 0; i < whens.Count; ++i)
+          whenCollations[i] = PickCollation(operand, whens[i]);
+      }
       operand = Coerce(operand, compareType);
       for (var i = 0; i < whens.Count; ++i)
         whens[i] = Coerce(whens[i], compareType);
@@ -2248,7 +2268,20 @@ internal sealed class Binder
       thens[i] = Coerce(thens[i], type);
     if (otherwise != null)
       otherwise = Coerce(otherwise, type);
-    return new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, Collation = operand?.Collation ?? Collation.Binary };
+    var result = new BoundCase { Operand = operand, Whens = whens, Thens = thens, Else = otherwise, Type = type, WhenCollations = whenCollations };
+    if (type == SqlType.Text)
+    {
+      // Only a written COLLATE carries out of CASE. The operand's column
+      // default applies to WHEN comparisons, never to the selected text.
+      result.InheritCollation(operand);
+      for (var i = 0; i < whens.Count && !result.ExplicitCollation; ++i)
+      {
+        result.InheritCollation(whens[i]);
+        result.InheritCollation(thens[i]);
+      }
+      result.InheritCollation(otherwise);
+    }
+    return result;
   }
 
   /// <summary>The functions the application registered, or null when there are none.</summary>
@@ -2352,7 +2385,11 @@ internal sealed class Binder
     }
     resolved = WithJsonArguments(resolved, arguments);
     var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
-    return Fold(new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation });
+    var call = new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation };
+    if (call.Type == SqlType.Text)
+      foreach (var argument in arguments)
+        call.InheritCollation(argument);
+    return Fold(call);
   }
 
   /// <summary>Binds a function's arguments, each settled as an operand, in a loop: a call nests in a call with few frames.</summary>
@@ -2427,6 +2464,22 @@ internal sealed class Binder
     };
   }
 
+  BoundExpr BindFrameOffset(Expr expression, FrameUnit unit, SqlType orderType)
+  {
+    if (expression == null)
+      return null;
+    var offset = BindExpr(expression, new Scope(null), ExprMode.Plain);
+    if (unit != FrameUnit.Range)
+      return Coerce(offset, SqlType.Integer);
+    offset = Settle(offset);
+    if (offset.Type == SqlType.Null)
+      return Coerce(offset, SqlType.Integer);
+    if (!offset.Type.IsNumeric())
+      throw ZoneTreeSqlException.Error("RANGE offset must be numeric");
+    // Keep literal digits exact for a DECIMAL ordering key.
+    return orderType == SqlType.Decimal && offset.Type == SqlType.Real ? Coerce(offset, SqlType.Decimal) : offset;
+  }
+
   BoundExpr BindWindow(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (mode != ExprMode.AllowAggregates)
@@ -2454,16 +2507,17 @@ internal sealed class Binder
     {
       frame.Unit = spec.Frame.Unit;
       frame.StartKind = spec.Frame.StartBound.Kind;
-      frame.StartOffset = spec.Frame.StartBound.Offset == null ? null : Coerce(BindExpr(spec.Frame.StartBound.Offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
-      if (spec.Frame.EndBound != null)
-      {
-        frame.EndKind = spec.Frame.EndBound.Kind;
-        frame.EndOffset = spec.Frame.EndBound.Offset == null ? null : Coerce(BindExpr(spec.Frame.EndBound.Offset, new Scope(null), ExprMode.Plain), SqlType.Integer);
-      }
-      else
-        frame.EndKind = FrameBoundKind.CurrentRow;
-      if (frame.Unit == FrameUnit.Range && (frame.StartOffset != null || frame.EndOffset != null) && window.OrderBy.Count != 1)
+      frame.EndKind = spec.Frame.EndBound?.Kind ?? FrameBoundKind.CurrentRow;
+      // The grammar orders the bound categories. Two bounds of the same kind
+      // may still describe an empty frame, e.g. 2 FOLLOWING AND 1 FOLLOWING.
+      if (frame.StartKind == FrameBoundKind.UnboundedFollowing || frame.EndKind == FrameBoundKind.UnboundedPreceding ||
+          frame.StartKind > frame.EndKind)
+        throw ZoneTreeSqlException.Error("unsupported frame specification");
+      if (frame.Unit == FrameUnit.Range && (spec.Frame.StartBound.Offset != null || spec.Frame.EndBound?.Offset != null) && window.OrderBy.Count != 1)
         throw ZoneTreeSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
+      var orderType = window.OrderBy.Count == 1 ? window.OrderBy[0].Expression.Type : SqlType.Null;
+      frame.StartOffset = BindFrameOffset(spec.Frame.StartBound.Offset, frame.Unit, orderType);
+      frame.EndOffset = BindFrameOffset(spec.Frame.EndBound?.Offset, frame.Unit, orderType);
       frame.Exclude = spec.Frame.Exclude;
     }
     else if (window.OrderBy.Count == 0)
@@ -2559,10 +2613,10 @@ internal sealed class Binder
         index = windows.Count;
         windows.Add(w);
       }
-      return new BoundColumn { Index = offset + index, Type = w.Type, Collation = w.Collation };
+      return new BoundColumn { Index = offset + index, Type = w.Type, Collation = w.Collation, ExplicitCollation = w.ExplicitCollation };
     }
-    if (e is BoundSubquery)
-      return e;
+    if (e is BoundSubquery s)
+      return s.Operand == null ? s : s.WithOperand(ExtractWindows(s.Operand, windows, offset));
     return MapChildren(e, x => ExtractWindows(x, windows, offset));
   }
 
@@ -2680,7 +2734,7 @@ internal sealed class Binder
       return new BoundCast { Operand = e, Type = target };
     // The text of date(), time() and datetime() becomes the type it spells, then converts as that type does.
     if (IsTemporal(target) && Spelled(e) is var spelled && spelled != SqlType.Null)
-      return Coerce(new BoundCast { Operand = e, Type = spelled, Implicit = true, Collation = e.Collation }, target);
+      return Coerce(new BoundCast { Operand = e, Type = spelled, Implicit = true, Collation = e.Collation, ExplicitCollation = e.ExplicitCollation }, target);
     var widening =
         (source == SqlType.Boolean && target is SqlType.Integer or SqlType.Real or SqlType.Decimal) ||
         (source == SqlType.Integer && target is SqlType.Real or SqlType.Decimal or SqlType.Boolean) ||
@@ -2689,7 +2743,7 @@ internal sealed class Binder
         (source == SqlType.Date && target == SqlType.Timestamp) ||
         target == SqlType.Text;
     if (widening)
-      return Fold(new BoundCast { Operand = e, Type = target, Implicit = true, Collation = e.Collation });
+      return Fold(new BoundCast { Operand = e, Type = target, Implicit = true, Collation = e.Collation, ExplicitCollation = e.ExplicitCollation });
     throw ZoneTreeSqlException.Error($"type mismatch: {source.DeclaredName()} where {target.DeclaredName()} is expected; use CAST");
   }
 
@@ -2709,6 +2763,7 @@ internal sealed class Binder
         Value = value.IsNull ? SqlValue.NullOf(e.Type) : value,
         Type = e.Type,
         Collation = e.Collation,
+        ExplicitCollation = e.ExplicitCollation,
         IsJson = e is BoundFunction { Function.ProducesJson: true },
       };
     }

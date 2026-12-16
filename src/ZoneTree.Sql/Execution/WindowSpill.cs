@@ -41,9 +41,9 @@ internal sealed partial class WindowOp
 
     public int[] Range = [];
 
-    public long StartOffset;
+    public FrameOffset StartOffset;
 
-    public long EndOffset;
+    public FrameOffset EndOffset;
 
     public QueryMemory Memory;
 
@@ -141,10 +141,8 @@ internal sealed partial class WindowOp
       WriteRun(context, memory);
     var spec = windows[0];
     var p = spec.Partition.Length;
-    var startOffset = spec.StartOffset == null ? 0 : LimitOp.Evaluate(spec.StartOffset, context, 0);
-    var endOffset = spec.EndOffset == null ? 0 : LimitOp.Evaluate(spec.EndOffset, context, 0);
-    if (startOffset < 0 || endOffset < 0)
-      throw ZoneTreeSqlException.Error("frame starting offset must be a non-negative integer");
+    var startOffset = ReadOffset(spec.StartOffset, spec.Unit, context);
+    var endOffset = ReadOffset(spec.EndOffset, spec.Unit, context);
     var order = new KeyOrder(width, [.. new bool[p], .. spec.Descending], [.. Enumerable.Repeat(true, p), .. spec.NullsFirst],
         [.. spec.PartitionCollations, .. spec.Collations]);
     var sources = spill.Runs.Select(r => (MergeSource)new StreamSource(spill.Writer, r)).ToList();

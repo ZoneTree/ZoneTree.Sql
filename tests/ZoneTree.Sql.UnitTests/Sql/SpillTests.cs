@@ -223,6 +223,7 @@ public sealed class SpillTests
     "SELECT id, ntile(3) OVER (PARTITION BY g ORDER BY big) FROM t",
     "SELECT id, first_value(big) OVER (PARTITION BY g ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t",
     "SELECT id, sum(r) OVER (PARTITION BY g ORDER BY v RANGE BETWEEN 50 PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT id, count(*) OVER (PARTITION BY g ORDER BY r DESC RANGE BETWEEN 2.5 PRECEDING AND 0.25 FOLLOWING) FROM t",
     "SELECT id, count(*) FILTER (WHERE v > 0) OVER (PARTITION BY g) FROM t",
     "SELECT id, group_concat(s) OVER (PARTITION BY g ORDER BY id) FROM t",
     "SELECT g, count(*), rank() OVER (ORDER BY count(*) DESC) FROM t GROUP BY g",

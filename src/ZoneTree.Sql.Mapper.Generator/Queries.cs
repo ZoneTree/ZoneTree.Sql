@@ -33,6 +33,10 @@ internal static class EmbeddedQueries
     where T : ISqlConverter<T, TStorage> where TStorage : notnull
     => T.ToSql(value) ?? throw new InvalidOperationException("ToSql returned null for a non-null value.");
 
+  // An argument conversion considers only implicit operators. An explicit
+  // cast could instead select a different operator on a derived class.
+  static SqlArg AsArgument(SqlArg value) => value;
+
   // Resolve the concrete reader once per result type. Each execution keeps its own
   // column positions in a struct, even for simultaneous queries with different projections.
   static class Cache<T>

@@ -10,6 +10,9 @@ internal sealed record OutputColumn(string Name, SqlType Type, string Table = nu
 {
   /// <summary>A hidden column: rowid, or an ORDER BY key not in the select list.</summary>
   public bool Hidden { get; init; }
+
+  /// <summary>An IN subquery compares its operand with this result expression.</summary>
+  public bool ExplicitCollation { get; init; }
 }
 
 internal sealed class SortKey

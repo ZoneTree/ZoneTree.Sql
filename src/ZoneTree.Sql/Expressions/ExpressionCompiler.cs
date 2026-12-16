@@ -21,6 +21,7 @@ internal sealed class ExpressionCompiler
 
   /// <summary>How deeply the expression being compiled nests (<see cref="Compile"/>).</summary>
   int depth;
+  bool conditional;
 
   /// <summary>
   /// Compiles an expression. Evaluating it recurses as deeply as it nests, so in a deep one every
@@ -68,11 +69,11 @@ internal sealed class ExpressionCompiler
       case BoundCase c:
         return new VCase(
             c.Operand == null ? null : Compile(c.Operand),
-            c.Whens.Select(Compile).ToArray(),
-            c.Thens.Select(Compile).ToArray(),
-            c.Else == null ? null : Compile(c.Else),
+            c.Whens.Select(CompileBranch).ToArray(),
+            c.Thens.Select(CompileBranch).ToArray(),
+            c.Else == null ? null : CompileBranch(c.Else),
             c.Type,
-            c.Collation);
+            c.WhenCollations);
       case BoundInList { ListIndex: > 0 } i:
         return new VInParameter(Compile(i.Operand), i.ListIndex - 1, i.Not, i.Collation);
       case BoundInList i:
@@ -80,10 +81,10 @@ internal sealed class ExpressionCompiler
       case BoundLike l:
         return new VLike(Compile(l.Operand), Compile(l.Pattern), l.Escape == null ? null : Compile(l.Escape), l.Kind, l.Not, l.CaseSensitive);
       case BoundFunction { Function: { Registered: false, Name: "iif" } } f:
-        return new VCase(null, [Compile(f.Arguments[0])], [Compile(f.Arguments[1])], Compile(f.Arguments[2]), f.Type);
+        return new VCase(null, [Compile(f.Arguments[0])], [CompileBranch(f.Arguments[1])], CompileBranch(f.Arguments[2]), f.Type);
       case BoundFunction { Function: { Registered: false, Name: "coalesce" or "ifnull" } } f:
-        return new VCase(null, f.Arguments.Take(f.Arguments.Count - 1).Select(Compile).ToArray(),
-            null, Compile(f.Arguments[^1]), f.Type);
+        return new VCase(null, f.Arguments.Take(f.Arguments.Count - 1).Select(CompileBranch).ToArray(),
+            null, CompileBranch(f.Arguments[^1]), f.Type);
       case BoundFunction f:
         return new VFunction(f.Function, f.Arguments.Select(Compile).ToArray());
       case BoundSubquery s:
@@ -95,15 +96,23 @@ internal sealed class ExpressionCompiler
     }
   }
 
+  VExpr CompileBranch(BoundExpr e)
+  {
+    var previous = conditional;
+    conditional = true;
+    try { return Compile(e); }
+    finally { conditional = previous; }
+  }
+
   /// <summary>Compiles a subquery; the planner compiles one for the values of an index seek too.</summary>
   public VSubquery CompileSubquery(BoundSubquery s)
   {
     var v = new VSubquery(s, planner, s.Operand == null ? null : Compile(s.Operand));
-    // A pipeline that runs on another thread must not plan there: plan now. An
-    // uncorrelated subquery runs once, before the workers start, on this thread.
+    // Plan on this thread. A conditional subquery must wait for a selected row.
+    // EnsureRun shares its result lazily across workers on first use.
     if (planner.PlanSubqueriesNow)
     {
-      if (s.Correlated)
+      if (s.Correlated || conditional)
         v.BuildPlan();
       else
         planner.ShareSubquery(s);

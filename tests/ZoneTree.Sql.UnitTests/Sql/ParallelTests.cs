@@ -114,6 +114,57 @@ public sealed class ParallelAggregateTests
   }
 
   [Test]
+  public void CorrelatedReaderCannotMaterializeASharedCteOnWorkers()
+  {
+    using var db = Open(true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t SELECT value FROM generate_series(1,2000)");
+    var workerReads = 0;
+    db.CreateFunction("read_id", 1, Types.SqlType.Integer, values =>
+    {
+      if (Execution.ParallelScan.InWorker)
+        Interlocked.Increment(ref workerReads);
+      return values[0];
+    });
+    const string sql = "WITH a AS (SELECT 1 AS x) SELECT sum((SELECT x FROM a WHERE x <= read_id(t.id))) FROM t";
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "2000" }));
+    Assert.That(workerReads, Is.Zero);
+    Assert.That(Rows(s, """
+        WITH a AS (SELECT id FROM t WHERE id <= 4)
+        SELECT sum((SELECT sum(a.id) FROM a WHERE a.id <= t.id)) FROM t
+        """), Is.EqualTo(new[] { "19980" }));
+  }
+
+  [Test]
+  public void PartitionWorkersShareConditionalSubqueriesOnlyWhenNeeded()
+  {
+    using var db = Open(true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t SELECT value FROM generate_series(1,2000)");
+    var calls = 0;
+    var onWorker = false;
+    db.CreateFunction("observe", 1, Types.SqlType.Integer, values =>
+    {
+      Interlocked.Increment(ref calls);
+      onWorker = Execution.ParallelScan.InWorker;
+      return values[0];
+    });
+    const string sql = """
+        SELECT sum(CASE WHEN id>0 THEN 1 ELSE (SELECT abs(-9223372036854775808)) END),
+               sum(coalesce(id,(SELECT abs(-9223372036854775808)))),
+               sum(iif(id>0, 1, (SELECT observe(1)))),
+               sum(ifnull(id,(SELECT observe(2)))),
+               sum(CASE WHEN id%2=0 THEN (SELECT observe(3)) ELSE 0 END)
+        FROM t
+        """;
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "2000|2001000|2000|2001000|3000" }));
+    Assert.That(calls, Is.EqualTo(1));
+    Assert.That(onWorker, Is.True);
+    Assert.That(Rows(s, sql), Is.EqualTo(new[] { "2000|2001000|2000|2001000|3000" }));
+    Assert.That(calls, Is.EqualTo(2));
+  }
+
+  [Test]
   public void RepeatedOrderedAggregatesResetMergedPartitionsAfterPartialReads()
   {
     using var db = Open(true);
@@ -209,6 +260,7 @@ public sealed class ParallelAggregateTests
     "SELECT id, ntile(4) OVER (PARTITION BY g ORDER BY v DESC), first_value(s) OVER (PARTITION BY g ORDER BY v) FROM t",
     "SELECT id, count(*) OVER (PARTITION BY z), row_number() OVER (PARTITION BY z ORDER BY id) FROM t",
     "SELECT id, avg(r) OVER (PARTITION BY g), max(s) OVER (PARTITION BY g ORDER BY v RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT id, count(*) OVER (PARTITION BY g ORDER BY r DESC RANGE BETWEEN 2.5 PRECEDING AND 0.25 FOLLOWING) FROM t",
   ];
 
   [Test]

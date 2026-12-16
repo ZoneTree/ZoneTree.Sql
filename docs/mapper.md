@@ -255,7 +255,8 @@ For a collection expression such as `[first, ..remaining]`, Mapper uses the
 common row type inferred by the C# compiler, including the spread elements.
 If a row type defines an implicit conversion to `SqlArg`, both `ExecuteCommand`
 and `ExecuteMany` use it before looking for named properties. The converted
-value fills one parameter slot.
+value fills one parameter slot. Mapper follows the same conversion rules as
+`SqlArg argument = row;` even if a derived type also declares an explicit conversion.
 
 ```csharp
 var changed = await remote.ExecuteManyAsync(

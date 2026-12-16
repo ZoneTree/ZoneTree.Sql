@@ -115,6 +115,25 @@ Conditional expressions bind their results to a common type. For each row,
 can still fail during binding. The string operations above return NULL
 when an argument is NULL.
 
+### Text comparisons
+
+Each `WHEN` in `CASE x WHEN y THEN ... END` compares `x` and `y` using the
+same collation rules as `x = y`. A `COLLATE` after `END` applies to the result.
+For `x IN (SELECT y ...)`, both expressions participate in choosing the
+collation. An explicit `COLLATE`, including `BINARY`, takes precedence over
+a column's default. The left operand wins a tie.
+
+### Window functions
+
+- `LAG` and `LEAD` use the supplied default when the offset is NULL. Without
+  a default they return NULL.
+- `NTILE` takes the bucket count from the first ordered row in each partition.
+- `RANGE` accepts non-negative fractional offsets with a single numeric
+  ordering key. `ROWS` and `GROUPS` require non-negative integer offsets.
+  A frame cannot end in an earlier boundary category than it starts in.
+  For example, `CURRENT ROW AND 1 PRECEDING` is invalid, while
+  `2 FOLLOWING AND 1 FOLLOWING` defines an empty frame.
+
 ### Escaped text in dumps
 
 SQLite can emit [`unistr(...)`](https://sqlite.org/lang_corefunc.html#unistr)

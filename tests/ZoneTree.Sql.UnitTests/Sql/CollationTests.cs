@@ -37,6 +37,50 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void SimpleCaseComparesEachWhenSeparatelyFromItsResult()
+  {
+    Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('a'),('A')");
+    Assert.That(Query("""
+        SELECT CASE k WHEN 'A' THEN 'yes' ELSE 'no' END COLLATE NOCASE,
+               CASE k WHEN 'A' COLLATE NOCASE THEN 'yes' ELSE 'no' END,
+               CASE k WHEN 'A' THEN 1 WHEN 'A' COLLATE NOCASE THEN 2 END
+        FROM c ORDER BY rowid
+        """), Is.EqualTo("no|yes|2\nyes|yes|1"));
+    Assert.That(Query("""
+        SELECT sum(CASE k WHEN 'A' THEN 1 ELSE 0 END),
+               sum(CASE k WHEN 'A' COLLATE NOCASE THEN 1 ELSE 0 END)
+        FROM c
+        """), Is.EqualTo("1|2"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE (k='A') COLLATE NOCASE"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE k IN (SELECT 'A' COLLATE NOCASE)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE k COLLATE BINARY IN (SELECT 'A' COLLATE NOCASE)"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ExplicitBinaryOverridesDeclaredAndProjectedCollations()
+  {
+    Exec("CREATE TABLE names(name TEXT COLLATE NOCASE); INSERT INTO names VALUES ('Alice'); CREATE INDEX ix ON names(name)");
+    Assert.That(Query("SELECT count(*) FROM names WHERE 'alice' COLLATE BINARY = name"), Is.EqualTo("0"));
+    Assert.That(Query("SELECT count(*) FROM names WHERE ?1 COLLATE BINARY = name", "alice"), Is.EqualTo("0"));
+    Assert.That(Query("""
+        SELECT count(*), 'alice' IN (SELECT name FROM names),
+               'alice' IN (SELECT name COLLATE BINARY FROM names) FROM names
+        """), Is.EqualTo("1|1|0"));
+    Assert.That(Query("""
+        SELECT (CASE name WHEN 'alice' THEN 'A' END)='a',
+               (CASE name WHEN 'alice' THEN 'A' COLLATE NOCASE END)='a',
+               CASE name WHEN 'alice' COLLATE BINARY THEN 1 ELSE 0 END,
+               ('al' COLLATE BINARY || 'ice') = name, lower('ALICE' COLLATE BINARY) = name
+        FROM names
+        """), Is.EqualTo("0|1|0|0|0"));
+    Assert.That(Query("""
+        SELECT name IN (SELECT lower(name) COLLATE BINARY FROM names GROUP BY name),
+               name IN (SELECT lower(name) COLLATE NOCASE FROM names GROUP BY name)
+        FROM names
+        """), Is.EqualTo("0|1"));
+  }
+
+  [Test]
   public void ColumnsIndexesAndJoins()
   {
     Exec("CREATE TABLE p (name TEXT COLLATE de_ci PRIMARY KEY, n INTEGER)");

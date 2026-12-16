@@ -1170,6 +1170,11 @@ Parallel scans divide a table into key ranges. Each worker reads the statement's
 worker cannot acquire that snapshot, the statement uses its original transaction and runs serially.
 Scans in read-write transactions also run serially.
 
+Partition workers evaluate subqueries in conditional branches only when a row
+needs the branch. Workers share the result of an uncorrelated subquery for
+that execution. A subquery that reads a CTE stays outside partition workers
+because its materialization operator and row cache belong to the statement.
+
 - **Split points and row estimates** come from ZoneTree's `GetSplitKeys` and `CountRecords`, over every segment:
   the disk segments from their sparse arrays, and the mutable and read-only segments in memory from a walk of
   their leaves without locks. A table just loaded, whose rows are not merged to disk yet, is estimated and

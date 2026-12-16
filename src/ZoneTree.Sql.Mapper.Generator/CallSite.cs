@@ -262,7 +262,7 @@ sealed class CallSite(SimpleNameSyntax name, bool server)
               continue;
             }
             var declared = MapperGenerator.ConverterType(type) + (type.IsReferenceType ? "?" : "");
-            result.Positional[index] = (declared, $"(SqlArg){parameter}!", null);
+            result.Positional[index] = (declared, $"AsArgument({parameter}!)", null);
             if (Parameters.AcceptsImplicitConversion(type)) result.HasImplicitConversion = true;
           }
           else if (count == 1)

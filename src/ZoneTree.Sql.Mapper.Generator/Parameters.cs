@@ -44,7 +44,7 @@ sealed class Parameters
         if (compilation.GetTypeByMetadataName("ZoneTree.Sql.Mapper.SqlArg") is not { } arg ||
             !compilation.ClassifyCommonConversion(type, arg).IsImplicit)
           return false;
-        binding = $"(SqlArg){value}!";
+        binding = $"AsArgument({value}!)";
         isList = null;
       }
       if (name != null && members.Any(m => string.Equals(name, m.Name, StringComparison.OrdinalIgnoreCase)))

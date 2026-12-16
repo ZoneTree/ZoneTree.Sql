@@ -1052,18 +1052,18 @@ internal sealed class VCase : VExpr
   readonly VExpr[] whens;
   readonly VExpr[] thens;
   readonly VExpr otherwise;
-  readonly Collation collation;
+  readonly Collation[] whenCollations;
   int[] remaining;
   int[] selected;
   DataChunk subset;
 
-  public VCase(VExpr operand, VExpr[] whens, VExpr[] thens, VExpr otherwise, SqlType type, Collation collation = Collation.Binary)
+  public VCase(VExpr operand, VExpr[] whens, VExpr[] thens, VExpr otherwise, SqlType type, Collation[] whenCollations = null)
   {
     this.operand = operand;
     this.whens = whens;
     this.thens = thens;
     this.otherwise = otherwise;
-    this.collation = collation;
+    this.whenCollations = whenCollations;
     Type = type;
   }
 
@@ -1078,6 +1078,7 @@ internal sealed class VCase : VExpr
     for (var w = 0; w < whens.Length; ++w)
     {
       var test = whens[w];
+      var collation = whenCollations?[w] ?? Collation.Binary;
       var direct = pending == count || test is VColumn or VConstant;
       var condition = test.Evaluate(direct ? input : Gather(input, remaining.AsSpan(0, pending)), context);
       if (pending == count)
@@ -1086,7 +1087,7 @@ internal sealed class VCase : VExpr
           return condition;
         if (count == 1 || (condition.IsConstant && (key == null || key.IsConstant)))
         {
-          if (Matches(key, 0, condition, 0))
+          if (Matches(key, 0, condition, 0, collation))
             return thens == null ? condition : thens[w].Evaluate(input, context);
           continue;
         }
@@ -1106,7 +1107,7 @@ internal sealed class VCase : VExpr
       {
         var row = pending == count ? j : remaining[j];
         var index = direct ? row : j;
-        if (!Matches(key, row, condition, index))
+        if (!Matches(key, row, condition, index, collation))
           remaining[next++] = row;
         else if (thens == null)
           (output ??= Result(count)).CopyRow(condition, index, row);
@@ -1133,7 +1134,7 @@ internal sealed class VCase : VExpr
     return output;
   }
 
-  bool Matches(Vector key, int row, Vector condition, int index)
+  bool Matches(Vector key, int row, Vector condition, int index, Collation collation)
   {
     if (condition.IsNull(index))
       return false;

@@ -31,6 +31,25 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void FullJoinOrdersByTheMergedKeyUnlessAnExplicitAliasShadowsIt()
+  {
+    Exec(JoinTables);
+    Exec("INSERT INTO l VALUES (3); INSERT INTO r VALUES (3)");
+    Assert.That(Query("SELECT l.k, r.k FROM l FULL JOIN r USING(k) ORDER BY k LIMIT 1"), Is.EqualTo("1|NULL"));
+    Assert.That(Query("SELECT l.k, r.k, k FROM l NATURAL FULL JOIN r ORDER BY k DESC"),
+        Is.EqualTo("3|3|3\nNULL|2|2\n1|NULL|1"));
+    Assert.That(Query("SELECT l.k AS k, r.k FROM l FULL JOIN r USING(k) ORDER BY k LIMIT 1"), Is.EqualTo("NULL|2"));
+    Assert.That(Query("""
+        SELECT a.*, r.* FROM (SELECT 10 AS x, 20 AS y, k FROM l) AS a FULL JOIN r USING(k)
+        ORDER BY k LIMIT 1
+        """), Is.EqualTo("10|20|1|NULL"));
+    Assert.That(Query("""
+        SELECT a.*, r.k AS sort_key FROM (SELECT 10 AS x, 20 AS y, k FROM l) AS a FULL JOIN r USING(k)
+        ORDER BY sort_key LIMIT 1
+        """), Is.EqualTo("10|20|1|NULL"));
+  }
+
+  [Test]
   public void GroupedSubqueryReadsKeyFromGroupedRow()
   {
     Exec(Seed);
@@ -167,6 +186,105 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Exec($"CREATE TABLE w(x INTEGER); INSERT INTO w VALUES {values}");
     Assert.That(Query("SELECT count(*) OVER (ORDER BY x RANGE BETWEEN 0 PRECEDING AND 0 FOLLOWING) FROM w ORDER BY x"),
         Is.EqualTo("1\n1"));
+  }
+
+  [Test]
+  public void WindowOnLeftOfInBelongsToTheEnclosingQuery()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT row_number() OVER (ORDER BY id) IN (SELECT 1) FROM t ORDER BY id"),
+        Is.EqualTo("1\n0\n0"));
+    Assert.That(Query("SELECT id FROM t ORDER BY row_number() OVER (ORDER BY id) IN (SELECT 1), id"),
+        Is.EqualTo("2\n3\n1"));
+    Assert.That(Query("SELECT k, sum(count(*)) OVER () NOT IN (SELECT t.k) FROM t GROUP BY k ORDER BY k"),
+        Is.EqualTo("10|1\n20|1"));
+  }
+
+  [TestCase("ROWS BETWEEN CURRENT ROW AND 1 PRECEDING")]
+  [TestCase("ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING")]
+  [TestCase("GROUPS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED PRECEDING")]
+  [TestCase("RANGE BETWEEN 1 FOLLOWING AND 1 PRECEDING")]
+  [TestCase("RANGE 1 FOLLOWING")]
+  public void RejectReversedFrameCategoriesEvenWithoutRows(string frame)
+  {
+    Exec("CREATE TABLE t(id INTEGER)");
+    Assert.That(() => Query($"SELECT count(*) OVER w FROM t WINDOW w AS (ORDER BY id {frame})"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("frame"));
+  }
+
+  [Test]
+  public void BoundsInTheSameCategoryCanDefineAnEmptyFrame()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT count(*) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) FROM t"),
+        Is.EqualTo("0\n0\n0"));
+  }
+
+  [Test]
+  public void LagAndLeadUseTheDefaultForANullOffset()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT lag(id,NULL,99) OVER w, lead(id,NULL,id+10) OVER w, lag(id,NULL) OVER w
+        FROM t WINDOW w AS (ORDER BY id) ORDER BY id
+        """), Is.EqualTo("99|11|NULL\n99|12|NULL\n99|13|NULL"));
+  }
+
+  [Test]
+  public void NtileUsesTheFirstOrderedRowOfEachPartition()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT ntile(id) OVER (ORDER BY id), ntile(4-id) OVER (ORDER BY id) FROM t ORDER BY id"),
+        Is.EqualTo("1|1\n1|2\n1|3"));
+    Assert.That(Query("SELECT ntile(id) OVER (PARTITION BY k ORDER BY id DESC) FROM t ORDER BY id"),
+        Is.EqualTo("2\n1\n1"));
+    Assert.That(Query("SELECT ntile(CASE WHEN id=2 THEN 0 ELSE 2 END) OVER (ORDER BY id) FROM t ORDER BY id"),
+        Is.EqualTo("1\n1\n2"));
+    Assert.That(() => Query("SELECT ntile(id-1) OVER (ORDER BY id) FROM t"), Throws.TypeOf<ZoneTreeSqlException>());
+  }
+
+  [TestCase("REAL")]
+  [TestCase("DECIMAL")]
+  public void FractionalRangeOffsetsKeepBothBoundaries(string type)
+  {
+    Exec($"CREATE TABLE w(x {type}); INSERT INTO w VALUES (-1.25),(-0.75),(-0.5),(0.25),(NULL)");
+    Assert.That(Query("""
+        SELECT count(*) OVER (ORDER BY x DESC NULLS FIRST RANGE BETWEEN 0.5 PRECEDING AND 0.25 FOLLOWING)
+        FROM w ORDER BY x NULLS LAST
+        """), Is.EqualTo("2\n2\n2\n1\n1"));
+    Assert.That(Query("SELECT count(*) OVER (ORDER BY x RANGE BETWEEN ?1 PRECEDING AND ?1 FOLLOWING) FROM w ORDER BY x NULLS LAST", 0.5),
+        Is.EqualTo("2\n3\n2\n1\n1"));
+  }
+
+  [Test]
+  public void PreparedRangeRebindsOffsetsWithoutRounding()
+  {
+    Exec(Seed);
+    using var statement = Session.Prepare("SELECT count(*) OVER (ORDER BY id RANGE ?1 PRECEDING) FROM t ORDER BY id");
+    foreach (var (offset, expected) in new (object, long[])[] {
+        (1L, [1, 2, 2]), (0.5, [1, 1, 1]), (1.25m, [1, 2, 2]), (2L, [1, 2, 3]) })
+    {
+      statement.Bind(1, offset);
+      var counts = new List<long>();
+      while (statement.Step())
+        counts.Add(statement.GetValue(0).Int64);
+      Assert.That(counts, Is.EqualTo(expected));
+      statement.Reset();
+    }
+  }
+
+  [Test]
+  public void FractionalRangeOffsetsDoNotRoundLargeIntegerKeys()
+  {
+    Exec("CREATE TABLE w(x INTEGER); INSERT INTO w VALUES (9007199254740992),(9007199254740993),(9007199254740994)");
+    Assert.That(Query("""
+        SELECT count(*) OVER (ORDER BY x RANGE BETWEEN 0.5 PRECEDING AND 0.5 FOLLOWING),
+               count(*) OVER (ORDER BY x RANGE BETWEEN 0.5 FOLLOWING AND 1.5 FOLLOWING)
+        FROM w ORDER BY x
+        """), Is.EqualTo("1|1\n1|1\n1|0"));
+    Assert.That(() => Query("SELECT count(*) OVER (ORDER BY x RANGE -0.5 PRECEDING) FROM w"), Throws.TypeOf<ZoneTreeSqlException>());
+    Assert.That(() => Query("SELECT count(*) OVER (ORDER BY x ROWS 0.5 PRECEDING) FROM w"), Throws.TypeOf<ZoneTreeSqlException>());
+    Assert.That(() => Query("SELECT count(*) OVER (ORDER BY x GROUPS 0.5 PRECEDING) FROM w"), Throws.TypeOf<ZoneTreeSqlException>());
   }
 
   [TestCase("ROWS")]

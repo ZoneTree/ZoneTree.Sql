@@ -799,8 +799,8 @@ internal sealed partial class Planner
 
   static bool CanRunOnWorker(BoundSubquery s)
   {
-    // The operator and materialized rows of a correlated CTE are shared
-    // by this planner, so independent workers cannot replace them per row.
+    // Materializing any CTE opens a shared operator and updates the planner's
+    // cache. Keep subqueries that can do this out of partition workers.
     var ctes = new HashSet<CteDefinition>();
     var deeper = false;
     BoundExprs.VisitOuterColumns(s.Plan, 2, _ => deeper = true, ctes);
