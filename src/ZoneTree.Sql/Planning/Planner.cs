@@ -143,6 +143,8 @@ internal sealed class UpdatePlan : ExecutablePlan
   public (ColumnDef Column, VExpr Value)[] Generated { get; init; }
 
   public bool RefreshSets { get; init; }
+
+  public VirtualColumns SetVirtuals { get; init; }
 }
 
 internal sealed class DeletePlan : ExecutablePlan
@@ -2341,7 +2343,7 @@ internal sealed partial class Planner
   }
 
   // The values needed regardless of which trigger and conflict branches run.
-  internal static bool[] WriteColumns(TableDef table, BoundUpdate refresh = null)
+  internal static bool[] WriteColumns(TableDef table)
   {
     if (!table.HasVirtualColumns)
       return null;
@@ -2352,30 +2354,28 @@ internal sealed partial class Planner
     foreach (var fk in table.ForeignKeys)
       foreach (var ordinal in fk.Columns)
         required[ordinal] = true;
-    if (refresh != null)
-    {
-      var read = new HashSet<int>();
-      foreach (var set in refresh.Sets)
-        ColumnsWithOuter(set.Value, read);
-      foreach (var i in read)
-        required[i] = true;
-    }
     return required;
   }
 
-  void RequireWriteSource(LogicalNode source, TableDef table, bool[] required, BoundUpdate update = null)
+  VirtualColumns RequireWriteSource(LogicalNode source, TableDef table, bool[] required, BoundUpdate update = null)
   {
-    var columns = AllColumns(source);
-    if (required != null)
-    {
-      foreach (var column in table.Columns)
-        if (column.IsVirtual && !required[column.Ordinal])
-          columns.Remove(column.Ordinal);
-    }
+    var columns = new HashSet<int>(source.Columns.Count);
     if (update != null)
       foreach (var set in update.Sets)
         RequireInputs(set.Value, required == null ? null : columns);
+    // On a table-shaped input, virtuals used only by SET can wait for
+    // the selected targets, after LIMIT and any refresh by earlier writes.
+    VirtualColumns setVirtuals = null;
+    if (required != null && update is { HasFrom: false })
+    {
+      setVirtuals = VirtualColumns.Additional(table, catalog, columns, required);
+      columns.Clear();
+    }
+    for (var i = 0; i < source.Columns.Count; ++i)
+      if (required == null || i >= table.ColumnCount || !table.Columns[i].IsVirtual || required[i])
+        columns.Add(i);
     Require(source, columns);
+    return setVirtuals;
   }
 
   ReturningPlan BuildReturning(BoundReturning returning, TableDef table, bool[] required)
@@ -2716,15 +2716,15 @@ internal sealed partial class Planner
 
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
-    var required = WriteColumns(u.Table);
-    RequireWriteSource(u.Source, u.Table, required, u);
+    var table = u.Table;
+    var required = WriteColumns(table);
+    var setVirtuals = RequireWriteSource(u.Source, table, required, u);
     // A view's rows are not stored: the scan under its query keeps no row references.
     var scan = u.Table.View == null ? FindScan(u.Source) : null;
     if (scan != null)
       rowRefScans.Add(scan);
     // Halloween protection: when the scan's key columns change, collect the rows first.
     var updated = u.Sets.Select(s => s.Ordinal).ToHashSet();
-    var table = u.Table;
     var keyOrdinals = new HashSet<int>(table.Key.Select(k => k.Ordinal));
     if (table.IsRowidTable)
       keyOrdinals.Add(table.Columns.Length);
@@ -2742,8 +2742,7 @@ internal sealed partial class Planner
         }
       }
     }
-    // A subquery may read the table being updated: every row reads it as the statement
-    // found it, so the new rows are all computed before the first is written.
+    // FROM and subquery assignments need the original statement snapshot.
     var snapshotSets = u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value));
     var (checks, names) = CompileChecks(table, required);
     var generated = CompileGenerated(table, updated, required);
@@ -2771,6 +2770,7 @@ internal sealed partial class Planner
       ReplaceDefaults = CompileReplaceDefaults(table, u.Action),
       Materialize = materialize,
       RefreshSets = !snapshotSets,
+      SetVirtuals = setVirtuals,
       Checks = checks,
       CheckNames = names,
       Returning = BuildReturning(u.Returning, u.Table, required),

@@ -481,6 +481,24 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void AssignmentOnlyReadsVirtualValuesOfSurvivingTargets()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,y INTEGER,v INTEGER AS(abs(x)));
+        INSERT INTO t VALUES(1,-5,0),(2,-9223372036854775808,0);
+        UPDATE t SET y=v ORDER BY x DESC LIMIT 1;
+        """);
+    Assert.That(Query("SELECT id,y FROM t ORDER BY id"), Is.EqualTo("1|5\n2|0"));
+    Assert.That(Query("UPDATE t SET y=(SELECT t.v+1) RETURNING y ORDER BY x DESC LIMIT 1"), Is.EqualTo("6"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET y=v WHERE id=2"));
+    Exec("""
+        CREATE TRIGGER u AFTER UPDATE ON t WHEN NEW.id=1 BEGIN DELETE FROM t WHERE id=2; END;
+        UPDATE t SET x=v;
+        """);
+    Assert.That(Query("SELECT id,x FROM t"), Is.EqualTo("1|5"));
+  }
+
+  [Test]
   public void RefreshAfterTriggerRecomputesTheSetInputsForTheChangedRow()
   {
     Exec("""

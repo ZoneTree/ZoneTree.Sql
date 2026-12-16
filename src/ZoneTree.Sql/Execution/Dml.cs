@@ -117,7 +117,7 @@ internal sealed class DmlExecutor
 
   TableWriter writer;
 
-  (ExecutablePlan Plan, VirtualColumns Columns) refresh;
+  (bool Bound, VirtualColumns Columns) refresh;
 
   DataChunk tableChunk;
 
@@ -961,8 +961,11 @@ internal sealed class DmlExecutor
               copies * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
         }
         if (sets != null)
+        {
+          plan.SetVirtuals?.Evaluate(chunk, context);
           for (var i = 0; i < sets.Length; ++i)
             sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
+        }
         for (var r = 0; r < n; ++r)
         {
           var old = new SqlValue[w.Codec.RowWidth];
@@ -1059,7 +1062,7 @@ internal sealed class DmlExecutor
     return false;
   }
 
-  bool Refresh(ExecutablePlan plan, ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
+  bool Refresh(ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
   {
     var tx = context.Transaction;
     changed = false;
@@ -1067,13 +1070,8 @@ internal sealed class DmlExecutor
       return false;
     if (TableCodec.HasOutOfRow(value) || !current.AsSpan().SequenceEqual(value))
     {
-      if (writer.Table.HasVirtualColumns && refresh.Plan != plan)
-      {
-        // Trigger steps share an executor but can read different SET inputs.
-        var update = plan is UpdatePlan { RefreshSets: true } ? (Binding.BoundUpdate)plan.Bound : null;
-        var required = Planner.WriteColumns(writer.Table, update);
-        refresh = (plan, VirtualColumns.ForWrite(writer.Table, database.Catalog, required));
-      }
+      if (writer.Table.HasVirtualColumns && !refresh.Bound)
+        refresh = (true, VirtualColumns.ForWrite(writer.Table, database.Catalog, Planner.WriteColumns(writer.Table)));
       writer.Codec.DecodeRow(in key, current, old, tx, virtuals: refresh.Columns);
       value = current;
       changed = true;
@@ -1111,7 +1109,7 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     if (revisit)
     {
-      if (!Refresh(plan, context, in key, ref value, old, out var changed))
+      if (!Refresh(context, in key, ref value, old, out var changed))
         return;
       if (updated == null)
       {
@@ -1120,6 +1118,7 @@ internal sealed class DmlExecutor
         ResetChunk(tableChunk);
         PutRow(old, 0);
         tableChunk.Count = 1;
+        plan.SetVirtuals?.Evaluate(tableChunk, context);
         foreach (var (ordinal, expression) in plan.Sets)
           updated[ordinal] = expression.EvaluateRow(tableChunk, 0, context);
       }
@@ -1137,7 +1136,7 @@ internal sealed class DmlExecutor
     if (before.Length > 0)
     {
       if (!Fire(context, before, old, updated) ||
-          !Refresh(plan, context, in key, ref value, old, out var changed))
+          !Refresh(context, in key, ref value, old, out var changed))
         return;
       if (changed)
       {
@@ -1157,7 +1156,7 @@ internal sealed class DmlExecutor
     {
       // The conflict deletions ran referential actions. Preserve their changes
       // to unassigned columns and remove indexes using the actual current row.
-      if (!Refresh(plan, context, in key, ref value, old, out var changed))
+      if (!Refresh(context, in key, ref value, old, out var changed))
       {
         keys.CheckReplacement(table, updated, null, context);
         return;
@@ -1239,7 +1238,7 @@ internal sealed class DmlExecutor
     foreach (var (key, scanned, old) in targets)
     {
       var value = scanned;
-      if (revisit && !Refresh(plan, context, in key, ref value, old, out _))
+      if (revisit && !Refresh(context, in key, ref value, old, out _))
         continue;
       // The chunks go with the row: whatever reads a value the scan left unread reads it first.
       if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
@@ -1247,7 +1246,7 @@ internal sealed class DmlExecutor
       if (Keys(context, table) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
       if (before.Length > 0 && (!Fire(context, before, old, null) ||
-          !Refresh(plan, context, in key, ref value, old, out _)))
+          !Refresh(context, in key, ref value, old, out _)))
         continue;
       w.Delete(tx, in key, value, old);
       ++result.Changes;
