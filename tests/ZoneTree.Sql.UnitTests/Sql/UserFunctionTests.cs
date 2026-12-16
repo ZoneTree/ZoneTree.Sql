@@ -42,6 +42,40 @@ public sealed class UserFunctionTests : SqlTestBase
   }
 
   [Test]
+  public void AddedTempColumnsUseTheSameFunctionsForExistingAndNewRows()
+  {
+    Database.CreateFunction("abs", 1, SqlType.Integer, _ => SqlValue.Integer(7));
+    Exec("CREATE TEMP TABLE t(x INTEGER); INSERT INTO t VALUES(-3)");
+    Exec("ALTER TABLE t ADD COLUMN g INTEGER AS(abs(x)); INSERT INTO t(x) VALUES(-3)");
+    Assert.That(Query("SELECT g,abs(x) FROM t ORDER BY rowid"), Is.EqualTo("7|7\n7|7"));
+  }
+
+  [Test]
+  public void AddedTempChecksUseRegisteredFunctionsWhenValidatingExistingRows()
+  {
+    Database.CreateFunction("abs", 1, SqlType.Integer, _ => SqlValue.Integer(7));
+    Exec("CREATE TEMP TABLE t(x INTEGER); INSERT INTO t VALUES(-3)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN y INTEGER CHECK(abs(x)<>7)"));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.Check));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("-3"));
+  }
+
+  [Test]
+  public void TempCascadesUseRegisteredFunctionsWithoutTouchingMainTables()
+  {
+    Database.CreateFunction("abs", 1, SqlType.Integer, _ => SqlValue.Integer(7));
+    Exec("""
+        CREATE TABLE child(x INTEGER); INSERT INTO child VALUES(-2);
+        CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE child(x INTEGER REFERENCES parent ON UPDATE CASCADE, g INTEGER AS(abs(x)));
+        INSERT INTO parent VALUES(-2); INSERT INTO temp.child(x) VALUES(-2);
+        UPDATE parent SET id=-3;
+        """);
+    Assert.That(Query("SELECT x,g FROM temp.child"), Is.EqualTo("-3|7"));
+    Assert.That(Query("SELECT x FROM main.child"), Is.EqualTo("-2"));
+  }
+
+  [Test]
   public void ReplacingAFunctionRebindsPreparedTriggerPrograms()
   {
     Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(1));

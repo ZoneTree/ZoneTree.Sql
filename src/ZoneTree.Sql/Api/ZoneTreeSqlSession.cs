@@ -693,7 +693,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
   void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default, ZoneTreeSqlStatement command = null)
   {
     var visible = Catalog;
-    var builder = temporary.ToBuilder();
+    // TEMP starts from the shared empty snapshot. Its checks, backfills and
+    // cascades bind against TEMP alone but use the database's functions.
+    var builder = new CatalogBuilder(temporary, visible.Functions);
     CatalogSnapshot next;
     var changed = new List<TableDef>();
     var autocommit = !explicitActive;

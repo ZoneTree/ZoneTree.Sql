@@ -101,9 +101,9 @@ internal sealed class CatalogBuilder
 
   readonly Expressions.FunctionRegistry functions;
 
-  public CatalogBuilder(CatalogSnapshot snapshot)
+  public CatalogBuilder(CatalogSnapshot snapshot, Expressions.FunctionRegistry functions = null)
   {
-    functions = snapshot.Functions;
+    this.functions = functions ?? snapshot.Functions;
     Tables = new Dictionary<string, TableDef>(snapshot.Tables, StringComparer.OrdinalIgnoreCase);
     Indexes = new Dictionary<string, IndexDef>(snapshot.Indexes, StringComparer.OrdinalIgnoreCase);
     Views = new Dictionary<string, ViewDef>(snapshot.Views, StringComparer.OrdinalIgnoreCase);
