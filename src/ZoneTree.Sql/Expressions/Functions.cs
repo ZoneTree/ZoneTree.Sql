@@ -894,6 +894,8 @@ internal static class Printf
         case 'd':
         case 'i':
         case 'u':
+        case 'r':
+        case 'p':
         case 'x':
         case 'X':
         case 'o':
@@ -912,9 +914,15 @@ internal static class Printf
         case 'c':
           AppendCharacter(sb, arg, width, precision, leftAlign);
           break;
-        default:
+        case 's':
+        case 'z':
+        case 'q':
+        case 'Q':
+        case 'w':
           AppendText(sb, arg, conversion, width, precision, leftAlign, bang, alternate);
           break;
+        default:
+          return sb.Result();
       }
     }
     return sb.Result();
@@ -1014,12 +1022,12 @@ internal static class Printf
   static void AppendInteger(Output sb, long value, char conversion, int width, int precision,
       bool left, bool zero, bool plus, bool space, bool alternate, bool group)
   {
-    var signed = conversion is 'd' or 'i';
+    var signed = conversion is 'd' or 'i' or 'r';
     var negative = signed && value < 0;
     var sign = !signed ? "" : negative ? "-" : plus ? "+" : space ? " " : "";
     var prefix = !alternate || value == 0 ? "" : conversion switch
     {
-      'x' => "0x", 'X' => "0X", 'o' => "0", _ => "",
+      'x' or 'p' => "0x", 'X' => "0X", 'o' => "0", _ => "",
     };
     var number = negative ? unchecked((ulong)-value) : unchecked((ulong)value);
     Span<char> digits = stackalloc char[22]; // 64 bits in base eight
@@ -1035,14 +1043,16 @@ internal static class Printf
     }
     else
     {
-      number.TryFormat(digits, out var length, conversion switch { 'x' => "x", 'X' => "X", _ => "D" }, CultureInfo.InvariantCulture);
+      number.TryFormat(digits, out var length, conversion switch { 'x' => "x", 'X' or 'p' => "X", _ => "D" }, CultureInfo.InvariantCulture);
       digits = digits[..length];
     }
-    var count = Math.Max(precision, digits.Length);
+    var suffix = conversion != 'r' ? "" : number % 100 is >= 11 and <= 13 ? "th" :
+        (number % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" };
+    var count = Math.Max(precision - suffix.Length, digits.Length);
     if (zero)
-      count = Math.Max(count, width - sign.Length);
+      count = Math.Max(count, width - sign.Length - suffix.Length);
     var commas = group && conversion is 'd' or 'i' or 'u' ? (count - 1) / 3 : 0;
-    var total = count + sign.Length + prefix.Length + commas;
+    var total = count + sign.Length + prefix.Length + suffix.Length + commas;
     if (total > Storage.Overflow.MaxLength - sb.Length)
       throw Storage.Overflow.TooBig();
     var pad = Math.Max(width - total, 0);
@@ -1058,6 +1068,8 @@ internal static class Printf
           sb.Append(',');
         sb.Append(remaining > digits.Length ? '0' : digits[^remaining]);
       }
+    if (suffix.Length != 0)
+      sb.Append(suffix);
     if (left)
       sb.Append(' ', pad);
   }
