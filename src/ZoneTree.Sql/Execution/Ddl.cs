@@ -1362,6 +1362,7 @@ internal sealed class DdlExecutor
           }
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
+          CheckDropDependencies(original, table, column.Name);
           WriteTable(table);
           foreach (var index in table.Indexes)
             WriteIndex(index);
@@ -1376,6 +1377,54 @@ internal sealed class DdlExecutor
           RenameColumn(table, column, s.NewName);
           break;
         }
+    }
+  }
+
+  void CheckDropDependencies(TableDef original, TableDef table, string name)
+  {
+    if (catalog.Views.Count == 0 && catalog.Triggers.Count == 0)
+      return;
+    var current = visible ?? catalog.Build();
+    var other = current.ToBuilder();
+    other.Tables[table.Name] = visible == null ? original : table;
+    var before = visible ?? other.Build();
+    var after = visible == null ? current : other.Build();
+    var removed = original.FindColumn(name);
+    var referenced = false;
+    void OnColumn(ColumnExpr _, ColumnDef source) => referenced |= source == removed;
+
+    foreach (var view in catalog.Views.Values)
+    {
+      var query = new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End };
+      referenced = false;
+      try
+      {
+        new Binder(before, view.Sql, null, false) { OnColumn = OnColumn }.Bind(query);
+      }
+      catch (ZoneTreeSqlException)
+      {
+        continue; // An unrelated view might already be unresolved.
+      }
+      try
+      {
+        if (referenced)
+          throw ZoneTreeSqlException.Error($"no such column: {name}");
+        new Binder(after, view.Sql, null, false).Bind(query);
+      }
+      catch (ZoneTreeSqlException e)
+      {
+        throw ZoneTreeSqlException.Error($"error in view {view.Name} after drop column: {e.Message}");
+      }
+    }
+    foreach (var trigger in catalog.Triggers.Values)
+    {
+      referenced = false;
+      if (!Binds(trigger, before, OnColumn, out _))
+        continue;
+      if (referenced)
+        throw ZoneTreeSqlException.Error($"error in trigger {trigger.Name} after drop column: no such column: {name}");
+      if (!Binds(trigger, after, null, out var message))
+        throw ZoneTreeSqlException.Error($"error in trigger {trigger.Name} after drop column: {message}");
     }
   }
 

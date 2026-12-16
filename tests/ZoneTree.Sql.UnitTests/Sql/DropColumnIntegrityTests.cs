@@ -28,4 +28,25 @@ public sealed class DropColumnIntegrityTests(string storage) : SqlTestBase(stora
     Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t DROP COLUMN x"));
     Assert.That(Query("SELECT COUNT(*) FROM t"), Is.EqualTo("0"));
   }
+
+  [TestCase("CREATE VIEW v AS SELECT x FROM t")]
+  [TestCase("CREATE VIEW v AS SELECT * FROM t; CREATE VIEW w AS SELECT x FROM v")]
+  [TestCase("CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x); END")]
+  [TestCase("CREATE TRIGGER ti AFTER INSERT ON log BEGIN UPDATE t SET x=NEW.y; END")]
+  public void CannotInvalidateExistingSchemaObjects(string dependent)
+  {
+    Exec("CREATE TABLE t(id INTEGER,x INTEGER); CREATE TABLE log(y INTEGER); " + dependent);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t DROP COLUMN x"));
+    Exec("INSERT INTO t VALUES(1,2)");
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void UnrelatedNamesAndPreexistingBrokenViewsDoNotBlockDrop()
+  {
+    Exec("CREATE TABLE t(id INTEGER,x INTEGER); CREATE TABLE u(x INTEGER); " +
+         "CREATE VIEW v AS SELECT x FROM u; CREATE TABLE missing(x INTEGER); CREATE VIEW future AS SELECT x FROM missing; DROP TABLE missing; " +
+         "ALTER TABLE t DROP COLUMN x; INSERT INTO t VALUES(1)");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
+  }
 }
