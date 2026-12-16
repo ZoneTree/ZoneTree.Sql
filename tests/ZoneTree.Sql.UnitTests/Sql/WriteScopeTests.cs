@@ -132,4 +132,15 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("UPDATE t AS a SET x=7 WHERE id=2 RETURNING a.*"), Is.EqualTo("2|7"));
     Assert.That(Query("DELETE FROM t WHERE id=1 RETURNING t.*"), Is.EqualTo("1|1"));
   }
+
+  [TestCase("DELETE FROM t ORDER BY x")]
+  [TestCase("UPDATE t SET x=4 ORDER BY x")]
+  [TestCase("UPDATE t SET x=i FROM (SELECT 4 AS i) ORDER BY i")]
+  public void OrderedWritesRequireALimitBeforeAnyRowChanges(string sql)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1),(2)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(error.Message, Does.Contain("ORDER BY without LIMIT"));
+    Assert.That(Query("SELECT x FROM t ORDER BY x"), Is.EqualTo("1\n2"));
+  }
 }

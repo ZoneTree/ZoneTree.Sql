@@ -3716,6 +3716,8 @@ internal sealed class Binder
 
   BoundUpdate BindUpdate(UpdateStatement s)
   {
+    if (s.OrderBy != null && s.Limit == null)
+      throw ZoneTreeSqlException.Error("ORDER BY without LIMIT on UPDATE");
     var table = WritableTable(s.Table, TriggerEvent.Update, s.Sets.SelectMany(x => x.Columns));
     if (s.From != null)
       return BindUpdateFrom(s, table);
@@ -3780,6 +3782,8 @@ internal sealed class Binder
 
   BoundDelete BindDelete(DeleteStatement s)
   {
+    if (s.OrderBy != null && s.Limit == null)
+      throw ZoneTreeSqlException.Error("ORDER BY without LIMIT on DELETE");
     var table = WritableTable(s.Table, TriggerEvent.Delete);
     var source = BindTarget(table, s.Alias, s.Where, out var scope);
     source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
