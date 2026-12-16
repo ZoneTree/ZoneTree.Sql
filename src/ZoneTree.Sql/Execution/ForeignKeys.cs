@@ -67,6 +67,17 @@ internal sealed class ForeignKeyEnforcer
     return plan;
   }
 
+  // Both directions of an FK lookup use the parent column's comparison.
+  static string ChildPredicate(TableDef child, ForeignKeyDef fk, TableDef parent, int[] columns) =>
+      string.Join(" AND ", fk.Columns.Select((c, i) =>
+      {
+        var name = Quote(child.Columns[c].Name);
+        var collation = parent.Columns[columns[i]].Collation;
+        if (collation != child.Columns[c].Collation)
+          name += " COLLATE " + Quote(collation.Name());
+        return $"{name} = ?{i + 1}";
+      }));
+
   /// <summary>Checks that a child row's parents exist.</summary>
   public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, HashSet<int> onlyIfChanged = null)
   {
@@ -108,7 +119,7 @@ internal sealed class ForeignKeyEnforcer
   public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context)
   {
     var (parent, columns) = ParentKey(child, fk);
-    var where = string.Join(" AND ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{i + 1}"));
+    var where = ChildPredicate(child, fk, parent, columns);
     var (childPlan, childCount) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
     var args = new SqlValue[childCount];
     Array.Copy(values, args, Math.Min(values.Length, childCount));
@@ -202,10 +213,10 @@ internal sealed class ForeignKeyEnforcer
       var oldKey = columns.Select(c => oldRow[c]).ToArray();
       if (oldKey.Any(v => v.IsNull))
         continue;
-      if (newRow != null && columns.All(c => Expressions.Comparison.Compare(oldRow[c], newRow[c], Collation.Binary) == 0 && oldRow[c].IsNull == newRow[c].IsNull))
+      if (newRow != null && columns.All(c => Expressions.Comparison.Compare(oldRow[c], newRow[c], parent.Columns[c].Collation) == 0 && oldRow[c].IsNull == newRow[c].IsNull))
         continue;
       var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
-      var where = string.Join(" AND ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{i + 1}"));
+      var where = ChildPredicate(child, fk, parent, columns);
       switch (action)
       {
         case ForeignKeyAction.Cascade when newRow == null:
