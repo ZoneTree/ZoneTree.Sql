@@ -251,6 +251,8 @@ internal sealed class Binder
     return target == SqlType.Null ? e : Coerce(e, target);
   }
 
+  public BoundExpr BindCheck(Expr expression, TableDef table) => ToCondition(BindOverTable(expression, table));
+
   public SqlType[] ParameterTypesSoFar => parameterTypes[..parameterCount];
 
   /// <summary>True when the statement has a LIKE, whose case rule came from PRAGMA case_sensitive_like.</summary>

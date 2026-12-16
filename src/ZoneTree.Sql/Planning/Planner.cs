@@ -2030,7 +2030,7 @@ internal sealed partial class Planner
     if (table.Checks.Count == 0)
       return ([], []);
     var binder = new Binder(catalog, null, null, false);
-    var checks = table.Checks.Select(c => Compile(binder.BindOverTable(c.Expression, table))).ToArray();
+    var checks = table.Checks.Select(c => Compile(binder.BindCheck(c.Expression, table))).ToArray();
     var names = table.Checks.Select(c => c.Name ?? c.Sql ?? "CHECK").ToArray();
     return (checks, names);
   }
