@@ -86,4 +86,10 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
     Exec("CREATE TABLE modifiers(m TEXT); INSERT INTO modifiers VALUES('subsec'),('+0 seconds')");
     Assert.That(Query($"SELECT unixepoch({t},m) FROM modifiers ORDER BY rowid"), Is.EqualTo("0.125\n0"));
   }
+
+  [TestCase("24:01")]
+  [TestCase("24:00:01")]
+  [TestCase("24:00:00.001")]
+  public void HourTwentyFourOnlyRepresentsMidnight(string clock) =>
+      Assert.That(Query("SELECT datetime(?1),datetime('2000-01-01','+'||?1)", clock), Is.EqualTo("NULL|NULL"));
 }

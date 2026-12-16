@@ -361,15 +361,16 @@ internal static class DateTimeFunctions
       return false;
     var hour = Pair(text);
     var minute = Pair(text[3..]);
-    if (hour is < 0 or > 24 || minute is < 0 or > 59)
+    if (hour is < 0 or > 24 || minute is < 0 or > 59 || hour == 24 && minute != 0)
       return false;
     milliseconds = (hour * 60 + minute) * 60_000;
     text = text[5..];
     if (text.IsEmpty || text[0] != ':')
       return true;
-    if (text.Length < 3 || Pair(text[1..]) is not (>= 0 and <= 59))
+    var second = text.Length < 3 ? -1 : Pair(text[1..]);
+    if (second is < 0 or > 59 || hour == 24 && second != 0)
       return false;
-    milliseconds += Pair(text[1..]) * 1000;
+    milliseconds += second * 1000;
     text = text[3..];
     if (text.IsEmpty || text[0] != '.')
       return true;
@@ -379,6 +380,8 @@ internal static class DateTimeFunctions
     var i = 1;
     for (; i < text.Length && char.IsAsciiDigit(text[i]); ++i)
     {
+      if (hour == 24 && text[i] != '0')
+        return false;
       if (i <= 3)
         fraction = fraction * 10 + text[i] - '0';
       else if (i == 4 && text[i] >= '5' && fraction < 999)
