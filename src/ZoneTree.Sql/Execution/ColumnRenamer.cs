@@ -166,9 +166,9 @@ internal static class ColumnRenamer
   /// The constraints written on a column's definition, which ALTER TABLE DROP COLUMN drops
   /// with it: the texts of its CHECK expressions and the tables its REFERENCES name.
   /// </summary>
-  public static (HashSet<string> Checks, List<string> References) ColumnConstraints(string sql, string column)
+  public static (List<(string Name, string Sql)> Checks, List<string> References) ColumnConstraints(string sql, string column)
   {
-    var checks = new HashSet<string>();
+    var checks = new List<(string Name, string Sql)>();
     var references = new List<string>();
     if (sql == null)
       return (checks, references);
@@ -177,7 +177,7 @@ internal static class ColumnRenamer
     foreach (var c in definition?.Constraints ?? [])
     {
       if (c.Kind == ColumnConstraintKind.Check && c.Expression != null)
-        checks.Add(sql[c.Expression.Start..c.Expression.End]);
+        checks.Add((c.Name, sql[c.Expression.Start..c.Expression.End]));
       if (c.ForeignKey != null)
         references.Add(c.ForeignKey.Table);
     }

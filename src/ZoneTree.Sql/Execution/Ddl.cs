@@ -1318,10 +1318,12 @@ internal sealed class DdlExecutor
           var checks = new List<CheckDef>();
           foreach (var check in table.Checks)
           {
-            if (!Mentions(check.Expression, column.Name))
-              checks.Add(check);
-            else if (!ownChecks.Contains(check.Sql))
+            // Consume each declaration once, even when another CHECK has the same text.
+            if (ownChecks.Remove((check.Name, check.Sql)))
+              continue;
+            if (Mentions(check.Expression, column.Name))
               throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
+            checks.Add(check);
           }
           if (table.Columns.Any(c => c != column && c.Generated != null && Mentions(c.Generated, column.Name)))
             throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: no such column: {column.Name}");
@@ -1330,7 +1332,7 @@ internal sealed class DdlExecutor
           {
             if (!fk.Columns.Contains(column.Ordinal))
               foreignKeys.Add(fk);
-            else if (fk.Columns.Length != 1 || !ownReferences.Contains(fk.ParentTable, StringComparer.OrdinalIgnoreCase))
+            else if (fk.Columns.Length != 1 || !ownReferences.Remove(fk.ParentTable))
               throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: unknown column \"{column.Name}\" in foreign key definition");
           }
           table.Sql = ColumnRenamer.DropColumn(table.Sql, column.Name);
