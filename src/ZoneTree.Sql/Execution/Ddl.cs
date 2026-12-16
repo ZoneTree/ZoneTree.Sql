@@ -198,8 +198,7 @@ internal sealed class DdlExecutor
     table.Temporary = temp;
     if (Array.Exists(table.Columns, static c => c.Generated != null))
     {
-      if (!Array.Exists(table.Columns, static c => c.Generated == null))
-        throw ZoneTreeSqlException.Error("must have at least one non-generated column");
+      RequireWritableColumn(table.Columns);
       Planner.BindGenerated(visible ?? catalog.Build(), table);
     }
     if (table.Checks.Count != 0)
@@ -234,6 +233,12 @@ internal sealed class DdlExecutor
       InvalidateParent(fk);
     if (source != null)
       PopulateFromSelect(table, source, parameters, lists);
+  }
+
+  static void RequireWritableColumn(ColumnDef[] columns)
+  {
+    if (!Array.Exists(columns, static c => c.Generated == null))
+      throw ZoneTreeSqlException.Error("must have at least one non-generated column");
   }
 
   TableDef BuildTable(CreateTableStatement s)
@@ -1407,8 +1412,9 @@ internal sealed class DdlExecutor
             else if (fk.Columns.Length != 1 || !ownReferences.Remove(fk.ParentTable))
               throw ZoneTreeSqlException.Error($"error in table {table.Name} after drop column: unknown column \"{column.Name}\" in foreign key definition");
           }
-          table.Sql = ColumnRenamer.DropColumn(table.Sql, column.Name);
           var remaining = table.Columns.Where(c => c != column).ToArray();
+          RequireWritableColumn(remaining);
+          table.Sql = ColumnRenamer.DropColumn(table.Sql, column.Name);
           var map = new int[table.Columns.Length + 1];
           for (var i = 0; i < table.Columns.Length; ++i)
             map[i] = Array.IndexOf(remaining, table.Columns[i]);

@@ -4,6 +4,15 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class DropColumnIntegrityTests(string storage) : SqlTestBase(storage)
 {
+  [Test]
+  public void CannotDropTheLastNonGeneratedColumn()
+  {
+    Exec("CREATE TABLE t(x INTEGER, g INTEGER AS(1)); INSERT INTO t(x) VALUES(42)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t DROP COLUMN x"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("42|1"));
+    Exec("ALTER TABLE t DROP COLUMN g");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("42"));
+  }
 
   [Test]
   public void DroppedColumnTakesItsOwnChecksEvenWhenTheyReadAnotherColumn()
