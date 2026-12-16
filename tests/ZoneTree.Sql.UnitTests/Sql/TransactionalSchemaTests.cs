@@ -71,4 +71,15 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Exec("CREATE TABLE t(a INTEGER, k INTEGER AS (a*2) UNIQUE); INSERT INTO t(a) VALUES(10)");
     Assert.That(Query("SELECT k FROM t"), Is.EqualTo("20"));
   }
+
+  [TestCase("DROP TABLE tmp")]
+  [TestCase("ALTER TABLE tmp ADD COLUMN x INTEGER")]
+  [TestCase("CREATE INDEX ix ON tmp(k)")]
+  [TestCase("SAVEPOINT s; CREATE TEMP TABLE other(k INTEGER); INSERT INTO other VALUES(1); ROLLBACK TO s")]
+  public void OwnTemporarySchemaChangesAreNotConcurrentWrites(string ddl)
+  {
+    Exec("CREATE TEMP TABLE tmp(k INTEGER); CREATE TABLE t(k INTEGER); BEGIN; " +
+         "INSERT INTO t VALUES(2); INSERT INTO tmp VALUES(3); " + ddl + "; COMMIT");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2"));
+  }
 }

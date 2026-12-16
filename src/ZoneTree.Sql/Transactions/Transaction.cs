@@ -119,7 +119,13 @@ internal sealed class Transaction : IDisposable
   /// <summary>The tables this transaction wrote, checked against schema changes at commit.</summary>
   public HashSet<Catalog.TableDef> WrittenTables { get; private set; }
 
-  public void MarkWritten(Catalog.TableDef table) => (WrittenTables ??= []).Add(table);
+  public void MarkWritten(Catalog.TableDef table)
+  {
+    // Only shared tables can be replaced by another session. TEMP schema
+    // changes are this transaction's own work, including savepoint rollback.
+    if (!table.Temporary)
+      (WrittenTables ??= []).Add(table);
+  }
 
   HashSet<int> protectedTables;
 
