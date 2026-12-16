@@ -575,6 +575,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
         return shared;
       if (!ReferenceEquals(mergedShared, shared) || !ReferenceEquals(mergedTemporary, temporary))
       {
+        if (temporary.Triggers.Count != 0 && !ReferenceEquals(mergedShared, shared))
+          RetireDroppedTriggers(shared);
         var b = shared.ToBuilder();
         foreach (var (name, t) in temporary.Tables)
         {
@@ -596,6 +598,25 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
       return merged;
     }
+  }
+
+  // A DROP in this or another session can retire the main target of a
+  // temporary trigger. Check identities, since a rename preserves the target.
+  void RetireDroppedTriggers(CatalogSnapshot shared)
+  {
+    CatalogBuilder changed = null;
+    foreach (var trigger in temporary.Triggers.Values)
+    {
+      var target = trigger.TargetId;
+      if (target >= ZoneTreeSqlDatabase.TemporaryIdStart ||
+          shared.FindTable(trigger.Table)?.ObjectId == target || shared.FindView(trigger.Table)?.ObjectId == target)
+        continue;
+      if (shared.Tables.Values.Any(t => t.ObjectId == target) || shared.Views.Values.Any(v => v.ObjectId == target))
+        continue;
+      (changed ??= temporary.ToBuilder()).Triggers.Remove(trigger.Name);
+    }
+    if (changed != null)
+      temporary = changed.Build();
   }
 
   /// <summary>Whether DDL creates, changes or drops a TEMP object.</summary>
@@ -647,6 +668,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default)
   {
+    var visible = Catalog;
     var builder = temporary.ToBuilder();
     CatalogSnapshot next;
     var changed = new List<TableDef>();
@@ -657,7 +679,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       if (autocommit)
         deferredKeys = null;
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption, Session = this }.Execute(statement);
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement);
       next = builder.Build();
       if (autocommit)
         CheckDeferredKeys(tx, next);

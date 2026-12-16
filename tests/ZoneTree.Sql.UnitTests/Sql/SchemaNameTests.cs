@@ -121,4 +121,19 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Exec("INSERT INTO copy(\"select\",label) VALUES(2,'A')");
     Assert.That(Query("SELECT * FROM copy WHERE label='a'"), Is.EqualTo("2|A|10"));
   }
+
+  [Test]
+  public void DroppedTargetReleasesTemporaryTriggerNameAndRollbackRestoresIt()
+  {
+    const string create = "CREATE TEMP TRIGGER trig AFTER INSERT ON t BEGIN SELECT 1; END";
+    const string list = "SELECT name FROM sqlite_temp_schema WHERE type='trigger'";
+    Exec("CREATE TABLE t(k INTEGER); " + create + "; SAVEPOINT s; DROP TABLE t");
+    Assert.That(Query(list), Is.Empty);
+    Exec("ROLLBACK TO s; RELEASE s");
+    Assert.That(Query(list), Is.EqualTo("trig"));
+    using var other = Database.OpenSession();
+    other.Execute("DROP TABLE t; CREATE TABLE t(k INTEGER)");
+    Exec(create);
+    Assert.That(Query(list), Is.EqualTo("trig"));
+  }
 }
