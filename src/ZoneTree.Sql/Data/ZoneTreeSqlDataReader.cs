@@ -11,6 +11,9 @@ namespace ZoneTree.Sql;
 /// <summary>
 /// Reads the results of a command's statements, one result set per statement that
 /// returns rows. Text getters can read UTF-8 in place through GetFieldValue&lt;ReadOnlyMemory&lt;byte&gt;&gt;.
+/// <see cref="CommandBehavior.SchemaOnly"/> describes queries and RETURNING clauses without
+/// executing the script. PRAGMA, EXPLAIN and administration commands require execution to
+/// discover their columns and throw <see cref="NotSupportedException"/> in this mode.
 /// </summary>
 public sealed class ZoneTreeSqlDataReader : DbDataReader
 {
@@ -19,6 +22,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   readonly List<ZoneTreeSqlStatement> statements;
 
   readonly CommandBehavior behavior;
+
+  bool SchemaOnly => (behavior & CommandBehavior.SchemaOnly) != 0;
 
   int index = -1;
 
@@ -102,6 +107,16 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       var s = statements[index];
       try
       {
+        if (SchemaOnly)
+        {
+          // Binding exposes query and RETURNING columns without opening a cursor.
+          if (s.Kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Explain or ZoneTreeSqlStatementKind.Administration)
+            throw new NotSupportedException($"SchemaOnly cannot describe {s.Kind} without executing it.");
+          if (s.ColumnCount == 0)
+            continue;
+          current = s;
+          return true;
+        }
         hasRows = s.Step();
         if (ReachedResultSet(s))
           return true;
@@ -119,6 +134,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
   async ValueTask<bool> AdvanceAsync(CancellationToken cancellationToken)
   {
+    if (SchemaOnly)
+      return Advance();
     current = null;
     hasRows = false;
     while (++index < statements.Count)
@@ -176,6 +193,13 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   void FinishResult()
   {
+    if (SchemaOnly)
+    {
+      // No cursor or transaction to finish. Closing discards the rest of the script.
+      if (closed)
+        Stop();
+      return;
+    }
     if (current == null)
       return;
     current.Reset();
@@ -684,7 +708,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   }
 
   /// <summary>
-  /// Closes the reader. Remaining statements run unless a statement failed or the caller
+  /// Closes the reader. Remaining statements run unless this is a schema-only reader, a statement failed or the caller
   /// changed the session or transaction or rolled back the reader's savepoint while reading a result set.
   /// With <see cref="CommandBehavior.CloseConnection"/> the original connection closes too. A
   /// statement that fails here fails the close, which still closes the reader, and the connection.

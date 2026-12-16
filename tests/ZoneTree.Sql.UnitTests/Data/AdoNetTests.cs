@@ -21,6 +21,67 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public async Task SchemaOnlyNeverRunsTheScript([Values] bool useAsync)
+  {
+    using var c = Memory();
+    c.NativeSession.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1)");
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = "UPDATE t SET id=2; SELECT @name AS label FROM t; DELETE FROM t RETURNING id; INSERT INTO t VALUES(3)";
+    cmd.Parameters.AddWithValue("@name", "a");
+    using var reader = useAsync
+        ? await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly)
+        : cmd.ExecuteReader(CommandBehavior.SchemaOnly);
+    Assert.That(c.NativeSession.ExecuteScalar("SELECT id FROM t"), Is.EqualTo(1));
+    Assert.That(reader.GetName(0), Is.EqualTo("label"));
+    Assert.That(reader.GetFieldType(0), Is.EqualTo(typeof(string)));
+    Assert.That(reader.GetSchemaTable().Rows[0]["ColumnName"], Is.EqualTo("label"));
+    Assert.That(reader.HasRows, Is.False);
+    Assert.That(reader.Read(), Is.False);
+    Assert.That(useAsync ? await reader.NextResultAsync() : reader.NextResult(), Is.True);
+    Assert.That(reader.GetName(0), Is.EqualTo("id"));
+    Assert.That(reader.GetFieldType(0), Is.EqualTo(typeof(long)));
+    Assert.That(reader.Read(), Is.False);
+    Assert.That(reader.RecordsAffected, Is.EqualTo(-1));
+    if (useAsync)
+      await reader.CloseAsync();
+    else
+      reader.Close();
+    Assert.That(c.NativeSession.ExecuteScalar("SELECT group_concat(id) FROM t"), Is.EqualTo("1"));
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(3));
+    Assert.That(c.NativeSession.ExecuteScalar("SELECT id FROM t"), Is.EqualTo(3));
+  }
+
+  [Test]
+  public void SchemaOnlyRejectsDynamicResultsWithoutExecutingThem()
+  {
+    using var c = Memory();
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = "SELECT 1; PRAGMA foreign_keys=OFF; BEGIN";
+    using (var reader = cmd.ExecuteReader(CommandBehavior.SchemaOnly | CommandBehavior.KeyInfo))
+    {
+      Assert.Throws<NotSupportedException>(() => reader.NextResult());
+      Assert.That(reader.NextResult(), Is.False);
+    }
+    Assert.That(c.NativeSession.ForeignKeys, Is.True);
+    Assert.That(c.NativeSession.InTransaction, Is.False);
+  }
+
+  [Test]
+  public void SchemaOnlyBatchDoesNotExecuteOnClose()
+  {
+    using var c = Memory();
+    using var batch = c.CreateBatch();
+    batch.BatchCommands.Add(new ZoneTreeSqlBatchCommand { CommandText = "SELECT 1 AS n" });
+    batch.BatchCommands.Add(new ZoneTreeSqlBatchCommand { CommandText = "BEGIN" });
+    using (var reader = batch.ExecuteReader(CommandBehavior.SchemaOnly))
+    {
+      Assert.That(reader.GetName(0), Is.EqualTo("n"));
+      Assert.That(reader.Read(), Is.False);
+    }
+    Assert.That(c.NativeSession.InTransaction, Is.False);
+  }
+
+  [Test]
   public void OverlappingCommandsWithTheSameSqlHaveIndependentBindings()
   {
     using var c = Memory();
