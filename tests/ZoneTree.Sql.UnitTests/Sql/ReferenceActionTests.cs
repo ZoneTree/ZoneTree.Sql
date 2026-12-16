@@ -4,6 +4,19 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("CREATE TABLE c(x INT REFERENCES p(a,b))")]
+  [TestCase("CREATE TABLE c(x INT, FOREIGN KEY(x) REFERENCES p(a,b))")]
+  [TestCase("CREATE TABLE c(x INT, y INT, FOREIGN KEY(x,y) REFERENCES p(a))")]
+  [TestCase("ALTER TABLE existing ADD x INT REFERENCES p(a,b)")]
+  public void ExplicitForeignKeyWidthsMustMatchAtDeclaration(string ddl)
+  {
+    Exec("CREATE TABLE p(a INT UNIQUE,b INT,PRIMARY KEY(a,b)); CREATE TABLE existing(i INT); " +
+         "PRAGMA foreign_keys=OFF; BEGIN");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(ddl));
+    Exec("CREATE TABLE c(x INT, y INT, FOREIGN KEY(x,y) REFERENCES p(a,b)); " +
+         "ALTER TABLE existing ADD x INT REFERENCES p(a); COMMIT");
+  }
+
   [TestCase("x TEXT REFERENCES p", "NULL")]
   [TestCase("x TEXT, y TEXT, z TEXT, FOREIGN KEY(x,y,z) REFERENCES p", "NULL,NULL,NULL")]
   public void NullChildCannotHideAnInvalidParentKeyWidth(string columns, string values)

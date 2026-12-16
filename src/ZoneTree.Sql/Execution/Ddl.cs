@@ -278,7 +278,7 @@ internal sealed class DdlExecutor
             table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
             break;
           case ColumnConstraintKind.References:
-            table.ForeignKeys.Add(ColumnReference(column, cc));
+            table.ForeignKeys.Add(BuildForeignKey(cc.Name, [column.Ordinal], cc.ForeignKey));
             break;
         }
       }
@@ -308,16 +308,9 @@ internal sealed class DdlExecutor
           table.Checks.Add(new CheckDef { Name = tc.Name, Expression = tc.Check, Sql = Text(tc.Check) });
           break;
         case TableConstraintKind.ForeignKey:
-          table.ForeignKeys.Add(new ForeignKeyDef
-          {
-            Name = tc.Name,
-            Columns = tc.ForeignKeyColumns.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"unknown column \"{c}\" in foreign key definition")).ToArray(),
-            ParentTable = tc.ForeignKey.Table,
-            ParentColumns = tc.ForeignKey.Columns,
-            OnDelete = tc.ForeignKey.OnDelete,
-            OnUpdate = tc.ForeignKey.OnUpdate,
-            Deferred = tc.ForeignKey.InitiallyDeferred,
-          });
+          var childColumns = tc.ForeignKeyColumns.Select(c => table.FindColumn(c)?.Ordinal ??
+              throw ZoneTreeSqlException.Error($"unknown column \"{c}\" in foreign key definition")).ToArray();
+          table.ForeignKeys.Add(BuildForeignKey(tc.Name, childColumns, tc.ForeignKey));
           break;
       }
     }
@@ -427,16 +420,22 @@ internal sealed class DdlExecutor
     return new KeyColumn(column.Ordinal, ic.Descending, column.Type == SqlType.Text ? collation : Collation.Binary);
   }
 
-  static ForeignKeyDef ColumnReference(ColumnDef column, ColumnConstraint constraint) => new()
+  static ForeignKeyDef BuildForeignKey(string name, int[] columns, ForeignKeyClause reference)
   {
-    Name = constraint.Name,
-    Columns = [column.Ordinal],
-    ParentTable = constraint.ForeignKey.Table,
-    ParentColumns = constraint.ForeignKey.Columns,
-    OnDelete = constraint.ForeignKey.OnDelete,
-    OnUpdate = constraint.ForeignKey.OnUpdate,
-    Deferred = constraint.ForeignKey.InitiallyDeferred,
-  };
+    // Both widths are known even if the parent is created later in a dump.
+    if (reference.Columns != null && reference.Columns.Count != columns.Length)
+      throw ZoneTreeSqlException.Error($"foreign key has {columns.Length} column(s) but references {reference.Columns.Count} column(s) of {reference.Table}");
+    return new ForeignKeyDef
+    {
+      Name = name,
+      Columns = columns,
+      ParentTable = reference.Table,
+      ParentColumns = reference.Columns,
+      OnDelete = reference.OnDelete,
+      OnUpdate = reference.OnUpdate,
+      Deferred = reference.InitiallyDeferred,
+    };
+  }
 
   ColumnDef BuildColumn(ColumnDefinition cd, int ordinal, string tableName)
   {
@@ -1335,7 +1334,7 @@ internal sealed class DdlExecutor
             {
               if (Session.ForeignKeys && fillsExistingRows)
                 throw ZoneTreeSqlException.Error("Cannot add a REFERENCES column with a non-NULL default value");
-              var fk = ColumnReference(column, cc);
+              var fk = BuildForeignKey(cc.Name, [column.Ordinal], cc.ForeignKey);
               table.ForeignKeys.Add(fk);
               InvalidateParent(fk);
             }
