@@ -82,4 +82,15 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
          "INSERT INTO t(x) VALUES(2) ON CONFLICT(x) DO UPDATE SET _rowid_=5");
     Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("rowid\noid\nid\n_rowid_"));
   }
+
+  [TestCase("BEFORE")]
+  [TestCase("AFTER")]
+  public void TriggerInsertsCannotExtendALiveUpdateScan(string time)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER NOT NULL); " +
+         "INSERT INTO t SELECT value,0 FROM generate_series(1,6000); " +
+         $"CREATE TRIGGER tu {time} UPDATE OF x ON t WHEN old.id=1 BEGIN INSERT INTO t VALUES(8000,50); END");
+    Assert.That(Exec("UPDATE t SET x=x+1"), Is.EqualTo(6_000));
+    Assert.That(Query("SELECT count(*),sum(x),max(x) FROM t"), Is.EqualTo("6001|6050|50"));
+  }
 }

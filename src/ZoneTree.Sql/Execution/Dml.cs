@@ -835,7 +835,8 @@ internal sealed class DmlExecutor
     oldRow.CopyTo(newRow, 0);
     foreach (var (ordinal, value) in upsert.Update.Sets)
       newRow[ordinal] = value.EvaluateRow(scope, 0, context);
-    ApplyUpdate(upsert.Update, context, existingKey, existingValue, oldRow, newRow, result, revisit: false);
+    ApplyUpdate(upsert.Update, context, existingKey, existingValue, oldRow, newRow, result,
+        UpdateTriggers(upsert.Update, context), revisit: false);
     return true;
   }
 
@@ -860,6 +861,10 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── UPDATE ─────────────────────────────
 
+  static (TriggerDef[] Before, TriggerDef[] After) UpdateTriggers(UpdatePlan plan, ExecContext context) =>
+      (Triggers(context, plan.Table, TriggerTime.Before, TriggerEvent.Update, plan.Assignments),
+       Triggers(context, plan.Table, TriggerTime.After, TriggerEvent.Update, plan.Assignments));
+
   public DmlResult Update(UpdatePlan plan, ExecContext context, DmlResult result = null)
   {
     var table = plan.Table;
@@ -872,10 +877,15 @@ internal sealed class DmlExecutor
     result.Returning = NewReturning(plan.Returning);
     var mayReplace = w.MayReplace(plan.Action);
     var replaced = mayReplace ? ReplacementActions(context, table) : null;
-    var revisit = mayReplace || MayChangeTargets(context, table, TriggerEvent.Update);
+    var triggers = UpdateTriggers(plan, context);
+    var hasTriggers = triggers.Before.Length != 0 || triggers.After.Length != 0;
+    var revisit = hasTriggers || mayReplace || HasReferentialActions(context, table, TriggerEvent.Update);
+    // A trigger can insert a row ahead of a live scan even if SET leaves all keys alone.
+    // Finish selecting targets before any trigger runs, including across chunk boundaries.
+    var materialize = plan.Materialize || hasTriggers;
     // Refreshing one changed target can evaluate SET again, invalidating the
     // batch vectors. Copy the whole batch first, reusing the list across batches.
-    List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = plan.Materialize || revisit ? [] : null;
+    List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = materialize || revisit ? [] : null;
     var sets = new Vector[plan.Sets.Length];
     plan.Source.Open(context);
     try
@@ -887,9 +897,9 @@ internal sealed class DmlExecutor
         if (n == 0)
           continue;
         // Rows read before the first write are held: past a memory limit the statement fails cleanly.
-        if (plan.Materialize)
+        if (materialize)
           context.Memory?.Reserve(n * (64L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
-        if (revisit && !plan.Materialize)
+        if (revisit && !materialize)
           targets.EnsureCapacity(n);
         for (var i = 0; i < sets.Length; ++i)
           sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
@@ -916,12 +926,12 @@ internal sealed class DmlExecutor
           if (targets != null)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result, revisit: false);
+            ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit: false);
         }
-        if (revisit && !plan.Materialize)
+        if (revisit && !materialize)
         {
           foreach (var target in targets)
-            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, revisit, replaced);
+            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, triggers, revisit, replaced);
           targets.Clear();
         }
       }
@@ -930,9 +940,9 @@ internal sealed class DmlExecutor
     {
       plan.Source.Close();
     }
-    if (plan.Materialize)
+    if (materialize)
       foreach (var (key, value, old, updated) in targets)
-        ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
+        ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced);
     return result;
   }
 
@@ -981,11 +991,8 @@ internal sealed class DmlExecutor
 
   // Ordinary writes cannot displace another target. Only REPLACE, triggers
   // and referential actions need to check rows already buffered by the scan.
-  bool MayChangeTargets(ExecContext context, TableDef table, TriggerEvent action)
+  bool HasReferentialActions(ExecContext context, TableDef table, TriggerEvent action)
   {
-    foreach (var trigger in context.Session?.Catalog.TriggersOf(table.ObjectId) ?? [])
-      if (trigger.Event == action)
-        return true;
     if (Keys(context, table) is { } keys)
       foreach (var (_, fk) in keys.Referencing(table))
         if ((action == TriggerEvent.Update ? fk.OnUpdate : fk.OnDelete)
@@ -1033,8 +1040,8 @@ internal sealed class DmlExecutor
     ComputeGenerated(plan.Generated, updated, context);
   }
 
-  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result, bool revisit,
-      Action<SqlValue[], SqlValue[]> replaced = null)
+  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result,
+      (TriggerDef[] Before, TriggerDef[] After) triggers, bool revisit, Action<SqlValue[], SqlValue[]> replaced = null)
   {
     var table = plan.Table;
     if (revisit)
@@ -1059,8 +1066,7 @@ internal sealed class DmlExecutor
     writer.PrepareValues(updated);
     ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
-    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update, plan.Assignments);
-    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update, plan.Assignments);
+    var (before, after) = triggers;
     if ((before.Length > 0 || after.Length > 0) && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, null);
     if (before.Length > 0)
@@ -1156,7 +1162,7 @@ internal sealed class DmlExecutor
     // Deleting after the scan: the scan never meets its own deletions.
     var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
     var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
-    var revisit = MayChangeTargets(context, table, TriggerEvent.Delete);
+    var revisit = before.Length != 0 || after.Length != 0 || HasReferentialActions(context, table, TriggerEvent.Delete);
     foreach (var (key, scanned, old) in targets)
     {
       var value = scanned;
