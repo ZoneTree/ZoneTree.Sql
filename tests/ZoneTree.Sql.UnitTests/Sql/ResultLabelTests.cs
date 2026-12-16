@@ -4,7 +4,6 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class ResultLabelTests(string storage) : SqlTestBase(storage)
 {
-
   string[] Labels(string sql)
   {
     using var statement = Session.Prepare(sql);
@@ -55,5 +54,13 @@ public sealed class ResultLabelTests(string storage) : SqlTestBase(storage)
     Exec("CREATE TABLE t(x INTEGER); CREATE VIEW v AS SELECT x FROM t; DROP TABLE t; CREATE TEMP TABLE t(y INTEGER)");
     Assert.That(() => Query("SELECT * FROM v"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("main.t"));
     Assert.That(() => Query("SELECT * FROM missing"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("no such table: missing"));
+  }
+
+  [Test]
+  public void WideDerivedRowsPreserveExistingNamesAndSkipTakenSuffixes()
+  {
+    var columns = string.Join(", ", Enumerable.Range(1, 16).Select(i => $"{i} c{i}"));
+    var query = $"SELECT {columns}, 17 \"c1:1\", 18 C1";
+    Assert.That(Query($"SELECT c1, c16, \"c1:1\", \"c1:2\" FROM ({query})"), Is.EqualTo("1|16|17|18"));
   }
 }

@@ -649,7 +649,9 @@ internal sealed class Binder
     var visible = columns.Where(c => !c.Hidden).ToList();
     if (names != null && names.Count != visible.Count)
       throw ZoneTreeSqlException.Error($"table {table} has {visible.Count} values for {names.Count} columns");
-    return OutputColumn.UniqueNames(visible.Select((c, i) => c with { Name = names?[i] ?? c.Name, Table = table }).ToList());
+    for (var i = 0; i < visible.Count; ++i)
+      visible[i] = visible[i] with { Name = names?[i] ?? visible[i].Name, Table = table };
+    return OutputColumn.UniqueNames(visible);
   }
 
   static bool ReferencesName(QueryBody body, string name)

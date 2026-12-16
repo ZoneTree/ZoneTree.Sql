@@ -17,34 +17,21 @@ internal sealed record OutputColumn(string Name, SqlType Type, string Table = nu
   // A column supplies a collation even when its declared ordering is BINARY.
   public Collation? KeyCollation { get; init; }
 
-  // A derived row needs addressable names. Preserve duplicates in direct
-  // SELECT results and avoid allocating a lookup for narrow unique rows.
+  // Only derived rows need addressable names. Leave the original SELECT labels intact.
   public static List<OutputColumn> UniqueNames(List<OutputColumn> columns)
   {
-    Dictionary<string, int> names = null;
-    var result = columns;
+    if (columns.Count <= 12 && !HasDuplicates(columns))
+      return columns;
+
+    var names = new Dictionary<string, int>(columns.Count, StringComparer.OrdinalIgnoreCase);
+    List<OutputColumn> renamed = null;
     for (var i = 0; i < columns.Count; ++i)
     {
       var column = columns[i];
-      if (column.Hidden)
+      if (column.Hidden || names.TryAdd(column.Name, 0))
         continue;
-      if (names == null)
-      {
-        if (i < 12)
-        {
-          var j = 0;
-          while (j < i && (columns[j].Hidden || !column.Name.Equals(columns[j].Name, StringComparison.OrdinalIgnoreCase)))
-            ++j;
-          if (j == i)
-            continue;
-        }
-        names = new(columns.Count, StringComparer.OrdinalIgnoreCase);
-        for (var j = 0; j < i; ++j)
-          if (!columns[j].Hidden)
-            names.Add(columns[j].Name, 0);
-      }
-      if (names.TryAdd(column.Name, 0))
-        continue;
+
+      // A repeated a:1 continues the a:2, a:3 sequence. Skip any names already taken.
       var stem = column.Name;
       var end = stem.Length;
       while (end > 0 && char.IsAsciiDigit(stem[end - 1]))
@@ -55,14 +42,24 @@ internal sealed record OutputColumn(string Name, SqlType Type, string Table = nu
       var suffix = names[counter];
       string unique;
       do
-        unique = stem + ":" + (++suffix).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        unique = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{stem}:{++suffix}");
       while (!names.TryAdd(unique, 0));
       names[counter] = suffix;
-      if (result == columns)
-        result = new(columns);
-      result[i] = column with { Name = unique };
+      renamed ??= new(columns);
+      renamed[i] = column with { Name = unique };
     }
-    return result;
+    return renamed ?? columns;
+  }
+
+  // Bounded scan for narrow projections avoids allocating a dictionary for unique names.
+  static bool HasDuplicates(List<OutputColumn> columns)
+  {
+    for (var i = 1; i < columns.Count; ++i)
+      if (!columns[i].Hidden)
+        for (var j = 0; j < i; ++j)
+          if (!columns[j].Hidden && columns[i].Name.Equals(columns[j].Name, StringComparison.OrdinalIgnoreCase))
+            return true;
+    return false;
   }
 }
 
