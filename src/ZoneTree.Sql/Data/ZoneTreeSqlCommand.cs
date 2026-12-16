@@ -76,7 +76,7 @@ public sealed class ZoneTreeSqlParameter : DbParameter
 
   /// <summary>
   /// The name, with or without its prefix ("@a", ":a", "$a" or "a"), matched without regard to
-  /// case. An empty name binds by position: the n-th unnamed parameter binds parameter number n.
+  /// case. An empty name binds by position, skipping slots already supplied by name.
   /// Null sets the empty name.
   /// </summary>
   [AllowNull]
@@ -446,6 +446,51 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     statementsSession = null;
   }
 
+  static int NamedIndex(ZoneTreeSqlStatement statement, ref string name)
+  {
+    var index = statement.ParameterIndex(name);
+    if (index != 0)
+      return index;
+    name = ZoneTreeSqlParameterCollection.Strip(name);
+    return statement.ParameterIndex(name);
+  }
+
+  // Only a mixed collection needs a map. Numbering spans the script, so
+  // reserve slots supplied by name even in the other statements.
+  void BindMixedPositions(ZoneTreeSqlStatement statement)
+  {
+    var count = statement.ParameterCount;
+    Span<bool> reserved = count <= 256 ? stackalloc bool[count] : new bool[count];
+    reserved.Clear();
+    foreach (var s in statements)
+    {
+      foreach (var p in parameters.Items)
+      {
+        var name = p.ParameterName;
+        if (string.IsNullOrEmpty(name))
+          continue;
+        var index = NamedIndex(s, ref name);
+        if (index > 0 && index <= count)
+          reserved[index - 1] = true;
+        if (index > 0 && s.HasNameAliases)
+          foreach (var alias in s.Syntax.ParameterSpan)
+            if (alias.Index <= count && ZoneTreeSqlStatement.MatchesName(alias.Name, name))
+              reserved[alias.Index - 1] = true;
+      }
+    }
+    var slot = 0;
+    foreach (var p in parameters.Items)
+    {
+      if (!string.IsNullOrEmpty(p.ParameterName))
+        continue;
+      while (slot < count && reserved[slot])
+        ++slot;
+      if (slot == count)
+        break;
+      p.Bind(statement, ++slot);
+    }
+  }
+
   /// <summary>Binds the command's parameters to a statement: by name, or by position.</summary>
   internal void Bind(ZoneTreeSqlStatement statement)
   {
@@ -461,15 +506,18 @@ public sealed class ZoneTreeSqlCommand : DbCommand
       var name = p.ParameterName;
       int index;
       if (string.IsNullOrEmpty(name))
+      {
+        if (positional == 0 && items.Count > 1 && (statement.HasNamedParameters || statements.Count > 1) &&
+            items.Exists(static x => !string.IsNullOrEmpty(x.ParameterName)))
+        {
+          BindMixedPositions(statement);
+          positional = statement.ParameterCount;
+        }
         index = ++positional;
+      }
       else
       {
-        index = statement.ParameterIndex(name);
-        if (index == 0)
-        {
-          name = ZoneTreeSqlParameterCollection.Strip(name);
-          index = statement.ParameterIndex(name);
-        }
+        index = NamedIndex(statement, ref name);
         if (index == 0)
           continue;
       }

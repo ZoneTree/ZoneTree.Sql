@@ -96,6 +96,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   readonly Dictionary<string, int> names;
 
+  internal bool HasNamedParameters => names != null;
+
   CatalogSnapshot boundCatalog;
 
   ParameterHint[] boundHints;
@@ -388,13 +390,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // The parser preserves distinct slots for positional callers. By name,
   // @id and @ID match, and a bare id also matches :id and $id.
+  internal static bool MatchesName(string placeholder, string name) =>
+      placeholder != null && placeholder.AsSpan(name[0] is '@' or ':' or '$' ? 0 : 1).Equals(name, StringComparison.OrdinalIgnoreCase);
+
   internal void BindNameAliases(string name, int index)
   {
-    var skip = name[0] is '@' or ':' or '$' ? 0 : 1;
     foreach (var p in Syntax.ParameterSpan)
     {
-      if (p.Index == index || p.Name == null ||
-          !p.Name.AsSpan(skip).Equals(name, StringComparison.OrdinalIgnoreCase))
+      if (p.Index == index || !MatchesName(p.Name, name))
         continue;
       if (lists?[index - 1] is { } list)
         BindList(p.Index, in list);

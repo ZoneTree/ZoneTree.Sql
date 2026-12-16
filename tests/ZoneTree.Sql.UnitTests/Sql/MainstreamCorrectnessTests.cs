@@ -31,6 +31,65 @@ public sealed class MainstreamCorrectnessTests
   }
 
   [Test]
+  public void UnnamedParametersCannotOverwriteANamedKey([Values] bool namedFirst)
+  {
+    using var db = Open();
+    db.NativeSession.Execute("INSERT INTO jobs VALUES(2,0)");
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = "UPDATE jobs SET attempts=1 WHERE id=@id AND (? IS NULL OR attempts < ?)";
+    if (namedFirst)
+      cmd.Parameters.AddWithValue("@id", 1L);
+    cmd.Parameters.AddWithValue("", 2L);
+    cmd.Parameters.AddWithValue("", 3L);
+    if (!namedFirst)
+      cmd.Parameters.AddWithValue("@id", 1L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(1));
+    Assert.That(db.NativeSession.ExecuteScalar("SELECT attempts FROM jobs WHERE id=2"), Is.Zero);
+  }
+
+  [Test]
+  public void MixingParametersReservesOnlySlotsClaimedByName()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand("UPDATE jobs SET attempts=@n WHERE id=@id", db);
+    cmd.Parameters.AddWithValue("", 4L);
+    cmd.Parameters.AddWithValue("@id", 1L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(4));
+    cmd.Parameters[0].Value = 1L;
+    cmd.Parameters[1].ParameterName = "@n";
+    cmd.Parameters[1].Value = 7L;
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(7));
+  }
+
+  [Test]
+  public void MixedBindingsFollowScriptSlotsAcrossCommandReuse()
+  {
+    using var db = Open();
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = "SELECT @id; UPDATE jobs SET attempts=? WHERE id=@id";
+    cmd.Parameters.AddWithValue("@id", 1L);
+    cmd.Parameters.AddWithValue("", 4L);
+    using (var reader = cmd.ExecuteReader())
+      Assert.That(reader.Read() && reader.GetInt64(0) == 1, Is.True);
+    Assert.That(Attempts(db), Is.EqualTo(4));
+
+    cmd.CommandText = "UPDATE jobs SET attempts=? WHERE id=@id";
+    cmd.Parameters[1].Value = 5L;
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(5));
+
+    // A fully positional collection still numbers every slot.
+    cmd.Parameters.Clear();
+    cmd.Parameters.AddWithValue("", 6L);
+    cmd.Parameters.AddWithValue("", 1L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(6));
+  }
+
+  [Test]
   public void RepeatedNamesWithDifferentCaseBindEveryOccurrence()
   {
     using var db = Open();
