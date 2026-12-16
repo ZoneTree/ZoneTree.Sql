@@ -509,4 +509,16 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t ORDER BY -1"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t GROUP BY -1"));
   }
+
+  [Test]
+  public void SortExpressionsResolveSelectAliasesWithoutShadowingInputColumns()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT id-2 AS x FROM t ORDER BY -abs(x),id"), Is.EqualTo("-1\n1\n0"));
+    Assert.That(Query("SELECT id AS k FROM t ORDER BY -k,id"), Is.EqualTo("3\n1\n2"));
+    Assert.That(Query("SELECT sum(id) AS x FROM t GROUP BY k ORDER BY -x"), Is.EqualTo("3\n3"));
+    Assert.That(Query("SELECT sum(id) OVER (ORDER BY id) AS x FROM t ORDER BY -x"), Is.EqualTo("6\n3\n1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT sum(id) AS x FROM t ORDER BY max(x)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT row_number() OVER () AS x FROM t ORDER BY sum(x)"));
+  }
 }

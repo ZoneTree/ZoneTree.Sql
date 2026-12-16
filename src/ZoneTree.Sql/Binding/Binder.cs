@@ -324,6 +324,7 @@ internal sealed class Binder
     /// <summary>Set when this scope's query read a column of an enclosing scope.</summary>
     public bool ReadsOuter;
     public bool CanAggregate;
+    public List<SelectItem> OrderAliases;
     public List<(BoundAggregate Aggregate, BoundOuterColumn Reference)> OuterAggregates;
   }
 
@@ -461,7 +462,7 @@ internal sealed class Binder
   /// <summary>Binds trigger bodies of a view: OLD and NEW are rows of the view.</summary>
   public void UseViewTriggerScope(ViewDef view) => UseTriggerScope(ViewTable(view));
 
-  BoundExpr Resolve(Scope scope, ColumnExpr c)
+  BoundExpr Resolve(Scope scope, ColumnExpr c, ExprMode mode)
   {
     resolving = c;
     BoundExpr r;
@@ -475,6 +476,18 @@ internal sealed class Binder
     }
     if (r != null)
       return r;
+    if (c.Table == null && scope.OrderAliases != null)
+    {
+      foreach (var item in scope.OrderAliases)
+      {
+        if (!item.Aliased || !string.Equals(item.Name, c.Column, StringComparison.OrdinalIgnoreCase))
+          continue;
+        if (mode == ExprMode.Plain && HasAggregate(item.Expr) ||
+            mode != ExprMode.AllowAggregatesAndWindows && HasWindow(item.Expr))
+          throw ZoneTreeSqlException.Error($"misuse of aliased aggregate or window function {c.Column}");
+        return item.Expr;
+      }
+    }
     if (c.Table == null && c.Column.Equals("true", StringComparison.OrdinalIgnoreCase))
       return BoundExprs.Constant(SqlValue.Boolean(true));
     if (c.Table == null && c.Column.Equals("false", StringComparison.OrdinalIgnoreCase))
@@ -978,7 +991,10 @@ internal sealed class Binder
             continue;
           }
         }
+        // Inside a sort expression a FROM column takes precedence over an alias.
+        scope.OrderAliases = items;
         var expression = BindExpr(inner, scope, ExprMode.AllowAggregatesAndWindows);
+        scope.OrderAliases = null;
         if (core.Distinct && term.Expression is CollateExpr ordered)
         {
           // Match the complete expression before lifting aggregates. The
@@ -1702,7 +1718,7 @@ internal sealed class Binder
       case LiteralExpr lit:
         return BindLiteral(lit);
       case ColumnExpr c:
-        return Resolve(scope, c);
+        return Resolve(scope, c, mode);
       case ParameterExpr p:
         return BindParameter(p);
       case UnaryExpr u:
