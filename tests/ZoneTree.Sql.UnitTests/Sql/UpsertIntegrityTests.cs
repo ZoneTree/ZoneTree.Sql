@@ -67,4 +67,28 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
     Exec("INSERT INTO t(rowid,k) VALUES(1,'b') ON CONFLICT(id) DO UPDATE SET k=excluded.k");
     Assert.That(Query("SELECT id,k FROM t"), Is.EqualTo("1|b"));
   }
+
+  [TestCase("")]
+  [TestCase("(k) WHERE live=1")]
+  public void PartialIndexConflictsRequireMembership(string target)
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,k TEXT,live INTEGER);
+        CREATE UNIQUE INDEX u ON t(k) WHERE live=1;
+        INSERT INTO t VALUES(1,'a',1);
+        """);
+    Exec($"INSERT INTO t VALUES(2,'a',0) ON CONFLICT {target} DO UPDATE SET live=excluded.live");
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|a|1\n2|a|0"));
+    Exec($"INSERT INTO t VALUES(3,'a',1) ON CONFLICT {target} DO UPDATE SET id=excluded.id");
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("2\n3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(4,'a',1) ON CONFLICT(k) WHERE live=0 DO NOTHING"));
+  }
+
+  [Test]
+  public void ConflictTargetMustMatchAnExplicitCollation()
+  {
+    Exec("CREATE TABLE t(k TEXT COLLATE NOCASE UNIQUE); INSERT INTO t VALUES('A')");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('a') ON CONFLICT(k COLLATE BINARY) DO UPDATE SET k='X'"));
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo("A"));
+  }
 }

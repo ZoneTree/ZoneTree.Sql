@@ -609,7 +609,7 @@ internal sealed class DmlExecutor
     }
     else
     {
-      if (codec.HasNullIn(upsert.TargetIndex, values))
+      if (!w.ChecksUnique(upsert.TargetIndex, values))
         return false;
       codec.IndexEntry(upsert.TargetIndex, values, [], out var entryKey, out _);
       if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
@@ -659,7 +659,7 @@ internal sealed class DmlExecutor
     var codec = writer.Codec;
     foreach (var index in table.Indexes)
     {
-      if (!index.Unique || codec.HasNullIn(index, values))
+      if (!writer.ChecksUnique(index, values))
         continue;
       codec.IndexEntry(index, values, [], out var entryKey, out _);
       if (!tx.TryGetForUpdate(in entryKey, out var entryValue))

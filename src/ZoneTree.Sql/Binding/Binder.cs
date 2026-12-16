@@ -3263,15 +3263,28 @@ internal sealed class Binder
       var ordinals = clause.Target.Select(t => t.Expression is ColumnExpr ce
           ? table.FindColumn(ce.Column)?.Ordinal ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}")
           : throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns")).ToArray();
-      var pk = table.Key.Select(k => k.Ordinal).ToArray();
-      if (pk.Length == ordinals.Length && pk.OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
+      var predicate = clause.TargetWhere == null ? null : BindOverTable(clause.TargetWhere, table);
+      bool Matches(KeyColumn[] key)
+      {
+        if (key.Length != ordinals.Length)
+          return false;
+        for (var i = 0; i < ordinals.Length; ++i)
+        {
+          var pos = Array.FindIndex(key, k => !k.IsExpression && k.Ordinal == ordinals[i]);
+          if (pos < 0 || Array.IndexOf(ordinals, ordinals[i], 0, i) >= 0)
+            return false;
+          var name = clause.Target[i].Collation;
+          if (name != null && ParseCollation(name) != key[pos].Collation)
+            return false;
+        }
+        return true;
+      }
+      if (Matches(table.Key))
         upsert.TargetIsPrimaryKey = true;
       else
-      {
-        upsert.TargetIndex = table.Indexes.FirstOrDefault(ix => ix.Unique && ix.Where == null && ix.Columns.Length == ordinals.Length &&
-            ix.Columns.Select(c => c.Ordinal).OrderBy(x => x).SequenceEqual(ordinals.OrderBy(x => x)))
+        upsert.TargetIndex = table.Indexes.FirstOrDefault(ix => ix.Unique && Matches(ix.Columns) &&
+            (ix.Where == null || predicate != null && ExprEquals(predicate, BindOverTable(ix.Where, table))))
             ?? throw ZoneTreeSqlException.Error("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
-      }
     }
     if (!clause.DoNothing)
     {

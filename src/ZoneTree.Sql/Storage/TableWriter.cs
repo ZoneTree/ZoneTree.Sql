@@ -410,7 +410,7 @@ internal sealed class TableWriter
   /// True when a unique index constrains the row: no NULL in its key, and for a partial index, a row its
   /// condition matches. A row outside a partial index's condition takes no entry, so it conflicts with none, as in SQLite.
   /// </summary>
-  bool ChecksUnique(IndexDef index, SqlValue[] row) =>
+  public bool ChecksUnique(IndexDef index, SqlValue[] row) =>
       index.Unique && !Codec.HasNullIn(index, row) && (index.Where == null || database.PartialIndexMatches(index, row));
 
   void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
