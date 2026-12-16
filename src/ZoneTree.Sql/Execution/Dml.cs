@@ -969,8 +969,24 @@ internal sealed class DmlExecutor
     var keys = Keys(context);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
-    if (!writer.Update(context.Transaction, in key, value, old, updated, action, replaced))
+    var outcome = writer.Update(context.Transaction, in key, value, old, updated, action, replaced);
+    if (outcome == TableWriter.UpdateResult.Skipped)
       return;
+    if (outcome == TableWriter.UpdateResult.Refresh)
+    {
+      // The conflict deletions ran referential actions. Preserve their changes
+      // to unassigned columns and remove indexes using the actual current row.
+      if (!Refresh(context, in key, ref value, old, out var changed))
+        return;
+      if (changed)
+      {
+        CopyUnassigned(plan, old, updated);
+        ComputeUpdateValues(plan, updated, context);
+        ValidateRow(updated, plan.Checks, plan.CheckNames, ConflictAction.Abort, context);
+      }
+      // Never replay BEFORE triggers or replace a row inserted by the cascade.
+      writer.Update(context.Transaction, in key, value, old, updated, ConflictAction.Abort, null);
+    }
     ++result.Changes;
     if (keys != null && table.ForeignKeys.Count > 0)
       keys.CheckParents(table, updated, context, old);

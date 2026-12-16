@@ -29,4 +29,33 @@ public sealed class ReplacementCascadeTests(string storage) : SqlTestBase(storag
          "REPLACE INTO p VALUES(2,'a')");
     Assert.That(Query("SELECT * FROM p ORDER BY id"), Is.EqualTo("1|b\n2|a"));
   }
+
+  [TestCase("CASCADE", "")]
+  [TestCase("SET NULL", "2|NULL|a")]
+  public void SelfReferencingReplacementPreservesCascadeResult(string action, string expected)
+  {
+    Exec($"CREATE TABLE t(id INTEGER PRIMARY KEY,pid INTEGER REFERENCES t(id) ON DELETE {action}, k TEXT UNIQUE); " +
+         "INSERT INTO t VALUES(1,NULL,'a'),(2,1,'b'); UPDATE OR REPLACE t SET k='a' WHERE id=2");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo(expected));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void CascadeChangingUpdateTargetDoesNotLeaveAStaleIndexEntry()
+  {
+    Exec(Setup + "INSERT INTO p VALUES(2,'b'); " +
+         "CREATE TRIGGER d AFTER DELETE ON c BEGIN UPDATE p SET k='z' WHERE id=2; END; " +
+         "UPDATE OR REPLACE p SET k='a' WHERE id=2");
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("2|a"));
+    Assert.That(Query("SELECT id FROM p WHERE k='z'"), Is.Empty);
+  }
+
+  [Test]
+  public void UpdateAbortsIfCascadeReclaimsAUniqueKey()
+  {
+    Exec(Setup + "INSERT INTO p VALUES(2,'b'); CREATE TRIGGER d AFTER DELETE ON c BEGIN INSERT INTO p VALUES(3,'a'); END");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE OR REPLACE p SET k='a' WHERE id=2"));
+    Assert.That(Query("SELECT * FROM p ORDER BY id"), Is.EqualTo("1|a\n2|b"));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+  }
 }

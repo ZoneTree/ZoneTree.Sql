@@ -457,17 +457,27 @@ internal sealed class TableWriter
 
   // A cascade can fire a trigger that takes a key already checked by the
   // outer statement. Abort that statement rather than overwriting the new row.
-  void CheckAfterReplace(Transaction tx, in StoreKey rowKey, SqlValue[] row, int through, ConflictAction action)
+  void CheckAfterReplace(Transaction tx, in StoreKey rowKey, SqlValue[] row, int through, ConflictAction action, StoreKey? original = null)
   {
-    if (tx.TryGetForInsert(in rowKey, out _))
+    if ((original is not { } own || StoreKey.Compare(in own, in rowKey) != 0) && tx.TryGetForInsert(in rowKey, out _))
       throw PrimaryKeyViolation(ConflictAction.Abort);
     for (var i = 0; i < Table.Indexes.Count; ++i)
     {
       var index = Table.Indexes[i];
       if (i > through && (action == ConflictAction.Replace || index.UniqueAction == ConflictAction.Replace))
         continue;
-      if (ChecksUnique(index, row) && tx.TryGetForInsert(Codec.UniqueLookupKey(index, row), out _))
-        throw UniqueViolation(index, ConflictAction.Abort);
+      if (!ChecksUnique(index, row))
+        continue;
+      var entry = Codec.UniqueLookupKey(index, row);
+      if (!tx.TryGetForInsert(in entry, out var value))
+        continue;
+      if (original is { } ownKey)
+      {
+        var other = Codec.RowKeyFromIndexEntry(index, in entry, value, keys2);
+        if (StoreKey.Compare(in other, in ownKey) == 0)
+          continue;
+      }
+      throw UniqueViolation(index, ConflictAction.Abort);
     }
   }
 
@@ -657,10 +667,10 @@ internal sealed class TableWriter
       DeleteOutOfRow(tx, in key, value);
   }
 
-  /// <summary>
-  /// Updates a row. Returns false when a conflict skipped it under IGNORE.
-  /// </summary>
-  public bool Update(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action, Action<SqlValue[], SqlValue[]> replaced)
+  internal enum UpdateResult { Applied, Skipped, Refresh }
+
+  /// <summary>A cascade can change the target before its new values are written.</summary>
+  public UpdateResult Update(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action, Action<SqlValue[], SqlValue[]> replaced)
   {
     if (Table.IsRowidTable)
     {
@@ -672,6 +682,7 @@ internal sealed class TableWriter
     var prefix = Codec.WriteRowKey(keys, newRow);
     var newKey = keys.ToKey();
     var newSuffix = keys.Span[prefix..].ToArray();
+    var refresh = false;
     var keyChanged = StoreKey.Compare(in oldKey, in newKey) != 0;
     // The new key and the new entries are written below, which protects the keys found absent.
     if (keyChanged && tx.TryGetForInsert(in newKey, out var current))
@@ -680,11 +691,17 @@ internal sealed class TableWriter
       switch (policy)
       {
         case ConflictAction.Ignore:
-          return false;
+          return UpdateResult.Skipped;
         case ConflictAction.Replace:
           if (action == ConflictAction.Default && !CheckBeforeReplace(tx, newRow, 0, oldKey))
-            return false;
-          DeleteExisting(tx, in newKey, current, newRow, replaced);
+            return UpdateResult.Skipped;
+          if (DeleteExisting(tx, in newKey, current, newRow, replaced))
+          {
+            if (!tx.TryGet(in oldKey, out _))
+              return UpdateResult.Skipped;
+            CheckAfterReplace(tx, in newKey, newRow, -1, action, oldKey);
+            refresh = true;
+          }
           break;
         default:
           throw PrimaryKeyViolation(policy);
@@ -714,18 +731,25 @@ internal sealed class TableWriter
         switch (policy)
         {
           case ConflictAction.Ignore:
-            return false;
+            return UpdateResult.Skipped;
           case ConflictAction.Replace:
             if (action == ConflictAction.Default && !CheckBeforeReplace(tx, newRow, i + 1, oldKey))
-              return false;
-            if (tx.TryGet(in otherKey, out var otherValue))
-              DeleteExisting(tx, in otherKey, otherValue, newRow, replaced);
+              return UpdateResult.Skipped;
+            if (tx.TryGet(in otherKey, out var otherValue) && DeleteExisting(tx, in otherKey, otherValue, newRow, replaced))
+            {
+              if (!tx.TryGet(in oldKey, out _))
+                return UpdateResult.Skipped;
+              CheckAfterReplace(tx, in newKey, newRow, i, action, oldKey);
+              refresh = true;
+            }
             break;
           default:
             throw UniqueViolation(index, policy);
         }
       }
     }
+    if (refresh)
+      return UpdateResult.Refresh;
     byte[] newValue;
     bool chunksChanged;
     if (TableCodec.HasOutOfRow(oldValue))
@@ -772,7 +796,7 @@ internal sealed class TableWriter
       if (newIn)
         tx.Put(in newEntryKey, newEntryValue, null);
     }
-    return true;
+    return UpdateResult.Applied;
   }
 
   static bool IndexColumnsChanged(IndexDef index, SqlValue[] oldRow, SqlValue[] newRow)
