@@ -233,8 +233,8 @@ public sealed class ZoneTreeSqlBatch : DbBatch
   public new ZoneTreeSqlDataReader ExecuteReader(CommandBehavior behavior = CommandBehavior.Default)
   {
     var (first, statements, owners) = Prepared();
-    var reader = new ZoneTreeSqlDataReader(first, statements, behavior, owners);
-    reader.Start();
+    var reader = new ZoneTreeSqlDataReader(first, statements, behavior);
+    reader.Start(owners);
     first.ActiveReader = reader;
     return reader;
   }
@@ -249,8 +249,8 @@ public sealed class ZoneTreeSqlBatch : DbBatch
   async Task<DbDataReader> RunReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
   {
     var (first, statements, owners) = Prepared();
-    var reader = new ZoneTreeSqlDataReader(first, statements, behavior, owners);
-    await reader.StartAsync(cancellationToken).ConfigureAwait(false);
+    var reader = new ZoneTreeSqlDataReader(first, statements, behavior);
+    await reader.StartAsync(cancellationToken, owners).ConfigureAwait(false);
     first.ActiveReader = reader;
     return reader;
   }

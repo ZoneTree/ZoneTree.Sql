@@ -18,9 +18,6 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   readonly List<ZoneTreeSqlStatement> statements;
 
-  /// <summary>For a batch: the command whose parameters bind each statement.</summary>
-  readonly List<ZoneTreeSqlCommand> owners;
-
   readonly CommandBehavior behavior;
 
   int index = -1;
@@ -28,6 +25,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   ZoneTreeSqlStatement current;
 
   long transactionVersion;
+
+  ZoneTreeSqlSession.ReaderScope savepoint;
 
   bool firstRowPending;
 
@@ -38,17 +37,17 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   int recordsAffected = -1;
 
   /// <summary>Creates a reader; <see cref="Start"/> or <see cref="StartAsync"/> runs it to its first result set.</summary>
-  internal ZoneTreeSqlDataReader(ZoneTreeSqlCommand command, List<ZoneTreeSqlStatement> statements, CommandBehavior behavior, List<ZoneTreeSqlCommand> owners = null)
+  internal ZoneTreeSqlDataReader(ZoneTreeSqlCommand command, List<ZoneTreeSqlStatement> statements, CommandBehavior behavior)
   {
     this.command = command;
     this.statements = statements;
-    this.owners = owners;
     this.behavior = behavior;
   }
 
   // Capture this execution's parameter values in the statements themselves.
   // The caller can change the command before NextResult or Close runs.
-  void BindStatements()
+  // A batch supplies the command that owns each statement only for binding.
+  void BindStatements(List<ZoneTreeSqlCommand> owners)
   {
     for (var i = 0; i < statements.Count; ++i)
     {
@@ -59,11 +58,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   }
 
   /// <summary>Runs the statements up to the first that returns rows; a failure closes the reader.</summary>
-  internal void Start()
+  internal void Start(List<ZoneTreeSqlCommand> owners = null)
   {
     try
     {
-      BindStatements();
+      BindStatements(owners);
       Advance();
     }
     catch
@@ -78,11 +77,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// Runs the statements up to the first that returns rows as <see cref="Start"/> does, awaiting what
   /// they wait for (<see cref="ZoneTreeSqlStatement.StepAsync"/>); a failure closes the reader.
   /// </summary>
-  internal async Task StartAsync(CancellationToken cancellationToken)
+  internal async Task StartAsync(CancellationToken cancellationToken, List<ZoneTreeSqlCommand> owners = null)
   {
     try
     {
-      BindStatements();
+      BindStatements(owners);
       await AdvanceAsync(cancellationToken).ConfigureAwait(false);
     }
     catch
@@ -182,7 +181,10 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     // The script itself may contain BEGIN or COMMIT. Remember where it
     // paused, after running those statements and before yielding to the caller.
     if (index + 1 < statements.Count)
+    {
       transactionVersion = s.Session.TransactionVersion;
+      savepoint = s.Session.CaptureReaderScope();
+    }
     return true;
   }
 
@@ -192,7 +194,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       return;
     current.Reset();
     if (index + 1 < statements.Count && (current.Session != command.Connection?.Session ||
-        current.Session.TransactionVersion != transactionVersion))
+        current.Session.TransactionVersion != transactionVersion || savepoint?.IsValid() == false))
       Stop();
   }
 
@@ -697,7 +699,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   /// <summary>
   /// Closes the reader. Remaining statements run unless a statement failed or the caller
-  /// changed the session or transaction while reading a result set.
+  /// changed the session or transaction or rolled back the reader's savepoint while reading a result set.
   /// With <see cref="CommandBehavior.CloseConnection"/> the original connection closes too. A
   /// statement that fails here fails the close, which still closes the reader, and the connection.
   /// </summary>

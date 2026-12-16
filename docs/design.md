@@ -1409,7 +1409,8 @@ query.Reset();
 - **Transaction lifetime.** A command or batch with a transaction assigned must use that transaction on
   its original connection. An automatic rollback ends the handle, so a later `Commit()` or `CommitAsync()`
   fails. A deferred foreign-key violation leaves the transaction open for correction or rollback.
-- **Multiple results.** If the caller changes transactions, resets the session or reopens the connection while reading a result,
+- **Multiple results.** If the caller changes transactions, rolls back to a savepoint enclosing the result,
+  resets the session or reopens the connection while reading a result,
   `NextResult()` returns false and closing the reader discards the remaining statements. Transaction control
   within the SQL script itself still runs in order. The async methods follow the same rules.
 - **Parameters** support names with the `@`, `:` and `$` prefixes and positional `?`. The SQL type is inferred

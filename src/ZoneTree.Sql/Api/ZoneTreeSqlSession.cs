@@ -37,7 +37,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   internal readonly record struct UndoPoint(int Writes, int Deferred);
 
   readonly record struct SavepointState(string Name, UndoPoint Mark, bool Started, SequenceRestore.RestorePoint? Sequences,
-      CatalogSnapshot Pending, int Changed, CatalogSnapshot Temporary);
+      CatalogSnapshot Pending, int Changed, CatalogSnapshot Temporary, ReaderScope Readers = null);
 
   readonly List<SavepointState> savepoints = [];
 
@@ -1640,6 +1640,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
       throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
     var point = savepoints[i];
     UndoTo(explicitTx, point.Mark);
+    if (point.Readers != null)
+    {
+      point.Readers.RolledBack = true;
+      savepoints[i] = point with { Readers = null };
+    }
     // Catalog snapshots share unchanged definitions. Only rebuild a builder if DDL ran.
     if (!ReferenceEquals(pendingSnapshot, point.Pending))
     {
@@ -1663,6 +1668,35 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>Statements in an explicit transaction keep their undo entries while a savepoint needs them.</summary>
   internal bool KeepsUndo => savepoints.Count > 0;
+
+  // Only paused multi-statement readers need these markers. RELEASE leaves
+  // the parent link intact so an outer rollback still discards their work.
+  internal sealed class ReaderScope(ReaderScope parent)
+  {
+    readonly ReaderScope parentScope = parent;
+    public bool RolledBack;
+
+    public bool IsValid()
+    {
+      for (var scope = this; scope != null; scope = scope.parentScope)
+        if (scope.RolledBack)
+          return false;
+      return true;
+    }
+  }
+
+  internal ReaderScope CaptureReaderScope()
+  {
+    ReaderScope scope = null;
+    for (var i = 0; i < savepoints.Count; ++i)
+    {
+      var point = savepoints[i];
+      scope = point.Readers ?? new ReaderScope(scope);
+      if (point.Readers == null)
+        savepoints[i] = point with { Readers = scope };
+    }
+    return scope;
+  }
 
   // ───────────────────────────── DDL ─────────────────────────────
 

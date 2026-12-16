@@ -126,6 +126,49 @@ public sealed class MainstreamCorrectnessTests
   }
 
   [Test]
+  public async Task SavepointRollbackDiscardsTheRestOfTheUndoneCommand([Values] bool useAsync)
+  {
+    using var db = Open();
+    using var tx = db.BeginTransaction();
+    tx.Save("outer");
+    tx.Save("nested");
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = "UPDATE jobs SET attempts=1 RETURNING id; UPDATE jobs SET attempts=2; SELECT 2";
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    tx.Release("nested");
+    tx.Rollback("outer");
+    if (useAsync)
+      Assert.That(await reader.NextResultAsync(), Is.False);
+    else
+      reader.Close();
+    tx.Release("outer");
+    tx.Commit();
+    Assert.That(Attempts(db), Is.Zero);
+  }
+
+  [Test]
+  public void SavepointRollbackKeepsEarlierReadersAndAllowsNewCommands()
+  {
+    using var db = Open();
+    using var tx = db.BeginTransaction();
+    tx.Save("outer");
+    using var first = new ZoneTreeSqlCommand(PendingWrite, db);
+    using var before = first.ExecuteReader();
+    tx.Save("nested");
+    using var second = new ZoneTreeSqlCommand("SELECT 1; UPDATE jobs SET attempts=9", db);
+    using var undone = second.ExecuteReader();
+    db.NativeSession.Execute("ROLLBACK TO nested");
+    before.Dispose();
+    undone.Dispose();
+    Assert.That(Attempts(db), Is.EqualTo(1));
+    using var after = second.ExecuteReader();
+    after.Dispose();
+    tx.Commit();
+    Assert.That(Attempts(db), Is.EqualTo(9));
+  }
+
+  [Test]
   public async Task NextResultCannotRunTheRestOfABatchInANewTransaction([Values] bool useAsync)
   {
     using var db = Open();
