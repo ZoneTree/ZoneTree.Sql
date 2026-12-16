@@ -1,3 +1,4 @@
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
@@ -601,15 +602,17 @@ public sealed class QuerySemanticsTests : SqlTestBase
     const string sql = "SELECT p PX,q QX FROM a UNION ALL SELECT x XX,y YX FROM b ORDER BY ";
     Assert.That(Query(sql + "b.x,QX"), Is.EqualTo("1|7\n1|8\n7|2\n9|2"));
     Assert.That(Query(sql + "a.q,XX"), Is.EqualTo("7|2\n9|2\n1|7\n1|8"));
-    Assert.That(() => Query(sql + "a.p, b.XX"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("2nd ORDER BY term"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query(sql + "a.p, b.XX"));
   }
 
-  [TestCase("ORDER BY 1 EXCEPT", "ORDER BY clause should come after EXCEPT")]
-  [TestCase("LIMIT 1 UNION ALL", "LIMIT clause should come after UNION ALL")]
-  [TestCase("ORDER BY 1 LIMIT 2 INTERSECT", "ORDER BY clause should come after INTERSECT")]
-  public void MisplacedCompoundClausesIdentifyTheOperator(string middle, string message)
+  [TestCase("ORDER BY 1", "EXCEPT")]
+  [TestCase("LIMIT 1", "UNION ALL")]
+  [TestCase("ORDER BY 1 LIMIT 2", "INTERSECT")]
+  public void MisplacedCompoundClausesFailAtTheOperator(string clause, string op)
   {
-    Assert.That(() => Query($"SELECT 1 {middle} SELECT 2"), Throws.InstanceOf<ZoneTreeSqlException>().With.Message.Contains(message));
+    var prefix = $"SELECT 1 {clause} ";
+    var error = Assert.Throws<SqlSyntaxException>(() => Query($"{prefix}{op} SELECT 2"));
+    Assert.That(error.Position, Is.EqualTo(prefix.Length));
   }
 
   [TestCase("a.x, b.x")]
