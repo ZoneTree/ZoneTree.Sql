@@ -118,6 +118,7 @@ internal sealed class ForeignKeyEnforcer
       if (catalog.FindTable(fk.ParentTable) is { } parent)
         lookups[i] = new(table, fk, parent);
     }
+    var virtuals = VirtualColumns.ForRead(table, catalog, needed);
     // Scan once in rowid order. Even rowid, oid and _rowid_ can all be
     // ordinary user columns, so read the actual rowid from the storage key.
     var prefix = new KeyBuilder();
@@ -132,7 +133,7 @@ internal sealed class ForeignKeyEnforcer
       if (StoreKey.Compare(in key, in upper) >= 0)
         break;
       interruption.Check();
-      codec.DecodeRow(in key, it.CurrentValue, row, tx, needed: needed);
+      codec.DecodeRow(in key, it.CurrentValue, row, tx, needed: needed, virtuals: virtuals);
       for (var i = lookups.Length - 1; i >= 0; --i)
       {
         var fk = keys[i];

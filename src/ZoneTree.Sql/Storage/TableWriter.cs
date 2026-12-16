@@ -1,4 +1,5 @@
 using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Transactions;
 using ZoneTree.Sql.Types;
@@ -469,11 +470,15 @@ internal sealed class TableWriter
     }
   }
 
+  VirtualColumns replacementColumns;
+
   bool DeleteExisting(Transaction tx, in StoreKey key, byte[] value, SqlValue[] incoming, Action<SqlValue[], SqlValue[]> replaced)
   {
     Array.Clear(existing);
     // A referencing table can use a value outside the indexes.
-    Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: replaced == null);
+    if (Table.HasVirtualColumns)
+      replacementColumns ??= VirtualColumns.ForWrite(Table, database.Catalog, Codec.IndexedOrdinals);
+    Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: replaced == null, virtuals: replacementColumns);
     Delete(tx, in key, value, existing);
     if (replaced == null)
       return false;

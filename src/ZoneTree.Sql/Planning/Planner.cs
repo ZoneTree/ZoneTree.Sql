@@ -100,6 +100,8 @@ internal sealed class InsertPlan : ExecutablePlan
 
 internal sealed class UpsertPlan
 {
+  public VirtualColumns OldVirtuals { get; init; }
+
   public IndexDef TargetIndex { get; init; }
 
   public bool TargetIsPrimaryKey { get; init; }
@@ -1439,20 +1441,42 @@ internal sealed partial class Planner
     var remaining = conjuncts.Where(c => !best.Used.Contains(c)).ToList();
     residual = remaining.Count == 0 ? null : remaining.Aggregate((a, b) => BoundExprs.And(a, b));
     var seek = new SeekSpec(best.Index?.StorageId ?? table.StorageId, best.Seek, best.MultiPoint, best.ListColumn);
+    // A covering entry already holds the indexed value. Other paths must
+    // fetch the actual inputs, including any out-of-row text or blobs.
+    var covering = best.Index != null && !best.IsPoint && !emitRowRefs && Covers(table, best.Index, flags);
+    var virtuals = covering ? null : VirtualColumns.ForRead(table, catalog, flags);
+    var inputs = virtuals?.Inputs ?? flags;
+    if (virtuals != null)
+      references = null;
     Operator op;
     if (best.Index == null)
     {
       if (best.IsPoint)
-        op = new PointGetOp(table, null, seek, flags, emitRowRefs, references);
+        op = new PointGetOp(table, null, seek, inputs, emitRowRefs, references);
       else
-        op = new TableScanOp(table, seek, best.ProvidesOrder && best.Reverse, flags, emitRowRefs, best.Seek.Count == 0, references);
+        op = new TableScanOp(table, seek, best.ProvidesOrder && best.Reverse, inputs, emitRowRefs, best.Seek.Count == 0, references);
     }
     else if (best.IsPoint && best.Index.Unique)
-      op = new PointGetOp(table, best.Index, seek, flags, emitRowRefs, references);
+      op = new PointGetOp(table, best.Index, seek, inputs, emitRowRefs, references);
     else
     {
-      var covering = Covers(table, best.Index, flags);
-      op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, flags, covering, emitRowRefs, references);
+      op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, inputs, covering, emitRowRefs, references);
+    }
+    if (virtuals != null)
+    {
+      // A predicate on base fields can reject rows before computing their
+      // virtual results. Include the outer references of correlated subqueries.
+      if (residual != null)
+      {
+        var read = new HashSet<int>();
+        ColumnsWithOuter(residual, read);
+        if (!read.Any(i => i < table.ColumnCount && table.Columns[i].IsVirtual))
+        {
+          op = Filter(op, residual);
+          residual = null;
+        }
+      }
+      op = new VirtualColumnOp(op, virtuals, flags);
     }
     if (best.ProvidesOrder || (order != null && order.Count == 0))
       return new OrderedAccess(op);
@@ -1843,7 +1867,8 @@ internal sealed partial class Planner
     var filter = rel.Local.Count == 0 ? null : Compile(rel.Local.Aggregate(BoundExprs.And));
     var flags = NeededOf(scan);
     var covering = lookup.Index != null && Covers(table, lookup.Index, flags);
-    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter, flags, covering);
+    var virtuals = covering ? null : VirtualColumns.ForRead(table, catalog, flags);
+    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter, flags, covering, virtuals);
     return true;
   }
 
@@ -2109,70 +2134,112 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null)
+  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool[] required = null)
   {
     if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
-    var ordered = BindGenerated(catalog, table, updated);
+    var ordered = BindGenerated(catalog, table, updated, required);
     var result = new (int, VExpr)[ordered.Length];
     for (var i = 0; i < ordered.Length; ++i)
       result[i] = (ordered[i].Ordinal, Compile(ordered[i].Value));
     return result;
   }
 
-  // CREATE validates the same dependency order used by writes, without compiling an execution plan.
+  // Bind in dependency order. A read stops at stored columns. A write also
+  // follows dependencies of stored expressions and tracks moving index keys.
   internal static (int Ordinal, BoundExpr Value)[] BindGenerated(CatalogSnapshot catalog, TableDef table,
-      HashSet<int> updated = null)
+      HashSet<int> updated = null, bool[] required = null, bool reading = false)
   {
     var binder = new Binder(catalog, table.Sql, null, false);
-    var generated = new List<(ColumnDef Column, BoundExpr Value)>();
+    var ordered = new List<(int, BoundExpr)>();
+    var state = new byte[table.ColumnCount];
     foreach (var column in table.Columns)
+      if (required == null || required[column.Ordinal])
+        Bind(column);
+    return [.. ordered];
+
+    void Bind(ColumnDef column)
     {
-      if (column.Generated == null)
-        continue;
+      var i = column.Ordinal;
+      if (column.Generated == null || reading && column.GeneratedStored || state[i] == 2)
+        return;
+      SqlDepth.EnsureStack();
+      if (state[i] == 1)
+        throw ZoneTreeSqlException.Error($"generated column loop on \"{column.Name}\"");
+      state[i] = 1;
       var value = binder.BindOverTable(column.Generated, table);
-      // An application can replace a function after CREATE or register it again on reopen.
       if (BoundExprs.Any(value, static e => e is BoundFunction { Function.Deterministic: false }))
         throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in generated columns");
-      generated.Add((column, value));
-    }
-    var ordered = new (int, BoundExpr)[generated.Count];
-    var done = new bool[table.Columns.Length];
-    var reads = new HashSet<int>();
-    var count = 0;
-    while (count < generated.Count)
-    {
-      var before = count;
-      foreach (var (c, value) in generated)
+      var reads = new HashSet<int>();
+      BoundExprs.Columns(value, reads);
+      foreach (var r in reads)
       {
-        if (done[c.Ordinal])
-          continue;
-        reads.Clear();
-        BoundExprs.Columns(value, reads);
-        var ready = true;
-        foreach (var r in reads)
-        {
-          if (r == c.Ordinal)
-            throw ZoneTreeSqlException.Error($"generated column loop on \"{c.Name}\"");
-          if (r < table.Columns.Length && table.Columns[r].Generated != null && !done[r])
-            ready = false;
-        }
-        if (!ready)
-          continue;
-        // Propagate writes in dependency order. A generated key can move the
-        // scan cursor even when no indexed column appears directly in SET.
-        if (updated != null && reads.Overlaps(updated))
-          updated.Add(c.Ordinal);
-        var e = value;
-        if (e.Type != c.Type && e.Type != SqlType.Null)
-          e = new BoundCast { Operand = e, Type = c.Type, Implicit = true, Store = true };
-        ordered[count++] = (c.Ordinal, e);
-        done[c.Ordinal] = true;
+        if (reading)
+          required[r] = true;
+        if (r < table.ColumnCount)
+          Bind(table.Columns[r]);
       }
-      if (count == before)
-        throw ZoneTreeSqlException.Error($"generated column loop on table {table.Name}");
+      if (updated != null && reads.Overlaps(updated))
+        updated.Add(i);
+      if (value.Type != column.Type && value.Type != SqlType.Null)
+        value = new BoundCast { Operand = value, Type = column.Type, Implicit = true, Store = true };
+      ordered.Add((i, value));
+      state[i] = 2;
     }
-    return ordered;
+  }
+
+  // Which computed values must be present in a row being written? Trigger
+  // programs are compiled separately and can inspect the complete NEW row.
+  internal bool[] WriteColumns(TableDef table, BoundReturning returning, BoundUpsert[] upserts = null)
+  {
+    if (!table.HasVirtualColumns || catalog.TriggersOf(table.ObjectId).Length != 0)
+      return null;
+    var required = Storage.TableCodec.IndexedOrdinalsOf(table);
+    foreach (var column in table.Columns)
+      if (column.GeneratedStored || column.NotNull)
+        required[column.Ordinal] = true;
+    foreach (var fk in table.ForeignKeys)
+      foreach (var ordinal in fk.Columns)
+        required[ordinal] = true;
+    foreach (var check in table.Checks)
+      foreach (var node in SqlNodes.Descendants(check.Expression))
+        if (node is ColumnExpr c && table.FindColumn(c.Column) is { } column)
+          required[column.Ordinal] = true;
+    if (returning != null || upserts != null)
+    {
+      var read = new HashSet<int>();
+      if (returning != null)
+        foreach (var e in returning.Expressions)
+          ColumnsWithOuter(e, read);
+      if (upserts != null)
+        foreach (var clause in upserts)
+        {
+          if (clause.DoNothing)
+            continue;
+          ColumnsWithOuter(clause.Where, read);
+          foreach (var set in clause.Sets)
+            ColumnsWithOuter(set.Value, read);
+        }
+      // An upsert's excluded row follows the existing row.
+      foreach (var i in read)
+        required[i % required.Length] = true;
+    }
+    return required;
+  }
+
+  void RequireWriteSource(LogicalNode source, TableDef table, bool[] required, BoundUpdate update = null)
+  {
+    var columns = AllColumns(source);
+    if (required != null)
+    {
+      foreach (var column in table.Columns)
+        if (column.IsVirtual && !required[column.Ordinal])
+          columns.Remove(column.Ordinal);
+      if (update != null)
+        foreach (var set in update.Sets)
+          ColumnsWithOuter(set.Value, columns);
+    }
+    Require(source, columns);
   }
 
   ReturningPlan BuildReturning(BoundReturning returning) =>
@@ -2210,7 +2277,8 @@ internal sealed partial class Planner
   {
     Require(i.Source, AllColumns(i.Source));
     var (checks, names) = CompileChecks(i.Table);
-    var generated = CompileGenerated(i.Table);
+    var required = WriteColumns(i.Table, i.Returning, i.Upserts);
+    var generated = CompileGenerated(i.Table, required: required);
     var returning = BuildReturning(i.Returning);
     var upserts = i.Upserts == null ? null : new UpsertPlan[i.Upserts.Length];
     for (var n = 0; n < (upserts?.Length ?? 0); ++n)
@@ -2221,6 +2289,7 @@ internal sealed partial class Planner
         TargetIndex = clause.TargetIndex,
         TargetIsPrimaryKey = clause.TargetIsPrimaryKey,
         DoNothing = clause.DoNothing,
+        OldVirtuals = clause.DoNothing ? null : VirtualColumns.ForWrite(i.Table, catalog, required),
         Update = clause.DoNothing ? null : new UpdatePlan
         {
           Table = i.Table,
@@ -2485,7 +2554,8 @@ internal sealed partial class Planner
 
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
-    Require(u.Source, AllColumns(u.Source));
+    var required = WriteColumns(u.Table, u.Returning);
+    RequireWriteSource(u.Source, u.Table, required, u);
     // A view's rows are not stored: the scan under its query keeps no row references.
     var scan = u.Table.View == null ? FindScan(u.Source) : null;
     if (scan != null)
@@ -2513,7 +2583,7 @@ internal sealed partial class Planner
     // A subquery may read the table being updated: every row reads it as the statement
     // found it, so the new rows are all computed before the first is written.
     var snapshotSets = u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value));
-    var generated = CompileGenerated(table, updated);
+    var generated = CompileGenerated(table, updated, required);
     var materialize = updated.Overlaps(keyOrdinals) || snapshotSets || HasSubquery(u.Source);
     // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
     if (scan != null && !materialize)
@@ -2548,7 +2618,7 @@ internal sealed partial class Planner
 
   DeletePlan BuildDelete(BoundDelete d)
   {
-    Require(d.Source, AllColumns(d.Source));
+    RequireWriteSource(d.Source, d.Table, WriteColumns(d.Table, d.Returning));
     var scan = d.Table.View == null ? FindScan(d.Source) : null;
     if (scan != null)
     {

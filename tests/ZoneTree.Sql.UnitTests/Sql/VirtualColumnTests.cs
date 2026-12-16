@@ -1,0 +1,151 @@
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+[TestFixture("memory")]
+[TestFixture("single-file")]
+public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
+{
+  [Test]
+  public void OnlyRequestedExpressionsRunAndOnlyStoredResultsOccupyTheRow()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; });
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER, v INTEGER AS (observe(x)) VIRTUAL,
+                       s INTEGER AS (x*2) STORED, v2 INTEGER AS (v+s));
+        INSERT INTO t(id,x) VALUES(1,3),(2,5),(3,NULL);
+        """);
+    Assert.That(calls, Is.Zero);
+    Assert.That(Session.Catalog.FindTable("t").StoredOrdinals, Is.EqualTo(new[] { 1, 3 }));
+    Assert.That(Query("SELECT s FROM t ORDER BY id"), Is.EqualTo("6\n10\nNULL"));
+    Exec("UPDATE t SET x=x+1 WHERE id=2; DELETE FROM t WHERE id=1");
+    Assert.That(calls, Is.Zero);
+    Assert.That(Query("SELECT v2,v FROM t ORDER BY id"), Is.EqualTo("18|6\nNULL|NULL"));
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("SELECT v FROM t WHERE id=2"), Is.EqualTo("6"));
+    Assert.That(calls, Is.EqualTo(3));
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => SqlValue.Integer(a[0].Int64+1));
+    Assert.That(Query("SELECT v FROM t WHERE id=2"), Is.EqualTo("7"));
+  }
+
+  [Test]
+  public void AddVirtualColumnDoesNotBackfillOrEvaluateAnUnusedExpression()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(-9223372036854775808)");
+    Exec("ALTER TABLE t ADD COLUMN v INTEGER AS(abs(x)) VIRTUAL");
+    Exec("INSERT INTO t(x) VALUES(2)");
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT v FROM t WHERE rowid=2"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT v FROM t WHERE rowid=1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX bad ON t(v)"));
+    Exec("CREATE INDEX plain ON t(x); REINDEX plain; DELETE FROM t WHERE rowid=1");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2|2"));
+  }
+
+  [Test]
+  public void UnrelatedIndexesAndWritesDoNotDemandEveryVirtualValue()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER, bad INTEGER AS(abs(x)), good INTEGER AS(x+1));
+        INSERT INTO t(id,x) VALUES(1,-9223372036854775808),(2,5);
+        """);
+    Assert.That(Query("SELECT bad FROM t WHERE x=5"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT bad FROM t WHERE x=5 ORDER BY id"), Is.EqualTo("5"));
+    Exec("""
+        CREATE INDEX xp ON t(x) WHERE x>1;
+        CREATE INDEX ep ON t(good+1);
+        ALTER TABLE t ADD s INTEGER AS (good+1) STORED;
+        INSERT INTO t(id,x) VALUES(3,-9223372036854775808) ON CONFLICT DO NOTHING;
+        INSERT OR REPLACE INTO t(id,x) VALUES(1,2);
+        INSERT INTO t(id,x) VALUES(3,4) ON CONFLICT(id) DO UPDATE SET x=excluded.good;
+        """);
+    Assert.That(Query("SELECT x,good,s FROM t ORDER BY id"), Is.EqualTo("2|3|4\n5|6|7\n5|6|7"));
+  }
+
+  [Test]
+  public void ScanSeekJoinAndIndexBuildUseTheSameOutOfOrderDependencies()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER AS (s+x), x INTEGER,
+                       s INTEGER AS (w+1) STORED, w INTEGER AS (x*2));
+        INSERT INTO t(id,x) SELECT value,value FROM generate_series(1,5000);
+        CREATE INDEX ix ON t(x);
+        CREATE UNIQUE INDEX iv ON t(v);
+        CREATE INDEX ex ON t(v+1) WHERE w>4;
+        """);
+    Assert.That(Query("SELECT count(*) FROM t WHERE v=id*3+1 AND w=id*2"), Is.EqualTo("5000"));
+    Assert.That(Query("SELECT v FROM t WHERE x BETWEEN 17 AND 19 ORDER BY x"), Is.EqualTo("52\n55\n58"));
+    Assert.That(Query("SELECT v FROM t WHERE id IN (2,4,8) ORDER BY id"), Is.EqualTo("7\n13\n25"));
+    Assert.That(Query("SELECT w FROM t WHERE v=52"), Is.EqualTo("34"));
+    Assert.That(Query("SELECT sum(t.v) FROM (SELECT 2 AS k UNION ALL SELECT 5) z JOIN t ON z.k=t.id"), Is.EqualTo("23"));
+    Exec("REINDEX t; ANALYZE t");
+    Assert.That(Query("UPDATE t SET x=6000 WHERE id=2 RETURNING v,w"), Is.EqualTo("18001|12000"));
+    Assert.That(Query("SELECT id FROM t WHERE v=18001"), Is.EqualTo("2"));
+    Assert.That(Query("DELETE FROM t WHERE id=3 RETURNING v"), Is.EqualTo("10"));
+  }
+
+  [Test]
+  public void VirtualValuesKeepColumnSemanticsOnReadsAndWrites()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x REAL, d DECIMAL(5,2) AS (x) VIRTUAL,
+                       b INTEGER AS (NULL), a TEXT AS ('constant'), CHECK(d>0));
+        INSERT INTO t(x) VALUES(1.236),(NULL);
+        """);
+    Assert.That(Query("SELECT d,b,a FROM t ORDER BY id"), Is.EqualTo("1.24|NULL|constant\nNULL|NULL|constant"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t(x) VALUES(-1)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD required INTEGER AS(b) VIRTUAL NOT NULL"));
+    Assert.That(Query("INSERT INTO t(x) VALUES(2.346) RETURNING d"), Is.EqualTo("2.35"));
+  }
+}
+
+public sealed class VirtualColumnStorageTests
+{
+  [TestCase(false)]
+  [TestCase(true)]
+  public void ReopenReadsExistingRowsAndUsesTheCompactLayoutForNewRows(bool legacyLayout)
+  {
+    var path = Path.Combine(Path.GetTempPath(), "ztsql-virtual-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(path))
+      using (var s = db.OpenSession())
+      {
+        var kind = legacyLayout ? "STORED" : "VIRTUAL";
+        s.Execute($"CREATE TABLE t(x INTEGER, v INTEGER AS(x+1) {kind}); INSERT INTO t(x) VALUES(3); CREATE INDEX iv ON t(v)");
+        if (legacyLayout)
+        {
+          // Reproduce the old catalog format. The column says VIRTUAL even
+          // though its physical slot is still present in layout 1.
+          var old = db.Catalog.FindTable("t").Clone();
+          old.Columns[1].GeneratedStored = false;
+          old.Sql = old.Sql.Replace("STORED", "VIRTUAL");
+          using var tx = new Transactions.Transaction(db.Store, false, false, recordUndo: false);
+          Catalog.CatalogStore.WriteTable(tx, old);
+          Assert.That(tx.TryCommit(false), Is.True);
+        }
+      }
+      using (var db = ZoneTreeSqlDatabase.Open(path))
+      using (var s = db.OpenSession())
+      {
+        Assert.That(db.Catalog.FindTable("t").StoredOrdinals, Is.EqualTo(new[] { 0 }));
+        s.Execute("INSERT INTO t(x) VALUES(5); REINDEX iv");
+        Assert.That(s.ExecuteScalar("SELECT sum(v) FROM t"), Is.EqualTo(10L));
+      }
+      using (var db = ZoneTreeSqlDatabase.Open(path))
+      using (var s = db.OpenSession())
+      {
+        Assert.That(s.ExecuteScalar("SELECT sum(v) FROM t"), Is.EqualTo(10L));
+        s.Execute("ALTER TABLE t RENAME COLUMN x TO n; UPDATE t SET n=n+1");
+        Assert.That(s.ExecuteScalar("SELECT sum(v) FROM t"), Is.EqualTo(12L));
+        Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+      }
+    }
+    finally
+    {
+      if (Directory.Exists(path))
+        Directory.Delete(path, true);
+    }
+  }
+}

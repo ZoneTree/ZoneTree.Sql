@@ -1035,6 +1035,9 @@ internal sealed class DdlExecutor
       foreach (var ordinal in index.Include)
         needed[ordinal] = true;
     }
+    if (needed == null && index.Table.HasVirtualColumns)
+      needed = codec.IndexedOrdinals;
+    var virtuals = VirtualColumns.ForRead(index.Table, database.Catalog, needed);
     var count = 0;
     it.Seek(from);
     while (it.Next())
@@ -1045,7 +1048,7 @@ internal sealed class DdlExecutor
       if ((++count & 0xFFF) == 0)
         Interruption.Check();
       var value = it.CurrentValue;
-      codec.DecodeRow(in key, value, row, reader, referenceUnindexed: needed == null, needed: needed);
+      codec.DecodeRow(in key, value, row, reader, referenceUnindexed: needed == null, needed: needed, virtuals: virtuals);
       if (index.Where != null && !database.PartialIndexMatches(index, row))
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
@@ -1418,7 +1421,13 @@ internal sealed class DdlExecutor
             }
           }
           table.Sql = AppendColumnSql(table.Sql, DefinitionSql(cd));
-          if (column.Generated != null || cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
+          if (column.IsVirtual && !column.NotNull && !cd.Constraints.Any(c =>
+              c.Kind is ColumnConstraintKind.Check or ColumnConstraintKind.References))
+          {
+            // Validate the expression and dependencies without visiting existing rows.
+            Planner.BindGenerated(catalog.Build(), table);
+          }
+          else if (column.Generated != null || cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
           {
             using var memory = Session.NewQueryMemory();
             var context = new ExecContext

@@ -77,12 +77,12 @@ internal static class Analyzer
     var transactions = bounds.Count > 1 ? ParallelScan.Snapshots(context, Math.Min(degree, bounds.Count)) : null;
     if (transactions == null)
     {
-      parts = [Scan(table, transaction, lower, upper, interruption)];
+      parts = [Scan(table, database.Catalog, transaction, lower, upper, interruption)];
     }
     else
     {
       ParallelScan.Run(context, transactions, bounds.Count, (_, p, worker) =>
-          parts[p] = Scan(table, worker.Transaction, bounds[p].Lower, bounds[p].Upper, interruption));
+          parts[p] = Scan(table, database.Catalog, worker.Transaction, bounds[p].Lower, bounds[p].Upper, interruption));
     }
     var result = new TableStatistics();
     var sketches = table.Columns.Select(_ => new HyperLogLog()).ToArray();
@@ -104,9 +104,10 @@ internal static class Analyzer
     return result;
   }
 
-  static Part Scan(TableDef table, Transaction transaction, StoreKey lower, StoreKey upper, Interruption interruption)
+  static Part Scan(TableDef table, CatalogSnapshot catalog, Transaction transaction, StoreKey lower, StoreKey upper, Interruption interruption)
   {
     var codec = new TableCodec(table);
+    var virtuals = VirtualColumns.ForRead(table, catalog);
     var width = table.Columns.Length;
     var part = new Part
     {
@@ -122,7 +123,7 @@ internal static class Analyzer
       if (StoreKey.Compare(in key, in upper) >= 0)
         break;
       Array.Clear(row);
-      codec.DecodeRow(in key, it.CurrentValue, row, transaction);
+      codec.DecodeRow(in key, it.CurrentValue, row, transaction, virtuals: virtuals);
       if ((++part.Rows & 0xFFF) == 0)
         interruption.Check();
       for (var c = 0; c < width; ++c)

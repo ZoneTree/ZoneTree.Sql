@@ -91,7 +91,7 @@ internal static class ParallelScan
       {
         case TableScanOp scan:
           return scan;
-        case FilterOp or ProjectOp or TrimOp:
+        case FilterOp or ProjectOp or TrimOp or VirtualColumnOp:
           op = op.Children.Single();
           continue;
         case HashJoinOp { Kind: Parsing.JoinKind.Inner or Parsing.JoinKind.Left } join:

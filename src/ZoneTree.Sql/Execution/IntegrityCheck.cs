@@ -35,6 +35,15 @@ internal static class IntegrityCheck
     {
       table.RequireVisible(tx.SnapshotTimestamp);
       var codec = new TableCodec(table);
+      VirtualColumns virtuals = null;
+      if (table.HasVirtualColumns)
+      {
+        var required = TableCodec.IndexedOrdinalsOf(table);
+        foreach (var column in table.Columns)
+          if (column.NotNull)
+            required[column.Ordinal] = true;
+        virtuals = VirtualColumns.ForRead(table, catalog, required);
+      }
       var row = new SqlValue[codec.RowWidth];
       var expected = table.Indexes.ToDictionary(i => i, _ => 0L);
       var chunkKeys = new KeyBuilder();
@@ -60,7 +69,7 @@ internal static class IntegrityCheck
           {
             Array.Clear(row);
             // The index checks read the indexed values; the chunks of every value are checked below.
-            codec.DecodeRow(in key, value, row, tx, referenceUnindexed: true);
+            codec.DecodeRow(in key, value, row, tx, referenceUnindexed: true, virtuals: virtuals);
           }
           catch (Exception e)
           {

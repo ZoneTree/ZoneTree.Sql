@@ -48,6 +48,8 @@ internal sealed class IndexJoinOp : Operator
 
   readonly bool covering;
 
+  readonly VirtualColumns virtuals;
+
   readonly SqlType[] innerTypes;
 
   TableCodec codec;
@@ -82,7 +84,8 @@ internal sealed class IndexJoinOp : Operator
   /// <param name="filter">The inner table's own conditions, over its rows, or null.</param>
   /// <param name="needed">Inner columns read by the plan, including filters and join keys.</param>
   /// <param name="covering">The index entry supplies all needed columns.</param>
-  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter, bool[] needed, bool covering)
+  /// <param name="virtuals">Virtual outputs needed from the inner row, if any.</param>
+  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter, bool[] needed, bool covering, VirtualColumns virtuals)
   {
     this.outer = outer;
     this.table = table;
@@ -98,7 +101,8 @@ internal sealed class IndexJoinOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     innerTypes = [.. types];
-    innerNeeded = needed;
+    this.virtuals = virtuals;
+    innerNeeded = virtuals?.Inputs ?? needed;
     this.covering = covering;
     Types = [.. outer.Types, .. innerTypes];
     // Chained joins keep their input ordinals. Copy only populated slots,
@@ -108,9 +112,9 @@ internal sealed class IndexJoinOp : Operator
       outerNeeded.CopyTo(outputNeeded, 0);
     else
       Array.Fill(outputNeeded, true, 0, outerWidth);
-    innerNeeded.CopyTo(outputNeeded, outerWidth);
+    needed.CopyTo(outputNeeded, outerWidth);
     outerColumns = Enumerable.Range(0, outerWidth).Where(c => outputNeeded[c]).ToArray();
-    innerColumns = Enumerable.Range(0, innerTypes.Length).Where(c => innerNeeded[c]).ToArray();
+    innerColumns = Enumerable.Range(0, innerTypes.Length).Where(c => needed[c]).ToArray();
   }
 
   public override bool[] Needed => countBatch == null ? outputNeeded : [];
@@ -307,6 +311,7 @@ internal sealed class IndexJoinOp : Operator
     if (m == 0)
       return;
     inner.Count = m;
+    virtuals?.Evaluate(inner, context);
     Vector mask = filter?.Evaluate(inner, context);
     var output = RentJoinOutput(free, m);
     var n = 0;

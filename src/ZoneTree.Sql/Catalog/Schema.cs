@@ -166,6 +166,8 @@ internal sealed class ColumnDef
 
   public bool GeneratedStored { get; set; }
 
+  public bool IsVirtual => Generated != null && !GeneratedStored;
+
   public string GeneratedSql { get; set; }
 
   public bool IsPrimaryKey => PrimaryKeyPosition >= 0;
@@ -376,6 +378,8 @@ internal sealed class TableDef
 
   public int ColumnCount => Columns.Length;
 
+  public bool HasVirtualColumns { get; private set; }
+
   public ColumnDef FindColumn(string name)
   {
     foreach (var c in Columns)
@@ -402,7 +406,8 @@ internal sealed class TableDef
     var keyPositions = KeyPositions();
     foreach (var c in Columns)
     {
-      // Generated columns, virtual ones included, are computed on write and stored.
+      if (c.IsVirtual)
+        continue;
       var keyPos = keyPositions[c.Ordinal];
       if (keyPos >= 0 && Key[keyPos].Collation == Collation.Binary)
         continue;
@@ -430,6 +435,7 @@ internal sealed class TableDef
   public void BuildDerived(int version)
   {
     Layout = Layouts[version];
+    HasVirtualColumns = Array.Exists(Columns, static c => c.IsVirtual);
     KeyPositionOfOrdinal = KeyPositions();
     LayoutPositionOfOrdinal = new int[Columns.Length];
     Array.Fill(LayoutPositionOfOrdinal, -1);

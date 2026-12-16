@@ -286,7 +286,12 @@ bytes   variable-width data: inline values, and the descriptors of out-of-row va
 - **Variable width:** `TEXT` (UTF-8), `BLOB`, `JSON`.
 - **Byte order:** little-endian, read unaligned with `BinaryPrimitives`.
 - **A row is never empty:** the header is always present.
-- **Not stored:** key columns, and virtual generated columns.
+- **Generated columns** default to `VIRTUAL`. Reads compute the requested expressions in dependency
+  order. A base row contains only the `STORED` results. A covering index can supply an indexed virtual
+  value directly. Writes compute values needed for stored expressions, indexes, constraints,
+  `RETURNING`, upserts and triggers. A trigger can inspect the complete row.
+- A key column with a binary collation lives in the key alone. Other collations also keep the
+  original value in the row.
 - **Schema versions:**
   - `ADD COLUMN` with a constant default creates a new layout version, and older rows read the default.
   - `DROP COLUMN` creates a layout without the column, and older rows skip it.
@@ -555,7 +560,9 @@ and `SET DEFAULT` still run during the modifying statement.
   transactional: `CREATE TABLE` inside a rolled-back transaction leaves nothing behind.
 - **`CREATE INDEX`** fills the index inside the DDL transaction, under the exclusive lock. It uses `Snapshot`
   isolation: the lock keeps writers out, so no read set is needed. The index becomes usable at commit.
-- **`ADD COLUMN`** changes only the catalog: a new layout version.
+- **`ADD COLUMN`** creates a layout version. An unconstrained virtual column needs no backfill.
+  New constraints can require checking existing rows. Adding a stored generated column writes its
+  computed value to those rows.
 - **`DROP COLUMN`** fails while an index, constraint, view or trigger uses the column, as in SQLite.
   Otherwise it changes only the catalog.
 - **Online index builds,** which do not block writers, are tier 3.

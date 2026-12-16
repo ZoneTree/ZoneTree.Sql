@@ -547,6 +547,10 @@ internal static class CatalogStore
         column.NotNullAction = (ConflictAction)r.ReadByte();
     }
     t.BuildDerived(current);
+    // Older layouts included virtual values. Keep those layouts for decoding
+    // existing rows and derive the same compact layout on every reopen.
+    if (t.HasVirtualColumns && t.Columns.Any(c => c.IsVirtual && t.LayoutPositionOfOrdinal[c.Ordinal] >= 0))
+      t.BuildLayout(t.Layouts.Keys.Max() + 1);
     return t;
   }
 }

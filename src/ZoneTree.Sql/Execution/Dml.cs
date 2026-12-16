@@ -117,6 +117,8 @@ internal sealed class DmlExecutor
 
   TableWriter writer;
 
+  VirtualColumns refreshColumns;
+
   DataChunk tableChunk;
 
   SqlValue[] row;
@@ -385,6 +387,7 @@ internal sealed class DmlExecutor
     if (writer == null || writer.Table != table)
     {
       writer = new TableWriter(database, table);
+      refreshColumns = null;
       row = new SqlValue[writer.Codec.RowWidth];
       oldRow = new SqlValue[writer.Codec.RowWidth];
       upsertRow = null;
@@ -593,15 +596,21 @@ internal sealed class DmlExecutor
   }
 
   // The new layout reads old rows with the column's default. Check that
-  // image before publishing the schema. Only generated values need a write.
+  // image before publishing the schema. Only stored generated values need a write.
   public void ValidateAddedColumn(TableDef table, Planner planner, ExecContext context)
   {
     var w = Writer(table);
     var tx = context.Transaction;
     var column = table.Columns[^1];
     var (checks, names) = planner.CompileChecks(table);
-    var generated = column.Generated == null ? null :
+    var generated = !column.GeneratedStored ? null :
         planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
+    var required = planner.WriteColumns(table, null);
+    if (required != null && column.GeneratedStored)
+      foreach (var node in SqlNodes.Descendants(column.Generated))
+        if (node is ColumnExpr c && table.FindColumn(c.Column) is { } input)
+          required[input.Ordinal] = true;
+    var virtuals = VirtualColumns.ForWrite(table, database.Catalog, required);
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
     using var it = tx.CreateIterator(false, 64, false);
@@ -615,19 +624,22 @@ internal sealed class DmlExecutor
         break;
       context.CheckCancellation();
       var value = it.CurrentValue;
-      w.Codec.DecodeRow(in key, value, row, tx);
+      w.Codec.DecodeRow(in key, value, row, tx, virtuals: virtuals);
       if (generated != null)
       {
         row.CopyTo(oldRow, 0);
         ComputeGenerated(generated, row, context);
       }
       ValidateRow(row, checks, names, ConflictAction.Abort, context);
-      if (generated != null)
+      if (column.IsVirtual && table.ForeignKeys.Count > 0)
       {
-        if (table.ForeignKeys.Count > 0)
-          Keys(context, table)?.CheckParents(table, row, context, oldRow);
-        w.Update(tx, in key, value, oldRow, row, ConflictAction.Abort, null);
+        row.CopyTo(oldRow, 0);
+        oldRow[column.Ordinal] = SqlValue.NullOf(column.Type);
       }
+      if (column.Generated != null && table.ForeignKeys.Count > 0)
+        Keys(context, table)?.CheckParents(table, row, context, oldRow);
+      if (generated != null)
+        w.Update(tx, in key, value, oldRow, row, ConflictAction.Abort, null);
     }
   }
 
@@ -837,7 +849,7 @@ internal sealed class DmlExecutor
     if (upsert.DoNothing)
       return true;
     Array.Clear(oldRow);
-    codec.DecodeRow(in existingKey, existingValue, oldRow, tx);
+    codec.DecodeRow(in existingKey, existingValue, oldRow, tx, virtuals: upsert.OldVirtuals);
     // The SET scope: the existing row, then excluded.*: the row that was to be inserted.
     var width = codec.RowWidth;
     var offset = table.Columns.Length + 1;
@@ -1040,7 +1052,9 @@ internal sealed class DmlExecutor
       return false;
     if (TableCodec.HasOutOfRow(value) || !current.AsSpan().SequenceEqual(value))
     {
-      writer.Codec.DecodeRow(in key, current, old, tx);
+      if (writer.Table.HasVirtualColumns)
+        refreshColumns ??= VirtualColumns.ForRead(writer.Table, database.Catalog);
+      writer.Codec.DecodeRow(in key, current, old, tx, virtuals: refreshColumns);
       value = current;
       changed = true;
     }
