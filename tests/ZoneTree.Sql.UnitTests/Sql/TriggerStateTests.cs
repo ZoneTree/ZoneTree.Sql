@@ -148,4 +148,20 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT x FROM t"), Is.EqualTo("1"));
     Assert.That(Query("SELECT * FROM log"), Is.Empty);
   }
+
+  [TestCase("AFTER INSERT", "INSERT OR IGNORE INTO t VALUES (1,1)")]
+  [TestCase("AFTER INSERT", "INSERT INTO t VALUES (1,1)")]
+  [TestCase("BEFORE INSERT", "INSERT INTO t SELECT * FROM t WHERE 0")]
+  [TestCase("AFTER UPDATE OF v", "UPDATE t SET v=7 WHERE 0")]
+  [TestCase("AFTER UPDATE OF v", "INSERT INTO t VALUES (2,1) ON CONFLICT(id) DO UPDATE SET v=excluded.v")]
+  [TestCase("BEFORE DELETE", "DELETE FROM t WHERE 0")]
+  public void BindMatchingTriggerBodiesBeforeLookingForRowsOrConflicts(string action, string sql)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER); INSERT INTO t VALUES(1,1); " +
+         $"CREATE TRIGGER broken {action} ON t BEGIN SELECT wen.id; END");
+    Assert.That(() => Exec(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("wen.id"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|1"));
+    if (action.Contains("UPDATE OF"))
+      Assert.That(Exec("UPDATE t SET id=2"), Is.EqualTo(1));
+  }
 }

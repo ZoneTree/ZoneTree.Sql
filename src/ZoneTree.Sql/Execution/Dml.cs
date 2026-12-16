@@ -173,15 +173,33 @@ internal sealed class DmlExecutor
   /// <summary>The PRAGMA case_sensitive_like the trigger programs were bound with.</summary>
   bool programCaseSensitiveLike;
 
-  /// <summary>Returns the triggers of a table for an event and time, or an empty array.</summary>
-  static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev, List<SetClause> assignments = null)
+  readonly record struct RowTriggers(TriggerProgram[] Before, TriggerProgram[] After)
   {
-    var all = context.Session?.Catalog.TriggersOf(table.ObjectId) ?? [];
-    return all.Length == 0 ? all : Filter(all, time, ev, assignments);
+    public static RowTriggers None => new([], []);
 
-    // Keep the predicate's closure off the common path with no triggers.
-    static TriggerDef[] Filter(TriggerDef[] triggers, TriggerTime time, TriggerEvent ev, List<SetClause> assignments) =>
-        triggers.Where(t => t.Time == time && t.Event == ev && Matches(t.UpdateColumns, assignments)).ToArray();
+    public bool Any => Before.Length != 0 || After.Length != 0;
+  }
+
+  // Bind all applicable programs before scanning or checking conflicts. A malformed
+  // trigger must fail even when no row reaches it. Reuse the programs on every row.
+  TriggerProgram[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev,
+      ConflictAction action = ConflictAction.Default, List<SetClause> assignments = null)
+  {
+    var all = context.Session?.Catalog.TriggersOf(table.ObjectId);
+    if (all == null || all.Length == 0)
+      return [];
+    var count = 0;
+    foreach (var t in all)
+      if (t.Time == time && t.Event == ev && Matches(t.UpdateColumns, assignments))
+        ++count;
+    if (count == 0)
+      return [];
+    var result = new TriggerProgram[count];
+    var i = 0;
+    foreach (var t in all)
+      if (t.Time == time && t.Event == ev && Matches(t.UpdateColumns, assignments))
+        result[i++] = Program(t, table, context, action);
+    return result;
 
     static bool Matches(List<string> names, List<SetClause> assignments)
     {
@@ -264,18 +282,17 @@ internal sealed class DmlExecutor
   /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
   /// the row is skipped.
   /// </summary>
-  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action = ConflictAction.Default)
+  bool Fire(ExecContext context, TriggerProgram[] triggers, SqlValue[] oldRow, SqlValue[] newRow)
   {
     if (triggers.Length == 0)
       return true;
     var active = context.Session.ActiveTriggers ??= [];
-    foreach (var trigger in triggers)
+    foreach (var program in triggers)
     {
+      var trigger = program.Definition;
       // Without recursive triggers a trigger does not fire itself.
       if (active.Contains(trigger))
         continue;
-      // Bound before it counts as active: one that fails to bind marks nothing, and fires once it binds.
-      var program = Program(trigger, table, context, action);
       var row = program.Row;
       var width = row.Columns.Length / 2;
       for (var c = 0; c < width; ++c)
@@ -510,12 +527,12 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     UseView(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
-    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Insert);
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Insert, plan.Action);
     var width = table.Columns.Length;
     void Run(SqlValue[] values)
     {
       CompleteRow(plan, context, values);
-      Fire(context, table, triggers, null, values, plan.Action);
+      Fire(context, triggers, null, values);
       ReturnRow(plan.Returning, result, values, context);
     }
     if (plan.ValuesRows != null)
@@ -544,7 +561,7 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     UseView(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
-    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update, plan.Assignments);
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update, plan.Action, plan.Assignments);
     foreach (var (old, sets) in ReadViewRows(plan.Source, table.Columns.Length, plan.Sets, context))
     {
       var updated = (SqlValue[])old.Clone();
@@ -553,7 +570,7 @@ internal sealed class DmlExecutor
         var ordinal = plan.Sets[i].Ordinal;
         updated[ordinal] = sets[i].IsNull ? SqlValue.NullOf(table.Columns[ordinal].Type) : sets[i];
       }
-      Fire(context, table, triggers, old, updated, plan.Action);
+      Fire(context, triggers, old, updated);
       ReturnRow(plan.Returning, result, updated, context);
     }
     return result;
@@ -567,7 +584,7 @@ internal sealed class DmlExecutor
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Delete);
     foreach (var (old, _) in ReadViewRows(plan.Source, table.Columns.Length, null, context))
     {
-      Fire(context, table, triggers, old, null);
+      Fire(context, triggers, old, null);
       ReturnRow(plan.Returning, result, old, context);
     }
     return result;
@@ -633,6 +650,17 @@ internal sealed class DmlExecutor
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
     var replaced = w.MayReplace(plan.Action) ? ReplacementActions(context, table) : null;
+    var triggers = new RowTriggers(
+        Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert, plan.Action),
+        Triggers(context, table, TriggerTime.After, TriggerEvent.Insert, plan.Action));
+    RowTriggers[] upserts = null;
+    if (plan.Upserts != null && context.Session?.Catalog.TriggersOf(table.ObjectId).Length > 0)
+      for (var i = 0; i < plan.Upserts.Length; ++i)
+        if (plan.Upserts[i].Update is { } update)
+        {
+          var matched = UpdateTriggers(update, context);
+          (upserts ??= new RowTriggers[plan.Upserts.Length])[i] = matched;
+        }
     if (plan.ValuesRows != null)
     {
       // INSERT ... VALUES: each row is evaluated straight into the row buffer.
@@ -641,7 +669,7 @@ internal sealed class DmlExecutor
         for (var i = 0; i < expressions.Length; ++i)
           row[plan.Targets[i]] = expressions[i].EvaluateRow(DataChunk.OneRow, 0, context);
         CompleteRow(plan, context, row);
-        InsertRow(plan, context, row, result, replaced);
+        InsertRow(plan, context, row, result, replaced, triggers, upserts);
       }
       return result;
     }
@@ -672,7 +700,7 @@ internal sealed class DmlExecutor
     foreach (var values in pending)
     {
       CompleteRow(plan, context, values);
-      InsertRow(plan, context, values, result, replaced);
+      InsertRow(plan, context, values, result, replaced, triggers, upserts);
     }
     return result;
   }
@@ -721,13 +749,13 @@ internal sealed class DmlExecutor
   }
 
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
-      Action<SqlValue[], SqlValue[]> replaced)
+      Action<SqlValue[], SqlValue[]> replaced, RowTriggers triggers, RowTriggers[] upserts)
   {
     var table = plan.Table;
     var w = writer;
     var tx = context.Transaction;
     var action = plan.Action;
-    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert);
+    var (before, after) = triggers;
     if (before.Length > 0)
     {
       // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
@@ -743,7 +771,7 @@ internal sealed class DmlExecutor
           preview[table.RowidColumn] = id;
       }
       ComputeGenerated(plan.Generated, preview, context);
-      if (!Fire(context, table, before, null, preview, plan.Action))
+      if (!Fire(context, before, null, preview))
         return;
     }
     if (plan.ReplaceDefaults != null)
@@ -753,8 +781,8 @@ internal sealed class DmlExecutor
     if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
       return;
     if (plan.Upserts != null)
-      foreach (var clause in plan.Upserts)
-        if (TryUpsert(clause, context, values, result))
+      for (var i = 0; i < plan.Upserts.Length; ++i)
+        if (TryUpsert(plan.Upserts[i], context, values, result, upserts?[i] ?? RowTriggers.None))
           return;
     if (!w.Insert(tx, values, action, fresh, replaced))
       return;
@@ -764,16 +792,15 @@ internal sealed class DmlExecutor
     if (table.IsRowidTable)
       context.Session.LastInsertRowid = values[w.Codec.RowidSlot].Int64;
     ReturnRow(plan.Returning, result, values, context);
-    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
-      Fire(context, table, after, null, values, plan.Action);
+      Fire(context, after, null, values);
   }
 
   /// <summary>
   /// INSERT ... ON CONFLICT: when the row conflicts on the target, does nothing or
   /// updates the existing row. Returns true when the upsert handled the row.
   /// </summary>
-  bool TryUpsert(UpsertPlan upsert, ExecContext context, SqlValue[] values, DmlResult result)
+  bool TryUpsert(UpsertPlan upsert, ExecContext context, SqlValue[] values, DmlResult result, RowTriggers triggers)
   {
     var table = writer.Table;
     var w = writer;
@@ -834,7 +861,7 @@ internal sealed class DmlExecutor
     foreach (var (ordinal, value) in upsert.Update.Sets)
       newRow[ordinal] = value.EvaluateRow(scope, 0, context);
     ApplyUpdate(upsert.Update, context, existingKey, existingValue, oldRow, newRow, result,
-        UpdateTriggers(upsert.Update, context), revisit: false);
+        triggers, revisit: false);
     return true;
   }
 
@@ -859,9 +886,9 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── UPDATE ─────────────────────────────
 
-  static (TriggerDef[] Before, TriggerDef[] After) UpdateTriggers(UpdatePlan plan, ExecContext context) =>
-      (Triggers(context, plan.Table, TriggerTime.Before, TriggerEvent.Update, plan.Assignments),
-       Triggers(context, plan.Table, TriggerTime.After, TriggerEvent.Update, plan.Assignments));
+  RowTriggers UpdateTriggers(UpdatePlan plan, ExecContext context) =>
+      new(Triggers(context, plan.Table, TriggerTime.Before, TriggerEvent.Update, plan.Action, plan.Assignments),
+          Triggers(context, plan.Table, TriggerTime.After, TriggerEvent.Update, plan.Action, plan.Assignments));
 
   public DmlResult Update(UpdatePlan plan, ExecContext context, DmlResult result = null)
   {
@@ -876,7 +903,7 @@ internal sealed class DmlExecutor
     var mayReplace = w.MayReplace(plan.Action);
     var replaced = mayReplace ? ReplacementActions(context, table) : null;
     var triggers = UpdateTriggers(plan, context);
-    var hasTriggers = triggers.Before.Length != 0 || triggers.After.Length != 0;
+    var hasTriggers = triggers.Any;
     var revisit = hasTriggers || mayReplace || HasReferentialActions(context, table, TriggerEvent.Update);
     // A trigger can insert a row ahead of a live scan even if SET leaves all keys alone.
     // Finish selecting targets before any trigger runs, including across chunk boundaries.
@@ -1039,7 +1066,7 @@ internal sealed class DmlExecutor
   }
 
   void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result,
-      (TriggerDef[] Before, TriggerDef[] After) triggers, bool revisit, Action<SqlValue[], SqlValue[]> replaced = null)
+      RowTriggers triggers, bool revisit, Action<SqlValue[], SqlValue[]> replaced = null)
   {
     var table = plan.Table;
     if (revisit)
@@ -1069,7 +1096,7 @@ internal sealed class DmlExecutor
       ResolveReferences(context.Transaction, old, updated, null);
     if (before.Length > 0)
     {
-      if (!Fire(context, table, before, old, updated, plan.Action) ||
+      if (!Fire(context, before, old, updated) ||
           !Refresh(context, in key, ref value, old, out var changed))
         return;
       if (changed)
@@ -1108,7 +1135,7 @@ internal sealed class DmlExecutor
       keys.ParentChanged(table, old, updated, context);
     ReturnRow(plan.Returning, result, updated, context);
     if (after.Length > 0)
-      Fire(context, table, after, old, updated, plan.Action);
+      Fire(context, after, old, updated);
   }
 
   // ───────────────────────────── DELETE ─────────────────────────────
@@ -1123,6 +1150,8 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
+    var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
+    var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old)>();
     plan.Source.Open(context);
     try
@@ -1158,8 +1187,6 @@ internal sealed class DmlExecutor
       plan.Source.Close();
     }
     // Deleting after the scan: the scan never meets its own deletions.
-    var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
-    var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     var revisit = before.Length != 0 || after.Length != 0 || HasReferentialActions(context, table, TriggerEvent.Delete);
     foreach (var (key, scanned, old) in targets)
     {
@@ -1171,7 +1198,7 @@ internal sealed class DmlExecutor
         ResolveReferences(tx, old, null, null);
       if (Keys(context, table) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
-      if (before.Length > 0 && (!Fire(context, table, before, old, null) ||
+      if (before.Length > 0 && (!Fire(context, before, old, null) ||
           !Refresh(context, in key, ref value, old, out _)))
         continue;
       w.Delete(tx, in key, value, old);
@@ -1181,7 +1208,7 @@ internal sealed class DmlExecutor
         keys.ParentChanged(table, old, null, context);
       ReturnRow(plan.Returning, result, old, context);
       if (after.Length > 0)
-        Fire(context, table, after, old, null);
+        Fire(context, after, old, null);
     }
     return result;
   }
