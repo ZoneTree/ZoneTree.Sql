@@ -82,6 +82,44 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void SharedCteComputesTheUnionOfReaderInputsOnlyOnce()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; }, deterministic: false);
+    Exec(Readings);
+    Exec("ALTER TABLE readings ADD COLUMN v INTEGER AS(abs(CAST(raw AS INTEGER)))");
+    Assert.That(Query("""
+        WITH q AS (SELECT id,observe(id+1) AS b,v,abs(CAST(raw AS INTEGER)) AS unused FROM readings),
+             first AS (SELECT max(id) AS x FROM q), second AS (SELECT sum(b) AS y FROM q)
+        SELECT x,y FROM first,second
+        """), Is.EqualTo("2|5"));
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("""
+        WITH q AS (SELECT * FROM readings)
+        SELECT a.id,b.raw FROM q a JOIN q b ON a.id=b.id ORDER BY a.id
+        """), Is.EqualTo("1|-9223372036854775808\n2|2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("""
+        WITH q AS (SELECT * FROM readings) SELECT (SELECT max(id) FROM q),(SELECT max(v) FROM q)
+        """));
+  }
+
+  [Test]
+  public void WindowLimitAndAssignmentSubqueriesContributeTheirCteInputs()
+  {
+    Exec(Readings);
+    Exec("ALTER TABLE readings ADD COLUMN v INTEGER AS(abs(CAST(raw AS INTEGER)))");
+    const string source = "WITH q AS (SELECT id,id+5 AS n,id+2 AS k,v FROM readings) ";
+    Assert.That(Query(source + """
+        SELECT id,lead(id,1,(SELECT max(n) FROM q)) OVER(ORDER BY id)
+        FROM q ORDER BY id LIMIT (SELECT max(k) FROM q)
+        """), Is.EqualTo("1|2\n2|7"));
+    Assert.That(Query(source + """
+        UPDATE readings SET raw=CAST((SELECT max(n) FROM q) AS TEXT)
+        WHERE id IN (SELECT id FROM q) RETURNING raw,(SELECT max(k) FROM q)
+        """), Is.EqualTo("7|4\n7|4"));
+  }
+
+  [Test]
   public void ProjectionKeepsSharedCteReadersAndApplicationFunctions()
   {
     Exec(Seed);

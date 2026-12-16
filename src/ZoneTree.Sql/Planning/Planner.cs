@@ -296,9 +296,8 @@ internal sealed partial class Planner
       case LogicalFilter f:
         {
           var r = new HashSet<int>(required);
-          ColumnsWithOuter(f.Predicate, r);
+          RequireInputs(f.Predicate, r);
           Require(f.Input, r);
-          RequireSubqueries(f.Predicate);
           break;
         }
       case LogicalProject p:
@@ -323,8 +322,7 @@ internal sealed partial class Planner
                 continue;
               }
             }
-            ColumnsWithOuter(e, r);
-            RequireSubqueries(e);
+            RequireInputs(e, r);
           }
           if (unused != null)
             (unusedOutputs ??= [])[p] = unused;
@@ -341,8 +339,7 @@ internal sealed partial class Planner
             outputs.UnionWith(required);
           }
           var all = new HashSet<int>(required);
-          ColumnsWithOuter(j.Condition, all);
-          RequireSubqueries(j.Condition);
+          RequireInputs(j.Condition, all);
           var width = j.Left.Columns.Count;
           if (IsLateral(j.Right))
             all.UnionWith(LateralReferences(j.Right));
@@ -354,12 +351,9 @@ internal sealed partial class Planner
         {
           var r = new HashSet<int>();
           foreach (var g in a.GroupBy)
-            ColumnsWithOuter(g, r);
+            RequireInputs(g, r);
           foreach (var agg in a.Aggregates)
-          {
-            ColumnsWithOuter(agg, r);
-            RequireSubqueries(agg);
-          }
+            RequireInputs(agg, r);
           Require(a.Input, r);
           break;
         }
@@ -367,11 +361,13 @@ internal sealed partial class Planner
         {
           var r = new HashSet<int>(required);
           foreach (var k in s.Keys)
-            ColumnsWithOuter(k.Expression, r);
+            RequireInputs(k.Expression, r);
           Require(s.Input, r);
           break;
         }
       case LogicalLimit l:
+        RequireSubqueries(l.Limit);
+        RequireSubqueries(l.Offset);
         Require(l.Input, required);
         break;
       case LogicalWindow w:
@@ -380,8 +376,9 @@ internal sealed partial class Planner
           var r = new HashSet<int>(required.Where(i => i < width));
           foreach (var window in w.Windows)
           {
-            foreach (var e in window.Children)
-              ColumnsWithOuter(e, r);
+            RequireInputs(window, r);
+            RequireSubqueries(window.Frame.StartOffset);
+            RequireSubqueries(window.Frame.EndOffset);
           }
           Require(w.Input, r);
           break;
@@ -405,7 +402,7 @@ internal sealed partial class Planner
         }
         break;
       case LogicalCteRef c:
-        RequireCte(c.Cte, required);
+        RequireCte(c, required);
         break;
       case LogicalJsonEach je:
         je.Arguments.ForEach(RequireSubqueries);
@@ -448,27 +445,59 @@ internal sealed partial class Planner
     return result;
   }
 
-  readonly HashSet<CteDefinition> requiredCtes = [];
+  Dictionary<CteDefinition, (HashSet<LogicalCteRef> Readers, HashSet<int> Columns)> requiredCtes;
 
-  void RequireCte(CteDefinition cte, HashSet<int> required)
+  void RequireCte(LogicalCteRef reference, HashSet<int> required)
   {
-    if (!requiredCtes.Add(cte))
+    var cte = reference.Cte;
+    requiredCtes ??= [];
+    var seen = requiredCtes.TryGetValue(cte, out var pending);
+    if (seen && pending.Readers == null)
       return;
+    // Analyze a shared definition once, after all readers have contributed.
+    // If a reader is only planned at runtime, leave the plan unpruned.
+    if (!cte.Recursive && cte.Readers > 1 && required.Count < cte.Columns.Count)
+    {
+      if (!seen)
+        requiredCtes[cte] = pending = ([], []);
+      pending.Readers.Add(reference);
+      pending.Columns.UnionWith(required);
+      if (pending.Readers.Count < cte.Readers && pending.Columns.Count < cte.Columns.Count)
+        return;
+      required = pending.Columns;
+    }
+    requiredCtes[cte] = default;
     if (cte.Initial != null)
+    {
       Require(cte.Initial, AllColumns(cte.Initial));
-    // Other readers can consume different columns of the same materialized rows.
+      RequireSubqueries(cte.RecursiveLimit);
+      RequireSubqueries(cte.RecursiveOffset);
+    }
     if (cte.Plan != null)
-      Require(cte.Plan, !cte.Recursive && cte.Readers == 1 ? required : AllColumns(cte.Plan));
+      Require(cte.Plan, cte.Recursive ? AllColumns(cte.Plan) : required);
   }
 
-  void RequireSubqueries(BoundExpr e)
+  void RequireSubqueries(BoundExpr e) => RequireInputs(e, null);
+
+  // Collect input slots and visit nested readers in the same expression walk.
+  void RequireInputs(BoundExpr e, HashSet<int> columns)
   {
-    BoundExprs.Any(e, x =>
+    if (e == null)
+      return;
+    SqlDepth.EnsureStack();
+    if (e is BoundColumn column)
     {
-      if (x is BoundSubquery s)
-        Require(s.Plan, AllColumns(s.Plan));
-      return false;
-    });
+      columns?.Add(column.Index);
+      return;
+    }
+    if (e is BoundSubquery s)
+    {
+      if (columns != null && s.Correlated)
+        OuterReferences(s.Plan, 1, columns);
+      Require(s.Plan, AllColumns(s.Plan));
+    }
+    foreach (var child in e.Children)
+      RequireInputs(child, columns);
   }
 
   /// <summary>
@@ -2279,10 +2308,10 @@ internal sealed partial class Planner
       foreach (var column in table.Columns)
         if (column.IsVirtual && !required[column.Ordinal])
           columns.Remove(column.Ordinal);
-      if (update != null)
-        foreach (var set in update.Sets)
-          ColumnsWithOuter(set.Value, columns);
     }
+    if (update != null)
+      foreach (var set in update.Sets)
+        RequireInputs(set.Value, required == null ? null : columns);
     Require(source, columns);
   }
 
@@ -2292,14 +2321,10 @@ internal sealed partial class Planner
       return null;
     // RETURNING sees only the final row. An old value or a rejected insert
     // candidate may not even have a valid result for the same expression.
-    VirtualColumns extra = null;
-    if (required != null)
-    {
-      var read = new HashSet<int>();
-      foreach (var e in returning.Expressions)
-        ColumnsWithOuter(e, read);
-      extra = VirtualColumns.Additional(table, catalog, read, required);
-    }
+    var read = required == null ? null : new HashSet<int>();
+    foreach (var e in returning.Expressions)
+      RequireInputs(e, read);
+    var extra = read == null ? null : VirtualColumns.Additional(table, catalog, read, required);
     return new ReturningPlan
     {
       Virtuals = extra,
@@ -2344,15 +2369,17 @@ internal sealed partial class Planner
     {
       var clause = i.Upserts[n];
       VirtualRowPair whereInputs = null, setInputs = null;
-      if (!clause.DoNothing && required != null)
+      if (!clause.DoNothing)
       {
-        var read = new HashSet<int>();
-        ColumnsWithOuter(clause.Where, read);
-        whereInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
-        read.Clear();
+        var read = required == null ? null : new HashSet<int>();
+        RequireInputs(clause.Where, read);
+        if (read != null)
+          whereInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
+        read?.Clear();
         foreach (var set in clause.Sets)
-          ColumnsWithOuter(set.Value, read);
-        setInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
+          RequireInputs(set.Value, read);
+        if (read != null)
+          setInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
       }
       upserts[n] = new UpsertPlan
       {
