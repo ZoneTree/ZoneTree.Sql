@@ -36,7 +36,7 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   [TestCase("1994-04-16 05:00:00 -05:15", "1994-04-16 10:15:00")]
   [TestCase("1994-04-16 05:00:00     z", "1994-04-16 05:00:00")]
   [TestCase("2024-12-31 23:59:59.9999999999999", "2024-12-31 23:59:59")]
-  [TestCase("2024-02-31", "2024-03-02 00:00:00")]
+  [TestCase("2024-02-29T12:00Z", "2024-02-29 12:00:00")]
   [TestCase("2000-01-01 12:00:00.", "NULL")]
   [TestCase("2000-01-01 12:00:00+15:30", "NULL")]
   [TestCase("24:00:00", "2000-01-02 00:00:00")]
@@ -44,6 +44,19 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   [TestCase("0000-02-29", "0000-02-29 00:00:00")]
   public void DateFunctionsParseCalendarAndClockText(string input, string expected) =>
       Assert.That(Query("SELECT datetime(?1)", input), Is.EqualTo(expected));
+
+  [TestCase("2024-02-31")]
+  [TestCase("2023-02-29 12:00:00")]
+  [TestCase("1900-02-29")]
+  [TestCase("2024-04-31T12:00Z")]
+  [TestCase("2000-01-01T")]
+  [TestCase("2000-01-01TT12:00")]
+  [TestCase("2000-01-01 T T 12:00")]
+  public void InvalidDatesCannotBeNormalizedByParsingOrModifiers(string input)
+  {
+    Assert.That(Query("SELECT date(?1),datetime(?1,'+1 day'),julianday(?1),unixepoch(?1)", input),
+        Is.EqualTo("NULL|NULL|NULL|NULL"));
+  }
 
   [Test]
   public void ClockModifiersCanSpanAFullDay()

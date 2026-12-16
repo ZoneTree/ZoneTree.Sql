@@ -392,8 +392,7 @@ internal static class DateTimeFunctions
     return true;
   }
 
-  // SQLite date functions normalize a calendar day up to 31 and accept a
-  // sequence of spaces and T separators. Stored TIMESTAMPs use the strict parser.
+  // Validate calendar input before applying any explicit date modifiers.
   static bool TryParseText(ReadOnlySpan<char> text, out DateTime value, out int yearOffset)
   {
     value = default;
@@ -409,17 +408,18 @@ internal static class DateTimeFunctions
         year = -year;
       var month = Pair(text[5..]);
       var day = Pair(text[8..]);
-      if (year < -4713 || month is < 1 or > 12 || day is < 1 or > 31)
-        return false;
       yearOffset = year <= 0 ? CycleYears : 0;
-      value = new DateTime(year + yearOffset, month, 1).AddDays(day - 1);
-      text = text[10..];
-      if (!text.IsEmpty && text[0] != 'T' && !char.IsWhiteSpace(text[0]))
+      if (year < -4713 || month is < 1 or > 12 || day < 1 || day > DateTime.DaysInMonth(year + yearOffset, month))
         return false;
-      while (!text.IsEmpty && (text[0] == 'T' || char.IsWhiteSpace(text[0])))
-        text = text[1..];
+      value = new DateTime(year + yearOffset, month, day);
+      text = text[10..];
       if (text.IsEmpty)
         return true;
+      if (text[0] != 'T' && !char.IsWhiteSpace(text[0]))
+        return false;
+      text = text.TrimStart();
+      if (text.StartsWith("T"))
+        text = text[1..].TrimStart();
     }
     else if (!negative)
       value = new DateTime(2000, 1, 1);
