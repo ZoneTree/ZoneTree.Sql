@@ -150,6 +150,7 @@ internal static class SqlTypes
       case "TINYTEXT":
       case "MEDIUMTEXT":
       case "LONGTEXT":
+      case "BLOB SUB_TYPE TEXT":
       case "NCLOB":
       case "VARYING CHARACTER":
       case "NATIVE CHARACTER":

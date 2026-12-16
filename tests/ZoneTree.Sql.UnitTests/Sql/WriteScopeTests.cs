@@ -110,25 +110,33 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [TestCase("UPDATE t SET x=abs(x), X=7")]
-  [TestCase("UPDATE t SET (x,rowid)=(2,3), id=1")]
-  [TestCase("UPDATE t SET (x,X)=(1,2) WHERE 0")]
-  [TestCase("UPDATE t SET x=1, x=v FROM (SELECT 7 AS v)")]
-  [TestCase("INSERT INTO t VALUES(1,7) ON CONFLICT(id) DO UPDATE SET x=1,x=excluded.x")]
-  [TestCase("INSERT INTO t VALUES(2,7) ON CONFLICT(id) DO UPDATE SET rowid=3,oid=4")]
-  public void DuplicateAssignmentsFailBeforeWriting(string sql)
+  [TestCase("UPDATE t SET (x,rowid)=(abs(x),abs(x)), id=1,x=7")]
+  [TestCase("UPDATE t SET (x,X)=(abs(x),7)")]
+  [TestCase("UPDATE t SET x=abs(t.x), x=v FROM (SELECT 7 AS v)")]
+  [TestCase("INSERT INTO t VALUES(1,7) ON CONFLICT(id) DO UPDATE SET x=abs(x),x=excluded.x")]
+  public void OnlyTheLastAssignmentToEachPhysicalColumnRuns(string sql)
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,-9223372036854775808)");
-    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
-    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error));
-    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|-9223372036854775808"));
+    Assert.That(Exec(sql), Is.EqualTo(1));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|7"));
   }
 
   [Test]
-  public void OnlyAliasesOfTheSamePhysicalColumnConflict()
+  public void RepeatedAssignmentsValidateNamesAndUseTheOriginalRow()
+  {
+    Exec("CREATE TABLE t(x INTEGER,y INTEGER); INSERT INTO t VALUES(1,2); CREATE TABLE log(n INTEGER); " +
+         "CREATE TRIGGER tr AFTER UPDATE OF x ON t BEGIN INSERT INTO log VALUES(NEW.x); END");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=missing,x=2"));
+    Exec("UPDATE t SET x=3, y=x, x=4, x=y+3");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("5|1"));
+    Assert.That(Query("SELECT * FROM log"), Is.EqualTo("5"));
+  }
+
+  [Test]
+  public void ShadowedRowidIsSeparateFromRepeatedHiddenRowidAliases()
   {
     Exec("CREATE TABLE t(rowid INTEGER, x INTEGER); INSERT INTO t VALUES(1,2)");
-    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET oid=3, _rowid_=4"));
-    Exec("UPDATE t SET (rowid,oid)=(5,6), x=7");
+    Exec("UPDATE t SET (rowid,oid)=(5,3), _rowid_=6, x=7");
     Assert.That(Query("SELECT rowid,oid,x FROM t"), Is.EqualTo("5|6|7"));
   }
 

@@ -49,7 +49,6 @@ when porting queries or [importing a dump](compatibility.md).
 
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
-| Multiple assignments to one column in `SET` | The last assignment wins | A binding error before any write, including in `UPDATE FROM` and UPSERT. Aliases of the same physical key count as one column. |
 | Repeated names in `JOIN ... USING(k,K)` | Accepts the repeated key | A binding error. List each key once. Names are compared case-insensitively. |
 | A subquery in `UPDATE ... SET` or `WHERE` that reads the updated table | Each row sees the rows updated before it | Every row sees the table as the statement began, as in PostgreSQL |
 | An interrupted `INSERT`, `UPDATE` or `DELETE` in an explicit transaction | Rolls the whole transaction back | Undoes the statement only, as any failed statement; the transaction stays open |

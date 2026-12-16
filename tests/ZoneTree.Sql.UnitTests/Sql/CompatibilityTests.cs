@@ -19,7 +19,7 @@ public sealed class CompatibilityTests : SqlTestBase
   {
     Check("text", "'café'", "NTEXT", "VARCHAR2(42)", "NVARCHAR2", "NCLOB", "CHARACTER VARYING(3)",
         "NATIONAL CHARACTER", "national char(5)", "NATIONAL VARCHAR", "NATIONAL CHARACTER VARYING",
-        "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT");
+        "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "BLOB SUB_TYPE TEXT");
     Check("blob", "X'01F0'", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW(3)", "LONG RAW", "IMAGE");
     Check("real", "1.25", "FLOAT4", "float8", "double precision");
     Check("decimal", "42", "number(12)", "NUMBER(18, 3)");
@@ -47,6 +47,7 @@ public sealed class CompatibilityTests : SqlTestBase
   [TestCase("TIMESTAMP WITH TIME ZONE")]
   [TestCase("INTEGER MISSPELLED")]
   [TestCase("TEXT SURPRISE")]
+  [TestCase("BLOB SUB_TYPE UNKNOWN")]
   [TestCase("DATETIME2(-1)")]
   [TestCase("DATETIME2(8)")]
   [TestCase("DateTime64(9)")]

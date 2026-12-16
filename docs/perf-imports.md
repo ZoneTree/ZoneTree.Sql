@@ -210,7 +210,7 @@ during import.
 
 | Source | Preparation |
 | --- | --- |
-| [Sakila, Bradley Grant](https://github.com/bradleygrant/sakila-sqlite3) ([license](https://github.com/bradleygrant/sakila-sqlite3/blob/main/LICENSE)) | Export with `sqlite3 .dump`. Declare both film descriptions as `TEXT` in place of `BLOB SUB_TYPE TEXT`. Compare the text column `cu.active` with `'1'` in the `customer_list` view. |
+| [Sakila, Bradley Grant](https://github.com/bradleygrant/sakila-sqlite3) ([license](https://github.com/bradleygrant/sakila-sqlite3/blob/main/LICENSE)) | Export with `sqlite3 .dump`. Keep both `BLOB SUB_TYPE TEXT` declarations. Compare the text column `cu.active` with `'1'` in the `customer_list` view. |
 | [Northwind, JP White](https://github.com/jpwhite3/northwind-SQLite3) ([license](https://github.com/jpwhite3/northwind-SQLite3/blob/main/LICENSE)) | Export the 13 user tables and their data with Python's `sqlite3.Connection.iterdump()`. Omit the 17 views and the `sqlite_sequence` restoration block. |
 | [Employees, siara-cc](https://github.com/siara-cc/employee_db) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) | Decompress and export with `sqlite3 .dump`. Single-quote the gender literals in the `CHECK` constraint and declare `salaries.salary` as `INTEGER`. All 2_844_047 salaries are integers. The `DATE` columns are unchanged. |
 

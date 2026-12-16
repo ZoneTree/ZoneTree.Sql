@@ -9,6 +9,7 @@ value still fails. For a column declared as bare `NUMBER`, choose a
 | Source | What can stay in the SQL |
 | --- | --- |
 | SQLite | `unistr(...)` text literals and the AUTOINCREMENT restoration block |
+| Firebird | `BLOB SUB_TYPE TEXT` |
 | Oracle | `NUMBER`, `VARCHAR2`, `NVARCHAR2`, `NCLOB`, `RAW`, `LONG RAW`, `NVL` |
 | SQL Server | `NTEXT`, `IMAGE`, `DATETIME2`, `SMALLDATETIME`, `REPLICATE` |
 | MySQL | Text and blob size variants, `IF`, `LCASE`, `UCASE`, `REPEAT` |
@@ -35,6 +36,14 @@ Expect `ok` from the integrity check and no rows from the foreign key check.
 Compare table counts with the source. Keep the dump's transaction boundaries
 and its `sqlite_sequence` block, even when an AUTOINCREMENT table is empty.
 
+## Repeated UPDATE assignments
+
+When `SET` names a column more than once, the last assignment wins.
+For example, `UPDATE t SET x=3, x=4, x=5` stores `5`. ZoneTree.Sql validates
+all assignments and evaluates only the surviving expressions against the
+original row. This also applies to `UPDATE FROM`, UPSERT and aliases of
+the same rowid.
+
 ## Type names
 
 These names work in column declarations and `CAST`. The catalog keeps the
@@ -54,6 +63,7 @@ stored expressions and dumps for unsupported type names before reuse.
 | `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. Lengths such as `NVARCHAR2(100)` are advisory. |
 | `CHARACTER VARYING`, `NATIONAL CHARACTER`, `NATIONAL CHAR`, `NATIONAL VARCHAR`, `NATIONAL CHARACTER VARYING`, `NATIONAL CHAR VARYING` | `TEXT` | No fixed-width padding. |
 | `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT` | `TEXT` | All use the same text representation. |
+| `BLOB SUB_TYPE TEXT` | `TEXT` | Stores UTF-8 text, including Sakila film descriptions. Plain `BLOB` keeps its binary type. |
 | `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `BYTEA`, `RAW`, `LONG RAW`, `IMAGE` | `BLOB` | Use binary parameters or literals such as `X'00FF'`. Writing text requires an explicit `CAST(value AS BLOB)` to store the UTF-8 bytes. A type alias does not decode a vendor's binary literal syntax. |
 | `FLOAT4`, `FLOAT8` | `REAL` | Both use 64-bit floating point. No rounding to 32 bits. |
 | `NUMBER` column | `INTEGER`, `REAL` or `DECIMAL` | Requires `PRAGMA number_type` or an explicit column type. |
