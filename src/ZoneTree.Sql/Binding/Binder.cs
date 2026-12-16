@@ -3385,7 +3385,7 @@ internal sealed class Binder
 
   List<(int, BoundExpr)> BindSets(List<SetClause> sets, TableDef table, Scope scope)
   {
-    var result = new List<(int, BoundExpr)>();
+    var result = new List<(int, BoundExpr)>(sets.Count);
     foreach (var set in sets)
     {
       if (set.Columns.Count != 1)
@@ -3399,6 +3399,26 @@ internal sealed class Binder
         throw ZoneTreeSqlException.Error($"{set.Columns.Count} columns assigned {(set.Value is RowValueExpr r ? r.Items.Count : 1)} values");
       }
       result.Add(BindSet(set.Columns[0], set.Value, table, scope));
+    }
+    if (result.Count > 1)
+    {
+      // Validate every expression, but evaluate only the last assignment to each physical column.
+      // Compact backwards in place, keeping the order of the surviving assignments.
+      var width = table.Columns.Length + 1;
+      Span<bool> seen = width <= 256 ? stackalloc bool[width] : new bool[width];
+      seen.Clear();
+      var start = result.Count;
+      for (var i = result.Count - 1; i >= 0; --i)
+      {
+        var assignment = result[i];
+        if (seen[assignment.Item1])
+          continue;
+        seen[assignment.Item1] = true;
+        if (--start != i)
+          result[start] = assignment;
+      }
+      if (start != 0)
+        result.RemoveRange(0, start);
     }
     return result;
   }

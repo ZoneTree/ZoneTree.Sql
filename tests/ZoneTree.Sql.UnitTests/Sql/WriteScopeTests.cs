@@ -108,4 +108,16 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("WITH u AS (SELECT k FROM main.u) SELECT count(*) FROM u"), Is.EqualTo("3"));
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("3"));
   }
+
+  [TestCase("UPDATE t SET x=abs(x), X=7")]
+  [TestCase("UPDATE t SET (x,rowid)=(abs(x),abs(x)), id=1,x=7")]
+  [TestCase("UPDATE t SET x=abs(t.x), x=v FROM (SELECT 7 AS v)")]
+  [TestCase("INSERT INTO t VALUES(1,7) ON CONFLICT(id) DO UPDATE SET x=abs(x),x=excluded.x")]
+  public void OverwrittenAssignmentsAreValidatedButNeverExecuted(string sql)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,-9223372036854775808)");
+    Assert.That(Exec(sql), Is.EqualTo(1));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|7"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=missing,x=2"));
+  }
 }
