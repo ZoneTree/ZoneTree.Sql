@@ -2139,7 +2139,7 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (ColumnDef Column, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool[] required = null)
+  (ColumnDef Column, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool[] required = null)
   {
     if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
@@ -2147,10 +2147,20 @@ internal sealed partial class Planner
     return ExpressionCompiler.CompileGenerated(table, ordered);
   }
 
+  // Backfill just the added column. Existing STORED values are inputs, even
+  // if the function used to produce them has since been replaced.
+  internal (ColumnDef Column, VExpr Value)[] CompileAddedColumn(TableDef table)
+  {
+    var required = new bool[table.ColumnCount];
+    required[^1] = true;
+    var bound = BindGenerated(catalog, table, required: required, added: table.Columns[^1]);
+    return ExpressionCompiler.CompileGenerated(table, bound);
+  }
+
   // Bind in dependency order. A read stops at stored columns. A write also
   // follows dependencies of stored expressions and tracks moving index keys.
   internal static BoundGenerated[] BindGenerated(CatalogSnapshot catalog, TableDef table,
-      HashSet<int> updated = null, bool[] required = null, bool reading = false)
+      HashSet<int> updated = null, bool[] required = null, bool reading = false, ColumnDef added = null)
   {
     var binder = new Binder(catalog, table.Sql, null, false);
     var ordered = new List<BoundGenerated>();
@@ -2186,7 +2196,9 @@ internal sealed partial class Planner
     void Bind(ColumnDef column)
     {
       var i = column.Ordinal;
-      if (column.Generated == null || reading && column.GeneratedStored || state[i] == bound)
+      if (column.Generated == null || state[i] == bound)
+        return;
+      if (column.GeneratedStored && (reading || added != null && column != added))
         return;
       SqlDepth.EnsureStack();
       if (state[i] == visiting)

@@ -110,6 +110,21 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void AddingStoredColumnGuardsVirtualInputsAndKeepsExistingStoredValues()
+  {
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+    Exec("""
+        CREATE TABLE t(x INTEGER,v INTEGER AS(abs(x)),s INTEGER AS(adjust(x)) STORED);
+        INSERT INTO t VALUES(-9223372036854775808),(-4),(NULL);
+        """);
+    Database.CreateFunction("adjust", 1, SqlType.Integer, _ => SqlValue.Integer(100));
+    Exec("ALTER TABLE t ADD COLUMN n INTEGER AS(CASE WHEN x<-10 THEN 0 ELSE v-s END) STORED");
+    Assert.That(Query("SELECT s,n FROM t ORDER BY rowid"), Is.EqualTo("-9223372036854775808|0\n-4|8\nNULL|NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN invalid INTEGER AS(v) STORED"));
+    Assert.That(Query("SELECT n FROM t ORDER BY rowid"), Is.EqualTo("0\n8\nNULL"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""

@@ -619,13 +619,8 @@ internal sealed class DmlExecutor
     var tx = context.Transaction;
     var column = table.Columns[^1];
     var (checks, names) = planner.CompileChecks(table);
-    var generated = !column.GeneratedStored ? null :
-        planner.CompileGenerated(table).Where(g => g.Column == column).ToArray();
+    var generated = column.GeneratedStored ? planner.CompileAddedColumn(table) : null;
     var required = Planner.WriteColumns(table);
-    if (required != null && column.GeneratedStored)
-      foreach (var node in SqlNodes.Descendants(column.Generated))
-        if (node is ColumnExpr c && table.FindColumn(c.Column) is { } input)
-          required[input.Ordinal] = true;
     var virtuals = VirtualColumns.ForWrite(table, database.Catalog, required);
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
