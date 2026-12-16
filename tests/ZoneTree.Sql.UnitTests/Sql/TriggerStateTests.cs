@@ -39,6 +39,33 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void SchemaRetryRestoresSessionValuesReadByTheInsert()
+  {
+    using var other = Database.OpenSession();
+    var calls = 0;
+    Database.CreateFunction("rebuild_once", 1, Types.SqlType.Integer, args =>
+    {
+      if (++calls == 1)
+        other.Execute("CREATE INDEX ix ON t(prior)");
+      return args[0];
+    }, deterministic: false);
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, prior INTEGER, total INTEGER);
+        INSERT INTO t VALUES(7,NULL,NULL);
+        CREATE TABLE log(n INTEGER);
+        CREATE TRIGGER ai AFTER INSERT ON t BEGIN
+          INSERT INTO log VALUES(NEW.id);
+          SELECT rebuild_once(NEW.id);
+        END;
+        """);
+    Assert.That(Exec("INSERT INTO t VALUES(10,last_insert_rowid(),total_changes())"), Is.EqualTo(1));
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("SELECT prior,total FROM t WHERE id=10"), Is.EqualTo("7|1"));
+    Assert.That(Query("SELECT n FROM log"), Is.EqualTo("10"));
+    Assert.That(Query("SELECT changes(),total_changes(),last_insert_rowid()"), Is.EqualTo("1|3|10"));
+  }
+
+  [Test]
   public void RetryDoesNotDoubleCountDiscardedTriggerWrites()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,1); " +

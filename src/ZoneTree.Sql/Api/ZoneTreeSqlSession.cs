@@ -2048,8 +2048,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       DeferForeignKeys = retries.DeferForeignKeys;
     var deadline = retries.Resume ? retries.Deadline : DateTime.UtcNow + BusyTimeout;
     var attempt = retries.Resume ? retries.Attempts : 0;
-    var totalBefore = TotalChanges;
-    var rowidBefore = LastInsertRowid;
+    var before = (TotalChanges, LastInsertRowid);
     retries = default;
     while (true)
     {
@@ -2082,6 +2081,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
         {
           tx.Rollback();
         }
+        catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Schema)
+        {
+          // The statement retries this attempt after rebuilding its plan.
+          tx.Rollback();
+          (TotalChanges, LastInsertRowid) = before;
+          throw;
+        }
         catch
         {
           tx.Rollback();
@@ -2095,8 +2101,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
       // A discarded attempt may already have run triggers and FK actions.
       // Restore their observable state before a synchronous or async retry.
-      TotalChanges = totalBefore;
-      LastInsertRowid = rowidBefore;
+      (TotalChanges, LastInsertRowid) = before;
       if (DateTime.UtcNow > deadline)
         throw ZoneTreeSqlException.Conflict();
       if (++attempt >= 3)
