@@ -88,4 +88,12 @@ public sealed class SqlValueConversionTests : SqlTestBase
     Exec("INSERT INTO b VALUES(CAST(?1 AS BLOB))", "ü\0");
     Assert.That(Query("SELECT hex(v) FROM b ORDER BY rowid"), Is.EqualTo("61\nC3BC00"));
   }
+
+  [Test]
+  public void HexReturnsEmptyTextForNullAndEncodesAllBytes()
+  {
+    Assert.That(Query("SELECT typeof(hex(NULL)), quote(hex(NULL)), hex('€')"), Is.EqualTo("text|''|E282AC"));
+    Exec("CREATE TABLE b(v BLOB); INSERT INTO b VALUES(X'00FF'), (NULL), (X'')");
+    Assert.That(Query("SELECT quote(hex(v)) FROM b ORDER BY rowid"), Is.EqualTo("'00FF'\n''\n''"));
+  }
 }
