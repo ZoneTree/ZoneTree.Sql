@@ -357,13 +357,11 @@ internal sealed class DdlExecutor
     foreach (var (keyColumns, action) in uniqueSets)
     {
       // A UNIQUE constraint that repeats the primary key needs no index.
-      if (!table.IsRowidTable && SameKey(keyColumns, table.Key))
+      if (SameKey(keyColumns, table.Key))
       {
         table.PrimaryKeyAction = MergeActions(table.PrimaryKeyAction, action);
         continue;
       }
-      if (table.IsRowidTable && table.RowidColumn >= 0 && keyColumns.Count == 1 && keyColumns[0].Ordinal == table.RowidColumn)
-        continue;
       var repeated = table.Indexes.Find(i => SameKey(keyColumns, i.Columns));
       if (repeated != null)
       {

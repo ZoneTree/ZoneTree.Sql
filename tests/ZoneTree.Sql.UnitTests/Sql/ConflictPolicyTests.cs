@@ -108,6 +108,16 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void RowidAliasHonorsRepeatedKeyActions()
+  {
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(
+        "CREATE TABLE bad(id INTEGER PRIMARY KEY ON CONFLICT REPLACE, UNIQUE(id) ON CONFLICT IGNORE)"));
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT, UNIQUE(id) ON CONFLICT IGNORE); " +
+         "INSERT INTO t VALUES(1,'first'),(1,'duplicate'),(2,'second'); UPDATE t SET id=1 WHERE id=2");
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|first\n2|second"));
+  }
+
+  [Test]
   public void RepeatedKeysShareTheirActionOnlyWhenCollationsAgree()
   {
     Exec("CREATE TABLE t(k TEXT PRIMARY KEY, UNIQUE(k) ON CONFLICT IGNORE, UNIQUE(k COLLATE NOCASE) ON CONFLICT FAIL)");
