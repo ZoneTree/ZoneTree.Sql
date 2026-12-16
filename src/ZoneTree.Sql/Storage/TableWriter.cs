@@ -683,7 +683,7 @@ internal sealed class TableWriter
           if (DeleteExisting(tx, in newKey, current, newRow, replaced))
           {
             if (!tx.TryGet(in oldKey, out _))
-              return UpdateResult.Skipped;
+              return UpdateResult.Refresh;
             CheckAfterReplace(tx, in newKey, newRow, -1, action, oldKey);
             refresh = true;
           }
@@ -723,7 +723,7 @@ internal sealed class TableWriter
             if (tx.TryGet(in otherKey, out var otherValue) && DeleteExisting(tx, in otherKey, otherValue, newRow, replaced))
             {
               if (!tx.TryGet(in oldKey, out _))
-                return UpdateResult.Skipped;
+                return UpdateResult.Refresh;
               CheckAfterReplace(tx, in newKey, newRow, i, action, oldKey);
               refresh = true;
             }

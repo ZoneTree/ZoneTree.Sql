@@ -406,14 +406,36 @@ internal sealed class ForeignKeyEnforcer
       // leave the original child key unchanged, skipping its normal check.
       if ((action == ForeignKeyAction.SetDefault ||
            action is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull && context.Session.Catalog.TriggersOf(child.ObjectId).Length != 0) &&
-          (replacement == null || LosesKey(parent, fk, columns, oldRow, replacement)) &&
-          Violated(child, fk, oldKey, context))
-      {
-        if (!IsDeferred(fk, context))
-          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
-        context.Session.DeferKey(child, fk, oldKey);
-      }
+          (replacement == null || LosesKey(parent, fk, columns, oldRow, replacement)))
+        CheckRemaining(child, fk, oldKey, context);
     }
+  }
+
+  // REPLACE may have relied on the incoming key to satisfy a displaced row's
+  // children. A cascade can remove the update target or change that key.
+  public void CheckReplacement(TableDef parent, SqlValue[] proposed, SqlValue[] actual, ExecContext context)
+  {
+    foreach (var (child, fk) in Referencing(parent))
+    {
+      var columns = ParentKey(child, fk).Columns;
+      if (!LosesKey(parent, fk, columns, proposed, actual))
+        continue;
+      if (context.Transaction.SnapshotIsolation)
+        context.Transaction.ProtectTable(child);
+      var key = new SqlValue[columns.Length];
+      for (var i = 0; i < columns.Length; ++i)
+        key[i] = proposed[columns[i]];
+      CheckRemaining(child, fk, key, context);
+    }
+  }
+
+  void CheckRemaining(TableDef child, ForeignKeyDef fk, SqlValue[] key, ExecContext context)
+  {
+    if (!Violated(child, fk, key, context))
+      return;
+    if (!IsDeferred(fk, context))
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+    context.Session.DeferKey(child, fk, key);
   }
 
   void RunDml(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)
