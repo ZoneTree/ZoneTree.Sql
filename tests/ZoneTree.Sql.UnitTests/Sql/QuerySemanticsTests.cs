@@ -556,4 +556,14 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM t HAVING count(*)>1 ORDER BY min(k)"), Is.EqualTo("3"));
     Assert.That(Query("SELECT id FROM t ORDER BY (SELECT min(k) FROM t),id"), Is.EqualTo("1\n2\n3"));
   }
+
+  [Test]
+  public void HavingResolvesAliasesAfterInputNamesAndRejectsNestedAggregates()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT k AS g,count(*) AS n FROM t GROUP BY k HAVING g=10 AND n>1"), Is.EqualTo("10|2"));
+    Assert.That(Query("SELECT count(*) AS k FROM t GROUP BY k HAVING k=20"), Is.EqualTo("1"));
+    Assert.That(() => Query("SELECT coalesce(min(id)+5,11) AS m FROM t GROUP BY id HAVING max(m+5)<10"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("misuse of aliased aggregate m"));
+  }
 }

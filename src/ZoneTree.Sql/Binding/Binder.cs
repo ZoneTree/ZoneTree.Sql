@@ -334,7 +334,7 @@ internal sealed class Binder
     /// <summary>Set when this scope's query read a column of an enclosing scope.</summary>
     public bool ReadsOuter;
     public bool CanAggregate;
-    public List<SelectItem> OrderAliases;
+    public List<SelectItem> ResultAliases;
     public List<(BoundAggregate Aggregate, BoundOuterColumn Reference)> OuterAggregates;
   }
 
@@ -486,15 +486,16 @@ internal sealed class Binder
     }
     if (r != null)
       return r;
-    if (c.Table == null && scope.OrderAliases != null)
+    if (c.Table == null && scope.ResultAliases != null)
     {
-      foreach (var item in scope.OrderAliases)
+      foreach (var item in scope.ResultAliases)
       {
         if (!item.Aliased || !string.Equals(item.Name, c.Column, StringComparison.OrdinalIgnoreCase))
           continue;
-        if (mode == ExprMode.Plain && HasAggregate(item.Expr) ||
-            mode != ExprMode.AllowAggregatesAndWindows && HasWindow(item.Expr))
-          throw ZoneTreeSqlException.Error($"misuse of aliased aggregate or window function {c.Column}");
+        if (mode == ExprMode.Plain && HasAggregate(item.Expr))
+          throw ZoneTreeSqlException.Error($"misuse of aliased aggregate {c.Column}");
+        if (mode != ExprMode.AllowAggregatesAndWindows && HasWindow(item.Expr))
+          throw ZoneTreeSqlException.Error($"misuse of aliased window function {c.Column}");
         return item.Expr;
       }
     }
@@ -1054,9 +1055,9 @@ internal sealed class Binder
           }
         }
         // Inside a sort expression a FROM column takes precedence over an alias.
-        scope.OrderAliases = items;
+        scope.ResultAliases = items;
         var expression = BindExpr(inner, scope, ExprMode.AllowAggregatesAndWindows);
-        scope.OrderAliases = null;
+        scope.ResultAliases = null;
         if (core.Distinct && term.Expression is CollateExpr ordered)
         {
           // Match the complete expression before lifting aggregates. The
@@ -1120,7 +1121,9 @@ internal sealed class Binder
       if (core.Having != null)
       {
         scope.CanAggregate = true;
+        scope.ResultAliases = items;
         having = BindExpr(core.Having, scope, ExprMode.AllowAggregates);
+        scope.ResultAliases = null;
         scope.CanAggregate = false;
       }
       if (scope.OuterAggregates != null)
