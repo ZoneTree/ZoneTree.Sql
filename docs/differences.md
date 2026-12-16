@@ -1,9 +1,8 @@
 # Differences from SQLite
 
-ZoneTree.Sql speaks SQLite's SQL with strict types. Where SQLite's behavior does not come
-from dynamic typing it is matched; where it does, ZoneTree.Sql follows SQLite `STRICT`
-tables; where neither defines it, the SQL standard, with PostgreSQL as the reference
-(docs/design.md §6). Each difference below has a test.
+ZoneTree.Sql uses SQLite syntax with strict column types. The [dialect policy](design.md#6-types-and-semantics)
+prioritizes predictable results, data integrity and stable column metadata. Review these differences
+when porting queries or [importing a dump](compatibility.md).
 
 ## Typing
 
@@ -26,6 +25,16 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 | A numeric literal stored in a `DECIMAL` column | Its nearest double | The value 123_456_789.123456789 keeps every digit |
 | `json_each`, `json_tree`: `key` | INTEGER for array elements, TEXT for object members | TEXT for both: `'0'`, `'1'`, ...; `value` and `atom` are TEXT as `->>` returns them |
 
+## Expressions and functions
+
+| Expression | ZoneTree.Sql behavior |
+| --- | --- |
+| `x IN (SELECT … UNION ALL SELECT …)` | Compare with the exposed result column. Its collation comes from the first SELECT. Later terms can affect set operations and sorting without overriding the membership comparison. Use an explicit `COLLATE` on `x` to choose another comparison. |
+| `date('2024-02-31')` | Returns NULL. Date functions validate the input day before applying modifiers. A timestamp can use whitespace or a single `T` between date and time. Repeated `T` separators and a trailing `T` are invalid. Explicit month arithmetic keeps its calendar overflow rules. |
+| `hex(NULL)` | Returns NULL. `hex(X'')` returns empty text. Use `coalesce(hex(value), '')` to treat them alike. |
+| `printf` and `format` | Unknown or incomplete directives raise a SQL error. Write `%%` for a literal percent sign. Text precision limits UTF-8 bytes and preserves complete code points. The `!` flag counts code points. |
+| Embedded zeros in formatted text | `%s` and `%z` preserve zeros. `%Q` uses a complete `unistr(...)` expression when needed. Plain `%q` and `%w` reject fragments containing a zero. Binary inputs used as text must be valid UTF-8. |
+
 ## Constraints
 
 | Behavior | SQLite | ZoneTree.Sql |
@@ -38,6 +47,8 @@ tables; where neither defines it, the SQL standard, with PostgreSQL as the refer
 
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
+| Multiple assignments to one column in `SET` | The last assignment wins | A binding error before any write, including in `UPDATE FROM` and UPSERT. Aliases of the same physical key count as one column. |
+| Repeated names in `JOIN ... USING(k,K)` | Accepts the repeated key | A binding error. List each key once. Names are compared case-insensitively. |
 | A subquery in `UPDATE ... SET` or `WHERE` that reads the updated table | Each row sees the rows updated before it | Every row sees the table as the statement began, as in PostgreSQL |
 | An interrupted `INSERT`, `UPDATE` or `DELETE` in an explicit transaction | Rolls the whole transaction back | Undoes the statement only, as any failed statement; the transaction stays open |
 | A query still in its rows when its transaction commits or rolls back | Reads on, unless a `ROLLBACK` undid a schema change | Reads on in a read-only transaction; in a read-write one, keeps the rows it holds and fails with `Misuse` when it needs to read the transaction again (design §5.1) |

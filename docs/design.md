@@ -716,9 +716,11 @@ A host's state reaches queries through table-valued functions it registers on th
 An unknown type name is an error. Lengths in `VARCHAR(n)` are accepted and ignored, as SQLite ignores them.
 `DECIMAL(p,s)` enforces its precision and scale. `DECIMAL` holds .NET's 28 to 29 significant digits.
 
-**The tie-break rule** decides everything below. Match SQLite where its behavior does not come from dynamic
-typing. Follow SQLite `STRICT` tables where it does. Where neither defines the behavior, follow the SQL
-standard, with PostgreSQL as the reference.
+**Dialect policy.** ZoneTree.Sql uses SQLite syntax to support familiar queries and SQL imports. Preserve
+strict types, data integrity, predictable query results and stable column metadata. Compare shared behavior
+with SQLite to find defects. Adopt a dialect extension when it serves a concrete query or import and has
+clear semantics. Record intentional [differences from SQLite](differences.md) with focused regression tests.
+When a statement is ambiguous, prefer a binding error over silently choosing what to write.
 
 - **Untyped literals and parameters adapt** to the type their context needs, so `WHERE id = '5'` works. The
   conversion must be lossless or it fails, as a `STRICT` table raises `SQLITE_CONSTRAINT_DATATYPE`. A
@@ -758,7 +760,8 @@ standard, with PostgreSQL as the reference.
   leading number, as SQLite does. A `UUID` has no truth value: it fails with `Mismatch`.
 - **Date and time functions:** `date`, `time`, `datetime`, `julianday`, `unixepoch`, `strftime` and
   `timediff`, with SQLite's modifiers. They accept SQLite's text, integer and real forms as well as native
-  `DATE`, `TIME` and `TIMESTAMP` values, and return text as SQLite does. `CAST` converts ISO-8601 text to the
+  `DATE`, `TIME` and `TIMESTAMP` values. Validate calendar dates before applying modifiers. Invalid date
+  input returns NULL. `CAST` converts ISO-8601 text to the
   native types. Beside a `DATE`, `TIME` or `TIMESTAMP` value, the text of `date()`, `time()` and `datetime()`,
   and of `CURRENT_DATE`, `CURRENT_TIME` and `CURRENT_TIMESTAMP`, takes the type it spells, as an untyped literal
   adapts: in a column default, an `INSERT`, a comparison, `BETWEEN`, `IN`, `CASE` and `COALESCE`. So
@@ -1404,7 +1407,8 @@ handling ports easily:
 A syntax error is a `SqlSyntaxException`, a `ZoneTreeSqlException` with the code `Error` that also carries the
 error's position, line and column, and its message without them (`Reason`): a client that receives the four
 rebuilds the same exception. `IsTransient` is true for `Busy`, `Locked`, `Schema` and `Connection`. Messages
-name the object and the constraint, for example `UNIQUE constraint failed: users.email`, as SQLite's do.
+identify the affected object or constraint where possible. Applications should use error codes, constraint
+kinds and source locations for program logic. Diagnostic wording may change.
 
 ### 10.4 CLI shell
 

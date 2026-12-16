@@ -123,6 +123,11 @@ For `x IN (SELECT y ...)`, both expressions participate in choosing the
 collation. An explicit `COLLATE`, including `BINARY`, takes precedence over
 a column's default. The left operand wins a tie.
 
+For a compound subquery, `IN` uses the result column's collation from the
+first SELECT. To make the membership test case-insensitive, write
+`x COLLATE NOCASE IN (SELECT y FROM a UNION ALL SELECT z FROM b)`.
+The comparison used to eliminate duplicates in `UNION` is independent.
+
 A single constant or parameter in an `IN` list follows the same rule as
 equality. For example, `s IN ('A' COLLATE BINARY)` compares case-sensitively
 even when the column defaults to `NOCASE`. Longer lists and collection

@@ -34,7 +34,7 @@ technical design that the phases implement.
 | Decision | Choice | Consequence |
 | --- | --- | --- |
 | Dialect | SQLite syntax with strict types | SQLite grammar, type names, functions and parameter styles. Every column has one fixed type, as in SQLite `STRICT` tables. Rows are compact, and kernels are typed and can use SIMD. |
-| Semantics tie-break | Match SQLite where its behavior does not come from dynamic typing. Follow SQLite `STRICT` tables where it does. Where neither defines it, follow the SQL standard, with PostgreSQL as the reference. | Implementers have one rule for every edge case. The documented list of differences from SQLite stays short. |
+| SQL semantics | Follow the [dialect policy](design.md#6-types-and-semantics). Preserve strict types, integrity and predictable results. | Compare shared behavior with SQLite and document intentional [differences](differences.md). |
 | Engine | ZoneTree as released (2.2.x). Measured engine changes are allowed. | No phase waits for an unreleased engine change. Every [engine ask](#zonetree-engine-asks) has a workaround in the SQL layer. |
 | Frameworks | `net10.0` and `net11.0` | Generic math, `SearchValues`, `FrozenDictionary`, `Vector512` and the newest JIT are available without polyfills. The library is AOT-compatible and trimmable. |
 | APIs in 1.0 | An ADO.NET provider and a native API | Dapper and existing ADO.NET code work. The native API allows zero-allocation execution. The EF Core provider comes after 1.0. |
@@ -333,6 +333,9 @@ targets.
    committed. Our own feature tests use the same format under `tests/sql/`, one file per feature.
 2. **Differential testing against SQLite.** Generated schemas, data and queries inside the semantics we share
    with SQLite. Results are compared without regard to order unless the query has `ORDER BY`.
+   Classify discrepancies as correctness defects, optional compatibility improvements or intentional
+   differences. Test the expected failure and its effects on data. Check diagnostic wording only when
+   the text itself is part of the contract, such as a message supplied by a trigger.
 3. **Metamorphic oracles,** which need no reference engine: ternary logic partitioning (TLP), NoREC and pivoted
    query synthesis (PQS), the methods of SQLancer. **Plan diversity:** every query also runs under forced
    alternative plans (each join algorithm, each access path, other join orders, batch sizes 1, 7 and 2_048,
