@@ -1484,7 +1484,9 @@ internal sealed class Binder
       case BoundFunction x:
         {
           var y = (BoundFunction)b;
-          return x.Function.Name == y.Function.Name && x.Function.Deterministic &&
+          // A stored expression index binds built-ins independently of session overrides.
+          return x.Function.Name == y.Function.Name && x.Function.Deterministic && y.Function.Deterministic &&
+              (!(x.Function.Registered || y.Function.Registered) || x.Function == y.Function) &&
               x.Function.InputCollation == y.Function.InputCollation && ListEquals(x.Arguments, y.Arguments);
         }
       case BoundAggregate x:
@@ -1508,7 +1510,8 @@ internal sealed class Binder
       case BoundLike x:
         {
           var y = (BoundLike)b;
-          return x.Kind == y.Kind && x.Not == y.Not && ExprEquals(x.Operand, y.Operand) && ExprEquals(x.Pattern, y.Pattern) && ExprEquals(x.Escape, y.Escape);
+          return x.Kind == y.Kind && x.Not == y.Not && x.CaseSensitive == y.CaseSensitive &&
+              ExprEquals(x.Operand, y.Operand) && ExprEquals(x.Pattern, y.Pattern) && ExprEquals(x.Escape, y.Escape);
         }
       default:
         return false;

@@ -51,6 +51,29 @@ public sealed class ExpressionIndexTests : SqlTestBase
   }
 
   [Test]
+  public void LikeIndexRequiresTheSameCaseRule()
+  {
+    Exec("CREATE INDEX ix ON t(name LIKE 'Alpha')");
+    const string sql = "SELECT id FROM t WHERE (name LIKE 'Alpha')=TRUE";
+    Assert.That(Plan(sql), Does.Contain("USING INDEX ix"));
+    Assert.That(Query(sql), Is.EqualTo("1\n3"));
+    Exec("PRAGMA case_sensitive_like=ON");
+    Assert.That(Query(sql), Is.EqualTo("1"));
+    Exec("DELETE FROM t WHERE (name LIKE 'Alpha')=TRUE");
+    Assert.That(Query("SELECT name FROM t WHERE id=3"), Is.EqualTo("ALPHA"));
+    Exec("PRAGMA case_sensitive_like=OFF");
+    Assert.That(Query(sql), Is.EqualTo("3"));
+  }
+
+  [Test]
+  public void OverriddenFunctionCannotSeekTheBuiltInIndex()
+  {
+    Database.CreateFunction("lower", 1, Types.SqlType.Text, _ => Types.SqlValue.Text("other"));
+    Exec("DELETE FROM t WHERE lower(name)='alpha'");
+    Assert.That(Query("SELECT id FROM t WHERE lower(name)='other' ORDER BY id"), Is.EqualTo("1\n2\n3\n4"));
+  }
+
+  [Test]
   public void MaintainsEntries()
   {
     Assert.That(() => Exec("INSERT INTO t VALUES (5, 'x', 3, 0)"),
