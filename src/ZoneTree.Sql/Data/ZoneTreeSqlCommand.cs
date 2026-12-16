@@ -466,13 +466,18 @@ public sealed class ZoneTreeSqlCommand : DbCommand
       {
         index = statement.ParameterIndex(name);
         if (index == 0)
-          index = statement.ParameterIndex(ZoneTreeSqlParameterCollection.Strip(name));
+        {
+          name = ZoneTreeSqlParameterCollection.Strip(name);
+          index = statement.ParameterIndex(name);
+        }
         if (index == 0)
           continue;
       }
       if (index > statement.ParameterCount)
         continue;
       p.Bind(statement, index);
+      if (statement.HasNameAliases && !string.IsNullOrEmpty(name))
+        statement.BindNameAliases(name, index);
     }
   }
 

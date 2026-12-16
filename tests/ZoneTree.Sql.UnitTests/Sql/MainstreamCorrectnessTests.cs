@@ -31,6 +31,42 @@ public sealed class MainstreamCorrectnessTests
   }
 
   [Test]
+  public void RepeatedNamesWithDifferentCaseBindEveryOccurrence()
+  {
+    using var db = Open();
+    db.NativeSession.Execute("INSERT INTO jobs VALUES(2,0)");
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = "UPDATE jobs SET attempts=1 WHERE id=@id OR @ID IS NULL";
+    cmd.Parameters.AddWithValue("@id", 1L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(1));
+  }
+
+  [Test]
+  public void NativeNameBindingRespectsPrefixesAndPreservesPositionalSlots()
+  {
+    using var db = Open();
+    using var s = db.NativeSession.Prepare("SELECT @id, @ID, :id, $id");
+    s.Bind("id", 1L);
+    s.Bind("@id", 2L);
+    s.Bind(":id", 3L);
+    Assert.That(s.Step(), Is.True);
+    Assert.That((s.GetInt64(0), s.GetInt64(1), s.GetInt64(2), s.GetInt64(3)), Is.EqualTo((2L, 2L, 3L, 1L)));
+    s.Bind(2, 4L);
+    Assert.That(s.Step(), Is.True);
+    Assert.That((s.GetInt64(0), s.GetInt64(1)), Is.EqualTo((2L, 4L)));
+  }
+
+  [Test]
+  public void CollectionNamesBindEveryCaseVariant()
+  {
+    using var db = Open();
+    using var s = db.NativeSession.Prepare("SELECT 1 IN @ids, 2 IN @IDS");
+    s.BindList("@Ids", new[] { 1, 2 });
+    Assert.That(s.Step() && s.GetBoolean(0) && s.GetBoolean(1), Is.True);
+  }
+
+  [Test]
   public void RebindingTheSameNumberOfParametersCanStillLeaveASlotUnbound()
   {
     using var db = Open();

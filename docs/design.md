@@ -1413,7 +1413,9 @@ query.Reset();
   resets the session or reopens the connection while reading a result,
   `NextResult()` returns false and closing the reader discards the remaining statements. Transaction control
   within the SQL script itself still runs in order. The async methods follow the same rules.
-- **Parameters** support names with the `@`, `:` and `$` prefixes and positional `?`. The SQL type is inferred
+- **Parameters** support names with the `@`, `:` and `$` prefixes and positional `?`. Name binding ignores
+  case. Binding `id` supplies all three prefixes. An explicit prefix selects the matching name when present.
+  The SQL type is inferred
   from the .NET value or taken from `DbType` when set. Each execution binds the current parameter collection.
   An omitted scalar parameter has the value `NULL` even if an earlier execution supplied a value.
   A reader binds all its statements before executing the first one. Reusing the same command closes the

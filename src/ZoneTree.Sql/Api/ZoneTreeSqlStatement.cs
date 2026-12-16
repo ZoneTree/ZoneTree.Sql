@@ -86,6 +86,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   readonly bool sequenceStatement;
 
+  internal readonly bool HasNameAliases;
+
   SqlValue[] parameters;
 
   // Allocated only for IN parameters. A scalar slot is null, an unbound
@@ -192,7 +194,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       {
         names ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         names.TryAdd(p.Name, p.Index);
-        names.TryAdd(p.Name[1..], p.Index);
+        var bare = p.Name[1..];
+        if (!names.TryAdd(bare, p.Index) && names[bare] != p.Index)
+          HasNameAliases = true;
       }
     }
     // A statement of a script numbers its parameters after the earlier statements': keep slots up to the largest.
@@ -343,7 +347,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   public void BindList<T>(int index, IReadOnlyList<T> values) => BindList(index, SqlList.From(values));
 
   /// <summary>Binds a collection by parameter name.</summary>
-  public void BindList<T>(string name, IReadOnlyList<T> values) => BindList(ParameterIndex(name), values);
+  public void BindList<T>(string name, IReadOnlyList<T> values)
+  {
+    var index = ParameterIndex(name);
+    BindList(index, values);
+    if (HasNameAliases)
+      BindNameAliases(name, index);
+  }
 
   internal void BindList(int index, in SqlList list)
   {
@@ -372,6 +382,25 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (index == 0)
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"no such parameter: {name}");
     Bind(index, value);
+    if (HasNameAliases)
+      BindNameAliases(name, index);
+  }
+
+  // The parser preserves distinct slots for positional callers. By name,
+  // @id and @ID match, and a bare id also matches :id and $id.
+  internal void BindNameAliases(string name, int index)
+  {
+    var skip = name[0] is '@' or ':' or '$' ? 0 : 1;
+    foreach (var p in Syntax.ParameterSpan)
+    {
+      if (p.Index == index || p.Name == null ||
+          !p.Name.AsSpan(skip).Equals(name, StringComparison.OrdinalIgnoreCase))
+        continue;
+      if (lists?[index - 1] is { } list)
+        BindList(p.Index, in list);
+      else
+        Bind(p.Index, in parameters[index - 1]);
+    }
   }
 
   /// <summary>Binds values to ?1, ?2, ... in order.</summary>
