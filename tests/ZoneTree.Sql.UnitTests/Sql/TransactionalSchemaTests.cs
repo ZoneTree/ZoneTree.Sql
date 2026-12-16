@@ -50,4 +50,15 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Exec("RELEASE child; ROLLBACK TO s; RELEASE s");
     Assert.That(Query("SELECT * FROM c"), Is.Empty);
   }
+
+  [Test]
+  public void AddedColumnDoesNotInheritHiddenRowidIndex()
+  {
+    Exec("CREATE TABLE t(k TEXT); INSERT INTO t VALUES('a'),('b'); CREATE UNIQUE INDEX ix ON t(rowid); " +
+         "ALTER TABLE t ADD COLUMN n INTEGER DEFAULT 42; ALTER TABLE t ADD COLUMN z TEXT");
+    Assert.That(Query("SELECT k FROM t WHERE n=42 ORDER BY k"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT n FROM t WHERE n=1"), Is.Empty);
+    Exec("INSERT INTO t(k) VALUES('c')");
+    Assert.That(Query("SELECT k FROM t WHERE rowid=3"), Is.EqualTo("c"));
+  }
 }

@@ -1262,9 +1262,18 @@ internal sealed class DdlExecutor
           table.Columns = [.. table.Columns, column];
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
-          // The rowid's slot moved: expressions that read it bind again.
+          // The hidden rowid follows the declared columns. Move direct references
+          // as well as rebinding expressions. The old snapshot still owns its key array.
           foreach (var index in table.Indexes)
+          {
             index.Rebind();
+            if (table.IsRowidTable && index.Columns.Any(c => !c.IsExpression && c.Ordinal == column.Ordinal))
+            {
+              index.Columns = index.Columns.Select(c => !c.IsExpression && c.Ordinal == column.Ordinal
+                  ? c with { Ordinal = table.ColumnCount } : c).ToArray();
+              WriteIndex(index);
+            }
+          }
           table.Sql = AppendColumnSql(table.Sql, DefinitionSql(cd));
           if (column.Generated != null || cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
           {
