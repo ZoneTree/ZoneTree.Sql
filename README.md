@@ -2,13 +2,11 @@
 
 # ZoneTree.Sql
 
-<!-- Keep SVG badges and charts unlinked. Use text links for navigation. -->
-
-![NuGet](https://img.shields.io/nuget/v/ZoneTree.Sql.svg)
-![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml/badge.svg)
+[![NuGet](https://img.shields.io/nuget/v/ZoneTree.Sql.svg)](https://www.nuget.org/packages/ZoneTree.Sql/)
+[![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
-![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)
+[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
 **ZoneTree.Sql is an embedded SQL database for .NET with concurrent writers and parallel analytics.**
 It runs inside your application, speaks SQLite’s SQL dialect and enforces strict column types.
