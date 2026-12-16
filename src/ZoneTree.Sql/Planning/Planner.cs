@@ -1312,17 +1312,16 @@ internal sealed partial class Planner
           break;
         }
         var r = column.Descending != w.Descending;
-        // NULLs sort first in the key order: reversing puts them last.
-        var nullsFirstInScan = !r;
+        // Descending keys complement the NULL tag too. A reverse scan
+        // switches both the value direction and the placement of NULLs.
+        var nullsFirstInScan = column.Descending == r;
         if (w.NullsFirst != nullsFirstInScan)
         {
-          var type = column.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[column.Ordinal].Type;
           if (!(column.Ordinal == table.RowidColumn || column.Ordinal == table.Columns.Length || table.Columns[column.Ordinal].NotNull))
           {
             ok = false;
             break;
           }
-          _ = type;
         }
         if (reverse != null && reverse != r)
         {

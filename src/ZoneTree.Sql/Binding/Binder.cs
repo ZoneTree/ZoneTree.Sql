@@ -720,13 +720,25 @@ internal sealed class Binder
     return new LogicalSort { Input = plan, Keys = keys, Columns = plan.Columns };
   }
 
+  // SQLite recognizes a positional reference only for a 32-bit integer.
+  // Larger literals are constant expressions and must never wrap into a slot.
+  static bool TryOrdinal(Expr expr, out int position)
+  {
+    if (expr is LiteralExpr { Kind: LiteralKind.Integer, Integer: >= int.MinValue and <= int.MaxValue } literal)
+    {
+      position = (int)literal.Integer;
+      return true;
+    }
+    position = 0;
+    return false;
+  }
+
   int ResolveOrderTermAgainstOutput(Expr expr, List<OutputColumn> columns)
   {
     if (expr is CollateExpr c)
       expr = c.Operand;
-    if (expr is LiteralExpr { Kind: LiteralKind.Integer } lit)
+    if (TryOrdinal(expr, out var k))
     {
-      var k = (int)lit.Integer;
       if (k < 1 || k > columns.Count(x => !x.Hidden))
         throw ZoneTreeSqlException.Error($"ORDER BY term out of range - should be between 1 and {columns.Count(x => !x.Hidden)}");
       return k - 1;
@@ -776,7 +788,7 @@ internal sealed class Binder
   LogicalNode BindSelectCore(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
   {
     var savedWindows = namedWindows;
-    namedWindows = core.Windows?.ToDictionary(w => w.Name, w => w.Spec, StringComparer.OrdinalIgnoreCase);
+    namedWindows = core.Windows == null ? null : ResolveDefinitions(core.Windows);
     try
     {
       return BindSelectCoreInner(core, outer, orderBy);
@@ -849,9 +861,8 @@ internal sealed class Binder
       foreach (var term in orderBy)
       {
         var inner = term.Expression is CollateExpr collate ? collate.Operand : term.Expression;
-        if (inner is LiteralExpr { Kind: LiteralKind.Integer } lit)
+        if (TryOrdinal(inner, out var k))
         {
-          var k = (int)lit.Integer;
           if (k < 1 || k > items.Count)
             throw ZoneTreeSqlException.Error($"{OrdinalWord(orderItems.Count + 1)} ORDER BY term out of range - should be between 1 and {items.Count}");
           orderItems.Add((k - 1, null, term));
@@ -875,7 +886,20 @@ internal sealed class Binder
             continue;
           }
         }
-        orderItems.Add((-1, BindExpr(inner, scope, ExprMode.AllowAggregatesAndWindows), term));
+        var expression = BindExpr(inner, scope, ExprMode.AllowAggregatesAndWindows);
+        if (core.Distinct && term.Expression is CollateExpr ordered)
+        {
+          // Match the complete expression before lifting aggregates. The
+          // sort can also override the collation of an unadorned output.
+          var collated = expression.WithCollation(ParseCollation(ordered.Collation));
+          var index = items.FindIndex(item => ExprEquals(item.Expr, collated));
+          if (index >= 0)
+          {
+            orderItems.Add((index, null, term));
+            continue;
+          }
+        }
+        orderItems.Add((-1, expression, term));
       }
     }
 
@@ -892,9 +916,8 @@ internal sealed class Binder
       {
         foreach (var g in core.GroupBy)
         {
-          if (g is LiteralExpr { Kind: LiteralKind.Integer } lit)
+          if (TryOrdinal(g, out var k))
           {
-            var k = (int)lit.Integer;
             if (k < 1 || k > items.Count)
               throw ZoneTreeSqlException.Error($"{OrdinalWord(groupExprs.Count + 1)} GROUP BY term out of range - should be between 1 and {items.Count}");
             groupExprs.Add(GroupKey(items[k - 1].Expr));
@@ -2229,6 +2252,10 @@ internal sealed class Binder
     var values = i.Values.Select(v => Settle(BindExpr(v, scope, mode))).ToList();
     if (values.Count == 0)
       return BoundExprs.Constant(SqlValue.Boolean(i.Not));
+    // SQLite compares a single constant as an equality. Decide before
+    // pruning literals so a longer list keeps the left operand's collation.
+    var listCollation = values is [{ IsConstant: true, ExplicitCollation: true }]
+        ? PickCollation(operand, values[0]) : operand.Collation;
     // Values of another storage class never match: x IN (...) is then false, or NULL if a value is NULL.
     if (values.Count > 0 && values.All(v => v.Type == SqlType.Null || Unmatchable(operand, v) != null || Unmatchable(v, operand) != null))
     {
@@ -2274,7 +2301,7 @@ internal sealed class Binder
       common = SqlType.Integer;
     operand = Coerce(operand, common);
     values = values.Select(v => Coerce(v, common)).ToList();
-    var matches = new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation };
+    var matches = new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = listCollation };
     return Fold(nullableMiss == null ? matches :
         new BoundBinary { Op = combine, Left = matches, Right = nullableMiss, Type = SqlType.Boolean });
   }
@@ -2400,7 +2427,7 @@ internal sealed class Binder
       }
       function = WithJsonArguments(function, args);
       var filter = f.Filter == null ? null : ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
-      return new BoundAggregate
+      var aggregate = new BoundAggregate
       {
         Function = function,
         Arguments = function.IsCountStar ? [] : args,
@@ -2413,8 +2440,9 @@ internal sealed class Binder
           Nulls = t.Nulls,
         }).ToList(),
         Type = function.ReturnType,
-        Collation = args.Count > 0 ? args[0].Collation : Collation.Binary,
       };
+      InheritFunctionCollation(aggregate, args);
+      return aggregate;
     }
     if (f.OrderBy != null)
       throw ZoneTreeSqlException.Error($"ORDER BY is only allowed in aggregate functions: {f.Name}");
@@ -2446,12 +2474,18 @@ internal sealed class Binder
       deferFolding = previous;
     }
     resolved = WithJsonArguments(resolved, arguments);
-    var collation = arguments.Count > 0 ? arguments[0].Collation : Collation.Binary;
-    var call = new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType, Collation = collation };
-    if (call.Type == SqlType.Text)
-      foreach (var argument in arguments)
-        call.InheritCollation(argument);
+    var call = new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType };
+    InheritFunctionCollation(call, arguments);
     return Fold(call);
+  }
+
+  // A column's default collation governs the input. Only an explicit
+  // COLLATE in the arguments carries through to the function result.
+  static void InheritFunctionCollation(BoundExpr result, List<BoundExpr> arguments)
+  {
+    if (result.Type == SqlType.Text)
+      foreach (var argument in arguments)
+        result.InheritCollation(argument);
   }
 
   /// <summary>Binds a function's arguments, each settled as an operand, in a loop: a call nests in a call with few frames.</summary>
@@ -2592,15 +2626,19 @@ internal sealed class Binder
   /// <summary>x -> path and x ->> path: the JSON at a path, or its SQL value as TEXT.</summary>
   BoundExpr JsonOperator(string name, BoundExpr left, BoundExpr right)
   {
+    left = Settle(left);
+    right = Settle(right);
     if (left.Type is not (SqlType.Text or SqlType.Null))
       throw ZoneTreeSqlException.Error($"the left operand of {name} must be JSON text");
     var function = Functions.Resolve(name, [left.Type, right.Type]);
-    return Fold(new BoundFunction { Function = function, Arguments = [left, right], Type = function.ReturnType });
+    var call = new BoundFunction { Function = function, Arguments = [left, right], Type = function.ReturnType };
+    InheritFunctionCollation(call, call.Arguments);
+    return Fold(call);
   }
 
   // ───────────────────────────── Windows ─────────────────────────────
 
-  Dictionary<string, WindowSpec> namedWindows;
+  Dictionary<string, (WindowSpec Spec, int Levels)> namedWindows;
 
   static readonly HashSet<string> WindowOnly = new(StringComparer.OrdinalIgnoreCase)
   {
@@ -2608,22 +2646,69 @@ internal sealed class Binder
     "lag", "lead", "first_value", "last_value", "nth_value",
   };
 
+  // Resolve each chain once per SELECT. A negative level marks an active
+  // definition, and a positive level records the depth of a resolved chain.
+  Dictionary<string, (WindowSpec Spec, int Levels)> ResolveDefinitions(List<NamedWindow> definitions)
+  {
+    var windows = new Dictionary<string, (WindowSpec Spec, int Levels)>(StringComparer.OrdinalIgnoreCase);
+    foreach (var window in definitions)
+      if (!windows.TryAdd(window.Name, (window.Spec, 0)))
+        throw ZoneTreeSqlException.Error($"duplicate window name: {window.Name}");
+    foreach (var window in definitions)
+      Resolve(window.Name);
+    return windows;
+
+    (WindowSpec Spec, int Levels) Resolve(string name)
+    {
+      if (!windows.TryGetValue(name, out var entry))
+        throw ZoneTreeSqlException.Error($"no such window: {name}");
+      if (entry.Levels < 0)
+        throw ZoneTreeSqlException.Error($"circular window definition: {name}");
+      if (entry.Levels > 0)
+        return entry;
+      Enter();
+      var spec = entry.Spec;
+      var levels = 1;
+      if (spec.BaseName != null)
+      {
+        windows[name] = (spec, -1);
+        var parent = Resolve(spec.BaseName);
+        levels += parent.Levels;
+        spec = ExtendWindow(parent.Spec, spec);
+      }
+      --depth;
+      var reached = depth + levels;
+      if (reached > SqlDepth.Max)
+        throw SqlDepth.TooDeep();
+      deepest = Math.Max(deepest, reached);
+      return windows[name] = (spec, levels);
+    }
+  }
+
   WindowSpec ResolveWindow(WindowSpec spec, string name)
   {
-    if (name != null)
-    {
-      if (namedWindows == null || !namedWindows.TryGetValue(name, out var named))
-        throw ZoneTreeSqlException.Error($"no such window: {name}");
-      return ResolveWindow(named, null);
-    }
-    if (spec.BaseName == null)
+    var reference = name ?? spec.BaseName;
+    if (reference == null)
       return spec;
-    var baseSpec = ResolveWindow(null, spec.BaseName);
+    if (namedWindows == null || !namedWindows.TryGetValue(reference, out var window))
+      throw ZoneTreeSqlException.Error($"no such window: {reference}");
+    // OVER name uses the frame directly. OVER (name ...) extends it.
+    return name != null ? window.Spec : ExtendWindow(window.Spec, spec);
+  }
+
+  static WindowSpec ExtendWindow(WindowSpec baseSpec, WindowSpec spec)
+  {
+    if (spec.PartitionBy != null)
+      throw ZoneTreeSqlException.Error($"cannot override PARTITION clause of window: {spec.BaseName}");
+    if (baseSpec.OrderBy != null && spec.OrderBy != null)
+      throw ZoneTreeSqlException.Error($"cannot override ORDER BY clause of window: {spec.BaseName}");
+    if (baseSpec.Frame != null)
+      throw ZoneTreeSqlException.Error($"cannot override frame specification of window: {spec.BaseName}");
     return new WindowSpec
     {
-      PartitionBy = spec.PartitionBy ?? baseSpec.PartitionBy,
+      PartitionBy = baseSpec.PartitionBy,
       OrderBy = spec.OrderBy ?? baseSpec.OrderBy,
-      Frame = spec.Frame ?? baseSpec.Frame,
+      Frame = spec.Frame,
     };
   }
 
@@ -2735,7 +2820,7 @@ internal sealed class Binder
           window.Type = window.Arguments[0].Type;
           break;
       }
-      window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
+      InheritFunctionCollation(window, window.Arguments);
       return window;
     }
     if (!IsAggregateCall(f.Name, f.Arguments.Count) && !f.Star)
@@ -2750,7 +2835,7 @@ internal sealed class Binder
       window.Arguments = [];
     window.Aggregate = WithJsonArguments(aggregate, window.Arguments);
     window.Type = aggregate.ReturnType;
-    window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
+    InheritFunctionCollation(window, window.Arguments);
     return window;
 
     void Expect(int n)

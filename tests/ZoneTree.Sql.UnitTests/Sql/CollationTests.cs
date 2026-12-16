@@ -23,6 +23,47 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void FunctionResultUsesOnlyWrittenCollations()
+  {
+    Exec("CREATE TABLE c(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE); INSERT INTO c VALUES (1,'a'),(2,'A')");
+    Assert.That(Query("""
+        SELECT upper(s)='a', upper(s COLLATE NOCASE)='a', substr(s,1)='A',
+               min(s)='A', min(s COLLATE NOCASE)='A' COLLATE BINARY,
+               min(s COLLATE NOCASE) OVER ()='A' COLLATE BINARY
+        FROM c WHERE id=1
+        """), Is.EqualTo("0|1|0|0|1|1"));
+    Exec("DELETE FROM c WHERE upper(s)='a'");
+    Assert.That(Query("SELECT id FROM c ORDER BY id"), Is.EqualTo("1\n2"));
+  }
+
+  [TestCase(true)]
+  [TestCase(false)]
+  public void SingleConstantInHonorsCollateBeforeListPruning(bool indexed)
+  {
+    Exec("CREATE TABLE c(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE); INSERT INTO c VALUES (1,'a'),(2,'A')");
+    if (indexed)
+      Exec("CREATE INDEX ix ON c(s)");
+    Assert.That(Query("SELECT id FROM c WHERE s IN (?1 COLLATE BINARY)", "A"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM c WHERE s NOT IN ('A' COLLATE BINARY)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE s COLLATE NOCASE IN ('A' COLLATE BINARY)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE s IN ('A' COLLATE BINARY,'Z')"), Is.EqualTo("2"));
+    Exec("DELETE FROM c WHERE s IN ('A' COLLATE BINARY)");
+    Assert.That(Query("SELECT id FROM c"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void DistinctRecognizesTheCollatedSortExpression()
+  {
+    Exec("CREATE TABLE c(s TEXT); INSERT INTO c VALUES ('B'),('a'),('A')");
+    Assert.That(Query("SELECT DISTINCT s COLLATE NOCASE FROM c ORDER BY s COLLATE NOCASE"), Is.EqualTo("a\nB"));
+    Assert.That(Query("SELECT DISTINCT min(s) COLLATE NOCASE FROM c GROUP BY s ORDER BY min(s) COLLATE NOCASE"),
+        Is.EqualTo(Query("SELECT DISTINCT min(s) COLLATE NOCASE FROM c GROUP BY s ORDER BY 1")));
+    Assert.That(Query("SELECT DISTINCT s FROM c ORDER BY s COLLATE NOCASE, s"), Is.EqualTo("A\na\nB"));
+    Assert.That(() => Query("SELECT DISTINCT s FROM c ORDER BY length(s) COLLATE NOCASE"),
+        Throws.TypeOf<ZoneTreeSqlException>());
+  }
+
+  [Test]
   public void ResultCollationDoesNotChangeMinOrMaxInputs()
   {
     Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('a'),('B')");

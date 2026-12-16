@@ -415,6 +415,10 @@ internal sealed class LimitOp : Operator
 
   public override IEnumerable<Operator> Children => [input];
 
+  // LIMIT and OFFSET are nonnegative here. Their sum need not fit in Int64.
+  internal static long End(long take, long skip) =>
+      take >= long.MaxValue - skip ? long.MaxValue : take + skip;
+
   public static long Evaluate(VExpr e, ExecContext context, long fallback)
   {
     if (e == null)
@@ -432,7 +436,7 @@ internal sealed class LimitOp : Operator
       remaining = long.MaxValue;
     toSkip = Math.Max(0, Evaluate(offset, context, 0));
     if (remaining != long.MaxValue)
-      input.SetLimitHint(remaining + toSkip);
+      input.SetLimitHint(End(remaining, toSkip));
     input.Open(context);
   }
 
@@ -588,7 +592,7 @@ internal sealed partial class SortOp : Operator
   {
     input.Open(context);
     var (take, skip) = Bounds(context);
-    var keep = take == long.MaxValue ? long.MaxValue : take + skip;
+    var keep = LimitOp.End(take, skip);
     store ??= NewStore(keep);
     ResetSpill();
     Fill(context, keep);
@@ -598,7 +602,7 @@ internal sealed partial class SortOp : Operator
       return;
     }
     position = (int)Math.Min(skip, order.Length);
-    end = take == long.MaxValue ? order.Length : (int)Math.Min(order.Length, position + take);
+    end = (int)Math.Min(order.Length, keep);
   }
 
   /// <summary>Reads the input into the store and orders it, keeping the first heapSize rows.</summary>

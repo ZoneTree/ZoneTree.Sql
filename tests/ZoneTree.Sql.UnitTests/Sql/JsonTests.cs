@@ -37,6 +37,117 @@ public sealed class JsonTests : SqlTestBase
   }
 
   [Test]
+  public void WritesCreateOnlyReachablePaths()
+  {
+    Exec("CREATE TABLE d(doc TEXT); INSERT INTO d VALUES ('{}')");
+    Exec("UPDATE d SET doc=json_set(doc,'$.items[0].name','Ann')");
+    Assert.That(Query("SELECT doc,json_extract(doc,'$.items[0].name') FROM d"),
+        Is.EqualTo("""{"items":[{"name":"Ann"}]}|Ann"""));
+    Assert.That(Query("""
+        SELECT json_insert('[]','$[#].a[0]',1,'$[0].a[#-0]',2),
+               json_set('{}','$.a[2].b',3,'$.b[0][1]',4),
+               json_replace('{}','$.a[0]',1),
+               json_insert('{"a":null}','$.a.b',1),
+               json_set('[null]','$[0].a',1)
+        """), Is.EqualTo("""[{"a":[1,2]}]|{}|{}|{"a":null}|[null]"""));
+    Assert.That(Query("""
+        SELECT json_set('{}','$.a',json('[]'),'$.a[#].b',1,'$.a[0].b',2),
+               json_set('[]','$[#]',null,'$[0]',3),
+               json_insert('{"a":null}','$.a',3),
+               json_replace('{"a":null}','$.a',3)
+        """), Is.EqualTo("""{"a":[{"b":2}]}|[3]|{"a":null}|{"a":3}"""));
+    var tooDeep = "$" + string.Concat(Enumerable.Repeat(".a", 1001));
+    Assert.That(() => Query("SELECT json_set('{}',?1,1)", tooDeep), Throws.TypeOf<ZoneTreeSqlException>());
+  }
+
+  [Test]
+  public void DuplicateLabelsKeepInputOrderAndPathsAddressTheFirst()
+  {
+    const string doc = """{"x":1,"x":2}""";
+    Assert.That(Query("SELECT json_object('x',1,'x',2)"), Is.EqualTo(doc));
+    Assert.That(Query("SELECT json_group_object('x',value ORDER BY value DESC) FROM generate_series(1,2)"),
+        Is.EqualTo("""{"x":2,"x":1}"""));
+    Assert.That(Query("SELECT json_group_object('x',value) OVER (ORDER BY value) FROM generate_series(1,2) ORDER BY value"),
+        Is.EqualTo("{\"x\":1}\n" + doc));
+    Assert.That(Query("SELECT json_valid(?1),json_extract(?1,'$.x'),?1 -> 'x',?1 ->> 'x'", doc), Is.EqualTo("1|1|1|1"));
+    Assert.That(Query("SELECT key,value FROM json_each(?1) ORDER BY id", doc), Is.EqualTo("x|1\nx|2"));
+    Assert.That(Query("""
+        SELECT json_set(?1,'$.x',3),json_remove(?1,'$.x'),json_patch(?1,'{"x":4}'),json_insert(?1,'$.x',5)
+        """, doc), Is.EqualTo("""{"x":3,"x":2}|{"x":2}|{"x":4,"x":2}|{"x":1,"x":2}"""));
+  }
+
+  [Test]
+  public void MultiplePathsReturnAnEmbeddableJsonArray()
+  {
+    Assert.That(Query("""
+        SELECT json_array(json_extract('[1,2]','$[0]','$[1]')),
+               json_object('a',json_extract('[1]','$[0]','$[9]')),
+               json_array(json_extract('[1]','$[0]')),
+               json_array(json_extract('[1]',NULL,'$[0]'))
+        """), Is.EqualTo("""[[1,2]]|{"a":[1,null]}|["1"]|[null]"""));
+    Assert.That(Query("""
+        SELECT json_group_array(json_extract(value,'$','$')) FROM generate_series(1,2)
+        """), Is.EqualTo("[[1,1],[2,2]]"));
+  }
+
+  [Test]
+  public void ValidChecksFlags()
+  {
+    Assert.That(Query("""
+        SELECT json_valid('{}',1),json_valid('{}',8),json_valid('{}',4),
+               json_valid('{}',5),json_valid('{}',9),json_valid(NULL,1),json_valid(x'01',1)
+        """), Is.EqualTo("1|0|0|1|1|NULL|0"));
+    foreach (var flag in new[] { "0", "16", "-1", "NULL", "1.5", "'1'" })
+      Assert.That(() => Query($"SELECT json_valid('{{}}',{flag})"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("flags"));
+    Assert.That(() => Query("SELECT json_valid('{x:1}',2)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("JSON5"));
+    Assert.That(() => Query("SELECT json_valid(x'01',8)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("JSONB"));
+  }
+
+  [Test]
+  public void QuotedPathsRoundTripThroughTreeAndEach()
+  {
+    const string doc = """{"a\"b":3,"a\\b":4,"a\nb":5,"":6,"a.b":7}""";
+    foreach (var table in new[] { "json_tree", "json_each" })
+      Assert.That(Query($"SELECT json_extract(?1,fullkey) FROM {table}(?1) WHERE key IS NOT NULL ORDER BY id", doc),
+          Is.EqualTo("3\n4\n5\n6\n7"));
+    Assert.That(Query("""SELECT json_extract('{"a":1}', '$."\u0061"'),json_extract('{"a\"b":3}', '$."a\"b"')"""),
+        Is.EqualTo("1|3"));
+    Assert.That(Query("""SELECT json_extract('{"\ud83d\ude00":8}', '$."😀"'),json_valid('"\\uD800"')"""),
+        Is.EqualTo("8|1"));
+    Assert.That(Query("""SELECT json_valid('{"\uD800":1}'),json_error_position('["😀\udc00"]')"""),
+        Is.EqualTo("0|4"));
+    Assert.That(() => Query("""SELECT key FROM json_each('{"\uD800":1}')"""), Throws.TypeOf<ZoneTreeSqlException>());
+    Assert.That(Query("""
+        SELECT json_extract(?1,fullkey) FROM json_each(?1,'$[#-1]') ORDER BY id
+        """, "[{}, " + doc + "]"), Is.EqualTo("3\n4\n5\n6\n7"));
+    foreach (var path in new[] { "$.\"a\\", "$.\"a\\\"", "$.\"\\uABCX\"", "$.\"\\x\"" })
+      Assert.That(() => Query("SELECT json_extract('{}',?1)", path), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("path"));
+  }
+
+  [Test]
+  public void ArrayOffsetsDoNotWrap()
+  {
+    Assert.That(Query("""
+        SELECT '[1,2]' -> 4294967296, '[1,2]' ->> -4294967297,
+               '[1,2]' -> 9223372036854775807, '[1,2]' ->> -9223372036854775808,
+               '[1,2]' -> 0, '[1,2]' ->> -1
+        """), Is.EqualTo("NULL|NULL|NULL|NULL|1|2"));
+    Assert.That(Query("SELECT ?1 -> ?2, ?1 ->> ?3", "[1,2]", 4294967296L, -1), Is.EqualTo("NULL|2"));
+    Assert.That(Query("SELECT ?1 ->> ?2", """{"key":3}""", "key"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT (?1 COLLATE NOCASE ->> 0) = 'a'", """["A"]"""), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ErrorPositionsCountUnicodeScalars()
+  {
+    Assert.That(Query("""SELECT json_error_position('["😀" w]'),json_error_position('["a" w]')"""), Is.EqualTo("6|6"));
+    using var check = Session.Prepare("SELECT json_error_position(?1)");
+    check.Bind(1, Types.SqlValue.Text([.. "[\"😀\""u8, 0xFF, .. "]"u8]));
+    Assert.That(check.Step(), Is.True);
+    Assert.That(check.GetInt64(0), Is.EqualTo(5));
+  }
+
+  [Test]
   public void Extracts()
   {
     Assert.That(Query("SELECT json_extract('{\"a\":{\"b\":[1,2]}}','$.a.b'), json_extract('{\"a\":\"x\"}','$.a'), json_extract('{\"a\":true}','$.a'), " +

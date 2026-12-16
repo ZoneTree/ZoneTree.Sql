@@ -65,6 +65,7 @@ public sealed class ParallelAggregateTests
     "SELECT id, v FROM t ORDER BY v LIMIT 25 OFFSET 40",
     "SELECT id, r FROM t WHERE v > 100 ORDER BY r DESC LIMIT 10",
     "SELECT id, v % 10 AS m FROM t WHERE id <= 1500 ORDER BY m, v",
+    "SELECT id FROM t ORDER BY v, id LIMIT 9223372036854775806 OFFSET 2",
     "SELECT id FROM t ORDER BY g LIMIT 0",
     "SELECT id FROM t ORDER BY d LIMIT 5 OFFSET 5000",
     "SELECT id, v FROM t WHERE NOT EXISTS (SELECT 1 FROM t t2 WHERE t2.v = t.v AND t2.id < t.id) ORDER BY v, id LIMIT 30",

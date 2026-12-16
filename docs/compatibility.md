@@ -123,6 +123,15 @@ For `x IN (SELECT y ...)`, both expressions participate in choosing the
 collation. An explicit `COLLATE`, including `BINARY`, takes precedence over
 a column's default. The left operand wins a tie.
 
+A single constant or parameter in an `IN` list follows the same rule as
+equality. For example, `s IN ('A' COLLATE BINARY)` compares case-sensitively
+even when the column defaults to `NOCASE`. Longer lists and collection
+parameters use the left operand's collation.
+
+An explicit `COLLATE` inside a function can govern comparisons of its text
+result. A column's default collation applies only to the input. For example,
+`upper(s) = 'a'` uses binary comparison even if `s` defaults to `NOCASE`.
+
 `MIN(k COLLATE NOCASE)` uses case-insensitive ordering to choose a value.
 `MIN(k) COLLATE NOCASE` uses the ordering of `k` to choose the value and
 applies `NOCASE` to comparisons of the result. The same rule applies to
@@ -142,8 +151,29 @@ preserves the inner JSON value. A scalar subquery with `ORDER BY`,
 text and columns read from a derived table. Use `json(expression)` to
 validate and embed that text as JSON.
 
+`json_extract` with multiple paths produces a JSON array, with `null` for
+each missing path. A single path returns SQL text or NULL.
+
+JSON objects preserve duplicate labels in input order. Paths read, update
+or remove the first matching member. `json_each` and `json_tree` visit all
+members. Their `fullkey` paths escape quotes and backslashes.
+
+`json_set` and `json_insert` can create missing objects and arrays. For
+example, `json_set('{}', '$.items[0].name', 'Ann')` returns
+`{"items":[{"name":"Ann"}]}`. An index beyond the end of an array or a
+path through an existing JSON null leaves that path unchanged.
+
+`json_valid(value)` checks strict JSON text. The optional flags argument
+must be an integer from 1 through 15. Bit 1 enables strict text validation.
+Bits 4 and 8 request SQLite JSONB checks, so either alone returns 0 for
+text. A request to validate a BLOB as JSONB or to parse text as JSON5
+(bit 2) raises a SQL error.
+
 ### Window functions
 
+- Window names must be unique within a SELECT. A derived window inherits
+  the partition and can add ordering only if its base has none. Use
+  `OVER name` to reference a window that already defines a frame.
 - An aggregate window's `FILTER` can test a grouped aggregate, as in
   `sum(count(*)) FILTER (WHERE count(*) > 1) OVER ()`. The filter selects
   which groups contribute to the sum. All groups remain in the output.

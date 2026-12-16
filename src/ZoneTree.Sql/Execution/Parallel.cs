@@ -716,7 +716,7 @@ internal sealed partial class ParallelSortOp : Operator
       return;
     }
     var (take, skip) = serial.Bounds(context);
-    var keep = take == long.MaxValue ? long.MaxValue : take + skip;
+    var keep = LimitOp.End(take, skip);
     var runs = new SortOp.Run[partitions.Count];
     try
     {

@@ -124,6 +124,7 @@ internal static class Aggregates
       case "count":
         if (star || types.Length == 0)
           return new AggregateFunction { Name = "count", ReturnType = SqlType.Integer, ArgumentTypes = [], IsCountStar = true, CreateState = _ => new CountState(true) };
+        Expect(name, types, 1);
         return new AggregateFunction { Name = "count", ReturnType = SqlType.Integer, ArgumentTypes = [SqlType.Null], CreateState = _ => new CountState(false) };
       case "sum":
         Expect(name, types, 1);
@@ -949,7 +950,7 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
 /// <summary>json_group_array and json_group_object: each group's values, in input order.</summary>
 sealed class JsonGroupState(bool isObject, JsonArgument[] json) : AggregateState
 {
-  System.Text.Json.Nodes.JsonNode[] values = [];
+  Json.Node[] values = [];
 
   long held;
 
@@ -968,25 +969,19 @@ sealed class JsonGroupState(bool isObject, JsonArgument[] json) : AggregateState
     for (var i = 0; i < count; ++i)
     {
       var g = groups[i];
-      if (isObject)
-      {
-        if (arguments[0].IsNull(i))
-          continue;
-        var o = (System.Text.Json.Nodes.JsonObject)(values[g] ??= new System.Text.Json.Nodes.JsonObject());
-        o[arguments[0].Get(i).ToString()] = Json.FromSql(arguments[1].Get(i), json[1]);
-      }
-      else
-      {
-        var a = (System.Text.Json.Nodes.JsonArray)(values[g] ??= new System.Text.Json.Nodes.JsonArray());
-        a.Add(Json.FromSql(arguments[0].Get(i), json[0]));
-      }
+      if (isObject && arguments[0].IsNull(i))
+        continue;
+      var container = values[g] ??= new Json.Node(isObject);
+      var key = isObject ? arguments[0].Get(i).ToString() : null;
+      var index = isObject ? 1 : 0;
+      container.Children.Add((key, Json.FromSql(arguments[index].Get(i), json[index])));
     }
   }
 
   public override SqlValue Result(int group)
   {
     var v = group < values.Length ? values[group] : null;
-    return Json.Text(v ?? (isObject ? new System.Text.Json.Nodes.JsonObject() : new System.Text.Json.Nodes.JsonArray()));
+    return v?.Text() ?? SqlValue.Text(isObject ? "{}" : "[]");
   }
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count) =>

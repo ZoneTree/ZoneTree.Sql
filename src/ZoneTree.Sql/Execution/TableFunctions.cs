@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+using System.Text.Json;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Types;
 
@@ -38,7 +38,7 @@ internal sealed class JsonEachOp : Operator
     var text = arguments[0].Evaluate(DataChunk.OneRow, context).Get(0);
     if (text.IsNull)
       return;
-    var root = Json.Parse(text).Root;
+    var root = Json.Parse(text);
     var path = "$";
     var steps = Array.Empty<Json.Step>();
     if (arguments.Length > 1)
@@ -58,15 +58,22 @@ internal sealed class JsonEachOp : Operator
       Walk(root, key, null, path, steps.Length == 0 ? "$" : Json.PathText(steps[..^1]), ref id);
       return;
     }
-    switch (root)
+    switch (root.ValueKind)
     {
-      case JsonObject o:
-        foreach (var (name, child) in o)
-          Add(child, SqlValue.Text(name), null, Json.PathText([.. steps, new Json.Step(name, 0, false, false)]), path, ref id);
+      case JsonValueKind.Object:
+        foreach (var member in root.EnumerateObject())
+        {
+          var name = member.Name;
+          Add(member.Value, SqlValue.Text(name), null, Json.PathText([.. steps, new Json.Step(name, 0, false, false)]), path, ref id);
+        }
         break;
-      case JsonArray a:
-        for (var i = 0; i < a.Count; ++i)
-          Add(a[i], SqlValue.Text(i.ToString(System.Globalization.CultureInfo.InvariantCulture)), null, Json.PathText([.. steps, new Json.Step(null, i, false, false)]), path, ref id);
+      case JsonValueKind.Array:
+        var index = 0;
+        foreach (var child in root.EnumerateArray())
+        {
+          var step = new Json.Step(null, index++, false, false);
+          Add(child, Key(step), null, Json.PathText([.. steps, step]), path, ref id);
+        }
         break;
       default:
         Add(root, SqlValue.NullOf(SqlType.Text), null, path, path, ref id);
@@ -78,26 +85,34 @@ internal sealed class JsonEachOp : Operator
       step.IsKey ? SqlValue.Text(step.Key) : SqlValue.Text(step.Index.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
   /// <summary>json_tree: the node, then its descendants depth first.</summary>
-  void Walk(JsonNode node, SqlValue key, long? parent, string fullkey, string path, ref long id)
+  void Walk(JsonElement node, SqlValue key, long? parent, string fullkey, string path, ref long id)
   {
+    Parsing.SqlDepth.EnsureStack();
     var self = id;
     Add(node, key, parent, fullkey, path, ref id);
-    switch (node)
+    switch (node.ValueKind)
     {
-      case JsonObject o:
-        foreach (var (name, child) in o)
-          Walk(child, SqlValue.Text(name), self, fullkey + Json.PathText([new Json.Step(name, 0, false, false)])[1..], fullkey, ref id);
+      case JsonValueKind.Object:
+        foreach (var member in node.EnumerateObject())
+        {
+          var name = member.Name;
+          Walk(member.Value, SqlValue.Text(name), self, fullkey + Json.PathText([new Json.Step(name, 0, false, false)])[1..], fullkey, ref id);
+        }
         break;
-      case JsonArray a:
-        for (var i = 0; i < a.Count; ++i)
-          Walk(a[i], SqlValue.Text(i.ToString(System.Globalization.CultureInfo.InvariantCulture)), self, fullkey + "[" + i + "]", fullkey, ref id);
+      case JsonValueKind.Array:
+        var index = 0;
+        foreach (var child in node.EnumerateArray())
+        {
+          var label = (index++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+          Walk(child, SqlValue.Text(label), self, fullkey + "[" + label + "]", fullkey, ref id);
+        }
         break;
     }
   }
 
-  void Add(JsonNode node, SqlValue key, long? parent, string fullkey, string path, ref long id)
+  void Add(JsonElement node, SqlValue key, long? parent, string fullkey, string path, ref long id)
   {
-    var container = node is JsonObject or JsonArray;
+    var container = node.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
     var value = Json.ToSqlText(node);
     rows.Add(
     [

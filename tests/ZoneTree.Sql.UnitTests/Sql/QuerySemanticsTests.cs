@@ -7,6 +7,72 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("ASC")]
+  [TestCase("DESC")]
+  public void IndexDirectionCannotChangeNullOrderingOrDeleteTarget(string direction)
+  {
+    Exec("CREATE TABLE a(id INTEGER PRIMARY KEY, x INTEGER); INSERT INTO a VALUES (1,NULL),(2,40),(3,10)");
+    Exec($"CREATE INDEX ix ON a(x {direction})");
+    const string first = "SELECT id FROM a ORDER BY x ASC NULLS LAST LIMIT 1";
+    Assert.That(Query(first), Is.EqualTo("3"));
+    Assert.That(Query("SELECT id FROM a ORDER BY x DESC NULLS FIRST LIMIT 1"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM a ORDER BY x ASC NULLS FIRST"), Is.EqualTo("1\n3\n2"));
+    Assert.That(Query("SELECT id FROM a ORDER BY x DESC NULLS LAST"), Is.EqualTo("2\n3\n1"));
+    Exec($"DELETE FROM a WHERE id=({first})");
+    Assert.That(Query("SELECT id FROM a ORDER BY id"), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
+  public void SortBoundsAndPositionalReferencesKeepTheirFullWidth()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT id FROM t ORDER BY -id LIMIT 9223372036854775806 OFFSET 2"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t ORDER BY -id LIMIT 3 OFFSET 9223372036854775807"), Is.Empty);
+    Assert.That(Query("SELECT count(*) FROM (SELECT id FROM t GROUP BY 4294967297)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t ORDER BY 4294967297 DESC,id"), Is.EqualTo("1\n2\n3"));
+    Assert.That(() => Query("SELECT id FROM t UNION ALL SELECT id FROM t ORDER BY 4294967297"),
+        Throws.TypeOf<ZoneTreeSqlException>());
+  }
+
+  [TestCase("count(id,k)")]
+  [TestCase("count(DISTINCT id,k)")]
+  [TestCase("count(id,k) OVER ()")]
+  public void CountRejectsExtraArguments(string expression)
+  {
+    Exec(Seed);
+    Assert.That(() => Query($"SELECT {expression} FROM t"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("count"));
+    Assert.That(Query("SELECT count(),count(*),count(k) FROM t"), Is.EqualTo("3|3|3"));
+  }
+
+  [TestCase("w FROM t WINDOW w AS (), W AS ()", "duplicate")]
+  [TestCase("w FROM t WINDOW w AS (w)", "circular")]
+  [TestCase("w FROM t WINDOW w AS (v), v AS (w)", "circular")]
+  [TestCase("w FROM t WINDOW w AS (missing)", "no such window")]
+  [TestCase("(w ORDER BY k) FROM t WINDOW w AS (ORDER BY id)", "ORDER BY")]
+  [TestCase("(w PARTITION BY k) FROM t WINDOW w AS (ORDER BY id)", "PARTITION")]
+  [TestCase("(w) FROM t WINDOW w AS (ORDER BY id ROWS 1 PRECEDING)", "frame")]
+  [TestCase("v FROM t WINDOW w AS (ORDER BY id ROWS 1 PRECEDING), v AS (w ROWS 2 PRECEDING)", "frame")]
+  public void InvalidWindowDefinitionsRaiseSqlErrors(string spec, string message)
+  {
+    Exec(Seed);
+    Assert.That(() => Query("SELECT sum(id) OVER " + spec), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains(message));
+  }
+
+  [Test]
+  public void NamedWindowChainsKeepPartitionsOrderingAndFramesWithinTheDepthLimit()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT sum(id) OVER framed, sum(id) OVER (ordered ROWS CURRENT ROW)
+        FROM t WINDOW base AS (PARTITION BY k), ordered AS (base ORDER BY id),
+                      framed AS (ordered ROWS 1 PRECEDING)
+        ORDER BY id
+        """), Is.EqualTo("1|1\n3|2\n3|3"));
+    var chain = string.Join(",", Enumerable.Range(1, 401).Select(i => $"w{i} AS (w{i - 1})"));
+    Assert.That(() => Query($"SELECT count(*) OVER w401 FROM t WINDOW w0 AS (), {chain}"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("maximum depth"));
+  }
+
   [TestCase("LIMIT 1")]
   [TestCase("LIMIT 1 OFFSET 1")]
   [TestCase("ORDER BY id DESC")]
