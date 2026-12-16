@@ -3882,23 +3882,19 @@ internal sealed class Binder
     }
     if (result.Count > 1)
     {
-      // Validate every expression, but evaluate only the last assignment to each physical column.
-      // Compact backwards in place, keeping the order of the surviving assignments.
+      // Check physical targets so a rowid alias cannot assign the same key twice.
       var width = table.Columns.Length + 1;
       Span<bool> seen = width <= 256 ? stackalloc bool[width] : new bool[width];
       seen.Clear();
-      var start = result.Count;
-      for (var i = result.Count - 1; i >= 0; --i)
+      foreach (var (ordinal, _) in result)
       {
-        var assignment = result[i];
-        if (seen[assignment.Item1])
-          continue;
-        seen[assignment.Item1] = true;
-        if (--start != i)
-          result[start] = assignment;
+        if (seen[ordinal])
+        {
+          var name = ordinal == table.Columns.Length ? "rowid" : table.Columns[ordinal].Name;
+          throw ZoneTreeSqlException.Error($"column {name} specified more than once");
+        }
+        seen[ordinal] = true;
       }
-      if (start != 0)
-        result.RemoveRange(0, start);
     }
     return result;
   }

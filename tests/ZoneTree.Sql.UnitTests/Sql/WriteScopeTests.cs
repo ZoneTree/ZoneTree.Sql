@@ -110,15 +110,26 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [TestCase("UPDATE t SET x=abs(x), X=7")]
-  [TestCase("UPDATE t SET (x,rowid)=(abs(x),abs(x)), id=1,x=7")]
-  [TestCase("UPDATE t SET x=abs(t.x), x=v FROM (SELECT 7 AS v)")]
-  [TestCase("INSERT INTO t VALUES(1,7) ON CONFLICT(id) DO UPDATE SET x=abs(x),x=excluded.x")]
-  public void OverwrittenAssignmentsAreValidatedButNeverExecuted(string sql)
+  [TestCase("UPDATE t SET (x,rowid)=(2,3), id=1")]
+  [TestCase("UPDATE t SET (x,X)=(1,2) WHERE 0")]
+  [TestCase("UPDATE t SET x=1, x=v FROM (SELECT 7 AS v)")]
+  [TestCase("INSERT INTO t VALUES(1,7) ON CONFLICT(id) DO UPDATE SET x=1,x=excluded.x")]
+  [TestCase("INSERT INTO t VALUES(2,7) ON CONFLICT(id) DO UPDATE SET rowid=3,oid=4")]
+  public void DuplicateAssignmentsFailBeforeWriting(string sql)
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,-9223372036854775808)");
-    Assert.That(Exec(sql), Is.EqualTo(1));
-    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|7"));
-    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=missing,x=2"));
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|-9223372036854775808"));
+  }
+
+  [Test]
+  public void OnlyAliasesOfTheSamePhysicalColumnConflict()
+  {
+    Exec("CREATE TABLE t(rowid INTEGER, x INTEGER); INSERT INTO t VALUES(1,2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET oid=3, _rowid_=4"));
+    Exec("UPDATE t SET (rowid,oid)=(5,6), x=7");
+    Assert.That(Query("SELECT rowid,oid,x FROM t"), Is.EqualTo("5|6|7"));
   }
 
   [TestCase("INSERT INTO t VALUES(4,4) RETURNING u.*")]
