@@ -58,4 +58,14 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
          "CREATE TEMP TABLE t(k INTEGER); INSERT INTO t VALUES(4); CREATE TEMP VIEW w AS SELECT * FROM t");
     Assert.That(Query("SELECT v.k,t.k,w.k FROM v CROSS JOIN t CROSS JOIN w"), Is.EqualTo("3|4|4"));
   }
+
+  [Test]
+  public void StoredTriggerCannotBeRedirectedToTemporaryLog()
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE TABLE logs(k INTEGER); " +
+         "CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO logs VALUES(NEW.k); END; " +
+         "CREATE TEMP TABLE logs(k INTEGER); INSERT INTO t VALUES(1)");
+    Assert.That(Query("SELECT * FROM temp.logs"), Is.Empty);
+    Assert.That(Query("SELECT * FROM main.logs"), Is.EqualTo("1"));
+  }
 }

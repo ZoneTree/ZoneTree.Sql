@@ -106,7 +106,9 @@ internal sealed class DmlExecutor
 
   TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context, ConflictAction action)
   {
-    var catalog = context.Session.Catalog;
+    // A stored trigger writes in main even if the caller has shadowing
+    // TEMP objects. Only a temporary trigger has session-wide name lookup.
+    var catalog = trigger.Temporary ? context.Session.Catalog : context.Session.ConstraintCatalog(false);
     var caseSensitiveLike = context.Session.CaseSensitiveLike;
     if (!ReferenceEquals(programCatalog, catalog) || programCaseSensitiveLike != caseSensitiveLike)
     {
