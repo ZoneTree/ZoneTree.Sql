@@ -125,6 +125,25 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void NestedFiltersRunBeforeVirtualResultsAndInTheirOriginalOrder()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),valid BOOLEAN AS(x>-10));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL);
+        CREATE VIEW vals AS SELECT * FROM t WHERE id>0;
+        """);
+    Assert.That(Query("SELECT id,v FROM vals WHERE id>1 ORDER BY id"), Is.EqualTo("2|5\n3|NULL"));
+    Assert.That(Query("SELECT v FROM vals WHERE valid"), Is.EqualTo("5"));
+    Assert.That(Query("WITH q AS (SELECT * FROM t WHERE id>0) SELECT v FROM q WHERE id=2"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT id FROM (SELECT * FROM t WHERE id>1) q WHERE v>0"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM (SELECT * FROM t WHERE id>1) q WHERE (SELECT v>0)"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT v FROM vals WHERE id=1"));
+    Exec("CREATE TABLE docs(id INTEGER PRIMARY KEY,s TEXT,n INTEGER AS(length(s))); INSERT INTO docs VALUES(1,repeat('a',8192))");
+    Assert.That(Query("SELECT s,n FROM (SELECT * FROM docs WHERE id>0) q WHERE id=1"),
+        Is.EqualTo(new string('a', 8192) + "|8192"));
+  }
+
+  [Test]
   public void IndexJoinComputesVirtualOutputsOnlyForRowsPassingTheInnerFilter()
   {
     var calls = 0;

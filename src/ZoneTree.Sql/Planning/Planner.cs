@@ -1101,17 +1101,38 @@ internal sealed partial class Planner
     return tests;
   }
 
-  Operator BuildFilter(LogicalFilter f)
+  static LogicalNode InlineSource(LogicalNode input)
   {
-    var input = f.Input;
     while (input is LogicalCteRef { Inline: { } source })
       input = source;
+    return input;
+  }
+
+  Operator FilteredScan(LogicalScan scan, BoundExpr predicate, bool[] inputs = null)
+  {
+    var access = BuildAccess(scan, predicate, out var residual, deferredInputs: inputs);
+    if (access is OrderedAccess oa)
+      access = oa.Operator;
+    return residual == null ? access : Filter(access, residual);
+  }
+
+  Operator BuildFilter(LogicalFilter f)
+  {
+    var input = InlineSource(f.Input);
     if (input is LogicalScan scan)
+      return FilteredScan(scan, f.Predicate);
+    if (input is LogicalFilter inner && InlineSource(inner.Input) is LogicalScan { Table.HasVirtualColumns: true } source)
     {
-      var access = BuildAccess(scan, f.Predicate, out var residual);
-      if (access is OrderedAccess oa)
-        access = oa.Operator;
-      return residual == null ? access : Filter(access, residual);
+      var read = new HashSet<int>();
+      ColumnsWithOuter(inner.Predicate, read);
+      ColumnsWithOuter(f.Predicate, read);
+      var flags = NeededOf(source);
+      var after = VirtualColumns.AfterPredicates(source.Table, catalog, flags, read);
+      if (after != null)
+      {
+        var first = FilteredScan(source, inner.Predicate, after.Inputs);
+        return new VirtualColumnOp(Filter(first, f.Predicate), after, flags);
+      }
     }
     if (f.Input is LogicalJoin join)
       return BuildJoin(join, f.Predicate);
@@ -1471,10 +1492,11 @@ internal sealed partial class Planner
   /// is what the access path does not apply. An OrderedAccess wrapper means the rows come
   /// out in the wanted order.
   /// </summary>
-  Operator BuildAccess(LogicalScan scan, BoundExpr predicate, out BoundExpr residual, List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order = null)
+  Operator BuildAccess(LogicalScan scan, BoundExpr predicate, out BoundExpr residual,
+      List<(int Ordinal, bool Descending, bool NullsFirst, Collation Collation)> order = null, bool[] deferredInputs = null)
   {
     var table = scan.Table;
-    var flags = NeededOf(scan);
+    var flags = deferredInputs ?? NeededOf(scan);
     var emitRowRefs = rowRefScans.Contains(scan);
     var references = referenceScans.GetValueOrDefault(scan);
     var conjuncts = new List<BoundExpr>();
@@ -1507,7 +1529,7 @@ internal sealed partial class Planner
     var covering = best.Index != null && !best.IsPoint && !emitRowRefs && Covers(table, best.Index, flags);
     var (before, after) = ScanVirtuals(table, flags, covering, residual);
     var inputs = after?.Inputs ?? before?.Inputs ?? flags;
-    if (after != null || before != null)
+    if (after != null || before != null || deferredInputs != null)
       references = null;
     Operator op;
     if (best.Index == null)

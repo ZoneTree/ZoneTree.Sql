@@ -74,6 +74,28 @@ internal sealed class VirtualColumns
     return null;
   }
 
+  // A filtered view may have a second predicate on the outside. Its scan
+  // needs both predicates' inputs, but can leave the other virtuals until
+  // both filters have run. Keep the two predicates in their original order.
+  public static VirtualColumns AfterPredicates(TableDef table, CatalogSnapshot catalog, bool[] needed,
+      HashSet<int> predicates)
+  {
+    foreach (var column in table.Columns)
+    {
+      if (!column.IsVirtual || !needed[column.Ordinal] || predicates.Contains(column.Ordinal))
+        continue;
+      var available = new bool[needed.Length];
+      foreach (var i in predicates)
+        if ((uint)i < (uint)table.ColumnCount && table.Columns[i].IsVirtual)
+          available[i] = true;
+      var after = new VirtualColumns(table, catalog, needed, available);
+      foreach (var i in predicates)
+        after.Inputs[i] = true;
+      return after;
+    }
+    return null;
+  }
+
   // A virtual predicate must not force unrelated projection or SET values
   // on rows that it rejects. Carry shared dependencies through the filter.
   public static VirtualColumns ForFilteredScan(TableDef table, CatalogSnapshot catalog, bool[] needed,
