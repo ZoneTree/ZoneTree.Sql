@@ -35,4 +35,22 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("1.0:1.3:1,234.50:2.e+00"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT printf('%.1000000000f',1.0)"));
   }
+
+  [Test]
+  public void CharacterPrecisionRepeatsTheWholeFirstCodePoint()
+  {
+    Assert.That(Query("SELECT printf('%c:%5.2c:%-.0c', '😀z','😀','ä'), hex(format('%c%c', NULL,''))"),
+        Is.EqualTo("😀:   😀😀:ä|0000"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT printf('%.300000000c','😀')"));
+  }
+
+  [Test]
+  public void TextPrecisionUsesBytesOrCodePointsBeforeEscaping()
+  {
+    Assert.That(Query("SELECT printf('🦉%6s:%!6s:%!.1s','😀ä','😀ä','😀ä'), hex(printf('%.2s','😀'))"),
+        Is.EqualTo("🦉😀ä:    😀ä:😀|F09F"));
+    Assert.That(Query("""SELECT format('%!.2Q:%.2w:%w:%q:%.2Q','ä''c','a"b',NULL,NULL,NULL)"""),
+        Is.EqualTo("'ä''':a\"\":(NULL):(NULL):NU"));
+    Assert.That(Query("SELECT hex(printf('%s/%z',x'610062', x'6263'))"), Is.EqualTo("612F6263"));
+  }
 }

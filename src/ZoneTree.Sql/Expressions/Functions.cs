@@ -578,7 +578,7 @@ internal static class Utf8
   }
 
   /// <summary>The byte offset of the character at a 0-based index, or the length.</summary>
-  static int ByteOffset(ReadOnlySpan<byte> s, long index)
+  public static int ByteOffset(ReadOnlySpan<byte> s, long index)
   {
     var chars = 0L;
     for (var i = 0; i < s.Length; ++i)
@@ -757,22 +757,68 @@ internal static class Utf8
 /// </summary>
 internal static class Printf
 {
+  // Text field widths and precisions are UTF-8 byte counts unless ! is
+  // specified. Write directly to the result, including partial byte fields.
+  sealed class Output
+  {
+    byte[] bytes = new byte[32];
+
+    public int Length { get; private set; }
+
+    public Span<byte> Extend(int count)
+    {
+      if ((uint)count > Storage.Overflow.MaxLength - Length)
+        throw Storage.Overflow.TooBig();
+      var start = Length;
+      Length += count;
+      if (Length > bytes.Length)
+        Array.Resize(ref bytes, Math.Max(Length, Math.Min(Storage.Overflow.MaxLength, bytes.Length * 2)));
+      return bytes.AsSpan(start, count);
+    }
+
+    public Output Append(char ascii, int count = 1)
+    {
+      if (count != 0)
+        Extend(count).Fill((byte)ascii);
+      return this;
+    }
+
+    public Output Append(ReadOnlySpan<char> ascii)
+    {
+      Ascii.FromUtf16(ascii, Extend(ascii.Length), out _);
+      return this;
+    }
+
+    public SqlValue Result() => SqlValue.Text(bytes, 0, Length);
+  }
+
+  static ReadOnlySpan<byte> Text(in SqlValue value)
+  {
+    var bytes = value.Type is SqlType.Text or SqlType.Blob ? value.Span : Encoding.UTF8.GetBytes(value.ToString());
+    var end = bytes.IndexOf((byte)0);
+    return end < 0 ? bytes : bytes[..end];
+  }
+
   public static SqlValue Format(ReadOnlySpan<SqlValue> args)
   {
     if (args.Length == 0 || args[0].IsNull)
       return SqlValue.NullOf(SqlType.Text);
-    var format = args[0].ToString();
-    var sb = new StringBuilder();
+    var format = Text(args[0]);
+    var sb = new Output();
     var next = 1;
     var i = 0;
     while (i < format.Length)
     {
-      var c = format[i++];
-      if (c != '%')
+      if (format[i] != '%')
       {
-        sb.Append(c);
+        var count = format[i..].IndexOf((byte)'%');
+        if (count < 0)
+          count = format.Length - i;
+        format.Slice(i, count).CopyTo(sb.Extend(count));
+        i += count;
         continue;
       }
+      ++i;
       if (i >= format.Length)
         break;
       var alternate = false;
@@ -782,9 +828,9 @@ internal static class Printf
       var plus = false;
       var zero = false;
       var space = false;
-      while (i < format.Length && "-+0 #,!".Contains(format[i]))
+      while (i < format.Length && "-+0 #,!".Contains((char)format[i]))
       {
-        switch (format[i])
+        switch ((char)format[i])
         {
           case '!':
             bang = true;
@@ -828,14 +874,13 @@ internal static class Printf
         ++i;
       if (i >= format.Length)
         break;
-      var conversion = format[i++];
+      var conversion = (char)format[i++];
       if (conversion == '%')
       {
         sb.Append('%');
         continue;
       }
       var arg = next < args.Length ? args[next++] : SqlValue.Null;
-      string text;
       switch (conversion)
       {
         case 'd':
@@ -857,39 +902,72 @@ internal static class Printf
               leftAlign, zero, plus, space, alternate, group, bang);
           continue;
         case 'c':
-          {
-            var s = arg.IsNull ? "" : arg.ToString();
-            text = s.Length > 0 ? s[..1] : "";
-            break;
-          }
-        case 'q':
-          text = arg.IsNull ? "(NULL)" : arg.ToString().Replace("'", "''");
+          AppendCharacter(sb, arg, width, precision, leftAlign);
           break;
-        case 'Q':
-          text = arg.IsNull ? "NULL" : "'" + arg.ToString().Replace("'", "''") + "'";
-          break;
-        case 'w':
-          text = arg.IsNull ? "" : arg.ToString().Replace("\"", "\"\"");
-          break;
-        case 's':
-        case 'z':
         default:
-          text = arg.IsNull ? "" : arg.ToString();
-          if (precision >= 0 && text.Length > precision)
-            text = text[..precision];
+          AppendText(sb, arg, conversion, width, precision, leftAlign, bang);
           break;
       }
-      var padding = Math.Max(0, width - text.Length);
-      if (!leftAlign)
-        sb.Append(' ', padding);
-      sb.Append(text);
-      if (leftAlign)
-        sb.Append(' ', padding);
     }
-    return SqlValue.Text(sb.ToString());
+    return sb.Result();
   }
 
-  static int ReadSize(string format, ref int i, ReadOnlySpan<SqlValue> args, ref int next)
+  static void AppendCharacter(Output sb, in SqlValue arg, int width, int precision, bool left)
+  {
+    var text = arg.IsNull ? default : Text(arg);
+    var first = text.IsEmpty ? "\0"u8 : text[..Utf8.ByteOffset(text, 1)];
+    var repeat = Math.Max(1, precision);
+    var padding = Math.Max(0, width - repeat);
+    if (repeat > (Storage.Overflow.MaxLength - sb.Length - padding) / first.Length)
+      throw Storage.Overflow.TooBig();
+    if (!left)
+      sb.Append(' ', padding);
+    var field = sb.Extend(repeat * first.Length);
+    first.CopyTo(field);
+    for (var n = first.Length; n < field.Length; n *= 2)
+      field[..Math.Min(n, field.Length - n)].CopyTo(field[n..]);
+    if (left)
+      sb.Append(' ', padding);
+  }
+
+  static void AppendText(Output sb, in SqlValue arg, char conversion, int width, int precision, bool left, bool bang)
+  {
+    var text = arg.IsNull ? conversion switch
+    {
+      'q' or 'w' => "(NULL)"u8,
+      'Q' => "NULL"u8,
+      _ => default,
+    } : Text(arg);
+    if (precision >= 0 && precision < text.Length)
+      text = text[..(bang ? Utf8.ByteOffset(text, precision) : precision)];
+    var quote = conversion == 'Q' && !arg.IsNull;
+    var escape = conversion switch { 'q' or 'Q' => (byte)'\'', 'w' => (byte)'"', _ => (byte)0 };
+    var extra = (quote ? 2 : 0) + (escape == 0 ? 0 : text.Count(escape));
+    if (extra > Storage.Overflow.MaxLength - sb.Length - text.Length)
+      throw Storage.Overflow.TooBig();
+    var padding = Math.Max(0, width - extra - (bang && width > 0 ? Utf8.CharCount(text) : text.Length));
+    if (!left)
+      sb.Append(' ', padding);
+    if (quote)
+      sb.Append('\'');
+    if (escape != 0)
+    {
+      int pos;
+      while ((pos = text.IndexOf(escape)) >= 0)
+      {
+        text[..(pos + 1)].CopyTo(sb.Extend(pos + 1));
+        sb.Append((char)escape);
+        text = text[(pos + 1)..];
+      }
+    }
+    text.CopyTo(sb.Extend(text.Length));
+    if (quote)
+      sb.Append('\'');
+    if (left)
+      sb.Append(' ', padding);
+  }
+
+  static int ReadSize(ReadOnlySpan<byte> format, ref int i, ReadOnlySpan<SqlValue> args, ref int next)
   {
     long value = 0;
     if (i < format.Length && format[i] == '*')
@@ -903,7 +981,7 @@ internal static class Printf
     }
     else
     {
-      while (i < format.Length && char.IsAsciiDigit(format[i]))
+      while (i < format.Length && char.IsAsciiDigit((char)format[i]))
       {
         value = value * 10 + (format[i++] - '0');
         if (value > Storage.Overflow.MaxLength)
@@ -915,7 +993,7 @@ internal static class Printf
     return (int)value;
   }
 
-  static void AppendInteger(StringBuilder sb, long value, char conversion, int width, int precision,
+  static void AppendInteger(Output sb, long value, char conversion, int width, int precision,
       bool left, bool zero, bool plus, bool space, bool alternate, bool group)
   {
     var signed = conversion is 'd' or 'i';
@@ -966,7 +1044,7 @@ internal static class Printf
       sb.Append(' ', pad);
   }
 
-  static void AppendReal(StringBuilder sb, double value, char conversion, int width, int precision,
+  static void AppendReal(Output sb, double value, char conversion, int width, int precision,
       bool left, bool zero, bool plus, bool space, bool alternate, bool group, bool bang)
   {
     var sign = value < 0 ? "-" : plus ? "+" : space ? " " : "";
