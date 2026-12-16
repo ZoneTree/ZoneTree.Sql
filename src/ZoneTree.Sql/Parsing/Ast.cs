@@ -862,6 +862,9 @@ public sealed class CaseExpr : Expr
 
 public sealed class CastExpr : Expr
 {
+  // Set only on generated child-key comparisons, never on a user's CAST.
+  internal bool ForeignKeyComparison { get; set; }
+
   public Expr Operand { get; set; }
   public TypeName Type { get; set; }
 }

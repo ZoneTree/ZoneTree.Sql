@@ -1583,6 +1583,23 @@ internal sealed class Binder
     return bound;
   }
 
+  // A child stored with enforcement disabled may have no value in the
+  // parent type. Such a value matches no key, even if a SQL CAST would
+  // truncate it or turn it into zero.
+  static BoundExpr ForeignKeyValue(BoundExpr operand, SqlType target) => new BoundFunction
+  {
+    Type = target,
+    Arguments = [operand],
+    Function = new ScalarFunction
+    {
+      Name = "foreign_key_value",
+      ArgumentTypes = [operand.Type],
+      ReturnType = target,
+      Invoke = (args, _) => Conversions.TryConvertImplicit(args[0], target, out var converted)
+          ? converted : SqlValue.NullOf(target),
+    },
+  };
+
   BoundExpr BindNested(Expr expr, Scope scope, ExprMode mode)
   {
     switch (expr)
@@ -1624,6 +1641,8 @@ internal sealed class Binder
         {
           var operand = BindExpr(c.Operand, scope, mode);
           var target = ParseType(c.Type, out var precision, out var scale);
+          if (c.ForeignKeyComparison)
+            return ForeignKeyValue(operand, target);
           // DECIMAL(p, s) rounds and checks every value, as a column of that type does.
           var sized = target == SqlType.Decimal && precision >= 0;
           // A numeric literal becomes an exact DECIMAL, as in PostgreSQL, rather than its nearest double.

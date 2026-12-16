@@ -118,6 +118,21 @@ internal sealed class ForeignKeyEnforcer
       return plan;
     var text = sql();
     var statement = SqlParser.ParseOne(text);
+    // Only the generated predicate uses foreign key conversions. In
+    // particular, a SET DEFAULT expression retains its own CAST semantics.
+    if (text.Contains("CAST(", StringComparison.Ordinal))
+    {
+      var predicate = statement switch
+      {
+        SelectStatement { Query.Body: SelectCore select } => select.Where,
+        UpdateStatement update => update.Where,
+        DeleteStatement delete => delete.Where,
+        _ => null,
+      };
+      foreach (var expr in SqlNodes.Descendants(predicate))
+        if (expr is CastExpr cast)
+          cast.ForeignKeyComparison = true;
+    }
     var binder = new Binder(catalog, text, null, false);
     var bound = binder.Bind(statement);
     var built = new Planner(database, catalog).Build(bound);
@@ -131,8 +146,12 @@ internal sealed class ForeignKeyEnforcer
       string.Join(" AND ", fk.Columns.Select((c, i) =>
       {
         var name = Quote(child.Columns[c].Name);
-        var collation = parent.Columns[columns[i]].Collation;
-        if (collation != child.Columns[c].Collation)
+        var target = parent.Columns[columns[i]];
+        var convert = target.Type != child.Columns[c].Type;
+        if (convert)
+          name = $"CAST({name} AS {target.Type.DeclaredName()})";
+        var collation = target.Collation;
+        if (target.Type == SqlType.Text && (convert || collation != child.Columns[c].Collation))
           name += " COLLATE " + Quote(collation.Name());
         return $"{name} = ?{i + 1}";
       }));
