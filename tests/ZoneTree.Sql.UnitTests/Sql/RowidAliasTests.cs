@@ -25,4 +25,17 @@ public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM log ORDER BY rowid"), Is.EqualTo("7|7\n8|8"));
     Assert.That(Query("SELECT x FROM t"), Is.EqualTo("16"));
   }
+
+  [TestCase("rowid,oid")]
+  [TestCase("_rowid_,rowid")]
+  [TestCase("oid,OID")]
+  public void InsertCannotAssignTheSameHiddenRowidTwice(string names)
+  {
+    Exec("CREATE TABLE t(x INTEGER)");
+    Assert.That(() => Exec($"INSERT INTO t({names},x) VALUES(7,8,1)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("specified more than once"));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
+    Exec("CREATE TABLE u(rowid INTEGER); INSERT INTO u(rowid,oid) VALUES(7,8)");
+    Assert.That(Query("SELECT rowid,oid FROM u"), Is.EqualTo("7|8"));
+  }
 }

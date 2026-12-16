@@ -3248,6 +3248,8 @@ internal sealed class Binder
         {
           if (table.RowidColumn < 0)
           {
+            if (Array.IndexOf(targets, table.Columns.Length, 0, i) >= 0)
+              throw ZoneTreeSqlException.Error("column rowid specified more than once");
             targets[i] = table.Columns.Length;
             continue;
           }
