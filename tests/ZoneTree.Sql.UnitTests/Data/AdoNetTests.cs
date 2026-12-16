@@ -141,6 +141,7 @@ public sealed class AdoNetTests
     {
       Assert.That(c.Query<long>("SELECT count(*) FROM t"), Is.EqualTo(new[] { 2L }));
       tx.Commit();
+      tx = null; // Read the committed rows outside the completed transaction.
     }
     Assert.That(Ids(), Is.EqualTo("1,6"));
   }

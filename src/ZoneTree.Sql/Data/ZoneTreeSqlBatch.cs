@@ -142,8 +142,8 @@ public sealed class ZoneTreeSqlBatch : DbBatch
   }
 
   /// <summary>
-  /// The transaction the batch belongs to, for code that sets it. Statements run in the
-  /// connection's open transaction whether it is set or not.
+  /// The transaction the batch belongs to. When set, it must still be active on this
+  /// connection. When unset, statements use the connection's current transaction.
   /// </summary>
   public new ZoneTreeSqlTransaction Transaction { get; set; }
 

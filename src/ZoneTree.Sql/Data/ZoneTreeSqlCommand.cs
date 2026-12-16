@@ -361,8 +361,8 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   protected override DbParameterCollection DbParameterCollection => parameters;
 
   /// <summary>
-  /// The transaction the command belongs to, for code that sets it. Statements run in the
-  /// connection's open transaction whether it is set or not.
+  /// The transaction the command belongs to. When set, it must still be active on this
+  /// connection. When unset, statements use the connection's current transaction.
   /// </summary>
   public new ZoneTreeSqlTransaction Transaction { get; set; }
 
@@ -399,6 +399,8 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     {
       if (connection == null || connection.State != ConnectionState.Open)
         throw new InvalidOperationException("The command needs an open connection.");
+      if (Transaction != null && Transaction != connection.Transaction)
+        throw new InvalidOperationException("The command's transaction is no longer active on this connection.");
       return connection.Session;
     }
   }

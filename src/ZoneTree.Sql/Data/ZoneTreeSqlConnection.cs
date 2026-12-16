@@ -82,7 +82,18 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
 
   internal ZoneTreeSqlSession Session { get; private set; }
 
-  internal ZoneTreeSqlTransaction Transaction { get; set; }
+  // SQL and NativeSession can end a transaction without going through
+  // the provider. A later BEGIN must never revive the old handle.
+  internal ZoneTreeSqlTransaction Transaction
+  {
+    get
+    {
+      if (field != null && field.Version != Session.TransactionVersion)
+        field = null;
+      return field;
+    }
+    private set;
+  }
 
   /// <summary>Creates a closed connection with no connection string.</summary>
   public ZoneTreeSqlConnection()
@@ -237,7 +248,7 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   {
     if (state != ConnectionState.Open)
       throw new InvalidOperationException("The connection is not open.");
-    if (Transaction != null)
+    if (Session.InTransaction)
       throw new InvalidOperationException("The connection already has a transaction.");
     var snapshot = isolationLevel is IsolationLevel.Snapshot or IsolationLevel.RepeatableRead or IsolationLevel.ReadCommitted or IsolationLevel.ReadUncommitted;
     Session.Begin(new Parsing.BeginStatement { Snapshot = snapshot && isolationLevel == IsolationLevel.Snapshot });
@@ -279,10 +290,13 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
 
   readonly IsolationLevel isolationLevel;
 
+  internal long Version { get; }
+
   internal ZoneTreeSqlTransaction(ZoneTreeSqlConnection connection, IsolationLevel isolationLevel)
   {
     this.connection = connection;
     this.isolationLevel = isolationLevel;
+    Version = connection.Session.TransactionVersion;
   }
 
   /// <summary>
@@ -292,10 +306,19 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
   public override IsolationLevel IsolationLevel => isolationLevel;
 
   /// <inheritdoc/>
-  protected override DbConnection DbConnection => connection;
+  protected override DbConnection DbConnection => Connection;
 
   /// <summary>The connection; null once the transaction has committed or rolled back.</summary>
-  public new ZoneTreeSqlConnection Connection => connection;
+  public new ZoneTreeSqlConnection Connection => connection?.Transaction == this ? connection : null;
+
+  ZoneTreeSqlSession Session => Connection?.Session ?? throw new InvalidOperationException("The transaction has completed.");
+
+  // A deferred constraint failure leaves the same transaction open.
+  void DetachIfEnded()
+  {
+    if (connection?.Transaction != this)
+      connection = null;
+  }
 
   /// <summary>
   /// Commits the transaction. A conflict with a transaction that committed first fails it with
@@ -304,22 +327,13 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
   /// </summary>
   public override void Commit()
   {
-    if (connection == null)
-      throw new InvalidOperationException("The transaction has completed.");
-    var c = connection;
     try
     {
-      if (c.Session.InTransaction)
-        c.Session.Commit();
+      Session.Commit();
     }
     finally
     {
-      // A transaction a failed commit leaves open stays this object's, for Rollback or Dispose to end.
-      if (!c.Session.InTransaction)
-      {
-        connection = null;
-        c.Transaction = null;
-      }
+      DetachIfEnded();
     }
   }
 
@@ -333,54 +347,43 @@ public sealed class ZoneTreeSqlTransaction : DbTransaction
 
   async Task RunCommitAsync()
   {
-    if (connection == null)
-      throw new InvalidOperationException("The transaction has completed.");
-    var c = connection;
     try
     {
-      if (c.Session.InTransaction)
-        await c.Session.CommitAsync().ConfigureAwait(false);
+      await Session.CommitAsync().ConfigureAwait(false);
     }
     finally
     {
-      // A transaction a failed commit leaves open stays this object's, for Rollback or Dispose to end.
-      if (!c.Session.InTransaction)
-      {
-        connection = null;
-        c.Transaction = null;
-      }
+      DetachIfEnded();
     }
   }
 
   /// <inheritdoc/>
   public override void Rollback()
   {
-    if (connection == null)
-      throw new InvalidOperationException("The transaction has completed.");
-    var c = connection;
+    Session.Rollback();
     connection = null;
-    c.Transaction = null;
-    if (c.Session.InTransaction)
-      c.Session.Rollback();
   }
 
   /// <inheritdoc/>
   public override bool SupportsSavepoints => true;
 
   /// <inheritdoc/>
-  public override void Save(string savepointName) => connection.Session.Savepoint(savepointName);
+  public override void Save(string savepointName) => Session.Savepoint(savepointName);
 
   /// <inheritdoc/>
-  public override void Rollback(string savepointName) => connection.Session.RollbackTo(savepointName);
+  public override void Rollback(string savepointName) => Session.RollbackTo(savepointName);
 
   /// <inheritdoc/>
-  public override void Release(string savepointName) => connection.Session.Release(savepointName);
+  public override void Release(string savepointName) => Session.Release(savepointName);
 
   /// <inheritdoc/>
   protected override void Dispose(bool disposing)
   {
-    if (disposing && connection != null)
-      Rollback();
+    if (disposing)
+    {
+      Connection?.Session.Rollback();
+      connection = null;
+    }
     base.Dispose(disposing);
   }
 }

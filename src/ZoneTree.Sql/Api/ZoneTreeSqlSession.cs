@@ -351,6 +351,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>True while an explicit transaction is open: from BEGIN to COMMIT or ROLLBACK.</summary>
   public bool InTransaction => explicitActive;
 
+  // BEGIN is lazy. Track transaction boundaries independently of the
+  // storage transaction, including boundaries reached through SQL.
+  internal long TransactionVersion { get; private set; }
+
   bool readOnly;
 
   /// <summary>
@@ -1119,6 +1123,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     if (explicitActive)
       throw ZoneTreeSqlException.Error("cannot start a transaction within a transaction");
     explicitActive = true;
+    ++TransactionVersion;
     Interlocked.Increment(ref Database.OpenTransactions);
     temporaryAtBegin = temporary;
     explicitReadOnly = statement.ReadOnly;
@@ -1572,7 +1577,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
   void EndExplicit()
   {
     if (explicitActive)
+    {
+      ++TransactionVersion;
       Interlocked.Decrement(ref Database.OpenTransactions);
+    }
     temporaryAtBegin = null;
     EndForeignKeyChecks();
     explicitActive = false;
