@@ -153,6 +153,26 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("TEMP", "")]
+  [TestCase("", "TEMP")]
+  public void DropCascadeChecksDeferredTriggerWritesInTheirOwnSchema(string dropped, string destination)
+  {
+    Exec($"""
+        CREATE {dropped} TABLE p(id INTEGER PRIMARY KEY);
+        CREATE {dropped} TABLE c(pid INTEGER REFERENCES p ON DELETE CASCADE);
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        CREATE {destination} TABLE target(id INTEGER PRIMARY KEY);
+        CREATE {destination} TABLE audit(pid INTEGER REFERENCES target DEFERRABLE INITIALLY DEFERRED);
+        CREATE TEMP TRIGGER log AFTER DELETE ON c BEGIN INSERT INTO audit VALUES(OLD.pid); END;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE p")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM audit"), Is.Empty);
+    Exec("INSERT INTO target VALUES(1); DROP TABLE p");
+    Assert.That(Query("SELECT * FROM audit"), Is.EqualTo("1"));
+  }
+
   [Test]
   public void TemporaryChildResolvesOnlyTemporaryParents()
   {

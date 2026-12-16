@@ -268,7 +268,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add(new(child, key, values));
 
   /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
-  void CheckDeferredKeys(Transaction tx, CatalogSnapshot schema = null)
+  void CheckDeferredKeys(Transaction tx, CatalogSnapshot mainSchema = null, CatalogSnapshot tempSchema = null)
   {
     if (deferredKeys == null || deferredKeys.Count == 0)
       return;
@@ -280,8 +280,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       if (seen != null && !seen.Add(entry))
         continue;
+      // A TEMP trigger can write across schemas during a DROP cascade.
+      // Only the schema being changed has an unpublished replacement.
       ref var enforcer = ref (entry.Child.Temporary ? ref temp : ref main);
-      enforcer ??= new ForeignKeyEnforcer(Database, schema ?? ConstraintCatalog(entry.Child.Temporary));
+      enforcer ??= new ForeignKeyEnforcer(Database, (entry.Child.Temporary ? tempSchema : mainSchema) ?? ConstraintCatalog(entry.Child.Temporary));
       if (enforcer.Violated(entry.Child, entry.Key, entry.Values, context))
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
@@ -700,7 +702,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement, command);
       next = builder.Build();
       if (autocommit)
-        CheckDeferredKeys(tx, next);
+        CheckDeferredKeys(tx, tempSchema: next);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneTreeSqlException.Conflict();
     }
@@ -1937,7 +1939,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
           var renamed = new DdlExecutor(Database, tx, builder, sql, changed)
               { Interruption = interruption, Session = this }.Execute(statement, command);
           var snapshot = builder.Build();
-          CheckDeferredKeys(tx, snapshot);
+          CheckDeferredKeys(tx, mainSchema: snapshot);
           Database.SchemaLock.EnterWriteLock();
           try
           {
