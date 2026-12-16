@@ -379,7 +379,8 @@ jobs:
             exit 1
           fi
           echo '<configuration><packageSources><clear/><add key="local" value="feed"/></packageSources></configuration>' > daemon.config
-          dotnet tool install --tool-path installed --configfile daemon.config --version "$VERSION" ZoneTree.Sql.Server.Daemon
+          # Without a framework, the SDK treats tools/any as pre-.NET 6 and requests an x64 apphost on Apple Silicon.
+          dotnet tool install --framework net11.0 --tool-path installed --configfile daemon.config --version "$VERSION" ZoneTree.Sql.Server.Daemon
           "installed/$EXE" --version
 
           mkdir -p artifacts/packages
