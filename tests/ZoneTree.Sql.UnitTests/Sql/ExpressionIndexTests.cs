@@ -187,4 +187,18 @@ public sealed class ExpressionIndexTests : SqlTestBase
         Directory.Delete(root, true);
     }
   }
+
+  [TestCase("random()>0")]
+  [TestCase("abs(changes())=1")]
+  [TestCase("id IN (SELECT 1)")]
+  [TestCase("EXISTS (SELECT 1)")]
+  [TestCase("id=(SELECT 1)")]
+  public void PartialIndexRequiresStableRowLocalPredicate(string predicate)
+  {
+    Exec("CREATE TABLE empty(id INTEGER)");
+    Assert.That(() => Exec($"CREATE UNIQUE INDEX bad ON empty(id) WHERE {predicate}"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("partial index predicates"));
+    Exec("INSERT INTO empty VALUES(1),(1)");
+    Assert.That(Query("SELECT count(*) FROM empty"), Is.EqualTo("2"));
+  }
 }

@@ -60,7 +60,7 @@ internal sealed class IndexKeyExpressions
   public static BoundExpr Bind(Expr expr, TableDef table, CatalogSnapshot catalog)
   {
     if (catalog != null)
-      Check(expr);
+      SqlNodes.RequireRowLocal(expr, "index expressions");
     var bound = new Binder(catalog, null, null, false).BindOverTable(expr, table);
     if (catalog == null)
       return bound;
@@ -74,21 +74,6 @@ internal sealed class IndexKeyExpressions
     if (bound.Type == SqlType.Null)
       throw ZoneTreeSqlException.Error("an index expression must have a type");
     return bound;
-  }
-
-  /// <summary>Rejects what an index expression must not hold, before binding.</summary>
-  static void Check(Expr expr)
-  {
-    foreach (var e in SqlNodes.Descendants(expr))
-    {
-      switch (e)
-      {
-        case ParameterExpr:
-          throw ZoneTreeSqlException.Error("parameters prohibited in index expressions");
-        case SubqueryExpr or ExistsExpr or InExpr { Subquery: not null } or InExpr { Table: not null }:
-          throw ZoneTreeSqlException.Error("subqueries prohibited in index expressions");
-      }
-    }
   }
 
   /// <summary>

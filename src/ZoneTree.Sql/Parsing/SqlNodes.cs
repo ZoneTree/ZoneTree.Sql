@@ -6,6 +6,21 @@ namespace ZoneTree.Sql.Parsing;
 /// </summary>
 internal static class SqlNodes
 {
+  /// <summary>Stored row expressions have no query or parameter context.</summary>
+  public static void RequireRowLocal(Expr expr, string context)
+  {
+    foreach (var e in Descendants(expr))
+    {
+      switch (e)
+      {
+        case ParameterExpr:
+          throw ZoneTreeSqlException.Error($"parameters prohibited in {context}");
+        case SubqueryExpr or ExistsExpr or InExpr { Subquery: not null } or InExpr { Table: not null }:
+          throw ZoneTreeSqlException.Error($"subqueries prohibited in {context}");
+      }
+    }
+  }
+
   /// <summary>The direct child expressions of an expression.</summary>
   public static IEnumerable<Expr> Children(SqlNode node)
   {
