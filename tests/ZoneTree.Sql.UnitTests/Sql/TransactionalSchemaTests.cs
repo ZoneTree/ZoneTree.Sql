@@ -4,6 +4,21 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("BEGIN")]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT")]
+  public void LaterDdlCannotCommitWritesMissingAConcurrentIndex(string begin)
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE TABLE u(v INTEGER); " + begin + "; INSERT INTO t VALUES(42)");
+    using var other = Database.OpenSession();
+    other.Execute("CREATE UNIQUE INDEX ix ON t(k)");
+    Exec("ALTER TABLE u RENAME TO renamed");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Assert.That(Session.InTransaction, Is.False);
+    Assert.That(Query("SELECT * FROM t"), Is.Empty);
+    Assert.That(Query("SELECT * FROM u"), Is.Empty);
+    Exec("INSERT INTO t VALUES(42)");
+    Assert.That(Query("SELECT k FROM t WHERE k=42"), Is.EqualTo("42"));
+  }
 
   [Test]
   public void FailedIndexBuildDoesNotMutateThePreviousStatementSchema()

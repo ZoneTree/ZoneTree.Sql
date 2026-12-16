@@ -1434,6 +1434,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
       Database.SchemaLock.EnterWriteLock();
       try
       {
+        // Writes before this transaction's first DDL predate its DDL gate.
+        ValidateWrittenTables(tx);
         if (tx.Sequences != null)
           ApplySequences(tx);
         committed = tx.TryCommit(Durable);
@@ -1451,6 +1453,20 @@ public sealed class ZoneTreeSqlSession : IDisposable
       throw ZoneTreeSqlException.Conflict();
   }
 
+  // Called under the schema lock, before applying sequences or publishing any writes.
+  static void ValidateWrittenTables(Transaction tx)
+  {
+    if (tx.WrittenTables == null)
+      return;
+    foreach (var t in tx.WrittenTables)
+    {
+      if (t.IsCurrent)
+        continue;
+      tx.Rollback();
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
+    }
+  }
+
   /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
   internal bool CommitWrite(Transaction tx, bool allowDeferredSync = true)
   {
@@ -1459,17 +1475,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     Database.SchemaLock.EnterReadLock();
     try
     {
-      if (tx.WrittenTables != null)
-      {
-        foreach (var t in tx.WrittenTables)
-        {
-          if (!t.IsCurrent)
-          {
-            tx.Rollback();
-            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
-          }
-        }
-      }
+      ValidateWrittenTables(tx);
       if (tx.Sequences != null)
         ApplySequences(tx);
       if (!allowDeferredSync || !deferSync || pendingSync != null)
