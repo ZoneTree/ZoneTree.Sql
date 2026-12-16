@@ -417,22 +417,6 @@ internal sealed class DmlExecutor
   ColumnStore NewReturning(ReturningPlan returning) =>
       returning == null ? null : new ColumnStore(returning.Columns.Select(c => c.Type).ToArray());
 
-  void AddReturning(ReturningPlan returning, ColumnStore rows, ExecContext context)
-  {
-    if (returning == null || tableChunk.Count == 0)
-      return;
-    var vectors = returning.Expressions.Select(e => e.Evaluate(tableChunk, context)).ToArray();
-    var chunk = new DataChunk(vectors, tableChunk.Count);
-    foreach (var v in vectors)
-    {
-      if (v.IsConstant)
-        v.Flatten(tableChunk.Count);
-    }
-    // RETURNING rows wait for the statement to end: past a memory limit it fails cleanly.
-    context.Memory?.Reserve(MemoryEstimate.Rows(vectors, 0, chunk.Count, MemoryEstimate.RowBytes(rows.Types), true));
-    rows.Append(chunk);
-  }
-
   // ───────────────────────────── Views ─────────────────────────────
   //
   // DML on a view runs its INSTEAD OF triggers once per row, with the row as NEW (INSERT),
@@ -459,7 +443,25 @@ internal sealed class DmlExecutor
     ResetChunk(tableChunk);
     PutRow(values, 0);
     tableChunk.Count = 1;
-    AddReturning(returning, result.Returning, context);
+    var execution = context.ExecutionId;
+    var vectors = returning.Vectors;
+    try
+    {
+      // Refresh self-reads without invalidating the source plan's cached
+      // subqueries or changing the statement timestamp.
+      if (returning.ReadsTarget)
+        context.ExecutionId = database.NextExecutionId();
+      for (var i = 0; i < vectors.Length; ++i)
+        vectors[i] = returning.Expressions[i].Evaluate(tableChunk, context);
+      var rows = result.Returning;
+      context.Memory?.Reserve(MemoryEstimate.Rows(vectors, 0, 1, MemoryEstimate.RowBytes(rows.Types), true));
+      rows.Append(vectors, 1);
+    }
+    finally
+    {
+      context.ExecutionId = execution;
+      Array.Clear(vectors);
+    }
   }
 
   /// <summary>The source rows of a view DML, read in full, each as wide as the view.</summary>
@@ -749,16 +751,10 @@ internal sealed class DmlExecutor
     ++result.Changes;
     if (table.IsRowidTable)
       context.Session.LastInsertRowid = values[w.Codec.RowidSlot].Int64;
+    ReturnRow(plan.Returning, result, values, context);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
       Fire(context, table, after, null, values, null, plan.Action);
-    if (plan.Returning != null)
-    {
-      ResetChunk(tableChunk);
-      PutRow(values, 0);
-      tableChunk.Count = 1;
-      AddReturning(plan.Returning, result.Returning, context);
-    }
   }
 
   /// <summary>
@@ -1097,15 +1093,9 @@ internal sealed class DmlExecutor
       keys.CheckParents(table, updated, context, old);
     if (keys != null && keys.Referencing(table).Count > 0)
       keys.ParentChanged(table, old, updated, context);
+    ReturnRow(plan.Returning, result, updated, context);
     if (after.Length > 0)
       Fire(context, table, after, old, updated, setOrdinals, plan.Action);
-    if (plan.Returning != null)
-    {
-      ResetChunk(tableChunk);
-      PutRow(updated, 0);
-      tableChunk.Count = 1;
-      AddReturning(plan.Returning, result.Returning, context);
-    }
   }
 
   // ───────────────────────────── DELETE ─────────────────────────────
@@ -1176,15 +1166,9 @@ internal sealed class DmlExecutor
       var keys = Keys(context, table);
       if (keys != null && keys.Referencing(table).Count > 0)
         keys.ParentChanged(table, old, null, context);
+      ReturnRow(plan.Returning, result, old, context);
       if (after.Length > 0)
         Fire(context, table, after, old, null, null);
-      if (plan.Returning != null)
-      {
-        ResetChunk(tableChunk);
-        PutRow(old, 0);
-        tableChunk.Count = 1;
-        AddReturning(plan.Returning, result.Returning, context);
-      }
     }
     return result;
   }

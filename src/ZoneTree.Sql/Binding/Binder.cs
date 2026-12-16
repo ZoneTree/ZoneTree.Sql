@@ -26,6 +26,8 @@ internal sealed class BoundQuery : BoundStatement
 
 internal sealed class BoundReturning
 {
+  public bool ReadsTarget { get; set; }
+
   /// <summary>Expressions over the table row: column ordinals, then the rowid.</summary>
   public List<BoundExpr> Expressions { get; set; }
 
@@ -139,6 +141,7 @@ internal sealed class Binder
   List<BoundParameter> valueTyped;
 
   readonly HashSet<TableDef> tables = [];
+  TableDef returningTarget;
 
   sealed class CteScope(WithClause with, Scope outer)
       : Dictionary<string, (CommonTableExpression Source, CteDefinition Definition)>(with.Tables.Count, StringComparer.OrdinalIgnoreCase)
@@ -1459,6 +1462,8 @@ internal sealed class Binder
     if (table != null)
     {
       tables.Add(table);
+      if (table == returningTarget)
+        returningTarget = null;
       RecordTable(t.Name, table, t.Alias);
       var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
       AddTableToScope(scope, table, t.Alias, offset);
@@ -3666,6 +3671,8 @@ internal sealed class Binder
     var scope = new Scope(null);
     AddTableToScope(scope, table, null, 0);
     var result = new BoundReturning { Expressions = [], Columns = [] };
+    // A read of the target inside RETURNING sees each successive write.
+    returningTarget = table;
     foreach (var rc in returning)
     {
       if (rc.IsStar)
@@ -3686,6 +3693,8 @@ internal sealed class Binder
       result.Expressions.Add(e);
       result.Columns.Add(new OutputColumn(rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression)), e.Type, Collation: e.Collation));
     }
+    result.ReadsTarget = returningTarget == null;
+    returningTarget = null;
     return result;
   }
 

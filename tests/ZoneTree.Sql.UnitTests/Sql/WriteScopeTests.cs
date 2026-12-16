@@ -143,4 +143,17 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(error.Message, Does.Contain("ORDER BY without LIMIT"));
     Assert.That(Query("SELECT x FROM t ORDER BY x"), Is.EqualTo("1\n2"));
   }
+
+  [Test]
+  public void ReturningReadsTheTargetAfterEachRowBeforeAfterTriggers()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); CREATE VIEW totals AS SELECT sum(x) AS total FROM t");
+    Assert.That(Query("INSERT INTO t VALUES(1,1),(2,2),(3,3) RETURNING id,(SELECT total FROM totals)"),
+        Is.EqualTo("1|1\n2|3\n3|6"));
+    Assert.That(Query("UPDATE t SET x=x+1 RETURNING id,(SELECT sum(x) FROM t)"), Is.EqualTo("1|7\n2|8\n3|9"));
+    Assert.That(Query("DELETE FROM t RETURNING id,(SELECT sum(x) FROM t)"), Is.EqualTo("1|7\n2|4\n3|NULL"));
+    Exec("CREATE TRIGGER ai AFTER INSERT ON t BEGIN UPDATE t SET x=99 WHERE id=new.id; END");
+    Assert.That(Query("INSERT INTO t VALUES (1,5) RETURNING x,(SELECT x FROM t)"), Is.EqualTo("5|5"));
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("99"));
+  }
 }

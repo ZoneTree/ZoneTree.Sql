@@ -46,6 +46,9 @@ internal sealed class QueryPlan : ExecutablePlan
 
 internal sealed class ReturningPlan
 {
+  public bool ReadsTarget { get; init; }
+  public Vector[] Vectors { get; init; }
+
   public VExpr[] Expressions { get; init; }
 
   public List<OutputColumn> Columns { get; init; }
@@ -2120,7 +2123,13 @@ internal sealed partial class Planner
   }
 
   ReturningPlan BuildReturning(BoundReturning returning) =>
-      returning == null ? null : new ReturningPlan { Expressions = returning.Expressions.Select(Compile).ToArray(), Columns = returning.Columns };
+      returning == null ? null : new ReturningPlan
+      {
+        Expressions = returning.Expressions.Select(Compile).ToArray(),
+        Columns = returning.Columns,
+        ReadsTarget = returning.ReadsTarget,
+        Vectors = new Vector[returning.Expressions.Count],
+      };
 
   (int Ordinal, VExpr Value)[] CompileReplaceDefaults(TableDef table, ConflictAction action, VExpr[] defaults = null)
   {
