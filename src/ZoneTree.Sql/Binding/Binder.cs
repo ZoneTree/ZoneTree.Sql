@@ -1075,9 +1075,17 @@ internal sealed class Binder
 
     scope.CanAggregate = false;
     var isAggregate = scope.OuterAggregates != null || core.GroupBy != null && core.GroupBy.Count > 0 ||
-        items.Any(i => HasAggregate(i.Expr)) ||
-        (core.Having != null) ||
-        orderItems.Any(o => o.Expr != null && HasAggregate(o.Expr));
+        items.Any(i => HasAggregate(i.Expr));
+    if (!isAggregate)
+    {
+      if (core.Having != null)
+        throw ZoneTreeSqlException.Error("HAVING clause on a non-aggregate query");
+      // A sort expression must not silently turn a row query into one group.
+      foreach (var order in orderItems)
+        if (order.Expr != null)
+          BoundExprs.Any(order.Expr, static e => e is BoundAggregate a
+              ? throw ZoneTreeSqlException.Error($"misuse of aggregate: {a.Function.Name}()") : false);
+    }
 
     BoundExpr having = null;
     if (isAggregate)

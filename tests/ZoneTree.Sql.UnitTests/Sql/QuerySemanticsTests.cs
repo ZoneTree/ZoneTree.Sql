@@ -543,4 +543,17 @@ public sealed class QuerySemanticsTests : SqlTestBase
     var sql = $"SELECT count(*) FROM ({Values(0, 2_049)} {op} {Values(1, 2_050)})";
     Assert.That(Session.ExecuteScalar(sql), Is.EqualTo(expected));
   }
+
+  [Test]
+  public void SortAndHavingCannotImplicitlyCollapseANonAggregateQuery()
+  {
+    Exec(Seed);
+    Assert.That(() => Query("SELECT id FROM t ORDER BY 1 + min(k)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("misuse of aggregate: min()"));
+    Assert.That(() => Query("SELECT id FROM t HAVING count(*)>1"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("non-aggregate"));
+    Assert.That(Query("SELECT k FROM t GROUP BY k ORDER BY min(id)"), Is.EqualTo("10\n20"));
+    Assert.That(Query("SELECT count(*) FROM t HAVING count(*)>1 ORDER BY min(k)"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT id FROM t ORDER BY (SELECT min(k) FROM t),id"), Is.EqualTo("1\n2\n3"));
+  }
 }
