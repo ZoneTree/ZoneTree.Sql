@@ -163,6 +163,8 @@ internal sealed partial class Planner
 
   readonly Dictionary<LogicalScan, bool[]> needed = [];
 
+  Dictionary<LogicalProject, bool[]> unusedOutputs;
+
   // Columns read above a left join, before adding the ON predicate's inputs.
   Dictionary<LogicalJoin, HashSet<int>> joinOutputs;
 
@@ -264,6 +266,11 @@ internal sealed partial class Planner
 
   // ───────────────────────────── Required columns ─────────────────────────────
 
+  // Keep callbacks, volatile operations and subqueries even if their result is unused.
+  static bool CanOmit(BoundExpr e) =>
+      !BoundExprs.Any(e, static x => x is BoundSubquery ||
+          x is BoundFunction f && (f.Function.Registered || !f.Function.Deterministic));
+
   /// <summary>Records which output columns of each scan the plan reads.</summary>
   void Require(LogicalNode node, HashSet<int> required)
   {
@@ -292,11 +299,27 @@ internal sealed partial class Planner
       case LogicalProject p:
         {
           var r = new HashSet<int>();
-          foreach (var e in p.Expressions)
+          bool[] unused = null;
+          for (var i = 0; i < p.Expressions.Count; ++i)
           {
+            var e = p.Expressions[i];
+            if (required.Count < p.Expressions.Count && !required.Contains(i))
+            {
+              // A projection or CTE keeps its column slots even when unused.
+              // Forwarding a slot through SELECT * does not require its value.
+              if (e is BoundColumn && p.Input is LogicalProject or LogicalCteRef)
+                continue;
+              if (e is not (BoundColumn or BoundConstant or BoundParameter) && CanOmit(e))
+              {
+                (unused ??= new bool[p.Expressions.Count])[i] = true;
+                continue;
+              }
+            }
             ColumnsWithOuter(e, r);
             RequireSubqueries(e);
           }
+          if (unused != null)
+            (unusedOutputs ??= [])[p] = unused;
           Require(p.Input, r);
           break;
         }
@@ -356,7 +379,8 @@ internal sealed partial class Planner
           break;
         }
       case LogicalTrim t:
-        Require(t.Input, AllColumns(t.Input));
+        // The sort below the trim adds the hidden ordering keys.
+        Require(t.Input, required);
         break;
       case LogicalDistinct d:
         Require(d.Input, AllColumns(d.Input));
@@ -373,7 +397,7 @@ internal sealed partial class Planner
         }
         break;
       case LogicalCteRef c:
-        RequireCte(c.Cte);
+        RequireCte(c.Cte, required);
         break;
       case LogicalJsonEach je:
         je.Arguments.ForEach(RequireSubqueries);
@@ -418,14 +442,15 @@ internal sealed partial class Planner
 
   readonly HashSet<CteDefinition> requiredCtes = [];
 
-  void RequireCte(CteDefinition cte)
+  void RequireCte(CteDefinition cte, HashSet<int> required)
   {
     if (!requiredCtes.Add(cte))
       return;
     if (cte.Initial != null)
       Require(cte.Initial, AllColumns(cte.Initial));
+    // Other readers can consume different columns of the same materialized rows.
     if (cte.Plan != null)
-      Require(cte.Plan, AllColumns(cte.Plan));
+      Require(cte.Plan, !cte.Recursive && cte.Readers == 1 ? required : AllColumns(cte.Plan));
   }
 
   void RequireSubqueries(BoundExpr e)
@@ -517,6 +542,19 @@ internal sealed partial class Planner
     return op;
   }
 
+  ProjectOp BuildProject(LogicalProject project, Operator input)
+  {
+    // Keep ordinals and types stable for consumers such as joins and CTE storage.
+    var unused = unusedOutputs?.GetValueOrDefault(project);
+    var expressions = new VExpr[project.Expressions.Count];
+    for (var i = 0; i < expressions.Length; ++i)
+    {
+      var e = project.Expressions[i];
+      expressions[i] = unused?[i] == true ? new VConstant(SqlValue.NullOf(e.Type), e.Type) : Compile(e);
+    }
+    return new ProjectOp(input, expressions, project.Types);
+  }
+
   Operator BuildNode(LogicalNode node)
   {
     switch (node)
@@ -526,10 +564,7 @@ internal sealed partial class Planner
       case LogicalFilter f:
         return BuildFilter(f);
       case LogicalProject p:
-        {
-          var input = BuildOperator(p.Input);
-          return new ProjectOp(input, p.Expressions.Select(Compile).ToArray(), p.Types);
-        }
+        return BuildProject(p, BuildOperator(p.Input));
       case LogicalJoin j:
         return BuildJoin(j, null);
       case LogicalAggregate a:
@@ -638,10 +673,16 @@ internal sealed partial class Planner
 
   HashAggregateOp BuildHashAggregate(LogicalAggregate a)
   {
-    var input = BuildOperator(a.Input);
+    // COUNT(*) consumes only the number of rows. Avoid building even placeholder
+    // vectors for projections that can be skipped entirely.
+    var countOnly = a.GroupBy.Count == 0 &&
+        a.Aggregates is [{ Function.IsCountStar: true, Distinct: false, Filter: null, OrderBy: null }];
+    var node = a.Input;
+    while (countOnly && node is LogicalProject p && p.Expressions.TrueForAll(CanOmit))
+      node = p.Input;
+    var input = BuildOperator(node);
     // Join reordering can leave a projection that restores the original column order.
-    // COUNT(*) alone needs only the number of matches, including duplicate keys.
-    if (a.GroupBy.Count == 0 && a.Aggregates is [{ Function.IsCountStar: true, Distinct: false, Filter: null, OrderBy: null }])
+    if (countOnly)
     {
       var source = input is ProjectOp project ? project.ColumnSource : input;
       if (source is IndexJoinOp join && join.TryCountOnly())
@@ -936,14 +977,14 @@ internal sealed partial class Planner
       if (residual != null)
         op = Filter(op, residual);
       if (project != null)
-        op = new ProjectOp(op, project.Expressions.Select(Compile).ToArray(), project.Types);
+        op = BuildProject(project, op);
       return op;
     }
     Operator result = access;
     if (residual != null)
       result = Filter(result, residual);
     if (project != null)
-      result = new ProjectOp(result, project.Expressions.Select(Compile).ToArray(), project.Types);
+      result = BuildProject(project, result);
     return result;
   }
 
@@ -2396,6 +2437,7 @@ internal sealed partial class Planner
           {
             var nextPassing = new HashSet<int>();
             var nextRead = new HashSet<int>();
+            var unused = unusedOutputs?.GetValueOrDefault(p);
             for (var i = 0; i < p.Expressions.Count; ++i)
             {
               var e = p.Expressions[i];
@@ -2407,8 +2449,8 @@ internal sealed partial class Planner
                   nextPassing.Add(column.Index);
                 continue;
               }
-              // The projection evaluates every expression, read or not.
-              ColumnsWithOuter(e, nextRead);
+              if (unused?[i] != true)
+                ColumnsWithOuter(e, nextRead);
             }
             passing = nextPassing;
             read = nextRead;

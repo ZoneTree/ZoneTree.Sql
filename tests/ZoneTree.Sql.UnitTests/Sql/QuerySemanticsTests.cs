@@ -8,6 +8,49 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  const string Readings = """
+      CREATE TABLE readings(id INTEGER PRIMARY KEY, raw TEXT);
+      INSERT INTO readings VALUES(1,'-9223372036854775808'),(2,'2');
+      """;
+
+  [TestCase("SELECT count(*) FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings)", "2")]
+  [TestCase("SELECT count(*) FROM (SELECT * FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings) q) r", "2")]
+  [TestCase("SELECT id FROM (SELECT * FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings) q) r ORDER BY id", "1\n2")]
+  [TestCase("SELECT id FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings) ORDER BY id", "1\n2")]
+  [TestCase("SELECT id FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings ORDER BY id LIMIT 1)", "1")]
+  [TestCase("SELECT id FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings ORDER BY raw DESC LIMIT 1)", "2")]
+  [TestCase("WITH q AS (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings) SELECT sum(id) FROM q", "3")]
+  public void UnusedScalarOutputsCannotFailTheOuterQuery(string sql, string expected)
+  {
+    Exec(Readings);
+    Assert.That(Query(sql), Is.EqualTo(expected));
+  }
+
+  [TestCase("SELECT count(v) FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings)")]
+  [TestCase("SELECT count(*) FROM (SELECT DISTINCT abs(CAST(raw AS INTEGER)) AS v FROM readings)")]
+  [TestCase("SELECT count(*) FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings) WHERE v>1")]
+  [TestCase("SELECT id FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings ORDER BY v LIMIT 1)")]
+  [TestCase("SELECT (SELECT q.v) FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings) q")]
+  public void RequiredOutputsStillReportTheirErrors(string sql)
+  {
+    Exec(Readings);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(sql)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+  }
+
+  [Test]
+  public void ProjectionKeepsSharedCteReadersAndApplicationFunctions()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        WITH q AS (SELECT id+1 AS a,k+1 AS b FROM t)
+        SELECT (SELECT sum(a) FROM q), (SELECT sum(b) FROM q)
+        """), Is.EqualTo("9|43"));
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, args => { ++calls; return args[0]; }, deterministic: false);
+    Assert.That(Query("SELECT count(*) FROM (SELECT observe(id)+1 FROM t)"), Is.EqualTo("3"));
+    Assert.That(calls, Is.EqualTo(3));
+  }
+
   [TestCase("COALESCE(a.id,-1)")]
   [TestCase("CASE WHEN a.id IS NULL THEN -1 ELSE a.id END")]
   public void ProjectedFallbackCannotOverwriteAnOuterJoinColumn(string fallback)

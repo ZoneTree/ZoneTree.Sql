@@ -230,6 +230,8 @@ internal sealed class CteDefinition
 {
   public string Name { get; set; }
 
+  public int Readers { get; set; }
+
   public List<OutputColumn> Columns { get; set; }
 
   public LogicalNode Plan { get; set; }
