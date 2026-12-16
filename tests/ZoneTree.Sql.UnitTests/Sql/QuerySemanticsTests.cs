@@ -8,6 +8,50 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("UNION ALL")]
+  [TestCase("UNION")]
+  [TestCase("INTERSECT")]
+  [TestCase("EXCEPT")]
+  public void SetOperatorsRequireCompatibleColumnsRegardlessOfOrder(string op)
+  {
+    Exec("CREATE TABLE a(i INTEGER, r REAL); CREATE TABLE b(t TEXT, data BLOB); " +
+         "INSERT INTO a VALUES(1,0.0); INSERT INTO b VALUES('1',x'414243')");
+    foreach (var (left, right) in new[] { ("i FROM a", "t FROM b"), ("r FROM a", "data FROM b") })
+    {
+      Incompatible($"SELECT {left} {op} SELECT {right}");
+      Incompatible($"SELECT {right} {op} SELECT {left}");
+    }
+    Assert.That(Query("SELECT CAST(i AS TEXT) FROM a UNION SELECT t FROM b"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ACompoundInsertCannotSilentlyStoreABlobAsZero()
+  {
+    Exec("CREATE TABLE dest(v REAL); INSERT INTO dest VALUES(4.5)");
+    Incompatible("INSERT INTO dest SELECT 0.0 UNION ALL SELECT x'414243'");
+    Assert.That(Query("SELECT v FROM dest"), Is.EqualTo("4.5"));
+    Assert.That(Query("SELECT x,typeof(x) FROM (SELECT NULL x UNION ALL SELECT 1 UNION ALL SELECT 2.5)"),
+        Is.EqualTo("NULL|null\n1|real\n2.5|real"));
+  }
+
+  [TestCase("VALUES (1),(x'31')")]
+  [TestCase("SELECT CASE WHEN 1 THEN 0.0 ELSE x'41' END")]
+  [TestCase("SELECT COALESCE(NULL, 0.0, x'41')")]
+  [TestCase("SELECT IFNULL(1,x'41')")]
+  [TestCase("SELECT IIF(TRUE, 0.0, x'41')")]
+  [TestCase("SELECT NULLIF(0.0,x'41')")]
+  [TestCase("SELECT min(0.0,x'41')")]
+  [TestCase("SELECT lag(0.0,1,x'41') OVER ()")]
+  [TestCase("WITH RECURSIVE c(x) AS (SELECT x'01' UNION ALL SELECT 5 FROM c LIMIT 2) SELECT x FROM c")]
+  public void IncompatibleResultsRequireAnExplicitCast(string sql) => Incompatible(sql);
+
+  void Incompatible(string sql)
+  {
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql), sql);
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch), sql);
+    Assert.That(error.Message, Does.Contain("CAST"));
+  }
+
   const string Readings = """
       CREATE TABLE readings(id INTEGER PRIMARY KEY, raw TEXT);
       INSERT INTO readings VALUES(1,'-9223372036854775808'),(2,'2');

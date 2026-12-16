@@ -616,7 +616,7 @@ internal sealed class Binder
     {
       // The columns have the common type of both parts, as UNION ALL types its columns. The recursive part's
       // types depend on the columns' own, so they start as the initial part's: when the recursive part widens
-      // them, the statement binds again with the wider types. A type only widens, toward TEXT, so that ends.
+      // them, the statement binds again with the wider types. A type only widens, so that ends.
       var compoundBody = (CompoundBody)cte.Query.Body;
       var initial = BindBody(compoundBody.Left, outer);
       var typed = RenameColumns(initial.Columns, cte.Columns, cte.Name);
@@ -752,9 +752,9 @@ internal sealed class Binder
           {
             var lt = left.Columns[i].Type;
             var rt = right.Columns[i].Type;
-            var t = Functions.CommonType([lt, rt]);
-            if (t == SqlType.Null)
-              t = lt == SqlType.Null ? rt : lt;
+            // A parameter may have taken its value's type before another occurrence
+            // supplied a context. Its provisional type will be replaced on rebind.
+            var t = Functions.CommonType([lt, rt], provisional: retyped != null);
             needCast |= lt != t || rt != t;
             columns.Add(left.Columns[i] with
             {
@@ -859,8 +859,6 @@ internal sealed class Binder
           t = Functions.CommonType(bound.Select(r => r[c].Type).ToArray());
           results = true;
         }
-        if (t == SqlType.Null)
-          t = bound[0][c].Type;
       }
       foreach (var r in bound)
       {
@@ -1961,6 +1959,11 @@ internal sealed class Binder
           if (operand.Type == SqlType.Null && operand is BoundConstant)
             return BoundExprs.Constant(SqlValue.NullOf(target));
           var cast = new BoundCast { Operand = operand, Type = target, DecimalPrecision = sized ? precision : -1, DecimalScale = sized ? scale : -1 };
+          if (target == SqlType.Text)
+          {
+            cast.Collation = operand.Collation;
+            cast.ExplicitCollation = operand.ExplicitCollation;
+          }
           return Fold(cast);
         }
       case CollateExpr c:
@@ -2764,7 +2767,7 @@ internal sealed class Binder
     }
     var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));
     var results = otherwise == null ? thens : [.. thens, otherwise];
-    var type = Functions.CommonType(TogetherTypes(results));
+    var type = Functions.CommonType(TogetherTypes(results), allowText: true);
     Collation[] whenCollations = null;
     if (operand != null)
     {
@@ -3333,8 +3336,7 @@ internal sealed class Binder
           window.Type = window.Arguments[0].Type;
           if (window.Arguments.Count > 2)
           {
-            var common = Functions.CommonType([window.Arguments[0].Type, window.Arguments[2].Type]);
-            window.Type = common == SqlType.Null ? window.Arguments[0].Type : common;
+            window.Type = Functions.CommonType([window.Arguments[0].Type, window.Arguments[2].Type]);
             window.Arguments[0] = Coerce(window.Arguments[0], window.Type);
             window.Arguments[2] = Coerce(window.Arguments[2], window.Type);
           }

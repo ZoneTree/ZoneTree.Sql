@@ -766,11 +766,11 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
   override it.
 - **Booleans:** comparisons produce `BOOLEAN`. A boolean reads as `1` or `0` through integer accessors and in
   the SLT runner, and as `bool` through `GetBoolean` and `GetValue`.
-- **Compound queries:** the columns of `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` have the common type of
-  both sides: numbers widen, `DATE` and `TIMESTAMP` meet in `TIMESTAMP`, and other types in `TEXT`. Without one,
-  the right side is cast to the left side's type. A recursive CTE's columns are typed so over its initial and
-  recursive parts; since the recursive part's types depend on the columns', the statement binds again while
-  they widen.
+- **Compound queries** require compatible columns in `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`,
+  standalone `VALUES` and the two parts of a recursive CTE. Numbers widen, `DATE` and `TIMESTAMP`
+  meet in `TIMESTAMP`, and untyped NULL takes the other type. Use an explicit `CAST` for incompatible
+  types such as `INTEGER` and `TEXT`. A recursive CTE binds again while its column types widen.
+  Conditional results can still format a value as text. Binary values require an explicit conversion.
 - **Truth values:** a condition, `NOT`, `AND`, `OR` and `CAST(x AS BOOLEAN)` take a number, or the 64-bit form
   of a `BOOLEAN`, `DATE`, `TIME` or `TIMESTAMP`, as true when it is not zero, and `TEXT` and `BLOB` by their
   leading number, as SQLite does. A `UUID` has no truth value: it fails with `Mismatch`.

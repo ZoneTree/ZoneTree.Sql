@@ -149,7 +149,7 @@ internal static class Functions
   }
 
   /// <summary>The common type of several arguments, ignoring NULL literals.</summary>
-  public static SqlType CommonType(ReadOnlySpan<SqlType> types)
+  public static SqlType CommonType(ReadOnlySpan<SqlType> types, bool allowText = false, bool provisional = false)
   {
     var result = SqlType.Null;
     foreach (var t in types)
@@ -166,14 +166,16 @@ internal static class Functions
       var common = Conversions.CommonNumericType(result, t);
       if (common == SqlType.Null && result is SqlType.Date or SqlType.Timestamp && t is SqlType.Date or SqlType.Timestamp)
         common = SqlType.Timestamp;
+      // Conditional results can format a value as text. Never interpret binary
+      // data as text or use a permissive explicit cast to reconcile set columns.
+      if (common == SqlType.Null && allowText && result != SqlType.Blob && t != SqlType.Blob &&
+          (result == SqlType.Text || t == SqlType.Text))
+        common = SqlType.Text;
+      if (common == SqlType.Null && provisional)
+        return result;
       if (common == SqlType.Null)
-      {
-        // Mixed non-numeric types: SQLite would compare across storage classes; strict typing
-        // takes text as the common representation.
-        if (result == SqlType.Text || t == SqlType.Text)
-          return SqlType.Text;
-        return SqlType.Null;
-      }
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+            $"No common type for {result.DeclaredName()} and {t.DeclaredName()}. Use an explicit CAST.");
       result = common;
     }
     return result;
@@ -244,7 +246,7 @@ internal static class Functions
       var n = name;
       Register(n, 2, n == "ifnull" ? 2 : int.MaxValue, t =>
       {
-        var common = CommonType(t);
+        var common = CommonType(t, allowText: true);
         return Make(n, common, Repeat(common, t.Length), static (a, _) =>
         {
           foreach (var v in a)
@@ -270,7 +272,7 @@ internal static class Functions
 
     Register("iif", 3, 3, t =>
     {
-      var common = CommonType(t[1..]);
+      var common = CommonType(t[1..], allowText: true);
       return Make("iif", common, [SqlType.Boolean, common, common], static (a, _) =>
           !a[0].IsNull && a[0].Int64 != 0 ? a[1] : a[2], propagatesNull: false);
     });

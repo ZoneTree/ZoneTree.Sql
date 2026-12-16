@@ -227,7 +227,7 @@ public sealed class CollationTests : SqlTestBase
   {
     Exec("CREATE TABLE a(k INTEGER COLLATE NOCASE PRIMARY KEY, b INTEGER COLLATE NOCASE UNIQUE); CREATE TABLE c(k INTEGER REFERENCES a(k),b INTEGER REFERENCES a(b))");
     Exec("INSERT INTO a VALUES(1,10),(2,2); INSERT INTO c VALUES(1,2)");
-    Assert.That(Query("SELECT b FROM (SELECT b FROM a UNION ALL SELECT 'bbb') WHERE b='BbB'"), Is.EqualTo("bbb"));
+    Assert.That(Query("SELECT b FROM (SELECT CAST(b AS TEXT) AS b FROM a UNION ALL SELECT 'bbb') WHERE b='BbB'"), Is.EqualTo("bbb"));
     Assert.That(Query("SELECT b FROM a ORDER BY b"), Is.EqualTo("2\n10"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(3,10)"));
   }
