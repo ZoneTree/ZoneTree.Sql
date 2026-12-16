@@ -26,6 +26,88 @@ internal sealed class DmlResult
   public ColumnStore Returning;
 }
 
+/// <summary>Retain the first joined row per UPDATE target before LIMIT and SET evaluation.</summary>
+internal sealed class UpdateTargetsOp : Operator
+{
+  readonly Operator input;
+  readonly int[] ordinals;
+  readonly Vector[] keys;
+  readonly SqlType[] types;
+  readonly Collation[] collations;
+  GroupTable seen;
+  int[] groups = [];
+  DataChunk output;
+
+  public UpdateTargetsOp(Operator input, TableDef table)
+  {
+    this.input = input;
+    Types = input.Types;
+    if (table.IsRowidTable || table.View != null)
+    {
+      ordinals = [table.ColumnCount];
+      collations = [Collation.Binary];
+    }
+    else
+    {
+      ordinals = table.Key.Select(k => k.Ordinal).ToArray();
+      collations = table.Key.Select(k => k.Collation).ToArray();
+    }
+    types = ordinals.Select(i => Types[i]).ToArray();
+    keys = new Vector[ordinals.Length];
+  }
+
+  public override IEnumerable<Operator> Children => [input];
+
+  public override string Describe() => "DISTINCT UPDATE TARGETS";
+
+  protected override void OpenCore(ExecContext context)
+  {
+    input.Open(context);
+    seen = new GroupTable(types, collations, 16);
+  }
+
+  protected override DataChunk NextCore(ExecContext context)
+  {
+    while (input.Next(context) is { } chunk)
+    {
+      var n = chunk.Count;
+      if (groups.Length < n)
+        groups = new int[n];
+      for (var i = 0; i < keys.Length; ++i)
+        keys[i] = chunk.Columns[ordinals[i]];
+      var before = seen.Count;
+      seen.Assign(keys, n, groups);
+      var added = seen.Count - before;
+      if (added == 0)
+        continue;
+      context.Memory?.Reserve(added * (MemoryEstimate.RowBytes(types) + 56) +
+          2 * MemoryEstimate.VariableBytes(seen.Keys.Columns, before, added));
+      if (added == n)
+        return chunk;
+      // Group IDs are consecutive in first-seen order. Reuse the consumed
+      // part of the ID buffer as a selection vector.
+      var count = 0;
+      for (var i = 0; i < n; ++i)
+        if (groups[i] == before + count)
+          groups[count++] = i;
+      output ??= NewChunk(Types);
+      var selection = groups.AsSpan(0, count);
+      for (var c = 0; c < Types.Length; ++c)
+        output.Columns[c].Gather(chunk.Columns[c], selection);
+      output.Count = count;
+      return output;
+    }
+    return null;
+  }
+
+  public override void Close()
+  {
+    seen = null;
+    Array.Clear(keys);
+    input.Close();
+  }
+}
+
 /// <summary>
 /// Runs INSERT, UPDATE and DELETE plans. Owns the writers of one statement.
 /// </summary>
@@ -777,7 +859,6 @@ internal sealed class DmlExecutor
     // batch vectors. Copy the whole batch first, reusing the list across batches.
     List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = plan.Materialize || revisit ? [] : null;
     var sets = new Vector[plan.Sets.Length];
-    var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
     try
     {
@@ -814,8 +895,6 @@ internal sealed class DmlExecutor
             if (!tx.TryGet(in key, out value))
               continue;
           }
-          if (seen != null && !seen.Add(key))
-            continue;
           if (targets != null)
             targets.Add((key, value, old, updated));
           else

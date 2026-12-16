@@ -3474,6 +3474,17 @@ internal sealed class Binder
     var alias = s.Alias ?? table.Name;
     AddTableToScope(scope, table, alias, 0);
     var scan = TargetRows(table, alias);
+    if (table.View != null)
+    {
+      // A view can produce equal rows. Give each occurrence its own identity
+      // before joining so multiple source matches fire its trigger only once.
+      scan = new LogicalWindow
+      {
+        Input = scan,
+        Windows = [new BoundWindow { Name = "row_number", Type = SqlType.Integer }],
+        Columns = [.. scan.Columns, new OutputColumn("", SqlType.Integer) { Hidden = true }],
+      };
+    }
     var rightScope = new Scope(rootScope);
     var from = BindFrom(s.From, rightScope);
     AppendJoinScope(scope, rightScope, scan.Columns.Count);
@@ -3487,6 +3498,7 @@ internal sealed class Binder
       Columns = [.. scan.Columns, .. from.Columns],
     };
     var sets = BindSets(s.Sets, table, scope);
+    source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
     return new BoundUpdate
     {
       Table = table,

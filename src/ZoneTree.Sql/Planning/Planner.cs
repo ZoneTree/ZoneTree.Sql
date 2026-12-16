@@ -131,9 +131,6 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   public (int Ordinal, VExpr Value)[] Generated { get; init; }
 
-  /// <summary>UPDATE ... FROM: rows arrive joined; each target row is updated once.</summary>
-  public bool UpdateOnce { get; init; }
-
   public bool RefreshSets { get; init; }
 }
 
@@ -2415,7 +2412,15 @@ internal sealed partial class Planner
     // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
     if (scan != null && !materialize)
       LeaveUnreadValues(scan, table, u.Source, u.Sets.Select(s => s.Value), u.Returning, TriggerEvent.Update);
-    var source = BuildOperator(u.Source);
+    // LIMIT counts distinct targets, not source matches. A top-N sort
+    // below this step could fill the entire limit with a single target.
+    var limit = u.HasFrom ? u.Source as LogicalLimit : null;
+    var source = BuildOperator(limit?.Input ?? u.Source);
+    if (u.HasFrom)
+      source = new UpdateTargetsOp(source, table);
+    if (limit != null)
+      source = new LimitOp(source, limit.Limit == null ? null : Compile(limit.Limit),
+          limit.Offset == null ? null : Compile(limit.Offset));
     var (checks, names) = CompileChecks(u.Table);
     return new UpdatePlan
     {
@@ -2426,7 +2431,6 @@ internal sealed partial class Planner
       Action = u.Action,
       ReplaceDefaults = CompileReplaceDefaults(table, u.Action),
       Materialize = materialize,
-      UpdateOnce = u.HasFrom,
       RefreshSets = !snapshotSets,
       Checks = checks,
       CheckNames = names,

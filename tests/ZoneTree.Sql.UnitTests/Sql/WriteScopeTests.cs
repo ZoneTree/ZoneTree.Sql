@@ -36,4 +36,40 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Exec($"UPDATE t SET x=k FROM l {join} WHERE l.k IS NULL AND k=3");
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|3"));
   }
+
+  [Test]
+  public void JoinedUpdateLimitsTargetsAfterSortingAndRemovingDuplicateMatches()
+  {
+    Exec(Setup + "INSERT INTO u VALUES(3,31),(2,21)");
+    var sql = "UPDATE t SET x=u.y FROM u WHERE t.id=u.k RETURNING id,x ORDER BY id DESC,u.y DESC LIMIT 1 OFFSET 1";
+    Assert.That(Query(sql), Is.EqualTo("2|21"));
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|1\n2|21\n3|3"));
+    Assert.That(Exec("UPDATE t SET x=0 FROM u LIMIT 0"), Is.Zero);
+  }
+
+  [Test]
+  public void JoinedUpdateSkipsExpressionsOutsideSelectedTargets()
+  {
+    Exec(Setup + "INSERT INTO u VALUES(1,-9223372036854775808)");
+    Assert.That(Exec("UPDATE t SET x=abs(y) FROM u WHERE id=k ORDER BY id,y DESC LIMIT 2"), Is.EqualTo(2));
+    Assert.That(Query("SELECT x FROM t ORDER BY id"), Is.EqualTo("10\n20\n3"));
+  }
+
+  [Test]
+  public void JoinedUpdateCountsCompositeKeyTargetsOnce()
+  {
+    Exec("CREATE TABLE a(x TEXT COLLATE NOCASE,y INTEGER,z INTEGER,PRIMARY KEY(x,y)); " +
+         "INSERT INTO a VALUES('A',1,0),('a',2,0),('B',1,0); CREATE TABLE b(i INTEGER); INSERT INTO b VALUES(1),(2)");
+    Assert.That(Exec("UPDATE a SET z=i FROM b ORDER BY x,y,i LIMIT 2"), Is.EqualTo(2));
+    Assert.That(Query("SELECT z FROM a ORDER BY x,y"), Is.EqualTo("1\n1\n0"));
+  }
+
+  [Test]
+  public void JoinedViewUpdateKeepsDistinctOccurrencesOfEqualRows()
+  {
+    Exec(Setup + "CREATE VIEW v AS SELECT 1 AS a FROM t; CREATE TABLE log(n INTEGER); " +
+         "CREATE TRIGGER vu INSTEAD OF UPDATE ON v BEGIN INSERT INTO log VALUES(NEW.a); END; " +
+         "UPDATE v SET a=u.y FROM u ORDER BY y LIMIT 2");
+    Assert.That(Query("SELECT n FROM log"), Is.EqualTo("10\n10"));
+  }
 }
