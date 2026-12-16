@@ -599,7 +599,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var mark = autocommit ? 0 : tx.UndoMark;
     try
     {
+      if (autocommit)
+        deferredKeys = null;
       new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption, Session = this }.Execute(statement);
+      if (autocommit)
+        CheckDeferredKeys(tx);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneTreeSqlException.Conflict();
     }
@@ -1798,7 +1802,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
         {
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
+          deferredKeys = null;
           new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement);
+          CheckDeferredKeys(tx);
           var snapshot = builder.Build();
           Database.SchemaLock.EnterWriteLock();
           try

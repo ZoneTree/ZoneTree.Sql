@@ -158,6 +158,16 @@ internal sealed class ForeignKeyEnforcer
   /// </summary>
   public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context)
   {
+    // A deferred DROP can be followed by removal of its children before COMMIT.
+    if (catalog.FindTable(child.Name) == null)
+      return false;
+    if (catalog.FindTable(fk.ParentTable) == null)
+    {
+      var (remaining, _) = Plan(child, fk, "missing-parent", () =>
+          $"SELECT 1 FROM {Quote(child.Name)} WHERE " +
+          string.Join(" AND ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} IS NOT NULL")) + " LIMIT 1", context);
+      return Exists((QueryPlan)remaining, [], context);
+    }
     var (parent, columns) = ParentKey(child, fk);
     var where = ChildPredicate(child, fk, parent, columns);
     var (childPlan, childCount) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);

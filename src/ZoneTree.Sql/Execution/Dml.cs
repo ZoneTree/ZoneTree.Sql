@@ -903,7 +903,7 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── DELETE ─────────────────────────────
 
-  public DmlResult Delete(DeletePlan plan, ExecContext context)
+  public DmlResult Delete(DeletePlan plan, ExecContext context, bool dropping = false)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -947,8 +947,8 @@ internal sealed class DmlExecutor
       plan.Source.Close();
     }
     // Deleting after the scan: the scan never meets its own deletions.
-    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
-    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
+    var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
+    var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     var revisit = MayChangeTargets(context, table, TriggerEvent.Delete);
     foreach (var (key, scanned, old) in targets)
     {

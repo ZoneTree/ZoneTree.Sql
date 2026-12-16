@@ -1000,6 +1000,31 @@ internal sealed class DdlExecutor
 
   // ───────────────────────────── DROP ─────────────────────────────
 
+  // DROP has an implicit DELETE for referential actions. Only referenced
+  // tables need a scan. The dropped table's own DELETE triggers do not run.
+  void ApplyDropActions(TableDef table)
+  {
+    if (Session?.ForeignKeys != true)
+      return;
+    var snapshot = visible ?? catalog.Build();
+    foreach (var other in snapshot.Tables.Values)
+    {
+      if (other == table || !other.ForeignKeys.Exists(f => string.Equals(f.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase)))
+        continue;
+      var statement = new DeleteStatement { Table = new ObjectName { Name = table.Name } };
+      var bound = new Binder(snapshot, sql, null, false).Bind(statement);
+      var plan = (DeletePlan)new Planner(database, snapshot).Build(bound);
+      using var memory = Session.NewQueryMemory();
+      var context = new ExecContext
+      {
+        Database = database, Session = Session, Transaction = tx, ExecutionId = database.NextExecutionId(),
+        Interruption = Interruption, Memory = memory,
+      };
+      new DmlExecutor(database).Delete(plan, context, dropping: true);
+      break;
+    }
+  }
+
   void Drop(DropStatement s)
   {
     var name = s.Name.Name;
@@ -1013,6 +1038,7 @@ internal sealed class DdlExecutor
               return;
             throw ZoneTreeSqlException.Error($"no such table: {name}");
           }
+          ApplyDropActions(table);
           catalog.Tables.Remove(name);
           foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
           {

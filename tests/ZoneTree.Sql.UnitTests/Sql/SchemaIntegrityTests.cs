@@ -25,4 +25,34 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE c ADD COLUMN pid INTEGER DEFAULT 99 REFERENCES p(id)"));
     Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
   }
+
+  [TestCase("RESTRICT")]
+  [TestCase("NO ACTION DEFERRABLE INITIALLY DEFERRED")]
+  public void CannotDropReferencedParent(string action)
+  {
+    Exec($"CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE {action});" +
+        "INSERT INTO p VALUES(1); INSERT INTO c VALUES(1)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE p"));
+    Assert.That(Query("SELECT id FROM p"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void DropCascadesAtomicallyWithoutParentDeleteTriggers()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE CASCADE);
+        CREATE TABLE log(n INTEGER);
+        CREATE TRIGGER t AFTER DELETE ON p BEGIN INSERT INTO log VALUES(1); END;
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        BEGIN; DROP TABLE p;
+        """);
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+    Exec("DROP TABLE p");
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+    Assert.That(Query("SELECT * FROM log"), Is.Empty);
+  }
 }
