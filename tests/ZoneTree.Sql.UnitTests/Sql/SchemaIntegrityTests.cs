@@ -126,4 +126,18 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
     Exec("INSERT INTO src VALUES(1)");
     Assert.That(Query("SELECT * FROM src"), Is.EqualTo("1"));
   }
+
+  [TestCase("CREATE TABLE bad(x INTEGER DEFAULT ((SELECT 1)))")]
+  [TestCase("CREATE TABLE bad(x INTEGER CHECK(x IN (SELECT 1)))")]
+  [TestCase("CREATE TABLE bad(x INTEGER, CHECK(EXISTS (SELECT x FROM src)))")]
+  [TestCase("CREATE TABLE bad(x INTEGER CHECK(missing>0))")]
+  [TestCase("ALTER TABLE src ADD COLUMN y INTEGER CHECK(y IN src)")]
+  public void InvalidRowConstraintsAreRejectedBeforePublishingTheSchema(string ddl)
+  {
+    Exec("CREATE TABLE src(x INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(ddl));
+    Assert.That(Query("SELECT name FROM sqlite_schema"), Is.EqualTo("src"));
+    Exec("CREATE TABLE ok(x INTEGER CHECK(x<y),y INTEGER DEFAULT 3); INSERT INTO ok(x) VALUES(2)");
+    Assert.That(Query("SELECT * FROM ok"), Is.EqualTo("2|3"));
+  }
 }

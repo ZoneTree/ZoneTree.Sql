@@ -190,6 +190,16 @@ internal sealed class DdlExecutor
     else
       table = BuildTable(s);
     table.Temporary = temp;
+    if (table.Checks.Count != 0)
+    {
+      // Bind after all columns are known, including references to later columns.
+      var binder = new Binder(visible ?? catalog.Build(), sql, null, false);
+      foreach (var check in table.Checks)
+      {
+        SqlNodes.RequireRowLocal(check.Expression, "CHECK constraints");
+        binder.BindCheck(check.Expression, table);
+      }
+    }
     table.ObjectId = NextObjectId();
     table.StorageId = NextStorageId();
     table.CreatedSinceOpen = true;
@@ -454,6 +464,7 @@ internal sealed class DdlExecutor
     if (column.Default != null)
     {
       // The default must be a valid value of the column's type.
+      SqlNodes.RequireRowLocal(column.Default, "DEFAULT expressions");
       var binder = new Binder(CatalogSnapshot.Empty, sql, null, false);
       binder.BindStandalone(column.Default, type);
     }
@@ -1284,7 +1295,10 @@ internal sealed class DdlExecutor
               table.ForeignKeys.Add(ColumnReference(column, cc));
             }
             if (cc.Kind == ColumnConstraintKind.Check)
+            {
+              SqlNodes.RequireRowLocal(cc.Expression, "CHECK constraints");
               table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
+            }
           }
           table.Columns = [.. table.Columns, column];
           var version = table.Layouts.Keys.Max() + 1;
