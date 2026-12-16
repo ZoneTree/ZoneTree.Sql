@@ -22,6 +22,8 @@ public sealed class ParallelAggregateTests
     "SELECT g, count(*) FROM t WHERE v < 0 GROUP BY g",
     "SELECT d, count(*), sum(v) FROM t GROUP BY d",
     "SELECT any_value(g) IS NOT NULL, count(DISTINCT g) FROM t",
+    "SELECT g, v, s, max(id) FILTER (WHERE id % 2 = 1) FROM t GROUP BY g",
+    "SELECT min(id), v, s FROM t",
     "SELECT MAX(+70) - 96, min(7), sum(2), count(3), avg(1.5) FROM t WHERE NOT v + g IS NULL",
     "SELECT g, MAX(+70), sum(2) FROM t GROUP BY g",
     "SELECT g, count(*) FROM t WHERE v > 100 AND EXISTS (SELECT 1 FROM t t2 WHERE t2.g = t.g AND t2.v > t.v) GROUP BY g",

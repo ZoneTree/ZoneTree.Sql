@@ -22,6 +22,9 @@ internal sealed class AggregateFunction
   /// <summary>count(*): counts rows, not values.</summary>
   public bool IsCountStar { get; init; }
 
+  public bool IsBareColumn { get; init; }
+  public bool IsExtremum { get; init; }
+
   /// <summary>States over disjoint rows merge into one: the aggregate may run in parallel.</summary>
   public bool Mergeable { get; init; } = true;
 
@@ -117,6 +120,12 @@ internal static class Aggregates
     return true;
   }
 
+  public static AggregateFunction BareColumn(SqlType type) => new()
+  {
+    Name = "any_value", IsBareColumn = true, ReturnType = type, ArgumentTypes = [type],
+    CreateState = _ => new AnyValueState(type),
+  };
+
   public static AggregateFunction Resolve(string name, SqlType[] types, bool star)
   {
     switch (name.ToLowerInvariant())
@@ -151,10 +160,10 @@ internal static class Aggregates
           var isMax = name.Equals("max", StringComparison.OrdinalIgnoreCase);
           var t = types[0];
           if (t.Physical() == PhysicalType.Int64 && t != SqlType.Null)
-            return new AggregateFunction { Name = name, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxInt64State(isMax, t) };
+            return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxInt64State(isMax, t) };
           if (t == SqlType.Real)
-            return new AggregateFunction { Name = name, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxRealState(isMax) };
-          return new AggregateFunction { Name = name, ReturnType = t, ArgumentTypes = [t], CreateState = c => new MinMaxValueState(isMax, c, t) };
+            return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxRealState(isMax) };
+          return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = c => new MinMaxValueState(isMax, c, t) };
         }
       case "group_concat":
       case "string_agg":
@@ -806,8 +815,72 @@ sealed class GroupConcatState : AggregateState
       throw new InvalidOperationException("group_concat depends on its input order and does not merge");
 }
 
+// A single built-in MIN/MAX selects the row for every bare result column.
+// The key and its payload travel together through filtering, spill and merge.
+sealed class ExtremumRowState(bool max, Collation collation, SqlType type, AnyValueState[] columns) : AggregateState
+{
+  readonly AnyValueState[] payload = columns;
+  SqlValue[] keys = [];
+
+  protected override void Grow(int capacity)
+  {
+    Array.Resize(ref keys, capacity);
+    Array.Fill(keys, SqlValue.NullOf(type), groupCount, capacity - groupCount);
+    foreach (var column in payload)
+      column.EnsureGroups(capacity);
+    groupCount = capacity;
+  }
+
+  bool Select(int group, in SqlValue candidate)
+  {
+    ref var current = ref keys[group];
+    if (!current.IsNull)
+    {
+      if (candidate.IsNull)
+        return false;
+      var order = Comparison.Compare(in candidate, in current, collation);
+      if (max ? order <= 0 : order >= 0)
+        return false;
+    }
+    current = candidate;
+    return true;
+  }
+
+  public override void Update(int[] groups, Vector[] arguments, int count)
+  {
+    for (var i = 0; i < count; ++i)
+    {
+      var group = groups[i];
+      if (Select(group, arguments[0].Get(i)))
+        for (var j = 0; j < payload.Length; ++j)
+          payload[j].Select(group, arguments[j + 1].Get(i));
+    }
+  }
+
+  public override SqlValue Result(int group) =>
+      group < keys.Length && !keys[group].IsNull ? keys[group] : SqlValue.NullOf(type);
+
+  public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
+  {
+    var source = (ExtremumRowState)other;
+    for (var i = 0; i < count; ++i)
+    {
+      var from = sources[i];
+      if (from < source.keys.Length && Select(targets[i], source.keys[from]))
+        for (var j = 0; j < payload.Length; ++j)
+          payload[j].Select(targets[i], source.payload[j].Result(from));
+    }
+  }
+}
+
 sealed class AnyValueState(SqlType type) : AggregateState
 {
+  public void Select(int group, in SqlValue value)
+  {
+    values[group] = value;
+    seen[group] = true;
+  }
+
   SqlValue[] values = [];
 
   bool[] seen = [];

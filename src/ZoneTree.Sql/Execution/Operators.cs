@@ -1017,14 +1017,36 @@ internal sealed partial class HashAggregateOp : Operator
   // Most can start small. Ordered groups can have one key per input row.
   public GroupTable NewPartitionGroups() => orderedKey ? NewGroupTable() : new(groupTypes, groupCollations, 16);
 
-  public AggregateState[] NewStates() => aggregates.Select(a =>
+  readonly int extremum = -1;
+  readonly int[] bareColumns;
+
+  public AggregateState[] NewStates()
   {
-    var s = a.Function.CreateState(a.Collation);
-    if (a.Order != null)
-      s = new OrderedAggregateState(s, a.Arguments.Select(x => x.Type).ToArray(), a.Order);
-    // DISTINCT keeps the first occurrence of each argument tuple before sorting.
-    return a.Distinct ? new DistinctState(s, a.Arguments.Take(a.ArgumentCollations.Length).Select(x => x.Type).ToArray(), a.ArgumentCollations, a.Function.TaggedArgument) : s;
-  }).ToArray();
+    var result = new AggregateState[aggregates.Length];
+    for (var i = 0; i < result.Length; ++i)
+    {
+      var a = aggregates[i];
+      if (i == extremum)
+        continue;
+      var state = a.Function.CreateState(a.Collation);
+      if (a.Order != null)
+        state = new OrderedAggregateState(state, a.Arguments.Select(x => x.Type).ToArray(), a.Order);
+      // DISTINCT keeps the first occurrence of each argument tuple before sorting.
+      result[i] = a.Distinct ? new DistinctState(state, a.Arguments.Take(a.ArgumentCollations.Length).Select(x => x.Type).ToArray(), a.ArgumentCollations, a.Function.TaggedArgument) : state;
+    }
+    if (extremum >= 0)
+    {
+      var a = aggregates[extremum];
+      var payload = new AnyValueState[bareColumns.Length];
+      for (var j = 0; j < payload.Length; ++j)
+        payload[j] = (AnyValueState)result[bareColumns[j]];
+      // Duplicate keys cannot change the extremum. Keep the first winning row.
+      AggregateState state = new ExtremumRowState(a.Function.Name.Equals("max", StringComparison.OrdinalIgnoreCase),
+          a.Collation, a.Function.ReturnType, payload);
+      result[extremum] = a.Order == null ? state : new OrderedAggregateState(state, a.Arguments.Select(x => x.Type).ToArray(), a.Order);
+    }
+    return result;
+  }
 
   /// <summary>Aggregates one range into its own partial, optionally cleared after the last execution.</summary>
   public Partial AggregatePartial(ExecContext context, Partial partial)
@@ -1123,6 +1145,27 @@ internal sealed partial class HashAggregateOp : Operator
     this.input = input;
     this.groupBy = groupBy;
     this.aggregates = aggregates;
+    if (aggregates.Length > 1 && Array.Exists(aggregates, static a => a.Function.IsBareColumn))
+    {
+      var index = Array.FindIndex(aggregates, static a => a.Function.IsExtremum);
+      if (index >= 0 && Array.FindLastIndex(aggregates, static a => a.Function.IsExtremum) == index)
+      {
+        extremum = index;
+        var columns = new List<int>();
+        for (var i = 0; i < aggregates.Length; ++i)
+          if (aggregates[i].Function.IsBareColumn)
+            columns.Add(i);
+        bareColumns = columns.ToArray();
+        // Keep the original any_value as a fallback for fully filtered groups.
+        var spec = aggregates[index];
+        var args = new VExpr[spec.Arguments.Length + bareColumns.Length];
+        args[0] = spec.Arguments[0];
+        for (var j = 0; j < bareColumns.Length; ++j)
+          args[j + 1] = aggregates[bareColumns[j]].Arguments[0];
+        spec.Arguments.AsSpan(1).CopyTo(args.AsSpan(bareColumns.Length + 1));
+        spec.Arguments = args;
+      }
+    }
     ungrouped = groupBy.Length == 0;
     Types = types;
     groupTypes = groupBy.Select(g => g.Type).ToArray();

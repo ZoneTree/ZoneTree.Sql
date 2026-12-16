@@ -136,6 +136,7 @@ public sealed class SpillTests
     "SELECT g, count(*), count(v), sum(v), total(r), sum(r), avg(r), avg(v), min(v), max(v), min(r), max(r) FROM t GROUP BY g",
     "SELECT g, sum(d), avg(d), min(d), max(d), min(s), max(s), min(s COLLATE NOCASE), max(b), any_value(g) FROM t GROUP BY g",
     "SELECT g, group_concat(s), group_concat(v, ';'), string_agg(s, '+') FROM t GROUP BY g",
+    "SELECT g, v, max(id), s FROM t GROUP BY g",
     "SELECT g, group_concat(s ORDER BY v DESC NULLS LAST, id), group_concat(DISTINCT s COLLATE NOCASE ORDER BY id DESC) FILTER (WHERE b) FROM t GROUP BY g",
     "SELECT g, json_group_array(CASE WHEN b THEN json_array(id) ELSE s END ORDER BY id) FROM t GROUP BY g",
     "SELECT g, json_group_array(v), json_group_object(s, v) FROM t WHERE s IS NOT NULL GROUP BY g",

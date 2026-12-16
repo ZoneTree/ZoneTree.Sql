@@ -27,4 +27,16 @@ public sealed class AggregateScopeTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("SELECT (SELECT 1 FROM t b WHERE max(b.x)>0) FROM t a"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("SELECT sum((SELECT sum(t.x))) FROM t"));
   }
+
+  [Test]
+  public void BareColumnsComeFromTheSingleExtremumRow()
+  {
+    Exec("CREATE TABLE t(g INTEGER,x INTEGER,s TEXT); INSERT INTO t VALUES(1,1,'a'),(1,3,'Z'),(1,2,'b'),(2,NULL,'q')");
+    Assert.That(Query("SELECT g,s,x,max(x),any_value(s) FROM t GROUP BY g ORDER BY g"), Is.EqualTo("1|Z|3|3|a\n2|q|NULL|NULL|q"));
+    Assert.That(Query("SELECT x,MAX(DISTINCT s COLLATE NOCASE) FROM t"), Is.EqualTo("3|Z"));
+    Assert.That(Query("SELECT min(-x) FILTER (WHERE x<3),s FROM t"), Is.EqualTo("-2|b"));
+    Assert.That(Query("SELECT (SELECT s),max(x ORDER BY s) FROM t"), Is.EqualTo("Z|3"));
+    Assert.That(Query("SELECT s,min(x) FILTER (WHERE 0) FROM t"), Is.EqualTo("a|NULL"));
+    Assert.That(Query("SELECT s,max(x) FROM t WHERE 0"), Is.EqualTo("NULL|NULL"));
+  }
 }

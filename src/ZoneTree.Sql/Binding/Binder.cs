@@ -1176,7 +1176,7 @@ internal sealed class Binder
         {
           var any = new BoundAggregate
           {
-            Function = Aggregates.Resolve("any_value", [c.Type], false),
+            Function = Aggregates.BareColumn(c.Type),
             Arguments = [c],
             Type = c.Type,
             Collation = c.Collation,
@@ -1304,6 +1304,7 @@ internal sealed class Binder
         {
           var y = (BoundAggregate)b;
           return x.Function.Name == y.Function.Name && x.Distinct == y.Distinct && x.Function.IsCountStar == y.Function.IsCountStar &&
+              x.Function.IsBareColumn == y.Function.IsBareColumn &&
               ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) && OrderEquals(x.OrderBy, y.OrderBy);
         }
       case BoundCase x:
