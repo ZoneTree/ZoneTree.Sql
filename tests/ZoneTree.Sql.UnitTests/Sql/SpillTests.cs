@@ -227,6 +227,7 @@ public sealed class SpillTests
     "SELECT id, sum(r) OVER (PARTITION BY g ORDER BY v RANGE BETWEEN 50 PRECEDING AND CURRENT ROW) FROM t",
     "SELECT id, count(*) OVER (PARTITION BY g ORDER BY r DESC RANGE BETWEEN 2.5 PRECEDING AND 0.25 FOLLOWING) FROM t",
     "SELECT id, count(*) FILTER (WHERE v > 0) OVER (PARTITION BY g) FROM t",
+    "SELECT id, sum(abs(v)) FILTER (WHERE v < 0) OVER (PARTITION BY g ORDER BY id ROWS 2 PRECEDING) FROM t",
     "SELECT id, group_concat(s) OVER (PARTITION BY g ORDER BY id) FROM t",
     "SELECT id, json_group_array(CASE WHEN b THEN json_array(id) ELSE s END) OVER (PARTITION BY g ORDER BY id ROWS 1 PRECEDING) FROM t",
     "SELECT g, count(*), rank() OVER (ORDER BY count(*) DESC) FROM t GROUP BY g",

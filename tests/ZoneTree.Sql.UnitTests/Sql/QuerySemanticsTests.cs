@@ -299,6 +299,23 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void WindowFilterGuardsArgumentsButKeepsFramePositions()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),valid BOOLEAN AS(x>-10));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL),(4,7);
+        """);
+    Assert.That(Query("""
+        SELECT id,sum(abs(x)) FILTER(WHERE valid) OVER (ORDER BY id),
+               sum(v) FILTER(WHERE valid) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),
+               sum(v) FILTER(WHERE 0) OVER ()
+        FROM t ORDER BY id
+        """), Is.EqualTo("1|NULL|NULL|NULL\n2|5|5|NULL\n3|5|5|NULL\n4|12|7|NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT sum(v) FILTER(WHERE id=1) OVER () FROM t"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT sum(x) FILTER(WHERE valid) OVER (ORDER BY v) FROM t"));
+  }
+
+  [Test]
   public void WindowFilterSeesGroupedAggregates()
   {
     Exec(Seed);

@@ -971,6 +971,74 @@ internal sealed partial class GroupTable
   }
 }
 
+/// <summary>Evaluates aggregate arguments on rows selected by FILTER, preserving their input positions.</summary>
+internal abstract class AggregateInputs
+{
+  /// <summary>Value arguments followed by any local aggregate ordering keys.</summary>
+  public VExpr[] Arguments;
+  public VExpr Filter;
+
+  int[] selection;
+  DataChunk subset;
+  Vector[] scattered;
+
+  public Vector Evaluate(DataChunk input, ExecContext context, Span<Vector> args)
+  {
+    var mask = Filter?.Evaluate(input, context);
+    if (mask != null && Array.Exists(Arguments, static e => e is not (VColumn or VConstant)) &&
+        EvaluateSelected(input, context, args, mask))
+      return mask;
+    for (var i = 0; i < args.Length; ++i)
+      args[i] = Arguments[i].Evaluate(input, context);
+    return mask;
+  }
+
+  // FILTER must guard computed arguments and sort keys that can throw on
+  // excluded rows. Spilling needs the values in their original row slots.
+  bool EvaluateSelected(DataChunk input, ExecContext context, Span<Vector> args, Vector mask)
+  {
+    var count = 0;
+    if (mask.IsConstant)
+    {
+      if (!mask.IsNull(0) && mask.I64[0] != 0)
+        return false;
+    }
+    else
+    {
+      if (selection == null || selection.Length < input.Count)
+        selection = new int[input.Count];
+      count = Kernels.SelectTrue(mask.I64.AsSpan(0, input.Count), VectorKernels.Nulls(mask, input.Count), selection);
+      if (count == input.Count)
+        return false;
+      if (count > 0)
+      {
+        subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
+        subset.Gather(input, selection.AsSpan(0, count));
+      }
+    }
+    scattered ??= new Vector[args.Length];
+    for (var i = 0; i < args.Length; ++i)
+    {
+      var expression = Arguments[i];
+      if (expression is VColumn or VConstant)
+      {
+        args[i] = expression.Evaluate(input, context);
+        continue;
+      }
+      var output = scattered[i] ??= new Vector(expression.Type, input.Count);
+      args[i] = output;
+      output.EnsureCapacity(input.Count);
+      output.HasNulls = true;
+      Array.Fill(output.Nulls, (byte)1, 0, input.Count);
+      if (count == 0) continue;
+      var values = expression.Evaluate(subset, context);
+      for (var r = 0; r < count; ++r)
+        output.CopyRow(values, r, selection[r]);
+    }
+    return true;
+  }
+}
+
 internal sealed partial class HashAggregateOp : Operator
 {
   readonly Operator input;
@@ -1079,69 +1147,14 @@ internal sealed partial class HashAggregateOp : Operator
     }
   }
 
-  internal sealed class AggregateSpec
+  internal sealed class AggregateSpec : AggregateInputs
   {
     public AggregateFunction Function;
-    /// <summary>Value arguments followed by the keys for an ordered aggregate.</summary>
-    public VExpr[] Arguments;
     public AggregateOrder Order;
-    public VExpr Filter;
     public bool Distinct;
     public Collation Collation;
     /// <summary>The arguments' collations: DISTINCT tells text apart by them.</summary>
     public Collation[] ArgumentCollations;
-
-    int[] selection;
-    DataChunk subset;
-    Vector[] scattered;
-
-    public Vector Evaluate(DataChunk input, ExecContext context, Vector[] args)
-    {
-      var mask = Filter?.Evaluate(input, context);
-      if (mask != null && Array.Exists(Arguments, static e => e is not (VColumn or VConstant)) &&
-          EvaluateSelected(input, context, args, mask))
-        return mask;
-      for (var i = 0; i < args.Length; ++i)
-        args[i] = Arguments[i].Evaluate(input, context);
-      return mask;
-    }
-
-    // FILTER must guard computed arguments and sort keys that can throw on
-    // excluded rows. Spilling needs the values in their original row slots.
-    bool EvaluateSelected(DataChunk input, ExecContext context, Vector[] args, Vector mask)
-    {
-      if (selection == null || selection.Length < input.Count)
-        selection = new int[input.Count];
-      int count = 0;
-      for (var row = 0; row < input.Count; ++row)
-        if (!mask.IsNull(row) && mask.I64[mask.IsConstant ? 0 : row] != 0)
-          selection[count++] = row;
-      if (count == input.Count)
-        return false;
-
-      subset ??= new DataChunk(new Vector[input.ColumnCount], 0);
-      if (count > 0) subset.Gather(input, selection.AsSpan(0, count));
-      scattered ??= new Vector[args.Length];
-      for (var i = 0; i < args.Length; ++i)
-      {
-        var expression = Arguments[i];
-        if (expression is VColumn or VConstant)
-        {
-          args[i] = expression.Evaluate(input, context);
-          continue;
-        }
-        var output = scattered[i] ??= new Vector(expression.Type, input.Count);
-        args[i] = output;
-        output.EnsureCapacity(input.Count);
-        output.HasNulls = true;
-        Array.Fill(output.Nulls, (byte)1, 0, input.Count);
-        if (count == 0) continue;
-        var values = expression.Evaluate(subset, context);
-        for (var r = 0; r < count; ++r)
-          output.CopyRow(values, r, selection[r]);
-      }
-      return true;
-    }
   }
 
   public HashAggregateOp(Operator input, VExpr[] groupBy, AggregateSpec[] aggregates, SqlType[] types, Collation[] groupCollations)

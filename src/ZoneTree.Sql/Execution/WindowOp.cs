@@ -6,11 +6,10 @@ using ZoneTree.Sql.Types;
 namespace ZoneTree.Sql.Execution;
 
 /// <summary>A compiled window function.</summary>
-internal sealed class WindowSpecPlan
+internal sealed class WindowSpecPlan : AggregateInputs
 {
   public string Name;
   public AggregateFunction Aggregate;
-  public VExpr[] Arguments;
   public VExpr[] Partition;
   public VExpr[] Order;
   public bool[] Descending;
@@ -23,7 +22,6 @@ internal sealed class WindowSpecPlan
   public FrameBoundKind EndKind;
   public VExpr EndOffset;
   public FrameExclude Exclude;
-  public VExpr Filter;
   public SqlType Type;
   public Collation Collation;
 }
@@ -101,10 +99,14 @@ internal sealed partial class WindowOp : Operator
           extra[e++] = Full(x.Evaluate(chunk, context), chunk.Count);
         foreach (var x in spec.Order)
           extra[e++] = Full(x.Evaluate(chunk, context), chunk.Count);
-        foreach (var x in spec.Arguments)
-          extra[e++] = Full(x.Evaluate(chunk, context), chunk.Count);
-        if (spec.Filter != null)
-          extra[e++] = Full(spec.Filter.Evaluate(chunk, context), chunk.Count);
+        // Excluded rows still occupy positions in the frame and contribute
+        // partition and ordering keys. Only the arguments are conditional.
+        var args = extra.AsSpan(e, spec.Arguments.Length);
+        var mask = spec.Evaluate(chunk, context, args);
+        foreach (var value in args)
+          extra[e++] = Full(value, chunk.Count);
+        if (mask != null)
+          extra[e++] = Full(mask, chunk.Count);
       }
       if (memory != null)
       {

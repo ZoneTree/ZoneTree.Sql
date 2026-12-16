@@ -3404,7 +3404,7 @@ internal sealed class Binder
     var name = f.Name.ToLowerInvariant();
     var window = new BoundWindow { Name = name };
     // Arguments may hold aggregates of the query (window over GROUP BY results).
-    window.Arguments = f.Arguments.Select(a => Settle(BindExpr(a, scope, ExprMode.AllowAggregates))).ToList();
+    window.Arguments = BindArguments(f.Arguments, scope, ExprMode.AllowAggregates, f.Filter != null);
     window.PartitionBy = spec.PartitionBy?.Select(e => Settle(BindExpr(e, scope, ExprMode.AllowAggregates))).ToList() ?? [];
     window.OrderBy = spec.OrderBy?.Select(t => new SortKey
     {
