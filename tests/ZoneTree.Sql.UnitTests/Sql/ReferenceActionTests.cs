@@ -99,4 +99,47 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c(k) VALUES(3)"));
     Assert.That(Query("SELECT * FROM c"), Is.Empty);
   }
+
+  [TestCase("IGNORE")]
+  [TestCase("FAIL")]
+  [TestCase("REPLACE")]
+  public void ChildPolicyCannotSuppressOrPartiallyCommitAReferentialAction(string action)
+  {
+    Exec($"""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER NOT NULL ON CONFLICT {action} DEFAULT 2 REFERENCES p(id) ON DELETE SET NULL);
+        INSERT INTO p VALUES(1),(2); INSERT INTO c VALUES(1);
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM p WHERE id=1"));
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [TestCase("IGNORE")]
+  [TestCase("FAIL,'stop'")]
+  public void InterruptedCascadeCannotLeaveAnOrphan(string raise)
+  {
+    Exec($"""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE CASCADE);
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        CREATE TRIGGER t BEFORE DELETE ON c BEGIN SELECT RAISE({raise}); END;
+        """);
+    Assert.Catch<ZoneTreeSqlException>(() => Exec("DELETE FROM p"));
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void UnchangedDefaultStillRequiresAParent()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER DEFAULT 1 REFERENCES p(id) ON DELETE SET DEFAULT);
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM p"));
+    Exec("BEGIN; PRAGMA defer_foreign_keys=ON; DELETE FROM p; INSERT INTO p VALUES(1); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 }

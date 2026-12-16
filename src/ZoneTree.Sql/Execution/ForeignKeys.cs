@@ -251,6 +251,20 @@ internal sealed class ForeignKeyEnforcer
     return result;
   }
 
+  static bool LosesKey(TableDef parent, int[] columns, SqlValue[] oldRow, SqlValue[] next)
+  {
+    var changed = next == null;
+    foreach (var column in columns)
+    {
+      if (oldRow[column].IsNull)
+        return false;
+      if (!changed && (next[column].IsNull ||
+          Expressions.Comparison.Compare(oldRow[column], next[column], parent.Columns[column].Collation) != 0))
+        changed = true;
+    }
+    return changed;
+  }
+
   /// <summary>
   /// Applies the actions of the foreign keys that reference a parent row that was deleted
   /// (newRow null) or whose key changed.
@@ -260,17 +274,15 @@ internal sealed class ForeignKeyEnforcer
     foreach (var (child, fk) in Referencing(parent))
     {
       var (_, columns) = ParentKey(child, fk);
-      var oldKey = columns.Select(c => oldRow[c]).ToArray();
-      if (oldKey.Any(v => v.IsNull))
-        continue;
-      if (newRow != null && columns.All(c => Expressions.Comparison.Compare(oldRow[c], newRow[c], parent.Columns[c].Collation) == 0 && oldRow[c].IsNull == newRow[c].IsNull))
-        continue;
       var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
-      // NO ACTION accepts a replacement that restores the same referenced key.
-      // RESTRICT and cascading actions apply at the point of deletion.
-      if (replacement != null && action == ForeignKeyAction.NoAction &&
-          columns.All(c => Expressions.Comparison.Compare(oldRow[c], replacement[c], parent.Columns[c].Collation) == 0))
+      // A NULL parent key cannot be referenced. A replacement restoring the
+      // same key satisfies NO ACTION, but still runs RESTRICT and cascades.
+      var compare = newRow ?? (action == ForeignKeyAction.NoAction ? replacement : null);
+      if (!LosesKey(parent, columns, oldRow, compare))
         continue;
+      var oldKey = new SqlValue[columns.Length];
+      for (var i = 0; i < columns.Length; ++i)
+        oldKey[i] = oldRow[columns[i]];
       var where = ChildPredicate(child, fk, parent, columns);
       switch (action)
       {
@@ -281,20 +293,20 @@ internal sealed class ForeignKeyEnforcer
           {
             var n = fk.Columns.Length;
             var sets = string.Join(", ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{n + i + 1}"));
-            RunDml(child, fk, "cascade-update", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}",
+            RunDml(child, fk, "cascade-update", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}",
                 [.. oldKey, .. columns.Select(c => newRow[c])], context);
             break;
           }
         case ForeignKeyAction.SetNull:
           {
             var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = NULL"));
-            RunDml(child, fk, "set-null", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            RunDml(child, fk, "set-null", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
             break;
           }
         case ForeignKeyAction.SetDefault:
           {
             var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = {child.Columns[c].DefaultSql ?? "NULL"}"));
-            RunDml(child, fk, "set-default", () => $"UPDATE {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            RunDml(child, fk, "set-default", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
             break;
           }
         default:
@@ -313,6 +325,17 @@ internal sealed class ForeignKeyEnforcer
             throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
           }
       }
+      // A BEFORE trigger can suppress a cascade. SET DEFAULT can also
+      // leave the original child key unchanged, skipping its normal check.
+      if ((action == ForeignKeyAction.SetDefault ||
+           action is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull && catalog.TriggersOf(child.Name).Length != 0) &&
+          (replacement == null || LosesKey(parent, columns, oldRow, replacement)) &&
+          Violated(child, fk, oldKey, context))
+      {
+        if (!IsDeferred(fk, context))
+          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
+        context.Session.DeferKey(child, fk, oldKey);
+      }
     }
   }
 
@@ -323,6 +346,11 @@ internal sealed class ForeignKeyEnforcer
     try
     {
       RunAction(child, fk, kind, sql, args, context);
+    }
+    catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
+    {
+      // A nested FAIL may have interrupted a cascade after the parent write.
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Constraint, e.Message, e);
     }
     finally
     {
