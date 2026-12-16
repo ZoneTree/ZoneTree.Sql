@@ -2478,6 +2478,12 @@ internal sealed class Binder
         new BoundBinary { Op = combine, Left = matches, Right = nullableMiss, Type = SqlType.Boolean });
   }
 
+  // Equality can compare a typed INTEGER to a REAL without rounding the
+  // integer. Untyped parameters still take their context's type.
+  BoundExpr EqualityOperand(BoundExpr value, SqlType common) =>
+      common == SqlType.Real && value.Type == SqlType.Integer && value is not BoundParameter
+          ? value : Coerce(value, common);
+
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
   {
     // Folding a branch before its condition can execute an unused function.
@@ -2530,9 +2536,9 @@ internal sealed class Binder
         for (var i = 0; i < whens.Count; ++i)
           whenCollations[i] = PickCollation(operand, whens[i]);
       }
-      operand = Coerce(operand, compareType);
+      operand = EqualityOperand(operand, compareType);
       for (var i = 0; i < whens.Count; ++i)
-        whens[i] = Coerce(whens[i], compareType);
+        whens[i] = EqualityOperand(whens[i], compareType);
     }
     for (var i = 0; i < thens.Count; ++i)
       thens[i] = Coerce(thens[i], type);

@@ -82,4 +82,13 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT count(*) FROM b JOIN a ON r=i"), Is.EqualTo("1"));
     Assert.That(Query("SELECT COUNT(*),COUNT(r) FROM a LEFT JOIN b ON i=r"), Is.EqualTo("3|1"));
   }
+
+  [Test]
+  public void SimpleCaseComparesTypedIntegersWithoutRounding()
+  {
+    Exec("CREATE TABLE c(i INTEGER,r REAL); INSERT INTO c VALUES(9007199254740993,9007199254740992.0),(1,1.0),(NULL,NULL)");
+    Assert.That(Query("SELECT CASE i WHEN r THEN 1 WHEN 9007199254740993 THEN 2 ELSE 3 END," +
+        "CASE r WHEN i THEN 1 ELSE 0 END FROM c ORDER BY rowid"), Is.EqualTo("2|0\n1|1\n3|0"));
+    Assert.That(Query("SELECT CASE 9223372036854775807 WHEN 9223372036854775808.0 THEN 1 ELSE 0 END"), Is.EqualTo("0"));
+  }
 }
