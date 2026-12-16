@@ -2277,7 +2277,13 @@ internal sealed class Parser
       }
       else
       {
-        expr.Values = ParseExprList();
+        var values = ParseExprList();
+        // Redundant parentheses around a lone subquery keep its full row set.
+        // In a list or a larger expression it is still a scalar subquery.
+        if (values is [SubqueryExpr query])
+          expr.Subquery = query.Query;
+        else
+          expr.Values = values;
       }
       Expect(TokenKind.RightParen);
     }

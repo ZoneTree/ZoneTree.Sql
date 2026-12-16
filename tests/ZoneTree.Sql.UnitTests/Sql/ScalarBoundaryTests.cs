@@ -14,4 +14,14 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT 32 << -9223372036854775808, -32 >> -9223372036854775808, -32 >> 9223372036854775807"),
         Is.EqualTo("0|0|-1"));
   }
+
+  [Test]
+  public void ParenthesesKeepInSubqueriesSetValuedUnlessPartOfAScalarExpression()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(2),(4),(6)");
+    Assert.That(Query("SELECT 6 IN (((SELECT x FROM t))), 4 NOT IN ((SELECT x FROM t))"), Is.EqualTo("1|0"));
+    Assert.That(Query("SELECT 6 IN ((SELECT x FROM t ORDER BY x),4),6 IN ((SELECT x FROM t ORDER BY x)+1)"),
+        Is.EqualTo("0|0"));
+    Assert.That(Query("SELECT 6 IN ((SELECT x FROM t WHERE 0))"), Is.EqualTo("0"));
+  }
 }
