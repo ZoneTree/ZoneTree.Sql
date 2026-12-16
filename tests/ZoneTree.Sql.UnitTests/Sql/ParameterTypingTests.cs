@@ -292,7 +292,8 @@ public sealed class ParameterTypingTests : SqlTestBase
     const string sql = "UPDATE t SET n = ?1, name = ?2 WHERE id = ?3";
     // A value of another type than its column's: each binding names the table once.
     var tables = 0;
-    var binder = new Binder(Database.Catalog, sql, [SqlType.Text, SqlType.Integer, SqlType.Integer], false) { OnTable = (_, _, _) => ++tables };
+    var binder = new Binder(Database.Catalog, sql, [new(SqlType.Text), new(SqlType.Integer), new(SqlType.Integer)], false)
+        { OnTable = (_, _, _) => ++tables };
     var bound = binder.Bind(Database.Parse(sql)[0]);
     Assert.That(tables, Is.EqualTo(1));
     Assert.That(bound.ParameterTypes, Is.EqualTo(new[] { SqlType.Integer, SqlType.Text, SqlType.Integer }));

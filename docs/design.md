@@ -765,6 +765,8 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
   type of its value, and each occurrence converts the value to its context's type as it would convert alone:
   with 5, `name` is compared with `'5'` and `r` with `5.0`. When an occurrence took another type than the one
   the parameter ends with, the statement binds again with the parameter's type fixed.
+  Comparing an integer parameter with a `REAL` keeps the integer exact when conversion would round it.
+  Reusing a plan for that comparison checks whether the new integer is exactly representable.
 - **Typed values of different types do not compare silently.** `text_column = integer_column` is an error
   that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
 - **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`

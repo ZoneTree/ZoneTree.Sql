@@ -56,6 +56,45 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void NumericParameterEqualityDoesNotDependOnPredicateSyntax()
+  {
+    const long integer = 9007199254740993;
+    const double real = 9007199254740992.0;
+    Assert.That(Query("SELECT ?1=?2, ?1 IN (?2), ?2 IN (?1), CASE ?1 WHEN ?2 THEN 1 ELSE 0 END", integer, real),
+        Is.EqualTo("0|0|0|0"));
+  }
+
+  [TestCase("k=?1")]
+  [TestCase("k IN (?1,0)")]
+  [TestCase("?1 IN (SELECT k FROM t)")]
+  [TestCase("CASE k WHEN ?1 THEN 1 ELSE 0 END")]
+  public void IntegerParameterCannotDeleteTheAdjacentRealKey(string predicate)
+  {
+    Exec("CREATE TABLE t(k REAL PRIMARY KEY); INSERT INTO t VALUES(9007199254740992.0)");
+    Assert.That(Exec($"DELETE FROM t WHERE {predicate}", 9007199254740993L), Is.Zero);
+    Assert.That(Exec($"DELETE FROM t WHERE {predicate}", 9007199254740992L), Is.EqualTo(1));
+  }
+
+  [Test]
+  public void RealKeySeeksRecheckWhetherAnIntegerParameterIsExact()
+  {
+    Exec("CREATE TABLE t(k REAL PRIMARY KEY); INSERT INTO t VALUES(9007199254740992.0),(9223372036854775808.0)");
+    const string sql = "SELECT k FROM t WHERE k=?1";
+    const long exact = 9007199254740992;
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql, exact), Does.Contain("USING PRIMARY KEY (point)"));
+    using var s = Session.Prepare(sql);
+    foreach (var key in new[] { exact, exact + 1, long.MaxValue, exact })
+    {
+      s.Bind(1, key);
+      Assert.That(s.Step(), Is.EqualTo(key == exact));
+      s.Reset();
+    }
+    Assert.That(Query("SELECT k<?1, ?1>k, k IS ?1, k BETWEEN ?1 AND ?1 FROM t ORDER BY k", exact + 1),
+        Is.EqualTo("1|1|0|0\n0|0|0|0"));
+    Assert.That(Query("SELECT CASE 1 WHEN ?1 THEN 1 ELSE 0 END", 1.5), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void RealJoinKeysMatchOnlyExactlyRepresentableIntegers()
   {
     Exec("CREATE TABLE a(i INTEGER); CREATE TABLE b(r REAL); INSERT INTO a VALUES(9007199254740993),(9007199254740992),(NULL); INSERT INTO b VALUES(9007199254740992.0),(NULL)");

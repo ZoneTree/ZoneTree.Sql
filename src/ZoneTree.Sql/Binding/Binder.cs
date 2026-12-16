@@ -8,6 +8,24 @@ using SortKey = ZoneTree.Sql.Planning.SortKey;
 
 namespace ZoneTree.Sql.Binding;
 
+// Most plans depend only on a binding's type. When a REAL comparison
+// adapts an INTEGER parameter, also remember whether it would round.
+internal struct ParameterHint(SqlType type, long integer = 0)
+{
+  public readonly SqlType Type = type;
+  readonly bool rounds = type == SqlType.Integer && Comparison.IntegerReal(integer, integer) != 0;
+  bool comparedToReal;
+
+  public bool KeepInteger()
+  {
+    comparedToReal = true;
+    return rounds;
+  }
+
+  public readonly bool Matches(SqlType type, in SqlValue value) =>
+      Type == type && (!comparedToReal || rounds == (Comparison.IntegerReal(value.Int64, value.Int64) != 0));
+}
+
 internal abstract class BoundStatement
 {
   /// <summary>The type each parameter slot is converted to before execution; Null keeps the value's type.</summary>
@@ -106,7 +124,7 @@ internal sealed class Binder
 
   readonly string sql;
 
-  readonly SqlType[] parameterHints;
+  readonly ParameterHint[] parameterHints;
 
   readonly bool caseSensitiveLike;
 
@@ -225,7 +243,7 @@ internal sealed class Binder
       column.QualifiedOnly = true;
   }
 
-  public Binder(CatalogSnapshot catalog, string sql, SqlType[] parameterHints, bool caseSensitiveLike)
+  public Binder(CatalogSnapshot catalog, string sql, ParameterHint[] parameterHints, bool caseSensitiveLike)
   {
     this.catalog = catalog;
     this.sql = sql;
@@ -2216,7 +2234,7 @@ internal sealed class Binder
   }
 
   /// <summary>The type of the value bound to a parameter slot when the statement was planned, or NULL.</summary>
-  SqlType Hint(int slot) => slot < parameterHints.Length ? parameterHints[slot] : SqlType.Null;
+  SqlType Hint(int slot) => slot < parameterHints.Length ? parameterHints[slot].Type : SqlType.Null;
 
   /// <summary>The type a binding again fixed for a parameter slot (<see cref="FixTypes"/>), or NULL.</summary>
   SqlType Fixed(int slot) => fixedTypes != null && slot < fixedTypes.Length ? fixedTypes[slot] : SqlType.Null;
@@ -2536,9 +2554,8 @@ internal sealed class Binder
     {
       var real = left.Type == SqlType.Real ? left : right;
       var integer = left.Type == SqlType.Integer ? left : right;
-      // A REAL context still types an untyped parameter. For typed operands,
-      // use same-type seeks and kernels only when conversion is exact.
-      if (integer is not BoundParameter || real is BoundParameter)
+      // An exactly representable parameter can still use a REAL seek.
+      if (integer is not BoundParameter p || real is BoundParameter || parameterHints[p.Index].KeepInteger())
       {
         if (real is BoundConstant { Value.IsNull: false } r &&
             r.Value.Double is >= long.MinValue and < 9223372036854775808.0 &&
@@ -2845,9 +2862,14 @@ internal sealed class Binder
       (operand.Type == SqlType.Integer || operand.Type == SqlType.Decimal &&
           alternatives.Exists(static e => e.Type is SqlType.Integer or SqlType.Decimal));
 
-  BoundExpr EqualityOperand(BoundExpr value, SqlType common, bool keepDecimals = false) =>
-      common == SqlType.Real && (value.Type == SqlType.Integer || keepDecimals && value.Type == SqlType.Decimal) && value is not BoundParameter
-          ? value : Coerce(value, common);
+  BoundExpr EqualityOperand(BoundExpr value, SqlType common, bool keepDecimals = false)
+  {
+    if (common == SqlType.Real && value.Type == SqlType.Integer &&
+        (value is not BoundParameter p || parameterHints[p.Index].KeepInteger()))
+      return Coerce(value, SqlType.Integer);
+    return keepDecimals && value.Type == SqlType.Decimal && value is not BoundParameter
+        ? value : Coerce(value, common);
+  }
 
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
   {
@@ -2874,7 +2896,7 @@ internal sealed class Binder
     foreach (var (when, then) in c.Branches)
     {
       var w = BindExpr(when, scope, mode);
-      whens.Add(operand == null ? ToCondition(w) : w);
+      whens.Add(operand == null ? ToCondition(w) : Settle(w));
       thens.Add(Settle(BindExpr(then, scope, mode)));
     }
     var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));

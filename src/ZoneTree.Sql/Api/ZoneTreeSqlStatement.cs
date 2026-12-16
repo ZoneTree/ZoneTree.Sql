@@ -96,7 +96,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   CatalogSnapshot boundCatalog;
 
-  SqlType[] boundHints;
+  ParameterHint[] boundHints;
 
   BoundStatement bound;
 
@@ -779,7 +779,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     public Statement Syntax;
     public CatalogSnapshot Catalog;
-    public SqlType[] Hints;
+    public ParameterHint[] Hints;
     public int[] Hinted;
     public BoundStatement Bound;
     public ExecutablePlan Plan;
@@ -852,13 +852,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     root = (plan as QueryPlan)?.Root;
   }
 
-  SqlType[] ParameterHints()
+  ParameterHint[] ParameterHints()
   {
     if (parameters.Length == 0)
       return [];
-    var hints = new SqlType[parameters.Length];
+    var hints = new ParameterHint[parameters.Length];
     for (var i = 0; i < hints.Length; ++i)
-      hints[i] = ParameterHint(i);
+      hints[i] = new ParameterHint(ParameterType(i), parameters[i].Int64);
     return hints;
   }
 
@@ -879,7 +879,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // Use the same hint when checking a cached plan as when binding a fresh one.
   // A scalar NULL supplies no type, even if a previous execution supplied one.
-  SqlType ParameterHint(int i) => parameters[i].IsNull ? lists?[i]?.Type ?? SqlType.Null : parameters[i].Type;
+  SqlType ParameterType(int i) => parameters[i].IsNull ? lists?[i]?.Type ?? SqlType.Null : parameters[i].Type;
 
   bool HintsMatch()
   {
@@ -888,7 +888,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (lists != null && !plan.ListSizesMatch(lists))
       return false;
     foreach (var i in hinted)
-      if (ParameterHint(i) != boundHints[i])
+      if (!boundHints[i].Matches(ParameterType(i), in parameters[i]))
         return false;
     return true;
   }
@@ -1585,7 +1585,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   (List<OutputColumn>, ColumnStore) Explain(ExplainStatement explain)
   {
     var inner = explain.Statement;
-    var binder = new Binder(session.Catalog, Sql, lists?.Select(l => l?.Type ?? SqlType.Null).ToArray(), session.CaseSensitiveLike);
+    var binder = new Binder(session.Catalog, Sql, ParameterHints(), session.CaseSensitiveLike);
     var boundInner = binder.Bind(inner);
     var planner = new Planner(session.Database, session.Catalog);
     var built = planner.Build(boundInner, lists);
