@@ -65,6 +65,7 @@ internal sealed class BoundUpsert
 
   /// <summary>SET expressions over the existing row, then the excluded row (ordinals offset by the column count + 1).</summary>
   public List<(int Ordinal, BoundExpr Value)> Sets { get; set; }
+  public List<SetClause> Assignments { get; set; }
 
   public BoundExpr Where { get; set; }
 }
@@ -77,6 +78,7 @@ internal sealed class BoundUpdate : BoundStatement
   public LogicalNode Source { get; set; }
 
   public List<(int Ordinal, BoundExpr Value)> Sets { get; set; }
+  public List<SetClause> Assignments { get; set; }
 
   public ConflictAction Action { get; set; }
 
@@ -3623,6 +3625,7 @@ internal sealed class Binder
       for (var i = firstExcluded; i < scope.Columns.Count; ++i)
         scope.Columns[i].QualifiedOnly = true;
       upsert.Sets = BindSets(clause.Sets, table, scope);
+      upsert.Assignments = clause.Sets;
       if (clause.Where != null)
         upsert.Where = ToCondition(BindExpr(clause.Where, scope, ExprMode.Plain));
     }
@@ -3772,6 +3775,7 @@ internal sealed class Binder
       Table = table,
       Source = source,
       Sets = sets,
+      Assignments = s.Sets,
       Action = s.OrAction,
       Returning = BindReturning(s.Returning, table, s.Alias),
     };
@@ -3817,6 +3821,7 @@ internal sealed class Binder
       Table = table,
       Source = source,
       Sets = sets,
+      Assignments = s.Sets,
       Action = s.OrAction,
       Returning = BindReturning(s.Returning, table, s.Alias),
       HasFrom = true,

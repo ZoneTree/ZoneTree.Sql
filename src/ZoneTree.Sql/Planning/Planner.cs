@@ -119,6 +119,9 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   public (int Ordinal, VExpr Value)[] Sets { get; init; }
 
+  // UPDATE OF matches names in the statement, including the particular rowid alias.
+  public List<SetClause> Assignments { get; init; }
+
   public (int Ordinal, VExpr Value)[] ReplaceDefaults { get; init; }
 
   public ConflictAction Action { get; init; }
@@ -2179,6 +2182,7 @@ internal sealed partial class Planner
         Update = clause.DoNothing ? null : new UpdatePlan
         {
           Table = i.Table,
+          Assignments = clause.Assignments,
           Sets = clause.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
           Action = ConflictAction.Abort,
           Checks = checks,
@@ -2486,6 +2490,7 @@ internal sealed partial class Planner
       Bound = u,
       Table = table,
       Source = source,
+      Assignments = u.Assignments,
       Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
       Action = u.Action,
       ReplaceDefaults = CompileReplaceDefaults(table, u.Action),

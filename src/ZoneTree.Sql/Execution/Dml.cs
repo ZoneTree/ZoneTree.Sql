@@ -177,14 +177,26 @@ internal sealed class DmlExecutor
   static HashSet<TriggerDef> active;
 
   /// <summary>Returns the triggers of a table for an event and time, or an empty array.</summary>
-  static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev)
+  static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev, List<SetClause> assignments = null)
   {
     var all = context.Session?.Catalog.TriggersOf(table.ObjectId) ?? [];
-    return all.Length == 0 ? all : Filter(all, time, ev);
+    return all.Length == 0 ? all : Filter(all, time, ev, assignments);
 
     // Keep the predicate's closure off the common path with no triggers.
-    static TriggerDef[] Filter(TriggerDef[] triggers, TriggerTime time, TriggerEvent ev) =>
-        triggers.Where(t => t.Time == time && t.Event == ev).ToArray();
+    static TriggerDef[] Filter(TriggerDef[] triggers, TriggerTime time, TriggerEvent ev, List<SetClause> assignments) =>
+        triggers.Where(t => t.Time == time && t.Event == ev && Matches(t.UpdateColumns, assignments)).ToArray();
+
+    static bool Matches(List<string> names, List<SetClause> assignments)
+    {
+      if (names == null || assignments == null)
+        return true;
+      foreach (var set in assignments)
+        foreach (var column in set.Columns)
+          foreach (var name in names)
+            if (string.Equals(name, column, StringComparison.OrdinalIgnoreCase))
+              return true;
+      return false;
+    }
   }
 
   TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context, ConflictAction action)
@@ -255,16 +267,13 @@ internal sealed class DmlExecutor
   /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
   /// the row is skipped.
   /// </summary>
-  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, HashSet<int> updated, ConflictAction action = ConflictAction.Default)
+  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action = ConflictAction.Default)
   {
     if (triggers.Length == 0)
       return true;
     active ??= [];
     foreach (var trigger in triggers)
     {
-      if (trigger.UpdateColumns != null && updated != null &&
-          !trigger.UpdateColumns.Any(c => table.FindColumn(c) is { } col && updated.Contains(col.Ordinal)))
-        continue;
       // Without recursive triggers a trigger does not fire itself.
       if (active.Contains(trigger))
         continue;
@@ -508,7 +517,7 @@ internal sealed class DmlExecutor
     void Run(SqlValue[] values)
     {
       CompleteRow(plan, context, values);
-      Fire(context, table, triggers, null, values, null, plan.Action);
+      Fire(context, table, triggers, null, values, plan.Action);
       ReturnRow(plan.Returning, result, values, context);
     }
     if (plan.ValuesRows != null)
@@ -537,8 +546,7 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     UseView(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
-    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update);
-    var setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
+    var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update, plan.Assignments);
     foreach (var (old, sets) in ReadViewRows(plan.Source, table.Columns.Length, plan.Sets, context))
     {
       var updated = (SqlValue[])old.Clone();
@@ -547,7 +555,7 @@ internal sealed class DmlExecutor
         var ordinal = plan.Sets[i].Ordinal;
         updated[ordinal] = sets[i].IsNull ? SqlValue.NullOf(table.Columns[ordinal].Type) : sets[i];
       }
-      Fire(context, table, triggers, old, updated, setOrdinals, plan.Action);
+      Fire(context, table, triggers, old, updated, plan.Action);
       ReturnRow(plan.Returning, result, updated, context);
     }
     return result;
@@ -561,7 +569,7 @@ internal sealed class DmlExecutor
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Delete);
     foreach (var (old, _) in ReadViewRows(plan.Source, table.Columns.Length, null, context))
     {
-      Fire(context, table, triggers, old, null, null);
+      Fire(context, table, triggers, old, null);
       ReturnRow(plan.Returning, result, old, context);
     }
     return result;
@@ -737,7 +745,7 @@ internal sealed class DmlExecutor
           preview[table.RowidColumn] = id;
       }
       ComputeGenerated(plan.Generated, preview, context);
-      if (!Fire(context, table, before, null, preview, null, plan.Action))
+      if (!Fire(context, table, before, null, preview, plan.Action))
         return;
     }
     if (plan.ReplaceDefaults != null)
@@ -760,7 +768,7 @@ internal sealed class DmlExecutor
     ReturnRow(plan.Returning, result, values, context);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
-      Fire(context, table, after, null, values, null, plan.Action);
+      Fire(context, table, after, null, values, plan.Action);
   }
 
   /// <summary>
@@ -1051,18 +1059,13 @@ internal sealed class DmlExecutor
     writer.PrepareValues(updated);
     ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
-    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
-    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
-    HashSet<int> setOrdinals = null;
-    if (before.Length > 0 || after.Length > 0)
-    {
-      setOrdinals = plan.Sets.Select(x => x.Ordinal).ToHashSet();
-      if (HasReferences(old) || HasReferences(updated))
-        ResolveReferences(context.Transaction, old, updated, null);
-    }
+    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update, plan.Assignments);
+    var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update, plan.Assignments);
+    if ((before.Length > 0 || after.Length > 0) && (HasReferences(old) || HasReferences(updated)))
+      ResolveReferences(context.Transaction, old, updated, null);
     if (before.Length > 0)
     {
-      if (!Fire(context, table, before, old, updated, setOrdinals, plan.Action) ||
+      if (!Fire(context, table, before, old, updated, plan.Action) ||
           !Refresh(context, in key, ref value, old, out var changed))
         return;
       if (changed)
@@ -1101,7 +1104,7 @@ internal sealed class DmlExecutor
       keys.ParentChanged(table, old, updated, context);
     ReturnRow(plan.Returning, result, updated, context);
     if (after.Length > 0)
-      Fire(context, table, after, old, updated, setOrdinals, plan.Action);
+      Fire(context, table, after, old, updated, plan.Action);
   }
 
   // ───────────────────────────── DELETE ─────────────────────────────
@@ -1164,7 +1167,7 @@ internal sealed class DmlExecutor
         ResolveReferences(tx, old, null, null);
       if (Keys(context, table) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
-      if (before.Length > 0 && (!Fire(context, table, before, old, null, null) ||
+      if (before.Length > 0 && (!Fire(context, table, before, old, null) ||
           !Refresh(context, in key, ref value, old, out _)))
         continue;
       w.Delete(tx, in key, value, old);
@@ -1174,7 +1177,7 @@ internal sealed class DmlExecutor
         keys.ParentChanged(table, old, null, context);
       ReturnRow(plan.Returning, result, old, context);
       if (after.Length > 0)
-        Fire(context, table, after, old, null, null);
+        Fire(context, table, after, old, null);
     }
     return result;
   }

@@ -70,4 +70,16 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
     Exec("DELETE FROM log; INSERT INTO t VALUES(4),(5)");
     Assert.That(Query("SELECT n FROM log"), Is.EqualTo("4"));
   }
+
+  [TestCase("id INTEGER PRIMARY KEY")]
+  [TestCase("id INTEGER")]
+  public void UpdateOfUsesTheWrittenNameEvenForAliasesOfOnePhysicalKey(string id)
+  {
+    Exec($"CREATE TABLE t({id},x INTEGER UNIQUE); INSERT INTO t VALUES(1,1); CREATE TABLE log(n TEXT)");
+    foreach (var column in new[] { "id", "rowid", "oid", "_rowid_" })
+      Exec($"CREATE TRIGGER tr_{column} AFTER UPDATE OF {column} ON t BEGIN INSERT INTO log VALUES('{column}'); END");
+    Exec("UPDATE t SET RoWiD=2; UPDATE t SET (oid,x)=(3,2); UPDATE t SET id=4; " +
+         "INSERT INTO t(x) VALUES(2) ON CONFLICT(x) DO UPDATE SET _rowid_=5");
+    Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("rowid\noid\nid\n_rowid_"));
+  }
 }
