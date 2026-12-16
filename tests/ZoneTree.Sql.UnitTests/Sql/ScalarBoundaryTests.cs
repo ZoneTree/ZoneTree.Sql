@@ -116,4 +116,14 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("1|1\nNULL|1\n0|1"));
     Assert.That(Query("SELECT 1.5 IN (SELECT i FROM c), 1.5 NOT IN (SELECT i FROM c UNION ALL SELECT NULL)"), Is.EqualTo("0|NULL"));
   }
+
+  [Test]
+  public void NullIfComparesMixedNumbersExactlyAndPreservesTheFirstValue()
+  {
+    Exec("CREATE TABLE t(i INTEGER, r REAL); INSERT INTO t VALUES (9007199254740993,9007199254740992.0),(2,2.0)");
+    Assert.That(Query("SELECT nullif(i,r), nullif(r,i) IS NULL, nullif(i,0.5) FROM t ORDER BY rowid"),
+        Is.EqualTo("9007199254740993|0|9007199254740993\nNULL|1|2"));
+    Assert.That(Query("SELECT nullif(9007199254740993,9007199254740992.0), nullif(?1,?2)", 9007199254740993L, 0.5),
+        Is.EqualTo("9007199254740993|9007199254740993"));
+  }
 }
