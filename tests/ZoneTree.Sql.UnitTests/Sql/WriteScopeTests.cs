@@ -120,4 +120,16 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|7"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=missing,x=2"));
   }
+
+  [TestCase("INSERT INTO t VALUES(4,4) RETURNING u.*")]
+  [TestCase("UPDATE t SET x=5 FROM u WHERE id=k RETURNING u.*")]
+  [TestCase("DELETE FROM t RETURNING typo.*")]
+  public void ReturningStarCannotSilentlyReadTheWrongTable(string sql)
+  {
+    Exec(Setup);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|1\n2|2\n3|3"));
+    Assert.That(Query("UPDATE t AS a SET x=7 WHERE id=2 RETURNING a.*"), Is.EqualTo("2|7"));
+    Assert.That(Query("DELETE FROM t WHERE id=1 RETURNING t.*"), Is.EqualTo("1|1"));
+  }
 }

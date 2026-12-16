@@ -3326,7 +3326,7 @@ internal sealed class Binder
       Source = source,
       Action = s.IsReplace ? ConflictAction.Replace : s.OrAction,
       Defaults = defaults,
-      Returning = BindReturning(s.Returning, table),
+      Returning = BindReturning(s.Returning, table, s.Alias),
     };
     if (s.Upserts.Count > 0)
     {
@@ -3488,7 +3488,7 @@ internal sealed class Binder
     return (ordinal, e);
   }
 
-  BoundReturning BindReturning(List<ResultColumn> returning, TableDef table)
+  BoundReturning BindReturning(List<ResultColumn> returning, TableDef table, string alias)
   {
     if (returning == null)
       return null;
@@ -3499,6 +3499,9 @@ internal sealed class Binder
     {
       if (rc.IsStar)
       {
+        if (rc.StarTable != null && !rc.StarTable.Equals(table.Name, StringComparison.OrdinalIgnoreCase) &&
+            !rc.StarTable.Equals(alias, StringComparison.OrdinalIgnoreCase))
+          throw ZoneTreeSqlException.Error($"no such table: {rc.StarTable}");
         foreach (var c in table.Columns)
         {
           result.Expressions.Add(new BoundColumn { Index = c.Ordinal, Type = c.Type, Name = c.Name, Source = c, Collation = c.Collation });
@@ -3552,7 +3555,7 @@ internal sealed class Binder
       Source = source,
       Sets = sets,
       Action = s.OrAction,
-      Returning = BindReturning(s.Returning, table),
+      Returning = BindReturning(s.Returning, table, s.Alias),
     };
   }
 
@@ -3597,7 +3600,7 @@ internal sealed class Binder
       Source = source,
       Sets = sets,
       Action = s.OrAction,
-      Returning = BindReturning(s.Returning, table),
+      Returning = BindReturning(s.Returning, table, s.Alias),
       HasFrom = true,
     };
   }
@@ -3607,7 +3610,7 @@ internal sealed class Binder
     var table = WritableTable(s.Table, TriggerEvent.Delete);
     var source = BindTarget(table, s.Alias, s.Where, out var scope);
     source = BindDmlLimit(source, s.OrderBy, s.Limit, s.Offset, scope);
-    return new BoundDelete { Table = table, Source = source, Returning = BindReturning(s.Returning, table) };
+    return new BoundDelete { Table = table, Source = source, Returning = BindReturning(s.Returning, table, s.Alias) };
   }
 
   LogicalNode BindDmlLimit(LogicalNode source, List<OrderingTerm> orderBy, Expr limit, Expr offset, Scope scope)
