@@ -307,7 +307,14 @@ internal static class Conversions
             return SqlValue.Decimal(value.Double > 0 ? decimal.MaxValue : decimal.MinValue);
           case SqlType.Text:
           case SqlType.Blob:
-            return SqlValue.Decimal(RealToDecimal(TextToReal(Encoding.UTF8.GetString(value.Span))));
+            {
+              var digits = NumericPrefix(Encoding.UTF8.GetString(value.Span), out _);
+              if (digits.IsEmpty)
+                return SqlValue.Decimal(0);
+              if (decimal.TryParse(digits, NumberStyles.Float, Invariant, out var number))
+                return SqlValue.Decimal(number);
+              throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "numeric field overflow: value exceeds DECIMAL range");
+            }
         }
         break;
       case SqlType.Boolean:
@@ -370,6 +377,20 @@ internal static class Conversions
   {
     isInteger = false;
     integer = 0;
+    var text = NumericPrefix(s, out var whole);
+    if (text.IsEmpty)
+      return 0;
+    if (whole && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out integer))
+    {
+      isInteger = true;
+      return integer;
+    }
+    return double.Parse(text, NumberStyles.Float, Invariant);
+  }
+
+  static ReadOnlySpan<char> NumericPrefix(ReadOnlySpan<char> s, out bool whole)
+  {
+    whole = false;
     var i = 0;
     while (i < s.Length && char.IsWhiteSpace(s[i]))
       ++i;
@@ -390,7 +411,7 @@ internal static class Conversions
       hasDigits |= i > fracStart;
     }
     if (!hasDigits)
-      return 0;
+      return default;
     if (i < s.Length && (s[i] == 'e' || s[i] == 'E'))
     {
       var e = i + 1;
@@ -402,13 +423,8 @@ internal static class Conversions
       if (e > expStart)
         i = e;
     }
-    var text = s[start..i];
-    if (i == intEnd && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out integer))
-    {
-      isInteger = true;
-      return integer;
-    }
-    return double.Parse(text, NumberStyles.Float, Invariant);
+    whole = i == intEnd;
+    return s[start..i];
   }
 
   /// <summary>

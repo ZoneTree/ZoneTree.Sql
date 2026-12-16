@@ -66,6 +66,19 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
+  public void DecimalCastsKeepSignificantDigitsInTextAndBlobPrefixes()
+  {
+    Assert.That(Query("""
+        SELECT CAST(' 9007199254740993x' AS DECIMAL),
+               CAST(CAST('9007199254740993' AS BLOB) AS DECIMAL),
+               CAST('123.45678901234567890123e2x' AS DECIMAL),
+               CAST('abc' AS DECIMAL)
+        """), Is.EqualTo("9007199254740993|9007199254740993|12345.678901234567890123|0"));
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST('1e400' AS DECIMAL(8,2))"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+  }
+
+  [Test]
   public void IntegerKeysParseDecimalAndExponentTextExactly()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
