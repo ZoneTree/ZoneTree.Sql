@@ -1545,7 +1545,8 @@ internal sealed class Binder
         {
           var y = (BoundConstant)b;
           return x.IsJson == y.IsJson && x.Value.IsNull == y.Value.IsNull &&
-              (x.Value.IsNull || Comparison.Compare(x.Value, y.Value, Collation.Binary) == 0);
+              (x.Value.IsNull || Comparison.Compare(x.Value, y.Value, Collation.Binary) == 0 &&
+                  !Comparison.DifferentNumericRepresentation(x.Value, y.Value));
         }
       case BoundParameter x:
         return x.Index == ((BoundParameter)b).Index;

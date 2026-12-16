@@ -56,6 +56,34 @@ public sealed class ExpressionIndexTests : SqlTestBase
   }
 
   [Test]
+  public void NumericConstantRepresentationMattersForAggregateSharing()
+  {
+    Exec("CREATE TABLE nums(x DECIMAL); INSERT INTO nums VALUES(1)");
+    Assert.That(Query("""
+        SELECT group_concat(x+CAST(1.0 AS DECIMAL)), group_concat(x+CAST(1 AS DECIMAL))
+        FROM nums
+        """), Is.EqualTo("2.0|2"));
+  }
+
+  [TestCase("REAL", "NULL", "coalesce(x,-0.0)", "coalesce(x,0.0)", "-0.0", "0.0")]
+  [TestCase("DECIMAL", "1", "x+CAST(1.0 AS DECIMAL)", "x+CAST(1 AS DECIMAL)", "2.0", "2")]
+  [TestCase("DECIMAL", "1", "CAST(x*CAST('-0' AS DECIMAL) AS REAL)", "CAST(x*CAST('0' AS DECIMAL) AS REAL)", "-0.0", "0.0")]
+  public void IndexMatchingPreservesObservableNumericConstants(string type, string input,
+      string indexed, string other, string stored, string expected)
+  {
+    Exec($"CREATE TABLE nums(x {type}); INSERT INTO nums VALUES({input})");
+    var predicate = $"CAST({other} AS TEXT)";
+    var read = $"SELECT rowid FROM nums WHERE {predicate}='{expected}'";
+    Assert.That(Query(read), Is.EqualTo("1"));
+    Exec($"CREATE INDEX ix ON nums(CAST({indexed} AS TEXT))");
+    Assert.That(Exec($"DELETE FROM nums WHERE {predicate}='{stored}'"), Is.Zero);
+    Assert.That(Query(read), Is.EqualTo("1"));
+    var matching = $"SELECT rowid FROM nums WHERE CAST({indexed} AS TEXT)='{stored}'";
+    Assert.That(Plan(matching), Does.Contain("USING INDEX ix"));
+    Assert.That(Query(matching), Is.EqualTo("1"));
+  }
+
+  [Test]
   public void Seeks()
   {
     Assert.That(Plan("SELECT id FROM t WHERE lower(name) = 'alpha'"), Does.Contain("USING INDEX t_lower"));

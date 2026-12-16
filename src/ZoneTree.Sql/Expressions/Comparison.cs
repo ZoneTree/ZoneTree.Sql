@@ -46,6 +46,13 @@ internal static class Comparison
     }
   }
 
+  // For equal numbers of the same type, a cast to TEXT can still expose
+  // scale or the sign of zero (for DECIMAL, via REAL). Compare without formatting.
+  public static bool DifferentNumericRepresentation(in SqlValue a, in SqlValue b) =>
+      a.Type == SqlType.Decimal && (a.DecimalValue.Scale != b.DecimalValue.Scale ||
+          decimal.IsNegative(a.DecimalValue) != decimal.IsNegative(b.DecimalValue)) ||
+      a.Type == SqlType.Real && double.IsNegative(a.Double) != double.IsNegative(b.Double);
+
   // Compare whole parts before converting the integer. Above 2^53 a REAL
   // has no fractional bits, but rounding the integer can erase a difference.
   public static int IntegerReal(long integer, double real)
