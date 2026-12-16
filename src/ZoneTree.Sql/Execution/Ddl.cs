@@ -179,8 +179,9 @@ internal sealed class DdlExecutor
     if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
       throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
     TableDef table;
+    QueryPlan source = null;
     if (s.AsSelect != null)
-      table = CreateTableAs(s);
+      table = CreateTableAs(s, out source);
     else
       table = BuildTable(s);
     table.ObjectId = NextObjectId();
@@ -201,8 +202,8 @@ internal sealed class DdlExecutor
     foreach (var index in table.Indexes)
       WriteIndex(index);
     Changed.Add(table);
-    if (s.AsSelect != null)
-      PopulateFromSelect(table, s.AsSelect);
+    if (source != null)
+      PopulateFromSelect(table, source);
   }
 
   TableDef BuildTable(CreateTableStatement s)
@@ -453,10 +454,14 @@ internal sealed class DdlExecutor
     return column;
   }
 
-  TableDef CreateTableAs(CreateTableStatement s)
+  TableDef CreateTableAs(CreateTableStatement s, out QueryPlan source)
   {
-    var binder = new Binder(catalog.Build(), sql, null, false);
+    // Bind once against the session's visible tables before the destination
+    // can shadow the source. Its schema only determines where we write.
+    var snapshot = Session.Catalog;
+    var binder = new Binder(snapshot, sql, null, Session.CaseSensitiveLike);
     var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = s.AsSelect, Start = s.AsSelect.Start, End = s.AsSelect.End });
+    source = (QueryPlan)new Planner(database, snapshot).Build(bound);
     var table = new TableDef { Name = s.Name.Name, IsRowidTable = true, RowidColumn = -1, Key = [new KeyColumn(-1, false, Collation.Binary)] };
     var visible = bound.Columns.Where(c => !c.Hidden).ToList();
     var columns = new List<ColumnDef>();
@@ -475,15 +480,8 @@ internal sealed class DdlExecutor
     return table;
   }
 
-  void PopulateFromSelect(TableDef table, SelectQuery query)
+  void PopulateFromSelect(TableDef table, QueryPlan plan)
   {
-    var snapshot = catalog.Build();
-    // The query runs as the session's queries do: its LIKE follows PRAGMA case_sensitive_like. Definitions bind
-    // with the default, as what they store must not depend on a session's setting.
-    var binder = new Binder(snapshot, sql, null, Session?.CaseSensitiveLike ?? false);
-    var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
-    var planner = new Planner(database, snapshot);
-    var plan = (QueryPlan)planner.Build(bound);
     // The query runs under the session's memory budget, as a query does: its sorts and hash tables spill.
     using var memory = Session?.NewQueryMemory();
     var context = new ExecContext { Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption, Memory = memory };

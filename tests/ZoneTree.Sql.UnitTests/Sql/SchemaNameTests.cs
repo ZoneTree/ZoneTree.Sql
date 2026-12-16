@@ -97,4 +97,14 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
          "DROP TABLE t; CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1)");
     Assert.That(Query("SELECT * FROM logs"), Is.Empty);
   }
+
+  [Test]
+  public void CreateAsSelectResolvesSourcesBeforeInstallingTheDestination()
+  {
+    Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(3); CREATE TEMP TABLE t AS SELECT * FROM main.t; " +
+         "UPDATE temp.t SET k=5; CREATE TABLE v AS SELECT * FROM t; " +
+         "CREATE TABLE joined AS SELECT a.k, b.k AS x FROM main.t a CROSS JOIN temp.t b");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT * FROM joined"), Is.EqualTo("3|5"));
+  }
 }
