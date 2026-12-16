@@ -62,6 +62,31 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void SimpleDerivedColumnsKeepVirtualGuardsAndVisibleNames()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),valid BOOLEAN AS(x>-10));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL);
+        CREATE VIEW vals(magnitude,flag,k) AS SELECT v,valid,id FROM t;
+        """);
+    Assert.That(Query("""
+        SELECT CASE WHEN x<-10 THEN 0 ELSE v END FROM (SELECT * FROM t) q ORDER BY id
+        """), Is.EqualTo("0\n5\nNULL"));
+    Assert.That(Query("SELECT magnitude FROM vals WHERE flag"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT * FROM vals WHERE k=2"), Is.EqualTo("5|1|2"));
+    Assert.That(Query("""
+        SELECT n,if(n=1,0,(SELECT q.m)) FROM (SELECT id AS n,v AS m FROM t) q ORDER BY n
+        """), Is.EqualTo("1|0\n2|5\n3|NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT x FROM vals"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT q.rowid FROM (SELECT v FROM t) q"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT magnitude FROM vals WHERE k=1"));
+    Assert.That(Query("""
+        SELECT a.id,if(a.id=1,0,b.m) FROM t a LEFT JOIN (SELECT id,v AS m FROM t) b
+        ON a.id=b.id AND b.id<>3 ORDER BY a.id
+        """), Is.EqualTo("1|0\n2|5\n3|NULL"));
+  }
+
+  [Test]
   public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
   {
     Exec("""

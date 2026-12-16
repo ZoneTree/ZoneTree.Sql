@@ -1637,8 +1637,22 @@ internal sealed class Binder
     }
   }
 
+  // A projection that only names table columns can expose those slots directly.
+  // Otherwise it would compute every requested virtual before an outer CASE or
+  // WHERE can select its rows. Keep result names and visibility in the scope.
+  static LogicalScan ForwardedScan(LogicalProject project)
+  {
+    var input = project.Input is LogicalFilter filter ? filter.Input : project.Input;
+    return input is LogicalScan { Table.HasVirtualColumns: true } scan &&
+        project.Expressions.TrueForAll(static e => e is BoundColumn) &&
+        project.Expressions.Exists(static e => e is BoundColumn { Source.IsVirtual: true })
+        ? scan : null;
+  }
+
   LogicalNode AddDerived(LogicalNode plan, List<OutputColumn> columns, string alias, Scope scope, bool? temporary = null)
   {
+    var project = plan as LogicalProject;
+    var scan = project == null ? null : ForwardedScan(project);
     var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
     var start = scope.Columns.Count;
     var visible = 0;
@@ -1647,11 +1661,20 @@ internal sealed class Binder
       var c = columns[i];
       if (c.Hidden)
         continue;
-      scope.Columns.Add(new ScopeColumn { Table = alias, Temporary = temporary, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source, Derived = true });
+      ScopeColumn slot = scan != null && c.Source?.IsVirtual == true ? new VirtualScopeColumn(scan.Table) : new ScopeColumn();
+      slot.Table = alias;
+      slot.Temporary = temporary;
+      slot.Name = c.Name;
+      slot.Index = offset + (scan == null ? i : ((BoundColumn)project.Expressions[i]).Index);
+      slot.Type = c.Type;
+      slot.Collation = c.Collation;
+      slot.Source = c.Source;
+      slot.Derived = true;
+      scope.Columns.Add(slot);
       ++visible;
     }
     scope.Tables.Add((alias, start, visible));
-    return plan;
+    return scan == null ? plan : project.Input;
   }
 
   LogicalNode BindTableReference(TableReference t, Scope scope)
