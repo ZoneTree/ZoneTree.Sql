@@ -746,9 +746,13 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
-    var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
-    var replaced = w.MayReplace(plan.Action) ? ReplacementActions(context, table) : null;
-    var revisit = w.MayReplace(plan.Action) || MayChangeTargets(context, table, TriggerEvent.Update);
+    var mayReplace = w.MayReplace(plan.Action);
+    var replaced = mayReplace ? ReplacementActions(context, table) : null;
+    var revisit = mayReplace || MayChangeTargets(context, table, TriggerEvent.Update);
+    // Refreshing one changed target can evaluate SET again, invalidating the
+    // batch vectors. Copy the whole batch first, reusing the list across batches.
+    List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = plan.Materialize || revisit ? [] : null;
+    var sets = new Vector[plan.Sets.Length];
     var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
     try
@@ -762,7 +766,8 @@ internal sealed class DmlExecutor
         // Rows read before the first write are held: past a memory limit the statement fails cleanly.
         if (plan.Materialize)
           context.Memory?.Reserve(n * (64L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
-        var sets = new Vector[plan.Sets.Length];
+        if (revisit && !plan.Materialize)
+          targets.EnsureCapacity(n);
         for (var i = 0; i < sets.Length; ++i)
           sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
         for (var r = 0; r < n; ++r)
@@ -787,10 +792,16 @@ internal sealed class DmlExecutor
           }
           if (seen != null && !seen.Add(key))
             continue;
-          if (plan.Materialize)
+          if (targets != null)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
+            ApplyUpdate(plan, context, key, value, old, updated, result, revisit: false);
+        }
+        if (revisit && !plan.Materialize)
+        {
+          foreach (var target in targets)
+            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, revisit, replaced);
+          targets.Clear();
         }
       }
     }
@@ -798,8 +809,9 @@ internal sealed class DmlExecutor
     {
       plan.Source.Close();
     }
-    foreach (var (key, value, old, updated) in targets)
-      ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
+    if (plan.Materialize)
+      foreach (var (key, value, old, updated) in targets)
+        ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
     return result;
   }
 
@@ -848,11 +860,18 @@ internal sealed class DmlExecutor
 
   // Ordinary writes cannot displace another target. Only REPLACE, triggers
   // and referential actions need to check rows already buffered by the scan.
-  bool MayChangeTargets(ExecContext context, TableDef table, TriggerEvent action) =>
-      context.Session?.Catalog.TriggersOf(table.Name).Length > 0 ||
-      Keys(context)?.Referencing(table).Any(r =>
-          (action == TriggerEvent.Update ? r.Key.OnUpdate : r.Key.OnDelete)
-          is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull or ForeignKeyAction.SetDefault) == true;
+  bool MayChangeTargets(ExecContext context, TableDef table, TriggerEvent action)
+  {
+    foreach (var trigger in context.Session?.Catalog.TriggersOf(table.Name) ?? [])
+      if (trigger.Event == action)
+        return true;
+    if (Keys(context) is { } keys)
+      foreach (var (_, fk) in keys.Referencing(table))
+        if ((action == TriggerEvent.Update ? fk.OnUpdate : fk.OnDelete)
+            is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull or ForeignKeyAction.SetDefault)
+          return true;
+    return false;
+  }
 
   bool Refresh(ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
   {
@@ -860,7 +879,7 @@ internal sealed class DmlExecutor
     changed = false;
     if (!tx.TryGet(in key, out var current))
       return false;
-    if (!ReferenceEquals(current, value) || TableCodec.HasOutOfRow(value))
+    if (TableCodec.HasOutOfRow(value) || !current.AsSpan().SequenceEqual(value))
     {
       writer.Codec.DecodeRow(in key, current, old, tx);
       value = current;

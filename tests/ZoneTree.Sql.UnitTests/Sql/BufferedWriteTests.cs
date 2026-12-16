@@ -58,4 +58,17 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM t WHERE id=1"));
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
+
+  [Test]
+  public void RefreshingAnUnindexedValuePreservesLaterNullsInTheBatch()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER);
+        INSERT INTO t VALUES(1,10),(2,20),(3,NULL),(4,40);
+        CREATE TRIGGER u AFTER UPDATE ON t WHEN NEW.id=1
+        BEGIN UPDATE t SET k=30 WHERE id=2; END;
+        """);
+    Exec("UPDATE t SET k=k+1");
+    Assert.That(Query("SELECT id,k FROM t ORDER BY id"), Is.EqualTo("1|11\n2|31\n3|NULL\n4|41"));
+  }
 }
