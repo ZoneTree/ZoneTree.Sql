@@ -184,4 +184,28 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad AS SELECT 1 IN ?1 AS v"));
     Assert.That(Query("SELECT name FROM sqlite_schema"), Is.EqualTo("dst"));
   }
+
+  [TestCase("DROP TABLE t")]
+  [TestCase("DROP TABLE IF EXISTS t")]
+  [TestCase("ALTER TABLE t ADD COLUMN extra INTEGER")]
+  [TestCase("CREATE INDEX ix ON t(x)")]
+  public void TemporaryViewProtectsShadowedTableFromUnqualifiedDdl(string ddl)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(41); CREATE TEMP VIEW t AS SELECT 3 AS x");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(ddl));
+    Assert.That(Query("SELECT * FROM main.t"), Is.EqualTo("41"));
+    Assert.That(Query("SELECT name FROM main.sqlite_schema"), Is.EqualTo("t"));
+    Exec("CREATE INDEX main.ix ON t(x); ALTER TABLE main.t ADD COLUMN y INTEGER; DROP TABLE main.t");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("3"));
+  }
+
+  [Test]
+  public void TemporaryTableProtectsShadowedViewFromUnqualifiedDrop()
+  {
+    Exec("CREATE VIEW v AS SELECT 41 AS x; CREATE TEMP TABLE v(x INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP VIEW IF EXISTS v"));
+    Assert.That(Query("SELECT * FROM main.v"), Is.EqualTo("41"));
+    Exec("DROP VIEW main.v; INSERT INTO v VALUES(1)");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("1"));
+  }
 }

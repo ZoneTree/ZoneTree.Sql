@@ -1117,6 +1117,8 @@ internal sealed class DdlExecutor
         {
           if (!catalog.Tables.TryGetValue(name, out var table))
           {
+            if (catalog.Views.ContainsKey(name))
+              throw ZoneTreeSqlException.Error($"use DROP VIEW to delete view {name}");
             if (s.IfExists)
               return;
             throw ZoneTreeSqlException.Error($"no such table: {name}");
@@ -1163,6 +1165,8 @@ internal sealed class DdlExecutor
         {
           if (!catalog.Views.TryGetValue(name, out var view))
           {
+            if (catalog.Tables.ContainsKey(name))
+              throw ZoneTreeSqlException.Error($"use DROP TABLE to delete table {name}");
             if (s.IfExists)
               return;
             throw ZoneTreeSqlException.Error($"no such view: {name}");

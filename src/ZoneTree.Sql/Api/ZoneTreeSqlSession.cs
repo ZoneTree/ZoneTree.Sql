@@ -649,15 +649,16 @@ public sealed class ZoneTreeSqlSession : IDisposable
     return statement switch
     {
       CreateTriggerStatement s => temporary.Tables.ContainsKey(s.Table) || temporary.Views.ContainsKey(s.Table),
-      CreateIndexStatement s => temporary.Tables.ContainsKey(s.Table),
+      CreateIndexStatement s => temporary.Tables.ContainsKey(s.Table) || temporary.Views.ContainsKey(s.Table),
       DropStatement s => s.Kind switch
       {
-        ObjectKind.Table => temporary.Tables.ContainsKey(s.Name.Name),
-        ObjectKind.View => temporary.Views.ContainsKey(s.Name.Name),
+        // Tables and views share a namespace. A wrong object kind in TEMP
+        // must never redirect an unqualified operation to main.
+        ObjectKind.Table or ObjectKind.View => temporary.Tables.ContainsKey(s.Name.Name) || temporary.Views.ContainsKey(s.Name.Name),
         ObjectKind.Index => temporary.Indexes.ContainsKey(s.Name.Name),
         _ => temporary.Triggers.ContainsKey(s.Name.Name),
       },
-      AlterTableStatement s => temporary.Tables.ContainsKey(s.Table.Name),
+      AlterTableStatement s => temporary.Tables.ContainsKey(s.Table.Name) || temporary.Views.ContainsKey(s.Table.Name),
       _ => false,
     };
   }
