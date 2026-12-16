@@ -332,7 +332,12 @@ internal static class Conversions
         return source == SqlType.Text ? SqlValue.Blob(value.Bytes) : SqlValue.Blob(Encoding.UTF8.GetBytes(value.ToString()));
       case SqlType.Timestamp:
         if (source == SqlType.Integer)
+        {
+          if (value.Int64 < DateTimeOffset.MinValue.ToUnixTimeSeconds() ||
+              value.Int64 > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "Unix seconds outside the TIMESTAMP range");
           return SqlValue.Timestamp(DateTime.UnixEpoch.AddSeconds(value.Int64));
+        }
         break;
     }
     throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,

@@ -8,6 +8,20 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class DateTimeTypingTests : SqlTestBase
 {
   [Test]
+  public void UnixSecondsOutsideTimestampRangeFailAsSqlErrorsAndUndoTheStatement()
+  {
+    Assert.That(Query("SELECT CAST(-62135596800 AS TIMESTAMP), CAST(253402300799 AS TIMESTAMP)"),
+        Is.EqualTo("0001-01-01 00:00:00|9999-12-31 23:59:59"));
+    var low = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(-62135596801 AS TIMESTAMP)"));
+    Assert.That(low.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    Exec("CREATE TABLE t(s INTEGER, ts TIMESTAMP); INSERT INTO t(s) VALUES(0),(253402300800); BEGIN");
+    var high = Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET ts=CAST(s AS TIMESTAMP)"));
+    Assert.That(high.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    Exec("COMMIT");
+    Assert.That(Query("SELECT count(ts) FROM t"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void TimestampInsertsAcceptMixedFormatsAndCheckCalendarDates()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, ts TIMESTAMP)");
