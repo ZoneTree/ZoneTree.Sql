@@ -67,6 +67,25 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("BEGIN", "DELETE FROM p WHERE id=1", "CREATE TABLE c(pid INTEGER REFERENCES p(id))")]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", "UPDATE p SET id=2", "ALTER TABLE c ADD COLUMN pid INTEGER REFERENCES p(id)")]
+  public void ParentWriteCannotCommitPastANewForeignKey(string begin, string write, string ddl)
+  {
+    Exec("CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES(1)");
+    if (ddl.StartsWith("ALTER", StringComparison.Ordinal))
+      Exec("CREATE TABLE c(x INTEGER)");
+    Exec(begin);
+    Exec(write);
+    using var other = Database.OpenSession();
+    other.Execute(ddl);
+    other.Execute("INSERT INTO c(pid) VALUES(1)");
+
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Assert.That(Query("SELECT id FROM p"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [Test]
   public void UnrelatedParentRowDoesNotConflictWithRowidCheck()
   {

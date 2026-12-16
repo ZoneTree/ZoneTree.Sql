@@ -230,6 +230,8 @@ internal sealed class DdlExecutor
     foreach (var index in table.Indexes)
       WriteIndex(index);
     Changed.Add(table);
+    foreach (var fk in table.ForeignKeys)
+      InvalidateParent(fk);
     if (source != null)
       PopulateFromSelect(table, source, parameters, lists);
   }
@@ -1023,6 +1025,14 @@ internal sealed class DdlExecutor
     return parts;
   }
 
+  // A new child constraint changes the checks on parent writes. Replace the
+  // parent definition so a writer that missed the new child fails at commit.
+  void InvalidateParent(ForeignKeyDef fk)
+  {
+    if (!temp && catalog.Tables.TryGetValue(fk.ParentTable, out var parent))
+      Replace(parent);
+  }
+
   /// <summary>A copy of a table definition for this DDL to change; the old one becomes stale at publish.</summary>
   TableDef Replace(TableDef table)
   {
@@ -1312,7 +1322,9 @@ internal sealed class DdlExecutor
             {
               if (Session.ForeignKeys && fillsExistingRows)
                 throw ZoneTreeSqlException.Error("Cannot add a REFERENCES column with a non-NULL default value");
-              table.ForeignKeys.Add(ColumnReference(column, cc));
+              var fk = ColumnReference(column, cc);
+              table.ForeignKeys.Add(fk);
+              InvalidateParent(fk);
             }
             if (cc.Kind == ColumnConstraintKind.Check)
             {
