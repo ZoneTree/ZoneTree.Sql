@@ -38,4 +38,16 @@ public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
     Exec("CREATE TABLE u(rowid INTEGER); INSERT INTO u(rowid,oid) VALUES(7,8)");
     Assert.That(Query("SELECT rowid,oid FROM u"), Is.EqualTo("7|8"));
   }
+
+  [Test]
+  public void WithoutRowidKeepsAnIntegerPrimaryKeyExplicit()
+  {
+    Exec("CREATE TABLE a(id INTEGER PRIMARY KEY); INSERT INTO a VALUES(3); " +
+         "CREATE TABLE t(id INTEGER PRIMARY KEY) WITHOUT ROWID; INSERT INTO t VALUES(123456)");
+    Assert.That(Query("SELECT last_insert_rowid(),id FROM t"), Is.EqualTo("3|123456"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT t.rowid FROM t"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(NULL)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad(id INTEGER PRIMARY KEY AUTOINCREMENT) WITHOUT ROWID"));
+    Assert.That(Query("SELECT last_insert_rowid()"), Is.EqualTo("3"));
+  }
 }

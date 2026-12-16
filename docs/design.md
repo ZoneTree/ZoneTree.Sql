@@ -170,7 +170,8 @@ bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound w
 - **Table with another primary key:** key `(storageId, pk1, ..., pkn)` in the key's column order and
   directions.
 - **Value:** the row (§3) without the key columns, which the key already holds.
-- `WITHOUT ROWID` is accepted and changes nothing: every table is clustered by its key.
+- Every table is clustered by its key. With `WITHOUT ROWID`, an `INTEGER PRIMARY KEY` is an explicit
+  non-null key. Inserts leave `last_insert_rowid()` unchanged.
 
 ### 2.5 Index keys
 
