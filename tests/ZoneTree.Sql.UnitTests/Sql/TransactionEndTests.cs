@@ -10,6 +10,30 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class TransactionEndTests : SqlTestBase
 {
+  [Test]
+  public async Task ReadOnlyTransactionCanUseSavepointsWhileAWriterIsActive([Values] bool readFirst)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    {
+      InMemory = true, WriteConcurrency = WriteConcurrency.Serialized
+    });
+    using var writer = db.OpenSession();
+    using var reader = db.OpenSession();
+    writer.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO t VALUES(1)");
+    reader.BusyTimeout = TimeSpan.Zero;
+    reader.Execute("BEGIN READ ONLY");
+    if (readFirst)
+      Assert.That(reader.ExecuteScalar("SELECT count(*) FROM t"), Is.Zero);
+    reader.Execute("SAVEPOINT first_read");
+    await reader.ExecuteAsync("SAVEPOINT second_read");
+    writer.Commit();
+    Assert.That(reader.ExecuteScalar("SELECT count(*) FROM t"), Is.Zero);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => reader.Execute("DELETE FROM t")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly));
+    reader.Execute("ROLLBACK TO first_read; RELEASE first_read; COMMIT");
+    Assert.That(reader.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(1));
+  }
+
   [TestCase("SAVEPOINT initial")]
   [TestCase("BEGIN IMMEDIATE")]
   [TestCase("BEGIN EXCLUSIVE")]

@@ -353,6 +353,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>True while an explicit transaction is open: from BEGIN to COMMIT or ROLLBACK.</summary>
   public bool InTransaction => explicitActive;
 
+  bool ReadOnlyTransaction => explicitActive && (explicitReadOnly || explicitTx is { IsReadOnly: true });
+
   // BEGIN is lazy. Track transaction boundaries independently of the
   // storage transaction, including SQL and session resets.
   internal long TransactionVersion { get; private set; }
@@ -541,7 +543,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     if (holdsWriterGate || ReadOnly || Database.Options.WriteConcurrency != WriteConcurrency.Serialized)
       return false;
     // A read-only transaction refuses the write before the gate.
-    var writable = !explicitActive || !(explicitReadOnly || explicitTx is { IsReadOnly: true });
+    var writable = !ReadOnlyTransaction;
     return syntax switch
     {
       InsertStatement or UpdateStatement or SavepointStatement => writable,
@@ -1621,7 +1623,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var started = !explicitActive;
     if (started)
       Begin(new BeginStatement { Mode = TransactionMode.Immediate });
-    var tx = ExplicitTransaction(write: !ReadOnly);
+    var tx = ExplicitTransaction(write: !ReadOnly && !ReadOnlyTransaction);
     savepoints.Add(new(name, MarkUndo(tx), started, tx.Sequences?.Mark,
         pendingSnapshot, pendingChanged?.Count ?? 0, temporary));
   }
