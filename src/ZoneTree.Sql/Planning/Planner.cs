@@ -314,7 +314,10 @@ internal sealed partial class Planner
               // Forwarding a slot through SELECT * does not require its value.
               if (e is BoundColumn && p.Input is LogicalProject or LogicalCteRef)
                 continue;
-              if (e is not (BoundColumn or BoundConstant or BoundParameter) && CanOmit(e))
+              // A virtual slot is computed by the scan. Requesting the slot
+              // here could fail a query that never reads the expression.
+              if (e is BoundColumn { Source.IsVirtual: true } ||
+                  e is not (BoundColumn or BoundConstant or BoundParameter) && CanOmit(e))
               {
                 (unused ??= new bool[p.Expressions.Count])[i] = true;
                 continue;

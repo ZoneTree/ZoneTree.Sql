@@ -44,6 +44,24 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void UnusedVirtualOutputsOfDerivedRowsNeedNoEvaluation()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5);
+        CREATE VIEW vals AS SELECT * FROM t;
+        """);
+    Assert.That(Query("SELECT id FROM vals ORDER BY id"), Is.EqualTo("1\n2"));
+    Assert.That(Query("SELECT count(*) FROM (SELECT v FROM t)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM (SELECT id,v FROM t ORDER BY id LIMIT 1)"), Is.EqualTo("1"));
+    Assert.That(Query("WITH q AS (SELECT * FROM vals) SELECT sum(id) FROM q"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT a.id FROM (SELECT t.* FROM t LEFT JOIN vals ON vals.id=t.id) a ORDER BY a.id"), Is.EqualTo("1\n2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT count(*) FROM (SELECT DISTINCT v FROM t)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM (SELECT id,v FROM t ORDER BY v LIMIT 1)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT count(*) FROM vals WHERE v>0"));
+  }
+
+  [Test]
   public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
   {
     Exec("""
