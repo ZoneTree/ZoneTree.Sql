@@ -208,4 +208,15 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Exec("DROP VIEW main.v; INSERT INTO v VALUES(1)");
     Assert.That(Query("SELECT * FROM v"), Is.EqualTo("1"));
   }
+
+  [Test]
+  public void RenameOfTemporaryColumnRewritesItsViewAndTrigger()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TEMP TABLE t(x INTEGER); CREATE TEMP VIEW v AS SELECT x FROM t; " +
+         "CREATE TEMP TABLE log(n INTEGER); CREATE TEMP TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x); END; " +
+         "ALTER TABLE temp.t RENAME COLUMN x TO y; INSERT INTO t(y) VALUES(7); INSERT INTO main.t(x) VALUES(9)");
+    Assert.That(Query("SELECT y FROM v"), Is.EqualTo("7"));
+    Assert.That(Query("SELECT n FROM log"), Is.EqualTo("7"));
+    Assert.That(Query("SELECT x FROM main.t"), Is.EqualTo("9"));
+  }
 }

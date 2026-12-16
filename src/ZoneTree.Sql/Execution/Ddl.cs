@@ -1493,11 +1493,14 @@ internal sealed class DdlExecutor
     // Views and triggers name the column through their own queries: binding them while the
     // column has its old name finds the references that resolve to it.
     var snapshot = visible ?? catalog.Build();
+    // TEMP binding uses the visible pre-ALTER objects. The catalog builder
+    // already owns a copy of the table and all its columns.
+    var source = snapshot.FindTable(table.Name).Columns[column.Ordinal];
     var views = new List<(ViewDef View, string Sql)>();
     var bound = (Views: new List<string>(), Triggers: new List<string>());
     foreach (var view in catalog.Views.Values.ToList())
     {
-      if (!RenamedInView(view, column, old, newName, snapshot, out var sql))
+      if (!RenamedInView(view, source, old, newName, snapshot, out var sql))
         continue;
       bound.Views.Add(view.Name);
       if (sql != null)
@@ -1507,7 +1510,7 @@ internal sealed class DdlExecutor
     foreach (var trigger in catalog.Triggers.Values.ToList())
     {
       var found = new List<ColumnExpr>();
-      if (!Binds(trigger, snapshot, Collector(column, old, found), out _))
+      if (!Binds(trigger, snapshot, Collector(source, old, found), out _))
         continue;
       bound.Triggers.Add(trigger.Name);
       var sql = ColumnRenamer.Trigger(trigger.Sql, found, table.Name, old, newName);
