@@ -1964,6 +1964,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     try
     {
       var deadline = DateTime.UtcNow + BusyTimeout;
+      var before = (TotalChanges, LastInsertRowid);
       while (true)
       {
         var tx = new Transaction(Database.Store, false, false, recordUndo: false);
@@ -2003,6 +2004,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
         }
         if (committed)
           return;
+        // A DROP can run cascading writes and their triggers before a
+        // conflict. The next attempt must see the original session values.
+        (TotalChanges, LastInsertRowid) = before;
         if (DateTime.UtcNow > deadline)
           throw ZoneTreeSqlException.Conflict();
         Thread.Sleep(Random.Shared.Next(1, 5));

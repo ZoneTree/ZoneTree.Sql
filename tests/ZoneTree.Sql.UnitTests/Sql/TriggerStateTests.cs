@@ -39,6 +39,35 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void RetriedDropCascadeCountsOnlyCommittedTriggerSteps()
+  {
+    using var other = Database.OpenSession();
+    var calls = 0;
+    Database.CreateFunction("update_child_once", 1, Types.SqlType.Integer, args =>
+    {
+      if (++calls == 1)
+        other.Execute("UPDATE child SET value=value+1 WHERE id=1");
+      return args[0];
+    }, deterministic: false);
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p ON DELETE CASCADE, value INTEGER);
+        CREATE TABLE log(previous INTEGER, before_delete INTEGER);
+        INSERT INTO p VALUES(1);
+        INSERT INTO child VALUES(1,1,7);
+        CREATE TRIGGER bd BEFORE DELETE ON child BEGIN
+          INSERT INTO log VALUES(total_changes(),OLD.value);
+          SELECT update_child_once(OLD.id);
+        END;
+        """);
+    Exec("DROP TABLE p");
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("SELECT previous,before_delete FROM log"), Is.EqualTo("2|8"));
+    Assert.That(Query("SELECT total_changes()"), Is.EqualTo("4"));
+    Assert.That(Query("SELECT count(*) FROM child"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void SchemaRetryRestoresSessionValuesReadByTheInsert()
   {
     using var other = Database.OpenSession();
