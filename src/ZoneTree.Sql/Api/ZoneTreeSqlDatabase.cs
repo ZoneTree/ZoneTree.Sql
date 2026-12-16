@@ -475,7 +475,7 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     {
       foreach (var node in SqlNodes.Descendants(index.Where))
         if (node is FunctionExpr call && functions.ScalarChangedSince(call.Name, previous))
-          throw ZoneTreeSqlException.Error($"function {call.Name} changed. Drop and recreate partial index {index.Name}");
+          throw ZoneTreeSqlException.Error($"function {call.Name} changed. Run REINDEX on partial index {index.Name}");
       Volatile.Write(ref index.PredicateVersion, current);
     }
     var types = index.Table.Columns.Select(c => c.Type).Append(SqlType.Integer).ToArray();

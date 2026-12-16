@@ -4,6 +4,102 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(storage)
 {
+  int Storage(string name, bool temp = false) => Session.ConstraintCatalog(temp).FindIndex(name).StorageId;
+
+  [Test]
+  public void ReindexUsesNewStorageWithoutChangingTheDefinition()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT, n INTEGER UNIQUE);
+        INSERT INTO t VALUES(1,'Alpha',10),(2,'Bravo',20);
+        CREATE INDEX ix ON t(lower(s)) WHERE n>10;
+        CREATE INDEX names ON t(s COLLATE NOCASE) INCLUDE (n);
+        """);
+    var old = Session.Catalog.FindIndex("ix");
+    var names = Storage("names");
+    var auto = Session.Catalog.FindTable("t").Indexes.Single(i => i.IsAutoIndex);
+    Exec("REINDEX ix");
+    Assert.That(Storage("ix"), Is.Not.EqualTo(old.StorageId));
+    Assert.That(Session.Catalog.FindIndex("ix").ObjectId, Is.EqualTo(old.ObjectId));
+    Assert.That(Storage("names"), Is.EqualTo(names));
+    var replaced = Storage("ix");
+    Exec("REINDEX NOCASE");
+    Assert.That(Storage("names"), Is.Not.EqualTo(names));
+    Assert.That(Storage("ix"), Is.EqualTo(replaced));
+    Assert.That(Storage(auto.Name), Is.EqualTo(auto.StorageId));
+    Exec("REINDEX t");
+    Assert.That(Storage("ix"), Is.Not.EqualTo(replaced));
+    Assert.That(Storage(auto.Name), Is.Not.EqualTo(auto.StorageId));
+    Assert.That(Query("SELECT n FROM t WHERE s COLLATE NOCASE='alpha'"), Is.EqualTo("10"));
+    Assert.That(Query("SELECT id FROM t WHERE lower(s)='bravo' AND n>10"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t(n) VALUES(20)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("REINDEX nonexistent.ix"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("REINDEX missing"));
+  }
+
+  [Test]
+  public void ReindexRespectsSchemaAndStatementRollback()
+  {
+    Exec("""
+        CREATE TABLE t(k INTEGER); CREATE INDEX ix ON t(k); INSERT INTO t VALUES(1);
+        CREATE TEMP TABLE tmp(k INTEGER); CREATE INDEX temp.ix ON tmp(k); INSERT INTO tmp VALUES(2);
+        """);
+    var main = Storage("ix");
+    var temp = Storage("ix", true);
+    Exec("REINDEX ix");
+    Assert.That(Storage("ix"), Is.EqualTo(main));
+    Assert.That(Storage("ix", true), Is.Not.EqualTo(temp));
+    temp = Storage("ix", true);
+    Exec("REINDEX main.ix");
+    Assert.That(Storage("ix"), Is.Not.EqualTo(main));
+    Assert.That(Storage("ix", true), Is.EqualTo(temp));
+    main = Storage("ix");
+    // Finish the earlier drop before starting the explicit transaction.
+    Database.Purger.Wait();
+    Exec("BEGIN; INSERT INTO t VALUES(3); SAVEPOINT p; REINDEX");
+    Assert.That(Storage("ix"), Is.Not.EqualTo(main));
+    Assert.That(Storage("ix", true), Is.Not.EqualTo(temp));
+    Assert.That(Query("SELECT k FROM t WHERE k=3"), Is.EqualTo("3"));
+    Exec("ROLLBACK TO p; COMMIT");
+    Assert.That(Storage("ix"), Is.EqualTo(main));
+    Assert.That(Storage("ix", true), Is.EqualTo(temp));
+    Assert.That(Query("SELECT k FROM tmp WHERE k=2"), Is.EqualTo("2"));
+    Exec("REINDEX");
+    Assert.That(Storage("ix"), Is.Not.EqualTo(main));
+    Assert.That(Storage("ix", true), Is.Not.EqualTo(temp));
+    Exec("BEGIN READ ONLY");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("REINDEX ix"));
+    Exec("ROLLBACK");
+  }
+
+  [Test]
+  public void ReindexRechecksPartialMembershipAndRollsBackOnDuplicateKeys()
+  {
+    void Register(long threshold) => Database.CreateFunction("included", 1, Types.SqlType.Boolean,
+        a => Types.SqlValue.Boolean(a[0].Int64 >= threshold));
+    Register(2);
+    Exec("""
+        CREATE TABLE t(k INTEGER, n INTEGER);
+        INSERT INTO t VALUES(1,1),(1,2),(2,3);
+        CREATE INDEX other ON t(n);
+        CREATE UNIQUE INDEX uq ON t(k) WHERE included(n);
+        """);
+    var old = Storage("uq");
+    var other = Storage("other");
+    Register(1);
+    Exec("BEGIN; CREATE TABLE before_failure(x INTEGER)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("REINDEX t")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Constraint));
+    Assert.That(Storage("uq"), Is.EqualTo(old));
+    Assert.That(Storage("other"), Is.EqualTo(other));
+    Register(3);
+    Exec("REINDEX uq; INSERT INTO before_failure VALUES(1); COMMIT");
+    Assert.That(Storage("uq"), Is.Not.EqualTo(old));
+    Assert.That(Query("SELECT k FROM t WHERE included(n) AND k=1"), Is.Empty);
+    Exec("INSERT INTO t VALUES(1,3)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(1,4)"));
+  }
+
   [TestCase("BEGIN")]
   [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT")]
   public void LaterDdlCannotCommitWritesMissingAConcurrentIndex(string begin)

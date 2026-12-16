@@ -195,6 +195,13 @@ bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound w
   nothing. If only the payload changed, upsert. If the key changed, delete the old entry, then check and
   insert the new one.
 
+`REINDEX` rebuilds secondary indexes from table rows, including automatic unique indexes.
+Name an index or a table to limit the rebuild. Qualify the name with `main.` or `temp.` to
+choose a schema. Bare `REINDEX` covers both schemas. An unqualified collation name selects
+indexes using that collation. Each replacement gets fresh storage. The statement rechecks
+partial predicates and uniqueness, and a failure leaves all previous indexes in place.
+The table's clustered key stays in place. Registered collations must keep their original order.
+
 ### 2.6 The storage seam
 
 `Storage/` and `Transactions/` hold the code that drives ZoneTree. Two other places touch its types: the

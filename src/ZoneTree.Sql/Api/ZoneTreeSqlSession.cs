@@ -668,6 +668,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       CreateIndexStatement i => i.Name,
       DropStatement d => d.Name,
       AlterTableStatement a => a.Table,
+      ReindexStatement r => r.Name,
       _ => null,
     };
     var temporaryKeyword = statement is CreateTableStatement { Temporary: true }
@@ -696,6 +697,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
         ObjectKind.Index => temporary.Indexes.ContainsKey(s.Name.Name),
         _ => temporary.Triggers.ContainsKey(s.Name.Name),
       },
+      ReindexStatement { Name: { } target } => !Collations.TryParse(target.Name, out _) &&
+          (temporary.Tables.ContainsKey(target.Name) || temporary.Indexes.ContainsKey(target.Name)),
       AlterTableStatement s => temporary.Tables.ContainsKey(s.Table.Name) || temporary.Views.ContainsKey(s.Table.Name),
       _ => false,
     };

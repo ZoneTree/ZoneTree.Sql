@@ -137,7 +137,7 @@ internal sealed class DdlExecutor
     savedRecord = (record.NextObjectId, record.NextStorageId);
   }
 
-  // A main-schema rename can also change this session's temporary views and triggers.
+  // A main-schema rename or REINDEX can also change the session's temporary objects.
   // Return their replacement snapshot for installation only if the DDL succeeds.
   public CatalogSnapshot Execute(Statement statement, ZoneTreeSqlStatement command)
   {
@@ -149,6 +149,9 @@ internal sealed class DdlExecutor
         break;
       case CreateIndexStatement s:
         CreateIndex(s);
+        break;
+      case ReindexStatement s:
+        renamed = Reindex(s.Name);
         break;
       case CreateViewStatement s:
         CreateView(s);
@@ -565,6 +568,59 @@ internal sealed class DdlExecutor
   }
 
   // ───────────────────────────── CREATE INDEX ─────────────────────────────
+
+  CatalogSnapshot Reindex(ObjectName target)
+  {
+    // An unqualified collation name, like bare REINDEX, spans both schemas.
+    // Rebuild TEMP in this transaction so a failure in either schema rolls back both.
+    var collation = Collation.Binary;
+    if (target != null && (target.Schema != null || !Collations.TryParse(target.Name, out collation)))
+    {
+      if (catalog.Tables.TryGetValue(target.Name, out var table))
+        RebuildIndexes(table.Indexes, null);
+      else if (catalog.Indexes.TryGetValue(target.Name, out var index))
+        RebuildIndexes([index], null);
+      else
+        throw ZoneTreeSqlException.Error($"unable to identify the object to be reindexed: {target}");
+      return null;
+    }
+
+    Collation? filter = target == null ? null : collation;
+    RebuildIndexes(catalog.Indexes.Values.ToArray(), filter);
+    var temporary = Session.ConstraintCatalog(true);
+    if (temporary.Indexes.Count == 0)
+      return null;
+    var builder = temporary.ToBuilder();
+    new DdlExecutor(database, tx, builder, sql, [], temp: true, visible: Session.Catalog)
+        { Interruption = Interruption, Session = Session }.RebuildIndexes(temporary.Indexes.Values, filter);
+    return builder.Build();
+  }
+
+  void RebuildIndexes(IEnumerable<IndexDef> indexes, Collation? collation)
+  {
+    var ownWrites = tx.HasWrites;
+    // Replace clones the table and all its indexes. Snapshot the targets before
+    // changing the builder, and always modify the current copy of each table.
+    foreach (var old in indexes)
+    {
+      if (collation.HasValue && !old.Columns.Any(k => k.Collation == collation.Value))
+        continue;
+      Interruption.Check();
+      var table = Replace(catalog.Tables[old.Table.Name]);
+      var index = table.FindIndex(old.Name);
+      if (index.Where != null)
+      {
+        index.PredicateVersion = database.Catalog.Functions.Version;
+        new Binder(visible ?? catalog.Build(), sql, null, false).BindPartialIndex(index);
+      }
+      // Never reuse the old key range. The new definition becomes visible at
+      // commit, and the old range is retired just as it is for DROP INDEX.
+      index.StorageId = NextStorageId();
+      WriteIndex(index);
+      Backfill(table, index, ownWrites);
+      DeleteStorage(old.StorageId);
+    }
+  }
 
   void CreateIndex(CreateIndexStatement s)
   {

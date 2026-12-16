@@ -1289,9 +1289,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       case ZoneTreeSqlStatementKind.Update:
       case ZoneTreeSqlStatementKind.Delete:
       case ZoneTreeSqlStatementKind.Ddl:
+      case ZoneTreeSqlStatementKind.Reindex:
         try
         {
-          if (kind == ZoneTreeSqlStatementKind.Ddl)
+          if (kind is ZoneTreeSqlStatementKind.Ddl or ZoneTreeSqlStatementKind.Reindex)
           {
             session.ExecuteDdl(this, interruption);
             Done();
@@ -1364,16 +1365,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
             _ => throw ZoneTreeSqlException.Error("VACUUM INTO takes a string or a parameter"),
           };
           Execution.Vacuum.Into(session.Database, target, interruption);
-          Done();
-          break;
-        }
-      case ZoneTreeSqlStatementKind.Reindex:
-        {
-          // Index entries are maintained with every write, so REINDEX only checks its argument.
-          var name = ((ReindexStatement)Syntax).Name?.Name;
-          var catalog = session.Catalog;
-          if (name != null && catalog.FindTable(name) == null && catalog.FindIndex(name) == null && !Catalog.Collations.TryParse(name, out _))
-            throw ZoneTreeSqlException.Error("unable to identify the object to be reindexed");
           Done();
           break;
         }
