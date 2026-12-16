@@ -15,4 +15,28 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Assert.That(Query("SELECT x FROM t WHERE x=1"), Is.EqualTo("1\n1"));
     Assert.That(Query("PRAGMA index_list(t)"), Is.Empty);
   }
+
+  [Test]
+  public void RollbackDiscardsSchemaBeforeObjectIdsCanBeReused()
+  {
+    Exec("SAVEPOINT s; CREATE TABLE u(x INTEGER); ROLLBACK TO s; RELEASE s");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO u VALUES(999)"));
+    Exec("CREATE TABLE v(y INTEGER)");
+    Assert.That(Query("SELECT * FROM v"), Is.Empty);
+  }
+
+  [Test]
+  public void NestedRollbackRestoresEarlierTableAndTempDefinitions()
+  {
+    Exec("BEGIN; CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1); CREATE TEMP TABLE tmp(k INTEGER); " +
+         "INSERT INTO tmp VALUES(10); SAVEPOINT s; ALTER TABLE t ADD COLUMN n TEXT; SAVEPOINT nested; " +
+         "DROP TABLE tmp; CREATE UNIQUE INDEX ux ON t(x); ROLLBACK TO nested");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|NULL"));
+    Assert.That(Query("SELECT * FROM tmp"), Is.EqualTo("10"));
+    Assert.That(Query("PRAGMA index_list(t)"), Is.Empty);
+    Exec("ROLLBACK TO s; CREATE TEMP TABLE other(k INTEGER); ROLLBACK TO s; COMMIT");
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT * FROM other"));
+    Exec("INSERT INTO t VALUES(2)");
+    Assert.That(Query("SELECT * FROM t ORDER BY x"), Is.EqualTo("1\n2"));
+  }
 }

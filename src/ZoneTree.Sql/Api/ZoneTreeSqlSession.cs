@@ -31,7 +31,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   bool holdsWriterGate;
 
-  readonly List<(string Name, int Mark, bool Started, SequenceRestore.RestorePoint? Sequences)> savepoints = [];
+  readonly record struct SavepointState(string Name, int Mark, bool Started, SequenceRestore.RestorePoint? Sequences,
+      CatalogSnapshot Pending, int Changed, CatalogSnapshot Temporary, int Deferred);
+
+  readonly List<SavepointState> savepoints = [];
 
   // The database shares each parsed statement. Its identity distinguishes statements
   // in the same script without hashing the entire script for every lookup.
@@ -1416,18 +1419,20 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>A rolled-back transaction's TEMP DDL is undone with it.</summary>
-  void RestoreTemporary()
+  void RestoreTemporary() => RestoreTemporary(temporaryAtBegin);
+
+  void RestoreTemporary(CatalogSnapshot snapshot)
   {
-    if (temporaryAtBegin == null || ReferenceEquals(temporaryAtBegin, temporary))
+    if (snapshot == null || ReferenceEquals(snapshot, temporary))
       return;
     foreach (var t in temporary.Tables.Values)
     {
-      if (!temporaryAtBegin.Tables.TryGetValue(t.Name, out var then) || !ReferenceEquals(then, t))
+      if (!snapshot.Tables.TryGetValue(t.Name, out var then) || !ReferenceEquals(then, t))
         t.IsCurrent = false;
     }
-    foreach (var t in temporaryAtBegin.Tables.Values)
+    foreach (var t in snapshot.Tables.Values)
       t.IsCurrent = true;
-    temporary = temporaryAtBegin;
+    temporary = snapshot;
   }
 
   void EndExplicit()
@@ -1456,7 +1461,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
       started = true;
     }
     var tx = ExplicitTransaction(write: !ReadOnly);
-    savepoints.Add((name, tx.UndoMark, started, tx.Sequences?.Mark));
+    savepoints.Add(new(name, tx.UndoMark, started, tx.Sequences?.Mark,
+        pendingSnapshot, pendingChanged?.Count ?? 0, temporary, deferredKeys?.Count ?? 0));
   }
 
   internal void Release(string name)
@@ -1475,11 +1481,24 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
     if (i < 0)
       throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
-    var mark = savepoints[i].Mark;
-    explicitTx?.UndoTo(mark);
+    var point = savepoints[i];
+    explicitTx?.UndoTo(point.Mark);
+    // Catalog snapshots share unchanged definitions. Only rebuild a builder if DDL ran.
+    if (!ReferenceEquals(pendingSnapshot, point.Pending))
+    {
+      pendingSnapshot = point.Pending;
+      pendingCatalog = point.Pending?.ToBuilder();
+      if (pendingCatalog == null)
+        pendingChanged = null;
+      else
+        pendingChanged.RemoveRange(point.Changed, pendingChanged.Count - point.Changed);
+    }
+    RestoreTemporary(point.Temporary);
+    if (deferredKeys?.Count > point.Deferred)
+      deferredKeys.RemoveRange(point.Deferred, deferredKeys.Count - point.Deferred);
     if (explicitTx?.Sequences is { } restore)
     {
-      if (savepoints[i].Sequences is { } sequences)
+      if (point.Sequences is { } sequences)
         restore.UndoTo(sequences);
       else
         explicitTx.Sequences = null;
