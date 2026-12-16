@@ -285,6 +285,9 @@ internal sealed class DdlExecutor
           break;
       }
     }
+    foreach (var key in primaryKey)
+      if (table.Columns[key.Ordinal].Generated != null)
+        throw ZoneTreeSqlException.Error("generated columns cannot be part of the PRIMARY KEY");
     // INTEGER PRIMARY KEY, exactly that type name and ascending, is the rowid, as in SQLite.
     var isRowidAlias = primaryKey.Count == 1 &&
         string.Equals(primaryTypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) &&

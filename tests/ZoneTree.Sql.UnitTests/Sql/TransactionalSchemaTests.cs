@@ -61,4 +61,14 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Exec("INSERT INTO t(k) VALUES('c')");
     Assert.That(Query("SELECT k FROM t WHERE rowid=3"), Is.EqualTo("c"));
   }
+
+  [TestCase("k INTEGER AS (a*2) PRIMARY KEY")]
+  [TestCase("k INTEGER AS (a*2), PRIMARY KEY(k)")]
+  [TestCase("k INTEGER AS (a*2) STORED, PRIMARY KEY(a,k)")]
+  public void GeneratedColumnCannotServeAsPrimaryKey(string definition)
+  {
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TABLE t(a INTEGER, {definition})"));
+    Exec("CREATE TABLE t(a INTEGER, k INTEGER AS (a*2) UNIQUE); INSERT INTO t(a) VALUES(10)");
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo("20"));
+  }
 }
