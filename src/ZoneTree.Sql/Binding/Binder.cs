@@ -211,6 +211,17 @@ internal sealed class Binder
   {
     while (true)
     {
+      // WITH on a write scopes its sources, predicates, assignments and RETURNING.
+      // The target itself always resolves to a writable schema object.
+      var with = statement switch
+      {
+        InsertStatement insert => insert.With,
+        UpdateStatement update => update.With,
+        DeleteStatement delete => delete.With,
+        _ => null,
+      };
+      if (with != null)
+        PushCtes(with, rootScope);
       BoundStatement result = statement switch
       {
         SelectStatement s => BindSelect(s.Query),
@@ -219,6 +230,8 @@ internal sealed class Binder
         DeleteStatement d => BindDelete(d),
         _ => throw ZoneTreeSqlException.Error($"cannot bind {statement.GetType().Name}"),
       };
+      if (with != null)
+        cteScopes.RemoveAt(cteScopes.Count - 1);
       EndOccurrences();
       if (retyped != null || recursiveTypesWidened)
       {
@@ -442,14 +455,8 @@ internal sealed class Binder
   (LogicalNode Plan, List<OutputColumn> Columns) BindQuery(SelectQuery query, Scope outer)
   {
     Enter(QueryLevels);
-    var pushedCtes = false;
     if (query.With != null)
-    {
-      cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
-      pushedCtes = true;
-      foreach (var cte in query.With.Tables)
-        BindCte(cte, query.With.Recursive, outer);
-    }
+      PushCtes(query.With, outer);
     try
     {
       LogicalNode plan;
@@ -467,9 +474,16 @@ internal sealed class Binder
     finally
     {
       depth -= QueryLevels;
-      if (pushedCtes)
+      if (query.With != null)
         cteScopes.RemoveAt(cteScopes.Count - 1);
     }
+  }
+
+  void PushCtes(WithClause with, Scope outer)
+  {
+    cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
+    foreach (var cte in with.Tables)
+      BindCte(cte, with.Recursive, outer);
   }
 
   void BindCte(CommonTableExpression cte, bool recursiveAllowed, Scope outer)
@@ -3168,12 +3182,6 @@ internal sealed class Binder
 
   BoundInsert BindInsert(InsertStatement s)
   {
-    if (s.With != null)
-    {
-      cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
-      foreach (var cte in s.With.Tables)
-        BindCte(cte, s.With.Recursive, null);
-    }
     var table = WritableTable(s.Table, TriggerEvent.Insert);
     if (table.View != null && s.Upserts.Count > 0)
       throw ZoneTreeSqlException.Error("cannot UPSERT a view");
