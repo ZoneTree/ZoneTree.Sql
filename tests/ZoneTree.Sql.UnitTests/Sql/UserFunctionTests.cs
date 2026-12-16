@@ -84,6 +84,22 @@ public sealed class UserFunctionTests : SqlTestBase
   }
 
   [Test]
+  public void ConstantFoldingCannotHideAnApplicationFunctionInAnIndex()
+  {
+    var calls = 0;
+    Database.CreateFunction("offset_by", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    Exec("CREATE TABLE empty_table(v INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX bad ON empty_table(v+offset_by(1))"));
+    Assert.That(calls, Is.Zero);
+    Exec("INSERT INTO empty_table VALUES(1)");
+    Assert.That(Query("SELECT v FROM empty_table"), Is.EqualTo("1"));
+  }
+
+  [Test]
   public void BetweenReadsVolatileValuesOncePerRow()
   {
     var calls = 0;

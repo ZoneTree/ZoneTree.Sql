@@ -60,15 +60,20 @@ internal sealed class IndexKeyExpressions
   public static BoundExpr Bind(Expr expr, TableDef table, CatalogSnapshot catalog)
   {
     if (catalog != null)
+    {
       SqlNodes.RequireRowLocal(expr, "index expressions");
+      // Entries bind without application functions. Reject the call before
+      // constant folding can execute it and hide it from the bound tree.
+      if (catalog.Functions is { IsEmpty: false } functions)
+        foreach (var node in SqlNodes.Descendants(expr))
+          if (node is FunctionExpr call && functions.HasScalar(call.Name))
+            throw ZoneTreeSqlException.Error("application-defined functions prohibited in index expressions");
+    }
     var bound = new Binder(catalog, null, null, false).BindOverTable(expr, table);
     if (catalog == null)
       return bound;
     if (BoundExprs.Any(bound, x => x is BoundFunction { Function.Deterministic: false }))
       throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in index expressions");
-    // The entries are computed where the application's functions are not known.
-    if (BoundExprs.Any(bound, x => x is BoundFunction { Function.Registered: true }))
-      throw ZoneTreeSqlException.Error("application-defined functions prohibited in index expressions");
     if (BoundExprs.Any(bound, x => x is BoundAggregate or BoundWindow))
       throw ZoneTreeSqlException.Error("misuse of aggregate function in index expression");
     if (bound.Type == SqlType.Null)
