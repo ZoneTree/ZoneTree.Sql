@@ -489,6 +489,12 @@ internal sealed class Parser
       query.Limit = limit;
       query.Offset = offset;
     }
+    if ((query.OrderBy != null || query.Limit != null) && Current.Keyword is Keyword.Union or Keyword.Intersect or Keyword.Except)
+    {
+      var clause = query.OrderBy != null ? "ORDER BY" : "LIMIT";
+      var operation = Is(Keyword.Union) && PeekIs(1, Keyword.All) ? "UNION ALL" : Current.Keyword.ToString().ToUpperInvariant();
+      throw Error($"{clause} clause should come after {operation} not before", Current);
+    }
     return Node(query, start);
   }
 

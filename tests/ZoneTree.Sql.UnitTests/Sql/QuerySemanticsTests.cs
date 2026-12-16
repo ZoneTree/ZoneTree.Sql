@@ -603,4 +603,12 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query(sql + "a.q,XX"), Is.EqualTo("7|2\n9|2\n1|7\n1|8"));
     Assert.That(() => Query(sql + "a.p, b.XX"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("2nd ORDER BY term"));
   }
+
+  [TestCase("ORDER BY 1 EXCEPT", "ORDER BY clause should come after EXCEPT")]
+  [TestCase("LIMIT 1 UNION ALL", "LIMIT clause should come after UNION ALL")]
+  [TestCase("ORDER BY 1 LIMIT 2 INTERSECT", "ORDER BY clause should come after INTERSECT")]
+  public void MisplacedCompoundClausesIdentifyTheOperator(string middle, string message)
+  {
+    Assert.That(() => Query($"SELECT 1 {middle} SELECT 2"), Throws.InstanceOf<ZoneTreeSqlException>().With.Message.Contains(message));
+  }
 }
