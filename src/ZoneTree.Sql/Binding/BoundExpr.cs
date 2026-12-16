@@ -20,6 +20,8 @@ internal abstract class BoundExpr
   /// <summary>Even an explicit BINARY takes precedence over a column's declared collation.</summary>
   public bool ExplicitCollation { get; set; }
 
+  public bool HasColumnCollation => this is BoundColumn or BoundOuterColumn or BoundVirtual;
+
   /// <summary>The first explicit COLLATE in a text expression wins.</summary>
   public void InheritCollation(BoundExpr child)
   {
@@ -76,13 +78,15 @@ internal sealed class BoundVirtual : BoundExpr
   public TableDef Table { get; init; }
   public BoundGenerated[] Definitions { get; init; }
   public int[] Ordinals { get; init; }
+  public BoundExpr Key { get; set; }
   public List<BoundExpr> Inputs { get; set; }
 
-  public override IEnumerable<BoundExpr> Children => Inputs;
+  public override IEnumerable<BoundExpr> Children => Inputs.Append(Key);
 
   public BoundVirtual Map(Func<BoundExpr, BoundExpr> map)
   {
     var copy = (BoundVirtual)MemberwiseClone();
+    copy.Key = map(Key);
     copy.Inputs = Inputs.Select(map).ToList();
     return copy;
   }

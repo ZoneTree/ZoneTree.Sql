@@ -79,6 +79,20 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ConditionalReadsKeepTheLeftColumnsBinaryCollation()
+  {
+    Exec("""
+        CREATE TABLE t(x TEXT,y TEXT COLLATE NOCASE,v TEXT AS(x));
+        INSERT INTO t VALUES('aa','AA');
+        """);
+    Assert.That(Query("""
+        SELECT v=y,CASE WHEN v=y THEN 1 ELSE 0 END,CASE v WHEN y THEN 1 ELSE 0 END,
+               if(y=v,1,0),if(v COLLATE NOCASE=y,1,0),coalesce(nullif(v,y),'equal')
+        FROM t
+        """), Is.EqualTo("0|0|0|1|1|aa"));
+  }
+
+  [Test]
   public void GeneratedExpressionsReadGuardedDependenciesOnlyOnDemand()
   {
     var calls = 0;

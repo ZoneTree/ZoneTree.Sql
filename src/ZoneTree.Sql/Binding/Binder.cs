@@ -457,18 +457,13 @@ internal sealed class Binder
     foreach (var (ordinal, _) in definitions)
       needed[ordinal] = false;
     var ordinals = Enumerable.Range(0, needed.Length).Where(i => needed[i]).ToArray();
-    var value = new BoundVirtual
-    {
-      Table = table, Definitions = definitions, Ordinals = ordinals, Inputs = ordinals.Select(Input).ToList(),
-      Type = slot.Type, Collation = slot.Collation,
-    };
     // Outer joins and empty aggregates can supply a missing row. Its virtual
     // values must also be NULL, even if the expression is a constant.
     var key = table.IsRowidTable && table.RowidColumn < 0 ? table.ColumnCount : table.Key[0].Ordinal;
-    return new BoundCase
+    return new BoundVirtual
     {
-      Whens = [new BoundIsNull { Operand = Input(key), Not = true, Type = SqlType.Boolean }],
-      Thens = [value], Type = slot.Type, Collation = slot.Collation,
+      Table = table, Definitions = definitions, Ordinals = ordinals, Inputs = ordinals.Select(Input).ToList(),
+      Key = Input(key), Type = slot.Type, Collation = slot.Collation,
     };
 
     BoundExpr Input(int ordinal)
@@ -853,7 +848,7 @@ internal sealed class Binder
   }
 
   static Collation? CompoundKey(BoundExpr value) =>
-      value is BoundColumn or BoundOuterColumn || value.ExplicitCollation || value.Collation != Collation.Binary
+      value.HasColumnCollation || value.ExplicitCollation || value.Collation != Collation.Binary
           ? value.Collation : null;
 
   /// <summary>A plan whose columns are cast to the types of others, as a set operation's sides are.</summary>
@@ -1525,7 +1520,8 @@ internal sealed class Binder
       case BoundVirtual x:
         {
           var y = (BoundVirtual)b;
-          return x.Table == y.Table && x.Definitions[^1].Ordinal == y.Definitions[^1].Ordinal && ListEquals(x.Inputs, y.Inputs);
+          return x.Table == y.Table && x.Definitions[^1].Ordinal == y.Definitions[^1].Ordinal &&
+              ExprEquals(x.Key, y.Key) && ListEquals(x.Inputs, y.Inputs);
         }
       case BoundOuterColumn x:
         return x.Index == ((BoundOuterColumn)b).Index && x.Depth == ((BoundOuterColumn)b).Depth;
@@ -2577,7 +2573,7 @@ internal sealed class Binder
       return left.Collation;
     if (right.ExplicitCollation)
       return right.Collation;
-    if (left is BoundColumn or BoundOuterColumn || left.Collation != Collation.Binary)
+    if (left.HasColumnCollation || left.Collation != Collation.Binary)
       return left.Collation;
     return right.Collation;
   }
@@ -3064,7 +3060,7 @@ internal sealed class Binder
           resolved = Functions.WithInputCollation(resolved, argument.Collation);
           break;
         }
-        if (argument.ExplicitCollation || argument is BoundColumn or BoundOuterColumn)
+        if (argument.ExplicitCollation || argument.HasColumnCollation)
           break;
       }
     }

@@ -74,7 +74,8 @@ internal sealed class ExpressionCompiler
           return value;
         return new VColumn(c.Index) { Type = c.Type };
       case BoundVirtual v:
-        return new VirtualColumns.Conditional(v, v.Inputs.Select(Compile).ToArray());
+        return new VCase(null, [new VIsNull(Compile(v.Key), true) { Type = SqlType.Boolean }],
+            [new VirtualColumns.Conditional(v, v.Inputs.Select(Compile).ToArray())], null, v.Type);
       case BoundConstant c:
         return new VConstant(c.Value, c.Type);
       case BoundParameter p:
