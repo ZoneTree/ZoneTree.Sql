@@ -22,6 +22,22 @@ public sealed class DateTimeTypingTests : SqlTestBase
   }
 
   [Test]
+  public void TemporalTextRoundTripsEveryTickWithoutPaddingWholeSecondsOrMilliseconds()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, tm TIME, ts TIMESTAMP);
+        INSERT INTO t VALUES(1,'12:34:56.0000001','2024-01-02 12:34:56.1234567'),
+                            (2,'12:34:56','2024-01-02 12:34:56.123');
+        CREATE TABLE exported(id INTEGER, tm TEXT, ts TEXT);
+        INSERT INTO exported SELECT id, tm, CAST(ts AS TEXT) FROM t;
+        """);
+    Assert.That(Query("SELECT tm,ts FROM exported ORDER BY id"),
+        Is.EqualTo("12:34:56.0000001|2024-01-02 12:34:56.1234567\n12:34:56|2024-01-02 12:34:56.123"));
+    Assert.That(Query("SELECT count(*) FROM t JOIN exported e USING(id) WHERE t.tm=CAST(e.tm AS TIME) AND t.ts=CAST(e.ts AS TIMESTAMP)"),
+        Is.EqualTo("2"));
+  }
+
+  [Test]
   public void TimestampInsertsAcceptMixedFormatsAndCheckCalendarDates()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, ts TIMESTAMP)");

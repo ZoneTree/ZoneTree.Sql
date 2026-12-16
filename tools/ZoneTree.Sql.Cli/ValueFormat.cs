@@ -104,14 +104,6 @@ static class ValueFormat
         return value.BooleanValue ? "TRUE" : "FALSE";
       case SqlType.Blob:
         return "X'" + Convert.ToHexString(value.Span) + "'";
-      case SqlType.Time:
-        return Quote(value.TimeValue.Ticks % TimeSpan.TicksPerMillisecond == 0
-            ? value.ToString()
-            : value.TimeValue.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture));
-      case SqlType.Timestamp:
-        return Quote(value.TimestampValue.Ticks % TimeSpan.TicksPerMillisecond == 0
-            ? value.ToString()
-            : value.TimestampValue.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture));
       default:
         return Quote(value.ToString());
     }

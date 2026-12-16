@@ -82,6 +82,11 @@ seconds supported by `TIMESTAMP`. Convert nanosecond values and named time
 zones explicitly before loading. Use a timestamp string such as
 `'2026-03-01 10:11:12.1234567'`.
 
+Converting a `TIME` or `TIMESTAMP` to text preserves every 100 ns tick.
+Whole seconds have no fractional digits, exact milliseconds have three,
+and finer values have seven. The CLI uses the same format for display,
+CSV, JSON and SQL dumps.
+
 ### Choosing a type for NUMBER
 
 Bare `NUMBER` gives no precision or scale. A new session rejects it in

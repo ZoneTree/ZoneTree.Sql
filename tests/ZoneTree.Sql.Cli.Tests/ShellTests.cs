@@ -413,17 +413,19 @@ public class ShellTests
   [Test]
   public void DumpRebuildsTheDatabase()
   {
-    Run(directory, null, "-c", """
+    var setup = Run(directory, null, "--bail", "-c", """
         CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL, g INTEGER GENERATED ALWAYS AS (id * 10) STORED);
         CREATE TABLE c (id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id), amount DECIMAL(10,2), at TIMESTAMP);
-        INSERT INTO c VALUES (1, 2, 9.99, '2024-01-01 10:00:00');
         INSERT INTO p (id, name) VALUES (2, 'it''s'), (3, 'line
         two');
+        INSERT INTO c VALUES (1, 2, 9.99, '2024-01-01 10:00:00.0000001');
         CREATE INDEX c_p ON c(p_id);
         CREATE VIEW totals AS SELECT p_id, sum(amount) AS total FROM c GROUP BY p_id;
         """);
+    Assert.That(setup.Error, Is.Empty);
     var dump = Run(directory, null, "-c", ".dump").Out;
     Assert.That(dump, Does.Contain("PRAGMA foreign_keys = OFF;").And.Contain("INSERT INTO p (id, name) VALUES (2, 'it''s');"));
+    Assert.That(dump, Does.Contain("'2024-01-01 10:00:00.0000001'"));
     Assert.That(dump, Does.Not.Contain("sqlite_sequence"));
 
     var copy = directory + "-copy";
@@ -431,6 +433,8 @@ public class ShellTests
     {
       var reload = Run(copy, dump);
       Assert.That(reload.Error, Is.Empty);
+      Assert.That(Run(copy, null, "--csv", "--no-header", "SELECT at FROM c").Out,
+          Is.EqualTo("2024-01-01 10:00:00.0000001\n"));
       const string Query = "SELECT p.id, p.name, p.g, c.amount, c.at, t.total FROM p LEFT JOIN c ON c.p_id = p.id LEFT JOIN totals t ON t.p_id = p.id ORDER BY p.id";
       Assert.That(Run(copy, null, "--json", Query).Out, Is.EqualTo(Run(directory, null, "--json", Query).Out));
       Assert.That(Run(copy, null, "-c", ".dump").Out.Split('\n').Skip(1), Is.EqualTo(dump.Split('\n').Skip(1)));

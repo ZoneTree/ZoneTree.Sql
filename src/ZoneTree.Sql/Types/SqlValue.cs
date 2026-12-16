@@ -381,9 +381,9 @@ public readonly struct SqlValue
   }
 
   /// <summary>
-  /// The value as SQL text, as SQLite prints it: NULL, numbers in the invariant culture, a REAL with
+  /// Formats SQL values as text, using NULL, numbers in the invariant culture, a REAL with
   /// 15 significant digits, a BLOB as X'..' hex, a DATE as yyyy-MM-dd, a TIME or TIMESTAMP with
-  /// milliseconds only when it has a fraction of a second.
+  /// zero, three or seven fractional digits to preserve every tick.
   /// </summary>
   public override string ToString()
   {
@@ -436,16 +436,16 @@ internal static class SqlFormat
   public static string Time(long ticks)
   {
     var t = new TimeOnly(ticks);
-    return t.Ticks % TimeSpan.TicksPerSecond == 0
-        ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
-        : t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+    var format = ticks % TimeSpan.TicksPerSecond == 0 ? "HH:mm:ss"
+        : ticks % TimeSpan.TicksPerMillisecond == 0 ? "HH:mm:ss.fff" : "HH:mm:ss.fffffff";
+    return t.ToString(format, CultureInfo.InvariantCulture);
   }
 
   public static string Timestamp(long ticks)
   {
     var t = new DateTime(ticks);
-    return t.Ticks % TimeSpan.TicksPerSecond == 0
-        ? t.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
-        : t.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
+    var format = ticks % TimeSpan.TicksPerSecond == 0 ? "yyyy-MM-dd HH:mm:ss"
+        : ticks % TimeSpan.TicksPerMillisecond == 0 ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss.fffffff";
+    return t.ToString(format, CultureInfo.InvariantCulture);
   }
 }
