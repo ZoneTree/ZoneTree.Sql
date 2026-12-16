@@ -140,6 +140,7 @@ internal sealed class IndexJoinOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    context.Transaction.TrackSerializableRead(table);
     codec ??= new TableCodec(table);
     outer.Open(context);
     pending.Clear();

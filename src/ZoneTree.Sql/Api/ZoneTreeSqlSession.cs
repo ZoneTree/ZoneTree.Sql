@@ -732,7 +732,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         CheckDeferredKeys(tx, tempSchema: next);
         // TEMP cascades can fire triggers that write shared tables.
-        var committed = tx.WriteDependencies == null ? tx.TryCommit(Durable) : CommitWrite(tx, allowDeferredSync: false);
+        var committed = tx.HasWriteDependencies ? CommitWrite(tx, allowDeferredSync: false) : tx.TryCommit(Durable);
         if (!committed)
           throw ZoneTreeSqlException.Conflict();
       }
@@ -1489,15 +1489,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
   // Called under the schema lock, before applying sequences or publishing any writes.
   static void ValidateWriteDependencies(Transaction tx)
   {
-    if (tx.WriteDependencies == null)
+    var stale = tx.StaleWriteDependency();
+    if (stale == null)
       return;
-    foreach (var t in tx.WriteDependencies)
-    {
-      if (t.IsCurrent)
-        continue;
-      tx.Rollback();
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {t.Name} changed during the transaction");
-    }
+    tx.Rollback();
+    throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {stale.Name} changed during the transaction");
   }
 
   /// <summary>Commits a writing transaction if its schema dependencies are still current.</summary>

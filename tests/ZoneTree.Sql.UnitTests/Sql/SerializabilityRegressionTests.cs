@@ -148,6 +148,95 @@ public sealed class SerializabilityRegressionTests
     Assert.That(b.ExecuteScalar("SELECT count(*) FROM c JOIN p ON c.k=p.k"), Is.EqualTo(1));
   }
 
+  // Neither session would disable its own service if it saw the other
+  // already disabled. Only the secondary index supplies A's first read.
+  [TestCase("CREATE INDEX ix ON service(active)", "SELECT count(*) FROM service WHERE active=1", false)]
+  [TestCase("CREATE INDEX ix ON service(active)", "SELECT count(*) FROM service WHERE active=1", true)]
+  [TestCase("CREATE UNIQUE INDEX ix ON service(active)", "SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM service WHERE active=0)", true)]
+  public void AWriteCannotRelyOnARetiredIndex(string index, string check, bool rebuild)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute($"""
+        CREATE TABLE service(active INTEGER NOT NULL);
+        {index};
+        CREATE TABLE backup(active INTEGER);
+        INSERT INTO service VALUES(1);
+        INSERT INTO backup VALUES(1);
+        BEGIN;
+        """);
+    Assert.That(a.ExecuteScalar(check), Is.EqualTo(1));
+    if (rebuild)
+      b.Execute("REINDEX ix");
+    Assert.That(b.Execute("UPDATE service SET active=0 WHERE EXISTS (SELECT 1 FROM backup WHERE active=1)"), Is.EqualTo(1));
+    Assert.That(a.Execute("UPDATE backup SET active=0"), Is.EqualTo(1));
+    var error = Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT"));
+    Assert.That(error.Code, Is.AnyOf(ZoneTreeSqlErrorCode.Busy, ZoneTreeSqlErrorCode.Schema));
+    Assert.That(b.ExecuteScalar("SELECT active FROM backup"), Is.EqualTo(1));
+  }
+
+  [TestCase("SELECT active FROM service")]
+  [TestCase("SELECT active FROM service WHERE id=1")]
+  public void AWriteCannotRelyOnARetiredTable(string check)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE service(id INTEGER PRIMARY KEY, active INTEGER);
+        CREATE TABLE backup(active INTEGER);
+        INSERT INTO service VALUES(1,1);
+        INSERT INTO backup VALUES(1);
+        BEGIN;
+        """);
+    Assert.That(a.ExecuteScalar(check), Is.EqualTo(1));
+    b.Execute("""
+        BEGIN;
+        DROP TABLE service;
+        CREATE TABLE service(id INTEGER PRIMARY KEY, active INTEGER);
+        INSERT INTO service SELECT 1,1-active FROM backup;
+        COMMIT;
+        """);
+    Assert.That(a.Execute("UPDATE backup SET active=0"), Is.EqualTo(1));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Assert.That(b.ExecuteScalar("SELECT active FROM backup"), Is.EqualTo(1));
+  }
+
+  [TestCase("BEGIN", true)]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", false)]
+  public void OnlySerializableWritesDependOnOrdinaryIndexJoinReads(string begin, bool conflict)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE service(k INTEGER);
+        INSERT INTO service SELECT value FROM generate_series(1,1000);
+        CREATE INDEX ix ON service(k);
+        CREATE TABLE backup(k INTEGER);
+        INSERT INTO backup VALUES(1);
+        ANALYZE;
+        """);
+    const string sql = "SELECT count(*) FROM backup JOIN service USING(k)";
+    using (var plan = a.Prepare("EXPLAIN QUERY PLAN " + sql))
+    {
+      var indexJoin = false;
+      while (plan.Step())
+        indexJoin |= plan.GetValue(3).ToString().Contains("INDEX JOIN service");
+      Assert.That(indexJoin, Is.True);
+    }
+    a.Execute(begin);
+    Assert.That(a.ExecuteScalar(sql), Is.EqualTo(1));
+    b.Execute("REINDEX ix; DELETE FROM service WHERE k IN (SELECT k FROM backup)");
+    a.Execute("DELETE FROM backup WHERE k=1");
+    if (conflict)
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    else
+      a.Execute("COMMIT");
+    Assert.That(b.ExecuteScalar("SELECT count(*) FROM backup"), Is.EqualTo(conflict ? 1 : 0));
+  }
+
   static void AssertConflict(ZoneTreeSqlDatabase db, ZoneTreeSqlSession writer)
   {
     ZoneTreeSqlException error = null;

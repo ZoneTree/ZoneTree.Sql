@@ -683,6 +683,7 @@ internal sealed class TableScanOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    context.Transaction.TrackSerializableRead(table);
     topSlot = -1;
     if (Comparisons != null)
     {
@@ -1057,6 +1058,7 @@ internal sealed class IndexScanOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    context.Transaction.TrackSerializableRead(table);
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
@@ -1220,6 +1222,7 @@ internal sealed class PointGetOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    context.Transaction.TrackSerializableRead(table);
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
     if (singleKey)

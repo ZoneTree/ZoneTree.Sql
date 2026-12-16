@@ -116,15 +116,42 @@ internal sealed class Transaction : IDisposable
   /// <summary>The commit timestamp after a successful commit.</summary>
   public long CommitTimestamp => writer?.CommitTimestamp ?? 0;
 
-  /// <summary>Table definitions used by writes and their foreign key checks, validated at commit.</summary>
-  public HashSet<Catalog.TableDef> WriteDependencies { get; private set; }
+  // Keep the common single-table transaction free of a dependency set.
+  Catalog.TableDef firstDependency;
+  HashSet<Catalog.TableDef> otherDependencies;
+
+  public bool HasWriteDependencies => firstDependency != null;
+
+  // Serializable conflict detection protects physical keys and ranges.
+  // A replacement table or index can move a later write outside those ranges.
+  public void TrackSerializableRead(Catalog.TableDef table)
+  {
+    if (!IsReadOnly && !SnapshotIsolation)
+      TrackWriteDependency(table);
+  }
 
   public void TrackWriteDependency(Catalog.TableDef table)
   {
     // Only shared tables can be replaced by another session. TEMP schema
     // changes are this transaction's own work, including savepoint rollback.
-    if (!table.Temporary)
-      (WriteDependencies ??= []).Add(table);
+    if (table.Temporary || table == firstDependency)
+      return;
+    if (firstDependency == null)
+      firstDependency = table;
+    else
+      (otherDependencies ??= []).Add(table);
+  }
+
+  /// <summary>Called under the schema lock before committing writes.</summary>
+  public Catalog.TableDef StaleWriteDependency()
+  {
+    if (firstDependency == null || !firstDependency.IsCurrent)
+      return firstDependency;
+    if (otherDependencies != null)
+      foreach (var table in otherDependencies)
+        if (!table.IsCurrent)
+          return table;
+    return null;
   }
 
   HashSet<int> protectedTables;
