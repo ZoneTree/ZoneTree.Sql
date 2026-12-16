@@ -8,6 +8,43 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("DECIMAL", "1.00", "1")]
+  [TestCase("REAL", "-0.0", "0.0")]
+  public void SecondaryIndexPreservesNumericTextInFiltersAndProjections(string type, string first, string second)
+  {
+    Exec($"""
+        CREATE TABLE t(k {type}, v {type} AS (k) VIRTUAL);
+        INSERT INTO t VALUES('{first}'),('{second}'),(NULL);
+        """);
+    foreach (var column in new[] { "k", "v" })
+    {
+      var query = $"SELECT rowid,CAST({column} AS TEXT) FROM t WHERE {column}={second} AND CAST({column} AS TEXT)='{first}'";
+      Assert.That(Query(query), Is.EqualTo($"1|{first}"));
+      Exec($"CREATE INDEX ix_{column} ON t({column} DESC)");
+      Assert.That(Query("EXPLAIN QUERY PLAN " + query), Does.Contain("INDEX ix_" + column));
+      Assert.That(Query(query), Is.EqualTo($"1|{first}"));
+      Assert.That(Query($"SELECT CAST({column} AS TEXT) FROM t WHERE {column}={second} ORDER BY rowid"),
+          Is.EqualTo($"{first}\n{second}"));
+    }
+  }
+
+  [Test]
+  public void CoveringIndexJoinPreservesTheSignOfZero()
+  {
+    Exec("""
+        CREATE TABLE s(k REAL);
+        INSERT INTO s VALUES('-0.0'),('0.0');
+        INSERT INTO s SELECT value FROM generate_series(1,1000);
+        CREATE INDEX sk ON s(k);
+        CREATE TABLE j(k REAL);
+        INSERT INTO j VALUES(0),(5);
+        ANALYZE;
+        """);
+    const string sql = "SELECT CAST(s.k AS TEXT) FROM j JOIN s ON j.k=s.k ORDER BY s.rowid";
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql), Does.Contain("INDEX JOIN s USING COVERING INDEX sk"));
+    Assert.That(Query(sql), Is.EqualTo("-0.0\n0.0\n5.0"));
+  }
+
   [TestCase("UNION ALL")]
   [TestCase("UNION")]
   [TestCase("INTERSECT")]

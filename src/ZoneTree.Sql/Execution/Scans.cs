@@ -1112,9 +1112,8 @@ internal sealed class IndexScanOp : Operator
       {
         ref readonly var key = ref keys[i];
         var entryValue = values[i];
-        if (covering)
+        if (covering && codec.TryDecodeCovering(index, in key, entryValue, output, n, needed))
         {
-          codec.DecodeCovering(index, in key, entryValue, output, n, needed);
           ++n;
           continue;
         }

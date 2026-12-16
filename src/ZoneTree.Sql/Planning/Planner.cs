@@ -1563,12 +1563,24 @@ internal sealed partial class Planner
 
   static bool Covers(TableDef table, IndexDef index, bool[] flags)
   {
+    var needsVirtual = false;
+    var mayNeedRow = false;
     for (var o = 0; o < flags.Length; ++o)
     {
       if (!flags[o])
         continue;
       if (o == table.Columns.Length)
         continue;
+      var column = table.Columns[o];
+      needsVirtual |= column.IsVirtual;
+      if (!column.IsPrimaryKey)
+      {
+        // A secondary key drops trailing zeros. Only a declared scale
+        // lets us restore the original DECIMAL without the row.
+        if (column.Type == SqlType.Decimal && column.DecimalPrecision < 0)
+          return false;
+        mayNeedRow |= column.Type == SqlType.Real;
+      }
       if (index.Columns.Any(c => c.Ordinal == o && c.Collation == Collation.Binary))
         continue;
       if (table.KeyPositionOfOrdinal[o] >= 0 && table.Key[table.KeyPositionOfOrdinal[o]].Collation == Collation.Binary)
@@ -1577,7 +1589,9 @@ internal sealed partial class Planner
         continue;
       return false;
     }
-    return true;
+    // A REAL zero may require the row to recover its sign. If a virtual
+    // result is needed too, plan its inputs and evaluation up front.
+    return !mayNeedRow || !needsVirtual;
   }
 
   // ───────────────────────────── Joins ─────────────────────────────

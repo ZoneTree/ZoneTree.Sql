@@ -511,13 +511,14 @@ internal sealed class TableCodec
   }
 
   /// <summary>Reads the needed index and primary key columns directly from a covering index entry.</summary>
-  public void DecodeCovering(IndexDef index, in StoreKey key, byte[] value, DataChunk output, int row, bool[] needed)
+  public bool TryDecodeCovering(IndexDef index, in StoreKey key, byte[] value, DataChunk output, int row, bool[] needed)
   {
     var bytes = KeyBytes(in key, out var length);
     var reader = new KeyReader(bytes, 0, length);
     reader.Skip();
     var shortKey = key.Long == null;
-    DecodeKeyColumns(ref reader, index.Columns, shortKey, output, row, needed);
+    if (!DecodeKeyColumns(ref reader, index.Columns, shortKey, output, row, needed))
+      return false;
     // Unique entries keep the row key in the value. Otherwise it follows the index columns.
     if (value.Length > 1)
     {
@@ -534,9 +535,10 @@ internal sealed class TableCodec
     }
     else
       DecodeKeyColumns(ref reader, Table.Key, shortKey, output, row, needed);
+    return true;
   }
 
-  void DecodeKeyColumns(ref KeyReader reader, KeyColumn[] columns, bool shortKey, DataChunk output, int row, bool[] needed)
+  bool DecodeKeyColumns(ref KeyReader reader, KeyColumn[] columns, bool shortKey, DataChunk output, int row, bool[] needed)
   {
     foreach (var c in columns)
     {
@@ -567,12 +569,17 @@ internal sealed class TableCodec
         }
       }
       var v = reader.Read(type);
+      // Only a stored non-key column can distinguish -0.0 from 0.0.
+      // Both signs sort as the same key. Fetch that row for a zero.
+      if (type == SqlType.Real && !v.IsNull && v.Double == 0 && !Table.Columns[c.Ordinal].IsPrimaryKey)
+        return false;
       if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());
       else if (type == SqlType.Decimal)
         v = DecimalScale.Restore(in v, DecimalScales[c.Ordinal]);
       vector.Set(row, in v);
     }
+    return true;
   }
 
   /// <summary>

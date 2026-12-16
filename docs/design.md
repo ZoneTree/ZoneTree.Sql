@@ -884,9 +884,14 @@ In order of preference, when the cost model agrees:
    several seeks.
 4. Full scan.
 
-**Covering:** a query that needs only index columns, primary-key columns and `INCLUDE` columns reads the index
-alone. An index whose order satisfies `ORDER BY` removes the sort. Index union for `OR` and skip-scan come in
-phase 5.
+**Covering indexes** can supply a query directly when their entries reproduce every required value.
+Primary keys use the normalized values in the key itself, including when evaluating generated columns
+and expression indexes. A secondary key can lose information that the base row retains. For example,
+`1` and `1.00` have the same decimal key but can give different results for `CAST(k AS TEXT)`.
+The planner reads the row for a secondary `DECIMAL` column with no declared scale. For a stored
+`REAL` column, a covering scan or join can read nonzero values directly and fetch the row for a zero
+to recover its sign. An index whose order satisfies `ORDER BY` removes the sort.
+Index union for `OR` and skip-scan come in phase 5.
 
 ### 8.4 Joins
 

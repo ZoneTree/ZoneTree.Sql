@@ -288,9 +288,7 @@ internal sealed class IndexJoinOp : Operator
 
   void Add(DataChunk chunk, int outerRow, in StoreKey key, byte[] value, ref int m, ExecContext context)
   {
-    if (covering)
-      codec.DecodeCovering(index, in key, value, inner, m, innerNeeded);
-    else
+    if (!covering || !codec.TryDecodeCovering(index, in key, value, inner, m, innerNeeded))
     {
       var rowKey = key;
       if (index != null)
