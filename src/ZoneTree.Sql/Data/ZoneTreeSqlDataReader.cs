@@ -27,6 +27,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   ZoneTreeSqlStatement current;
 
+  long transactionVersion;
+
   bool firstRowPending;
 
   bool hasRows;
@@ -165,7 +167,21 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       current = null;
       return false;
     }
+    // The script itself may contain BEGIN or COMMIT. Remember where it
+    // paused, after running those statements and before yielding to the caller.
+    if (index + 1 < statements.Count)
+      transactionVersion = s.Session.TransactionVersion;
     return true;
+  }
+
+  void FinishResult()
+  {
+    if (current == null)
+      return;
+    current.Reset();
+    if (index + 1 < statements.Count && (current.Session != command.Connection?.Session ||
+        current.Session.TransactionVersion != transactionVersion))
+      Stop();
   }
 
   /// <inheritdoc/>
@@ -219,7 +235,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     LeaveRow();
     if (closed)
       return false;
-    current?.Reset();
+    FinishResult();
     return Advance();
   }
 
@@ -237,7 +253,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       return FalseTask;
     try
     {
-      current?.Reset();
+      FinishResult();
       // As NextResult, which the token does not interrupt once it runs.
       var next = AdvanceAsync(CancellationToken.None);
       if (next.IsCompletedSuccessfully)
@@ -666,9 +682,9 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   }
 
   /// <summary>
-  /// Closes the reader. The statements it has not reached still run, as other ADO.NET providers
-  /// run them, unless a statement failed: the statements after a failed one never run, as SQLite stops
-  /// at an error. With <see cref="CommandBehavior.CloseConnection"/> the connection closes too. A
+  /// Closes the reader. Remaining statements run unless a statement failed or the caller
+  /// changed the session or transaction while reading a result set.
+  /// With <see cref="CommandBehavior.CloseConnection"/> the original connection closes too. A
   /// statement that fails here fails the close, which still closes the reader, and the connection.
   /// </summary>
   public override void Close()
@@ -679,8 +695,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     closed = true;
     try
     {
-      current?.Reset();
-      // Statements after the current one still run, as ADO.NET providers run them on close.
+      FinishResult();
       while (++index < statements.Count)
       {
         var s = statements[index];
@@ -708,7 +723,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     closed = true;
     try
     {
-      current?.Reset();
+      FinishResult();
       while (++index < statements.Count)
       {
         var s = statements[index];
@@ -728,7 +743,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     current = null;
     if (command.ActiveReader == this)
       command.ActiveReader = null;
-    if ((behavior & CommandBehavior.CloseConnection) != 0)
+    if ((behavior & CommandBehavior.CloseConnection) != 0 &&
+        (statements.Count == 0 || statements[0].Session == command.Connection?.Session))
       command.Connection?.Close();
   }
 

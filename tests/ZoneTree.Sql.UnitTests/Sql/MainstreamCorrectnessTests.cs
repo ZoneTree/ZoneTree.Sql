@@ -104,4 +104,79 @@ public sealed class MainstreamCorrectnessTests
     next.Commit();
     Assert.That(Attempts(db), Is.Zero);
   }
+
+  const string PendingWrite = "SELECT attempts FROM jobs WHERE id=1; UPDATE jobs SET attempts=1 WHERE id=1";
+
+  [Test]
+  public async Task ClosingAReaderCannotWriteAfterRollback([Values] bool useAsync)
+  {
+    using var db = Open();
+    using var tx = db.BeginTransaction();
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = PendingWrite;
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    tx.Rollback();
+    if (useAsync)
+      await reader.CloseAsync();
+    else
+      reader.Close();
+    Assert.That(db.NativeSession.InTransaction, Is.False);
+    Assert.That(Attempts(db), Is.Zero);
+  }
+
+  [Test]
+  public async Task NextResultCannotRunTheRestOfABatchInANewTransaction([Values] bool useAsync)
+  {
+    using var db = Open();
+    using var batch = db.CreateBatch();
+    batch.BatchCommands.Add(new ZoneTreeSqlBatchCommand { CommandText = "SELECT 1" });
+    batch.BatchCommands.Add(new ZoneTreeSqlBatchCommand { CommandText = "UPDATE jobs SET attempts=1; SELECT 2" });
+    db.NativeSession.Execute("BEGIN");
+    using var reader = batch.ExecuteReader();
+    db.NativeSession.Execute("COMMIT; BEGIN");
+    var more = useAsync ? await reader.NextResultAsync() : reader.NextResult();
+    Assert.That(more, Is.False);
+    reader.Dispose();
+    db.NativeSession.Commit();
+    Assert.That(Attempts(db), Is.Zero);
+  }
+
+  [Test]
+  public void ReaderCannotMoveAPendingWriteFromAutocommitIntoATransaction()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(PendingWrite, db);
+    using var reader = cmd.ExecuteReader();
+    using var tx = db.BeginTransaction();
+    reader.Dispose();
+    tx.Commit();
+    Assert.That(Attempts(db), Is.Zero);
+  }
+
+  [Test]
+  public void TransactionControlWithinTheCommandStillRunsInOrder()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(
+        "BEGIN; SELECT 1; UPDATE jobs SET attempts=2; COMMIT; SELECT 2; UPDATE jobs SET attempts=3", db);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.NextResult(), Is.True);
+    Assert.That(db.NativeSession.InTransaction, Is.False);
+    Assert.That(Attempts(db), Is.EqualTo(2));
+    reader.Dispose();
+    Assert.That(Attempts(db), Is.EqualTo(3));
+  }
+
+  [Test]
+  public void ClosingAnOldReaderCannotCloseAReopenedConnection()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(PendingWrite, db);
+    using var reader = cmd.ExecuteReader(System.Data.CommandBehavior.CloseConnection);
+    db.Close();
+    db.Open();
+    reader.Dispose();
+    Assert.That(db.State, Is.EqualTo(System.Data.ConnectionState.Open));
+  }
 }

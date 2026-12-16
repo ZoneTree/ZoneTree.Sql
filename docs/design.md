@@ -1403,8 +1403,15 @@ query.Reset();
 - **A failed statement ends the command,** as SQLite stops at an error: the statements after it in the
   command's text do not run, neither on the way to the next result set nor when the reader closes. The
   statements before it stand, committed in autocommit mode, or in the open transaction.
-- **Parameters:** names with the `@`, `:` and `$` prefixes, and positional `?`. The SQL type is inferred from
-  the .NET value, or taken from `DbType` when it is set.
+- **Transaction lifetime.** A command or batch with a transaction assigned must use that transaction on
+  its original connection. An automatic rollback ends the handle, so a later `Commit()` or `CommitAsync()`
+  fails. A deferred foreign-key violation leaves the transaction open for correction or rollback.
+- **Multiple results.** If the caller changes transactions or reopens the connection while reading a result,
+  `NextResult()` returns false and closing the reader discards the remaining statements. Transaction control
+  within the SQL script itself still runs in order. The async methods follow the same rules.
+- **Parameters** support names with the `@`, `:` and `$` prefixes and positional `?`. The SQL type is inferred
+  from the .NET value or taken from `DbType` when set. Each execution binds the current parameter collection.
+  An omitted scalar parameter has the value `NULL` even if an earlier execution supplied a value.
 
 **Reading values:**
 
