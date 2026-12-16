@@ -534,9 +534,10 @@ internal sealed class Binder
         plan = BindSelectCore(core, outer, query.OrderBy);
       else
       {
-        plan = BindBody(query.Body, outer);
-        if (query.OrderBy != null && query.OrderBy.Count > 0)
-          plan = BindCompoundOrderBy(plan, query.OrderBy);
+        var order = query.OrderBy is { Count: > 0 } ? new CompoundOrder(query.OrderBy) : null;
+        plan = BindBody(query.Body, outer, order);
+        if (order != null)
+          plan = BindCompoundOrderBy(plan, order);
       }
       plan = BindLimit(plan, query.Limit, query.Offset);
       return (plan, plan.Columns);
@@ -697,25 +698,24 @@ internal sealed class Binder
     return null;
   }
 
-  LogicalNode BindBody(QueryBody body, Scope outer)
+  LogicalNode BindBody(QueryBody body, Scope outer, CompoundOrder order = null)
   {
     switch (body)
     {
       case SelectCore core:
-        return BindSelectCore(core, outer, null);
+        return BindSelectCore(core, outer, null, order);
       case ValuesBody values:
         return BindValues(values.Rows, outer, null);
       case CompoundBody compound:
         {
           // Each term nests the terms before it one level deeper.
           Enter();
-          var left = BindBody(compound.Left, outer);
-          var right = BindBody(compound.Right, outer);
+          var left = BindBody(compound.Left, outer, order);
+          var right = BindBody(compound.Right, outer, order);
           --depth;
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           var keyCollations = CompoundCollations(left, right, compound.Operator != CompoundOperator.UnionAll);
-          var previous = left as LogicalSetOperation;
           var rightColumns = right.Columns;
           // Unify the column types.
           var columns = new List<OutputColumn>();
@@ -746,7 +746,7 @@ internal sealed class Binder
           return new LogicalSetOperation
           {
             Left = left, Right = right, Operator = compound.Operator, Columns = columns,
-            KeyCollations = keyCollations, RightColumns = rightColumns, Previous = previous,
+            KeyCollations = keyCollations, RightColumns = rightColumns,
           };
         }
       default:
@@ -852,25 +852,68 @@ internal sealed class Binder
     return new LogicalValues { Rows = bound, Columns = columns };
   }
 
-  LogicalNode BindCompoundOrderBy(LogicalNode plan, List<OrderingTerm> terms)
+  // Resolve each sort term in the first SELECT that can supply it. Only
+  // result positions survive the individual FROM scopes and type casts.
+  sealed class CompoundOrder(List<OrderingTerm> terms)
   {
-    var keys = new List<SortKey>();
-    foreach (var term in terms)
+    public readonly List<OrderingTerm> Terms = terms;
+    public readonly int[] Positions = new int[terms.Count];
+  }
+
+  void MatchCompoundOrder(CompoundOrder order, Scope scope, List<SelectItem> items)
+  {
+    for (var k = 0; k < order.Terms.Count; ++k)
     {
-      var index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
-      if (index < 0)
+      if (order.Positions[k] != 0)
+        continue;
+      var expr = order.Terms[k].Expression;
+      if (expr is CollateExpr collate)
+        expr = collate.Operand;
+      if (TryOrdinal(expr, out _))
+        continue;
+      if (expr is not ColumnExpr { Table: not null })
       {
-        // Other terms may name the same output positions differently. Walk
-        // back through their original columns so the leftmost match wins.
-        for (var set = plan as LogicalSetOperation; set != null; set = set.Previous)
-        {
-          var match = ResolveOrderTermAgainstOutput(term.Expression, set.RightColumns);
-          if (match >= 0)
-            index = match;
-        }
-        if (index < 0)
-          throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
+        var name = expr is ColumnExpr c ? c.Column : Text(expr);
+        for (var i = 0; i < items.Count; ++i)
+          if (string.Equals(name, items[i].Name, StringComparison.OrdinalIgnoreCase))
+          {
+            order.Positions[k] = i + 1;
+            break;
+          }
       }
+      if (order.Positions[k] != 0 || expr is not ColumnExpr column)
+        continue;
+      // A qualified name must refer to the projected source column, even
+      // when the result has an alias. Do not bind it in an enclosing query.
+      foreach (var source in scope.Columns)
+      {
+        if (!string.Equals(source.Name, column.Column, StringComparison.OrdinalIgnoreCase) ||
+            (column.Table == null ? source.MergedAway : !string.Equals(source.Table, column.Table, StringComparison.OrdinalIgnoreCase)) ||
+            (column.Schema != null && source.Temporary != CatalogSnapshot.IsTemporarySchema(column.Schema)))
+          continue;
+        var value = source.Read(column.Table != null);
+        for (var i = 0; i < items.Count; ++i)
+          if (ExprEquals(value, items[i].Expr))
+          {
+            order.Positions[k] = i + 1;
+            break;
+          }
+        break;
+      }
+    }
+  }
+
+  LogicalNode BindCompoundOrderBy(LogicalNode plan, CompoundOrder order)
+  {
+    var keys = new List<SortKey>(order.Terms.Count);
+    for (var i = 0; i < order.Terms.Count; ++i)
+    {
+      var term = order.Terms[i];
+      var index = order.Positions[i] - 1;
+      if (index < 0)
+        index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
+      if (index < 0)
+        throw ZoneTreeSqlException.Error($"{OrdinalWord(i + 1)} ORDER BY term does not match any column in the result set");
       var col = plan.Columns[index];
       var collation = col.KeyCollation ?? col.Collation;
       BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = collation };
@@ -967,13 +1010,13 @@ internal sealed class Binder
     public ColumnDef Source;
   }
 
-  LogicalNode BindSelectCore(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
+  LogicalNode BindSelectCore(SelectCore core, Scope outer, List<OrderingTerm> orderBy, CompoundOrder compoundOrder = null)
   {
     var savedWindows = namedWindows;
     namedWindows = core.Windows == null ? null : ResolveDefinitions(core.Windows);
     try
     {
-      return BindSelectCoreInner(core, outer, orderBy);
+      return BindSelectCoreInner(core, outer, orderBy, compoundOrder);
     }
     finally
     {
@@ -981,7 +1024,7 @@ internal sealed class Binder
     }
   }
 
-  LogicalNode BindSelectCoreInner(SelectCore core, Scope outer, List<OrderingTerm> orderBy)
+  LogicalNode BindSelectCoreInner(SelectCore core, Scope outer, List<OrderingTerm> orderBy, CompoundOrder compoundOrder)
   {
     var scope = new Scope(outer);
     LogicalNode input = core.From == null
@@ -1043,6 +1086,9 @@ internal sealed class Binder
         KeyCollation = CompoundKey(e),
       });
     }
+
+    if (compoundOrder != null)
+      MatchCompoundOrder(compoundOrder, scope, items);
 
     // ORDER BY terms: positions and aliases refer to the select list; anything else is an expression over FROM.
     var orderItems = new List<(int SelectIndex, BoundExpr Expr, OrderingTerm Term)>();

@@ -592,4 +592,15 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Exec("INSERT INTO r VALUES (1)");
     Assert.That(Query("SELECT * FROM l JOIN r USING(k,k)"), Is.EqualTo("1"));
   }
+
+  [Test]
+  public void CompoundOrderMatchesQualifiedInputsBeforeTheirAliasesReplaceThem()
+  {
+    Exec("CREATE TABLE a(p INTEGER,q INTEGER); CREATE TABLE b(x INTEGER,y INTEGER); " +
+         "INSERT INTO a VALUES(9,2),(1,7); INSERT INTO b VALUES(1,8),(7,2)");
+    const string sql = "SELECT p PX,q QX FROM a UNION ALL SELECT x XX,y YX FROM b ORDER BY ";
+    Assert.That(Query(sql + "b.x,QX"), Is.EqualTo("1|7\n1|8\n7|2\n9|2"));
+    Assert.That(Query(sql + "a.q,XX"), Is.EqualTo("7|2\n9|2\n1|7\n1|8"));
+    Assert.That(() => Query(sql + "a.p, b.XX"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("2nd ORDER BY term"));
+  }
 }
