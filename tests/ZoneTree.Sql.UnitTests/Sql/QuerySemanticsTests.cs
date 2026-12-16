@@ -583,4 +583,13 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query($"SELECT * FROM a {kind} JOIN (SELECT * FROM b,c) USING(k)"), Is.EqualTo("1|1"));
     Assert.That(Query("SELECT * FROM a LEFT JOIN (b,c) USING(k)"), Is.EqualTo("1|1"));
   }
+
+  [Test]
+  public void RepeatingAUsingNameMergesThatKeyOnlyOnce()
+  {
+    Exec(JoinTables);
+    Assert.That(Query("SELECT * FROM l FULL JOIN r USING(k,K) ORDER BY k"), Is.EqualTo("1\n2"));
+    Exec("INSERT INTO r VALUES (1)");
+    Assert.That(Query("SELECT * FROM l JOIN r USING(k,k)"), Is.EqualTo("1"));
+  }
 }

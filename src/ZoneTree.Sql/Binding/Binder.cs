@@ -1766,8 +1766,13 @@ internal sealed class Binder
     }
     if (usingColumns != null)
     {
-      foreach (var name in usingColumns)
+      for (var i = 0; i < usingColumns.Count; ++i)
       {
+        var name = usingColumns[i];
+        // A repeated name denotes the same merged key. Its right column
+        // is already hidden from lookup after the first occurrence.
+        if (!j.Natural && i > 0 && Repeated(usingColumns, i))
+          continue;
         var l = UsingColumn(scope, leftCount, name, kind, right: false);
         var r = UsingColumn(rightScope, rightScope.Columns.Count, name, kind, right: true);
         var lhs = l.Read(false);
@@ -1797,6 +1802,14 @@ internal sealed class Binder
     columns.AddRange(right.Columns);
     depth -= QueryLevels;
     return new LogicalJoin { Left = left, Right = right, Kind = kind, Condition = condition, Columns = columns };
+
+    static bool Repeated(List<string> names, int index)
+    {
+      for (var i = 0; i < index; ++i)
+        if (string.Equals(names[i], names[index], StringComparison.OrdinalIgnoreCase))
+          return true;
+      return false;
+    }
   }
 
   // ───────────────────────────── Expressions ─────────────────────────────
