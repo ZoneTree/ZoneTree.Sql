@@ -3356,7 +3356,14 @@ internal sealed class Binder
         if (ce.Table != null && !ce.Table.Equals(alias, StringComparison.OrdinalIgnoreCase) ||
             ce.Schema != null && CatalogSnapshot.IsTemporarySchema(ce.Schema) != table.Temporary)
           throw ZoneTreeSqlException.Error($"no such column: {Text(ce)}");
-        var column = table.FindColumn(ce.Column) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
+        var column = table.FindColumn(ce.Column);
+        if (column == null)
+        {
+          if (!table.IsRowidTable || ce.Column.ToLowerInvariant() is not ("rowid" or "oid" or "_rowid_"))
+            throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
+          ordinals[i] = table.RowidColumn >= 0 ? table.RowidColumn : table.Columns.Length;
+          continue;
+        }
         ordinals[i] = column.Ordinal;
         OnColumn?.Invoke(ce, column);
       }
@@ -3367,8 +3374,18 @@ internal sealed class Binder
           return false;
         for (var i = 0; i < ordinals.Length; ++i)
         {
-          var pos = Array.FindIndex(key, k => !k.IsExpression && k.Ordinal == ordinals[i]);
-          if (pos < 0 || Array.IndexOf(ordinals, ordinals[i], 0, i) >= 0)
+          // Only the primary key uses -1 for a hidden rowid. In an index -1 means an expression.
+          var pos = 0;
+          while (pos < key.Length)
+          {
+            var ordinal = key[pos].Ordinal;
+            if (ordinal < 0 && key == table.Key)
+              ordinal = table.Columns.Length;
+            if (ordinal == ordinals[i])
+              break;
+            ++pos;
+          }
+          if (pos == key.Length || Array.IndexOf(ordinals, ordinals[i], 0, i) >= 0)
             return false;
           var name = clause.Target[i].Collation;
           if (name != null && ParseCollation(name) != key[pos].Collation)

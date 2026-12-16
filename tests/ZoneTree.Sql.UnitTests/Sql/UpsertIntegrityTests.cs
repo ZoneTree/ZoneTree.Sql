@@ -127,4 +127,24 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
         Exec($"INSERT INTO t VALUES(1,5) ON CONFLICT({target}) DO UPDATE SET x=0"));
     Assert.That(Query("SELECT x FROM t"), Is.EqualTo("10"));
   }
+
+  [TestCase("id INTEGER PRIMARY KEY,", "rowid")]
+  [TestCase("", "oid")]
+  [TestCase("", "_rowid_")]
+  public void RowidAliasesIdentifyPrimaryKeyConflicts(string key, string target)
+  {
+    Exec($"CREATE TABLE t({key} x INTEGER UNIQUE); INSERT INTO t(rowid,x) VALUES(3,10)");
+    Assert.That(Query($"INSERT INTO t(rowid,x) VALUES(3,5) ON CONFLICT({target}) " +
+        "DO UPDATE SET x=excluded.x RETURNING rowid,x"), Is.EqualTo("3|5"));
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec($"INSERT INTO t(rowid,x) VALUES(4,5) ON CONFLICT({target}) DO NOTHING"));
+  }
+
+  [Test]
+  public void ExplicitRowidColumnStillShadowsTheHiddenKeyForConflicts()
+  {
+    Exec("CREATE TABLE t(rowid INTEGER UNIQUE); INSERT INTO t(oid,rowid) VALUES(1,10)");
+    Assert.That(Query("INSERT INTO t(oid,rowid) VALUES(2,10) ON CONFLICT(rowid) DO UPDATE SET rowid=11 " +
+        "RETURNING oid,rowid"), Is.EqualTo("1|11"));
+  }
 }
