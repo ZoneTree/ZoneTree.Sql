@@ -91,4 +91,12 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
       Exec(sql);
     Assert.That(Query("SELECT pid FROM c"), Is.EqualTo(expected));
   }
+
+  [Test]
+  public void AssignedChildIdIsCheckedAgainstTheParent()
+  {
+    Exec("CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id INTEGER PRIMARY KEY REFERENCES p(id),k INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c(k) VALUES(3)"));
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+  }
 }
