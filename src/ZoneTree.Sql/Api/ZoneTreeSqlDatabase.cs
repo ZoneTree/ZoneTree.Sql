@@ -459,12 +459,25 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   internal bool PartialIndexMatches(IndexDef index, SqlValue[] row)
   {
-    var predicate = partialIndexPredicates.GetOrAdd(index, i =>
+    var predicate = partialIndexPredicates.GetOrAdd(index, static (i, database) =>
     {
-      var binder = new Binder(catalog, null, null, false);
-      var bound = binder.BindOverTable(i.Where, i.Table, SqlType.Boolean);
+      var version = database.functions.Version;
+      var binder = new Binder(database.catalog, null, null, false);
+      var bound = binder.BindPartialIndex(i);
+      Interlocked.CompareExchange(ref i.PredicateVersion, version, -1);
       return new ExpressionCompiler(null).Compile(bound);
-    });
+    }, this);
+    // Rebinding alone cannot change membership of rows already indexed.
+    // Inspect dependencies only when the function registry changes.
+    var previous = Volatile.Read(ref index.PredicateVersion);
+    var current = functions.Version;
+    if (previous != current)
+    {
+      foreach (var node in SqlNodes.Descendants(index.Where))
+        if (node is FunctionExpr call && functions.ScalarChangedSince(call.Name, previous))
+          throw ZoneTreeSqlException.Error($"function {call.Name} changed. Drop and recreate partial index {index.Name}");
+      Volatile.Write(ref index.PredicateVersion, current);
+    }
     var types = index.Table.Columns.Select(c => c.Type).Append(SqlType.Integer).ToArray();
     var chunk = new DataChunk(types, 1);
     for (var c = 0; c < types.Length && c < row.Length; ++c)

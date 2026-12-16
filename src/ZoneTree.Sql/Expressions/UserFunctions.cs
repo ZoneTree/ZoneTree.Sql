@@ -34,7 +34,7 @@ namespace ZoneTree.Sql.Expressions
   {
     readonly object gate = new();
 
-    Dictionary<string, (int Arguments, ScalarFunction Function)> scalars = new(StringComparer.OrdinalIgnoreCase);
+    Dictionary<string, (int Arguments, ScalarFunction Function, long Version)> scalars = new(StringComparer.OrdinalIgnoreCase);
 
     Dictionary<string, (int Arguments, Func<AggregateFunction> Function)> aggregates = new(StringComparer.OrdinalIgnoreCase);
 
@@ -65,7 +65,7 @@ namespace ZoneTree.Sql.Expressions
       };
       lock (gate)
       {
-        scalars = new(scalars, StringComparer.OrdinalIgnoreCase) { [name] = (arguments, scalar) };
+        scalars = new(scalars, StringComparer.OrdinalIgnoreCase) { [name] = (arguments, scalar, version + 1) };
         Interlocked.Increment(ref version);
       }
     }
@@ -143,6 +143,9 @@ namespace ZoneTree.Sql.Expressions
     }
 
     public bool HasScalar(string name) => scalars.ContainsKey(name);
+
+    public bool ScalarChangedSince(string name, long since) =>
+        scalars.TryGetValue(name, out var entry) && entry.Version > since;
 
     public bool IsAggregate(string name, int count) =>
         aggregates.TryGetValue(name, out var entry) && (entry.Arguments < 0 || entry.Arguments == count);

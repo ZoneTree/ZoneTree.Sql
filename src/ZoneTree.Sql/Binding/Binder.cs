@@ -292,6 +292,14 @@ internal sealed class Binder
 
   public BoundExpr BindCheck(Expr expression, TableDef table) => ToCondition(BindOverTable(expression, table));
 
+  public BoundExpr BindPartialIndex(IndexDef index)
+  {
+    var predicate = BindOverTable(index.Where, index.Table, SqlType.Boolean);
+    if (BoundExprs.Any(predicate, static x => x is BoundFunction { Function.Deterministic: false }))
+      throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in partial index predicates");
+    return predicate;
+  }
+
   public SqlType[] ParameterTypesSoFar => parameterTypes[..parameterCount];
 
   /// <summary>True when the statement has a LIKE, whose case rule came from PRAGMA case_sensitive_like.</summary>

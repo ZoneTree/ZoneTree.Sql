@@ -211,6 +211,10 @@ internal sealed class IndexDef
 
   public string WhereSql { get; set; }
 
+  // Survives catalog copies. A reopened index binds after the application
+  // has had a chance to register its deterministic functions again.
+  public long PredicateVersion = -1;
+
   /// <summary>The INCLUDE columns, stored in the entry's value.</summary>
   public int[] Include { get; set; } = [];
 

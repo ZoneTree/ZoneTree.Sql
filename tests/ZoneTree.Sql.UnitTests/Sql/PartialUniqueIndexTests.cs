@@ -26,6 +26,57 @@ public sealed class PartialUniqueIndexTests
     Assert.That(s.ExecuteScalar("SELECT group_concat(id || email || active, ',') FROM (SELECT * FROM t ORDER BY id)"), Is.EqualTo("1a0,2b0,3a1,5a0"));
   }
 
+  [TestCase("")]
+  [TestCase("TEMP")]
+  public void ChangingAPredicateFunctionRequiresRebuildingTheIndex(string schema)
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    const string create = "CREATE UNIQUE INDEX ix ON t(v) WHERE active(v)>0";
+    db.CreateFunction("active", 1, Types.SqlType.Integer, _ => Types.SqlValue.Integer(0));
+    s.Execute($"CREATE {schema} TABLE t(v INTEGER); {create}; INSERT INTO t VALUES(1)");
+    db.CreateFunction("unrelated", 1, Types.SqlType.Integer, _ => Types.SqlValue.Integer(1));
+    s.Execute("INSERT INTO t VALUES(2)");
+    db.CreateFunction("ACTIVE", 1, Types.SqlType.Integer, _ => Types.SqlValue.Integer(1));
+    Assert.That(() => s.Execute("INSERT INTO t VALUES(2)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ix"));
+    s.Execute("CREATE TABLE unrelated(a INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(1)"));
+    s.Execute($"DROP INDEX ix; {create}");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(1)")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void ReopenedPartialIndexRequiresADeterministicFunction()
+  {
+    var path = Path.Combine(Path.GetTempPath(), $"partial-{Guid.NewGuid():N}.ztdb");
+    var options = new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true };
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var s = db.OpenSession())
+      {
+        db.CreateFunction("active", 1, Types.SqlType.Integer, a => a[0]);
+        s.Execute("CREATE TABLE t(v INTEGER); CREATE UNIQUE INDEX ix ON t(v) WHERE active(v)>0; INSERT INTO t VALUES(1)");
+      }
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var s = db.OpenSession())
+      {
+        db.CreateFunction("active", 1, Types.SqlType.Integer, a => a[0], deterministic: false);
+        Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(2)"));
+        db.CreateFunction("active", 1, Types.SqlType.Integer, a => a[0]);
+        s.Execute("INSERT INTO t VALUES(2)");
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(1)")).Constraint,
+            Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+      }
+    }
+    finally
+    {
+      File.Delete(path);
+    }
+  }
+
   [Test]
   public void ARowThatEntersTheConditionIsChecked()
   {

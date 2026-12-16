@@ -635,10 +635,8 @@ internal sealed class DdlExecutor
     {
       // Backfill, writes and integrity checks must all agree on membership.
       SqlNodes.RequireRowLocal(s.Where, "partial index predicates");
-      var binder = new Binder(catalog.Build(), sql, null, false);
-      var predicate = binder.BindOverTable(s.Where, table, SqlType.Boolean);
-      if (BoundExprs.Any(predicate, x => x is BoundFunction { Function.Deterministic: false }))
-        throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in partial index predicates");
+      index.PredicateVersion = database.Catalog.Functions.Version;
+      new Binder(visible ?? catalog.Build(), sql, null, false).BindPartialIndex(index);
     }
     table.Indexes.Add(index);
     catalog.Indexes[name] = index;
