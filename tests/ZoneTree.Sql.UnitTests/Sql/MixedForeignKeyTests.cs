@@ -122,6 +122,24 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
   }
 
+  [TestCase("DECIMAL", "1", "1.0")]
+  [TestCase("REAL", "0.0", "-0.0")]
+  public void DeferredChecksKeepDistinctTextFormsOfEqualNumbers(string type, string first, string second)
+  {
+    Exec($"""
+        CREATE TABLE p(k TEXT PRIMARY KEY);
+        CREATE TABLE c(k {type} REFERENCES p(k) DEFERRABLE INITIALLY DEFERRED);
+        BEGIN;
+        INSERT INTO c VALUES('{first}'),('{second}');
+        INSERT INTO p VALUES('{first}');
+        """);
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|2|p|0"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec($"INSERT INTO p VALUES('{second}'); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("CASCADE", "")]
   [TestCase("SET NULL", "NULL")]
   public void ChildActionsUseParentConversion(string action, string expected)

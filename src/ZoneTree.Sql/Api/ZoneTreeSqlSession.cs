@@ -250,7 +250,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
         return false;
       for (var i = 0; i < Values.Length; ++i)
         if (Values[i].Type != other.Values[i].Type ||
-            Expressions.Comparison.Compare(Values[i], other.Values[i], Collation.Binary) != 0)
+            Expressions.Comparison.Compare(Values[i], other.Values[i], Collation.Binary) != 0 ||
+            ForeignKeyEnforcer.DifferentNumericRepresentation(Values[i], other.Values[i]))
           return false;
       return true;
     }

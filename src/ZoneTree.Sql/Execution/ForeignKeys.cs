@@ -237,6 +237,12 @@ internal sealed class ForeignKeyEnforcer
         return $"{name} = ?{i + 1}";
       }));
 
+  // Equal numbers can refer to different TEXT keys. Preserve this distinction
+  // in both update detection and queued checks without formatting the numbers.
+  internal static bool DifferentNumericRepresentation(in SqlValue a, in SqlValue b) =>
+      a.Type == SqlType.Decimal && a.DecimalValue.Scale != b.DecimalValue.Scale ||
+      a.Type == SqlType.Real && double.IsNegative(a.Double) != double.IsNegative(b.Double);
+
   /// <summary>Checks that a child row's parents exist.</summary>
   public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null, ForeignKeyDef cascadeKey = null)
   {
@@ -252,11 +258,7 @@ internal sealed class ForeignKeyEnforcer
         if (!changed)
         {
           changed = Expressions.Comparison.Compare(previous[c], row[c], Collation.Binary) != 0;
-          // A TEXT parent distinguishes 1 from 1.0 and 0.0 from -0.0.
-          // Check representation changes without formatting either value.
-          if (!changed && !row[c].IsNull &&
-              (row[c].Type == SqlType.Decimal && previous[c].DecimalValue.Scale != row[c].DecimalValue.Scale ||
-               row[c].Type == SqlType.Real && double.IsNegative(previous[c].Double) != double.IsNegative(row[c].Double)))
+          if (!changed && !row[c].IsNull && DifferentNumericRepresentation(previous[c], row[c]))
           {
             var parent = ParentKey(child, fk);
             changed = parent.Parent.Columns[parent.Columns[i]].Type == SqlType.Text;
