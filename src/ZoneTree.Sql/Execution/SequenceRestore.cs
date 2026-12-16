@@ -33,7 +33,7 @@ internal sealed class SequenceRestore
   static TableDef ResolveTable(ZoneTreeSqlSession session, Expr expression)
   {
     var name = TableName(expression);
-    var table = session.Catalog.FindTable(name);
+    var table = session.Catalog.ForSchema("main").FindTable(name);
     if (table is not { AutoIncrement: true, Temporary: false })
       throw ZoneTreeSqlException.Error($"sqlite_sequence requires an AUTOINCREMENT table: {name}");
     return table;

@@ -226,4 +226,17 @@ public sealed class SequenceRestoreTests : SqlTestBase
         Directory.Delete(path, true);
     }
   }
+
+  [Test]
+  public void TemporaryShadowDoesNotHideOrReceiveTheMainSequence()
+  {
+    Exec(Table);
+    Exec("INSERT INTO t VALUES(41,'a'); CREATE TEMP TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT)");
+    Assert.That(Query("PRAGMA sequence_list"), Is.EqualTo("t|41"));
+    Assert.That(Query("PRAGMA temp.sequence_list"), Is.Empty);
+    Exec("BEGIN; DELETE FROM main.sqlite_sequence WHERE name='t'; " +
+         "INSERT INTO main.sqlite_sequence VALUES('t',120); COMMIT");
+    Assert.That(Query("INSERT INTO main.t DEFAULT VALUES RETURNING id"), Is.EqualTo("121"));
+    Assert.That(Query("INSERT INTO temp.t DEFAULT VALUES RETURNING id"), Is.EqualTo("1"));
+  }
 }

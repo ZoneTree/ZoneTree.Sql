@@ -331,7 +331,7 @@ internal static class Pragmas
           if (argument != null)
             throw ZoneTreeSqlException.Error("PRAGMA sequence_list takes no arguments");
           var r = new Result(("name", SqlType.Text), ("seq", SqlType.Integer));
-          foreach (var t in catalog.Tables.Values.Where(t => t.AutoIncrement && !t.Temporary).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
+          foreach (var t in (catalog.Main ?? catalog).Tables.Values.Where(t => t.AutoIncrement && !t.Temporary).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
             r.Add(SqlValue.Text(t.Name), SqlValue.Integer(session.SequenceValue(t)));
           return (r.Columns, r.Rows);
         }
