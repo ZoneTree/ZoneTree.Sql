@@ -401,7 +401,8 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   /// <summary>
   /// A column's value as a DateTime: a TIMESTAMP; a DATE at midnight; TEXT parsed as a date and
-  /// time; an INTEGER as Unix seconds. Other types throw <see cref="InvalidCastException"/>.
+  /// time with any explicit offset applied to obtain UTC; an INTEGER as Unix seconds.
+  /// Other types throw <see cref="InvalidCastException"/>.
   /// </summary>
   public override DateTime GetDateTime(int ordinal)
   {
@@ -410,10 +411,15 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     {
       SqlType.Timestamp => v.TimestampValue,
       SqlType.Date => v.DateValue.ToDateTime(TimeOnly.MinValue),
-      SqlType.Text => Expressions.Conversions.TryParseTimestamp(v.TextValue, out var d) ? d : DateTime.Parse(v.TextValue, System.Globalization.CultureInfo.InvariantCulture),
+      SqlType.Text => ParseDateTime(v.TextValue),
       SqlType.Integer => DateTime.UnixEpoch.AddSeconds(v.Int64),
       _ => throw new InvalidCastException($"cannot read {v.Type.DeclaredName()} as DateTime"),
     };
+
+    static DateTime ParseDateTime(string text) =>
+        Expressions.Conversions.TryParseTimestamp(text, out var value) ? value :
+        new DateTime(DateTimeOffset.Parse(text, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal).UtcTicks);
   }
 
   // ───────────────────────── Parts of out-of-row values ─────────────────────────

@@ -215,6 +215,22 @@ public sealed class AdoNetTests
   }
 
   [Test]
+  public void ReaderConvertsTimestampTextToUtcWithoutWrappingOutOfRangeValues()
+  {
+    using var c = Memory();
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = """
+        SELECT '0001-01-01 00:01:00+02:00', '0001-01-01T02:00:00.0000001+02:00',
+               '12/31/2024 23:30:00 -02:00'
+        """;
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    Assert.Throws<FormatException>(() => reader.GetDateTime(0));
+    Assert.That(reader.GetFieldValue<DateTimeOffset>(1), Is.EqualTo(DateTimeOffset.MinValue.AddTicks(1)));
+    Assert.That(reader.GetDateTime(2), Is.EqualTo(new DateTime(2025, 1, 1, 1, 30, 0)));
+  }
+
+  [Test]
   public void ReaderWithTypesAndResultSets()
   {
     using var c = Memory();

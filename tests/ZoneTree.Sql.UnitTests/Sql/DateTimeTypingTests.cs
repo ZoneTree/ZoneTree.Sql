@@ -38,6 +38,19 @@ public sealed class DateTimeTypingTests : SqlTestBase
   }
 
   [Test]
+  public void OffsetConversionMustStayWithinTheUtcTimestampRange()
+  {
+    Exec("""
+        CREATE TABLE t(ts TIMESTAMP);
+        INSERT INTO t VALUES('0001-01-01T02:00:00.0000001+02:00'),('9999-12-31 22:59:59.9999999-01:00');
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('2024-01-01'),('0001-01-01 00:01:00+02:00')"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(?1)", "0001-01-01T01:59:59.9999999+02:00"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST('9999-12-31T23:00:00-01:00' AS TIMESTAMP)"));
+    Assert.That(Query("SELECT ts FROM t ORDER BY ts"), Is.EqualTo("0001-01-01 00:00:00.0000001\n9999-12-31 23:59:59.9999999"));
+  }
+
+  [Test]
   public void TimestampInsertsAcceptMixedFormatsAndCheckCalendarDates()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, ts TIMESTAMP)");

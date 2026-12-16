@@ -249,7 +249,6 @@ internal static class Conversions
   public static bool TryParseTimestamp(ReadOnlySpan<char> text, out DateTime value)
   {
     text = text.Trim();
-    const DateTimeStyles styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
     // Try the usual date and timestamp formats directly before testing the full set.
     var format = text.Length switch
     {
@@ -258,12 +257,16 @@ internal static class Conversions
       >= 21 and <= 27 when text[19] == '.' => text[10] == 'T' ? "yyyy-MM-ddTHH:mm:ss.FFFFFFF" : "yyyy-MM-dd HH:mm:ss.FFFFFFF",
       _ => null
     };
-    if ((format != null && DateTime.TryParseExact(text, format, Invariant, styles, out value)) ||
-        DateTime.TryParseExact(text, TimestampFormats, Invariant, styles, out value))
+    if (format != null && DateTime.TryParseExact(text, format, Invariant, DateTimeStyles.None, out value))
+      return true;
+    // DateTime can wrap UTC underflow back into day one. DateTimeOffset
+    // validates both the local clock value and the resulting UTC instant.
+    if (DateTimeOffset.TryParseExact(text, TimestampFormats, Invariant, DateTimeStyles.AssumeUniversal, out var timestamp))
     {
-      value = DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+      value = new DateTime(timestamp.UtcTicks);
       return true;
     }
+    value = default;
     return false;
   }
 

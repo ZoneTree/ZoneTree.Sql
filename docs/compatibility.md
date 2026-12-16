@@ -87,6 +87,11 @@ Whole seconds have no fractional digits, exact milliseconds have three,
 and finer values have seven. The CLI uses the same format for display,
 CSV, JSON and SQL dumps.
 
+An explicit offset in timestamp text is applied before storage. For example,
+`'2024-01-01 01:00:00+02:00'` stores `'2023-12-31 23:00:00'`. Both the input
+and its UTC instant must fit in years 1 through 9_999. Without an offset the
+clock value is preserved.
+
 ### Choosing a type for NUMBER
 
 Bare `NUMBER` gives no precision or scale. A new session rejects it in
