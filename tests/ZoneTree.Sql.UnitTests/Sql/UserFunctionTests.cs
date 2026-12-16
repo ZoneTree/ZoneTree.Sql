@@ -76,6 +76,22 @@ public sealed class UserFunctionTests : SqlTestBase
   }
 
   [Test]
+  public void GeneratedColumnsRejectANondeterministicReplacementBeforeWriting()
+  {
+    Database.CreateFunction("f", 1, SqlType.Integer, args => args[0]);
+    Exec("CREATE TABLE items(x INTEGER, g INTEGER AS(f(x)) STORED); INSERT INTO items(x) VALUES(1)");
+    using var update = Session.Prepare("UPDATE items SET x=x+1");
+    update.Step();
+    update.Reset();
+    var calls = 0;
+    Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(++calls), deterministic: false);
+    Assert.Throws<ZoneTreeSqlException>(() => update.Step());
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO items(x) VALUES(3)"));
+    Assert.That(calls, Is.Zero);
+    Assert.That(Query("SELECT * FROM items"), Is.EqualTo("2|2"));
+  }
+
+  [Test]
   public void ReplacingAFunctionRebindsPreparedTriggerPrograms()
   {
     Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(1));

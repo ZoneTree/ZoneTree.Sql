@@ -2068,11 +2068,11 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool validate = false)
+  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null)
   {
     if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
-    var ordered = BindGenerated(catalog, table, updated, validate);
+    var ordered = BindGenerated(catalog, table, updated);
     var result = new (int, VExpr)[ordered.Length];
     for (var i = 0; i < ordered.Length; ++i)
       result[i] = (ordered[i].Ordinal, Compile(ordered[i].Value));
@@ -2081,7 +2081,7 @@ internal sealed partial class Planner
 
   // CREATE validates the same dependency order used by writes, without compiling an execution plan.
   internal static (int Ordinal, BoundExpr Value)[] BindGenerated(CatalogSnapshot catalog, TableDef table,
-      HashSet<int> updated = null, bool validate = true)
+      HashSet<int> updated = null)
   {
     var binder = new Binder(catalog, table.Sql, null, false);
     var generated = new List<(ColumnDef Column, BoundExpr Value)>();
@@ -2090,7 +2090,8 @@ internal sealed partial class Planner
       if (column.Generated == null)
         continue;
       var value = binder.BindOverTable(column.Generated, table);
-      if (validate && BoundExprs.Any(value, e => e is BoundFunction { Function.Deterministic: false }))
+      // An application can replace a function after CREATE or register it again on reopen.
+      if (BoundExprs.Any(value, static e => e is BoundFunction { Function.Deterministic: false }))
         throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in generated columns");
       generated.Add((column, value));
     }

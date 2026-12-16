@@ -601,7 +601,7 @@ internal sealed class DmlExecutor
     var column = table.Columns[^1];
     var (checks, names) = planner.CompileChecks(table);
     var generated = column.Generated == null ? null :
-        planner.CompileGenerated(table, validate: true).Where(g => g.Ordinal == column.Ordinal).ToArray();
+        planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
     using var it = tx.CreateIterator(false, 64, false);
