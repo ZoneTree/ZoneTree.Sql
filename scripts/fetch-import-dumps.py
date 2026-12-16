@@ -27,7 +27,7 @@ SAMPLES = {
     "sakila": Sample(
         "bradleygrant/sakila-sqlite3/9394b42d13888c3d3d3d56cd7e9c84fadafb71c7/sakila_master.db",
         "88c91a4a1a6b61f9d3f35904c0a173c887b25e73f20c3c2fdb073818c06f4268",
-        "dc3d817aed5bbddad25599b90dd754c5e83306b75b3e110d02a2fc7a3024910c",
+        "37d9d526b818a29f1c61ae055b3e94f6a915386a109e6a4478c1741f37ff96f1",
     ),
     "northwind": Sample(
         "jpwhite3/northwind-SQLite3/4f56e7f5906dfd23b25244c5bfe8fb5da6402efd/dist/northwind.db",
@@ -94,6 +94,8 @@ def export_sqlite(name, db, output):
         for line in process.stdout:
             if line.startswith(b"       case when cu.active=1 "):
                 line = line.replace(b"cu.active=1", b"cu.active='1'")
+            elif name == "sakila" and line.startswith(b"  description BLOB SUB_TYPE TEXT"):
+                line = line.replace(b"BLOB SUB_TYPE TEXT", b"TEXT")
             elif line.startswith(b"    gender      CHAR "):
                 line = b"    gender      CHAR     NOT NULL CHECK (gender = 'M' OR gender = 'F'),\n"
             elif line.startswith(b"    salary      NUMBER "):

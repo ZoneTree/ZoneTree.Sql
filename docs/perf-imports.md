@@ -2,11 +2,11 @@
 
 **ZoneTree.Sql imported all 3_919_015 rows in the Employees database in
 4.23 seconds** and used **32.9% less disk space** than SQLite.
-Its command-line tool, ztsql, took **23.3% less time on Employees** and
-**35.9% less time on Northwind** than sqlite3. On both databases, the
+Its command-line tool, ztsql, took **23.7% less time on Employees** and
+**36.2% less time on Northwind** than sqlite3. On both databases, the
 slowest ztsql run finished before the fastest sqlite3 run.
 
-SQLite finished the smallest dump, Sakila, 65 ms sooner and used less peak
+SQLite finished the smallest dump, Sakila, 51 ms sooner and used less peak
 memory on all three databases.
 
 [Full results](#full-results) · [Run the full suite](#run-the-full-suite) · [Query performance](perf-query.md)
@@ -17,15 +17,15 @@ We timed each command from startup through shutdown, including schema
 creation, inserts, index builds and commit. Both CLIs used WAL with
 `synchronous=NORMAL`. Each trial started with a fresh database.
 
-![Median import times in milliseconds. ztsql and sqlite3 took 189 and 124 on Sakila, 760 and 1_186 on Northwind, and 4_233 and 5_520 on Employees.](images/import-time.svg)
+![Median import times in milliseconds. ztsql and sqlite3 took 177 and 125 on Sakila, 750 and 1_176 on Northwind, and 4_229 and 5_543 on Employees.](images/import-time.svg)
 
-On Employees, that works out to **925_836 rows per second** for ztsql
-and **709_963** for sqlite3. Each dump uses a separate SQL `INSERT`
+On Employees, that works out to **926_654 rows per second** for ztsql
+and **707_076** for sqlite3. Each dump uses a separate SQL `INSERT`
 for every row and a single transaction for the whole file.
 
 ## Disk usage after shutdown
 
-The Employees database occupied **159.89 MiB** with ztsql and
+The Employees database occupied **159.91 MiB** with ztsql and
 **238.39 MiB** with sqlite3. SQLite produced smaller databases on Sakila
 and Northwind.
 
@@ -36,11 +36,11 @@ files, before reopening it. It requests no extra checkpoint or compaction.
 
 ## Memory during import
 
-On Employees, ztsql peaked at **1_341 MiB** and sqlite3 at
+On Employees, ztsql peaked at **1_288 MiB** and sqlite3 at
 **759 MiB**. Looking only at the sqlite3 process would show
-6.90 MiB and miss most of the memory Linux used to cache the files.
+6.97 MiB and miss most of the memory Linux used to cache the files.
 
-![Peak memory including file cache. ztsql used 3.77× as much as sqlite3 on Sakila, 3.60× on Northwind and 1.77× on Employees.](images/import-memory.svg)
+![Peak memory including file cache. ztsql used 4.00× as much as sqlite3 on Sakila, 3.45× on Northwind and 1.70× on Employees.](images/import-memory.svg)
 
 Linux can reclaim clean cache pages under pressure. These peaks describe
 this run and do not establish a minimum RAM requirement.
@@ -56,12 +56,12 @@ We measured elapsed time, peak memory and allocations in separate passes.
 
 | Database | CLI | Rows | Median | Fastest–slowest | Rows/s |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Sakila | ztsql | 46_273 | 189 ms | 176–197 ms | 244_754 |
-| Sakila | sqlite3 | 46_273 | 124 ms | 116–126 ms | 371_692 |
-| Northwind | ztsql | 625_890 | 760 ms | 669–826 ms | 823_766 |
-| Northwind | sqlite3 | 625_890 | 1_186 ms | 1_173–1_204 ms | 527_673 |
-| Employees | ztsql | 3_919_015 | 4_233 ms | 3_958–4_418 ms | 925_836 |
-| Employees | sqlite3 | 3_919_015 | 5_520 ms | 5_437–5_613 ms | 709_963 |
+| Sakila | ztsql | 46_273 | 177 ms | 171–190 ms | 261_998 |
+| Sakila | sqlite3 | 46_273 | 125 ms | 116–127 ms | 369_841 |
+| Northwind | ztsql | 625_890 | 750 ms | 634–784 ms | 834_127 |
+| Northwind | sqlite3 | 625_890 | 1_176 ms | 1_167–1_198 ms | 532_351 |
+| Employees | ztsql | 3_919_015 | 4_229 ms | 3_752–4_516 ms | 926_654 |
+| Employees | sqlite3 | 3_919_015 | 5_543 ms | 5_486–5_680 ms | 707_076 |
 
 </details>
 
@@ -76,7 +76,7 @@ dump and benchmark files.
 | --- | ---: | ---: | ---: | ---: |
 | Sakila | 13.34 | 5.41 | 13.30 | 5.41 |
 | Northwind | 62.11 | 23.29 | 62.07 | 23.29 |
-| Employees | 159.89 | 238.39 | 159.84 | 238.39 |
+| Employees | 159.91 | 238.39 | 159.85 | 238.39 |
 
 </details>
 
@@ -85,12 +85,12 @@ dump and benchmark files.
 
 | Database | CLI | Peak total | Peak file cache | Peak process RSS |
 | --- | --- | ---: | ---: | ---: |
-| Sakila | ztsql | 74.68 | 17.73 | 72.71 |
-| Sakila | sqlite3 | 19.83 | 15.30 | 8.07 |
-| Northwind | ztsql | 317.35 | 98.68 | 231.40 |
-| Northwind | sqlite3 | 88.23 | 83.36 | 6.76 |
-| Employees | ztsql | 1_341.04 | 511.97 | 885.71 |
-| Employees | sqlite3 | 759.23 | 741.73 | 6.90 |
+| Sakila | ztsql | 79.04 | 17.73 | 77.27 |
+| Sakila | sqlite3 | 19.78 | 15.30 | 8.07 |
+| Northwind | ztsql | 304.67 | 98.68 | 219.24 |
+| Northwind | sqlite3 | 88.24 | 83.36 | 6.66 |
+| Employees | ztsql | 1_287.59 | 437.66 | 858.30 |
+| Employees | sqlite3 | 759.23 | 741.76 | 6.97 |
 
 Linux [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
 records peak total memory for each CLI and its launchers, including file
@@ -109,9 +109,9 @@ measurements overlap and can peak at different times.
 
 | Metric | Sakila | Northwind | Employees |
 | --- | ---: | ---: | ---: |
-| ztsql cumulative managed allocations | 77.44 | 327.68 | 2_478.64 |
+| ztsql cumulative managed allocations | 71.67 | 299.68 | 2_293.23 |
 | sqlite3 cumulative native allocations | 138.41 | 1_724.98 | 2_230.89 |
-| ztsql live managed heap after close and GC | 5.49 | 2.70 | 4.86 |
+| ztsql live managed heap after close and GC | 5.50 | 2.76 | 5.04 |
 | sqlite3 peak native heap | 3.18 | 2.22 | 2.22 |
 
 Cumulative allocations include memory allocated and freed repeatedly.
@@ -210,7 +210,7 @@ during import.
 
 | Source | Preparation |
 | --- | --- |
-| [Sakila, Bradley Grant](https://github.com/bradleygrant/sakila-sqlite3) ([license](https://github.com/bradleygrant/sakila-sqlite3/blob/main/LICENSE)) | Export with `sqlite3 .dump`. Compare the text column `cu.active` with `'1'` in the `customer_list` view. |
+| [Sakila, Bradley Grant](https://github.com/bradleygrant/sakila-sqlite3) ([license](https://github.com/bradleygrant/sakila-sqlite3/blob/main/LICENSE)) | Export with `sqlite3 .dump`. Declare both film descriptions as `TEXT` in place of `BLOB SUB_TYPE TEXT`. Compare the text column `cu.active` with `'1'` in the `customer_list` view. |
 | [Northwind, JP White](https://github.com/jpwhite3/northwind-SQLite3) ([license](https://github.com/jpwhite3/northwind-SQLite3/blob/main/LICENSE)) | Export the 13 user tables and their data with Python's `sqlite3.Connection.iterdump()`. Omit the 17 views and the `sqlite_sequence` restoration block. |
 | [Employees, siara-cc](https://github.com/siara-cc/employee_db) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) | Decompress and export with `sqlite3 .dump`. Single-quote the gender literals in the `CHECK` constraint and declare `salaries.salary` as `INTEGER`. All 2_844_047 salaries are integers. The `DATE` columns are unchanged. |
 

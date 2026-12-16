@@ -18,62 +18,62 @@
   <line x1="340" x2="340" y1="153" y2="485" stroke="#2a4059" />
   <text x="340" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0×</text>
   <line x1="402" x2="402" y1="153" y2="485" stroke="#2a4059" />
-  <text x="402" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">2.4×</text>
+  <text x="402" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">2×</text>
   <line x1="464" x2="464" y1="153" y2="485" stroke="#2a4059" />
-  <text x="464" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">4.8×</text>
+  <text x="464" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">4×</text>
   <line x1="526" x2="526" y1="153" y2="485" stroke="#2a4059" />
-  <text x="526" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">7.2×</text>
+  <text x="526" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">6×</text>
   <line x1="588" x2="588" y1="153" y2="485" stroke="#2a4059" />
-  <text x="588" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">9.6×</text>
+  <text x="588" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">8×</text>
   <line x1="650" x2="650" y1="153" y2="485" stroke="#2a4059" />
-  <text x="650" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">12×</text>
+  <text x="650" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">10×</text>
   <text x="36" y="183" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O8</text>
   <text x="82" y="183" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Bank transfer</text>
-  <rect x="340" y="169" width="66.65" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="183" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">154_159</text>
-  <text x="905" y="183" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">59_695</text>
+  <rect x="340" y="169" width="97.96" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="183" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">187_113</text>
+  <text x="905" y="183" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">59_211</text>
   <rect x="929" y="160" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="183" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.58×</text>
+  <text x="975" y="183" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">3.16×</text>
   <text x="36" y="231" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O8</text>
   <text x="82" y="231" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Orders and payments</text>
-  <rect x="340" y="217" width="111.60" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">43_321</text>
-  <text x="905" y="231" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">10_019</text>
+  <rect x="340" y="217" width="118.11" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">42_017</text>
+  <text x="905" y="231" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">11_033</text>
   <rect x="929" y="208" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="231" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">4.32×</text>
+  <text x="975" y="231" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">3.81×</text>
   <text x="36" y="279" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O9</text>
   <text x="82" y="279" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Durable insert</text>
-  <rect x="340" y="265" width="213.90" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="279" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3_242</text>
-  <text x="905" y="279" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">391</text>
+  <rect x="340" y="265" width="250.48" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="279" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3_244</text>
+  <text x="905" y="279" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">402</text>
   <rect x="929" y="256" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="279" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.28×</text>
+  <text x="975" y="279" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.08×</text>
   <text x="36" y="327" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O10</text>
   <text x="82" y="327" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">95% reads, 5% writes</text>
-  <rect x="340" y="313" width="295.27" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="327" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">4_069_938</text>
-  <text x="905" y="327" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">355_929</text>
+  <rect x="340" y="313" width="213.28" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="327" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">2_508_139</text>
+  <text x="905" y="327" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">364_467</text>
   <rect x="929" y="304" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="327" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">11.43×</text>
+  <text x="975" y="327" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.88×</text>
   <text x="36" y="375" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O10</text>
   <text x="82" y="375" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">50% reads, 50% writes</text>
-  <rect x="340" y="361" width="76.98" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="375" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">518_191</text>
-  <text x="905" y="375" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">173_792</text>
+  <rect x="340" y="361" width="102.30" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="375" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">536_146</text>
+  <text x="905" y="375" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">162_279</text>
   <rect x="929" y="352" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="375" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.98×</text>
+  <text x="975" y="375" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">3.30×</text>
   <text x="36" y="423" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O11</text>
   <text x="82" y="423" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Counters, serialized</text>
-  <rect x="340" y="409" width="71.56" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="423" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">316_850</text>
-  <text x="905" y="423" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">114_189</text>
+  <rect x="340" y="409" width="73.78" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="423" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">327_963</text>
+  <text x="905" y="423" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">137_863</text>
   <rect x="929" y="400" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="423" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.77×</text>
+  <text x="975" y="423" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.38×</text>
   <text x="36" y="471" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">O11</text>
   <text x="82" y="471" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Counters, optimistic</text>
-  <rect x="340" y="457" width="74.66" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="471" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">330_067</text>
-  <text x="905" y="471" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">114_189</text>
+  <rect x="340" y="457" width="67.89" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="471" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">302_013</text>
+  <text x="905" y="471" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">137_863</text>
   <rect x="929" y="448" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="471" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.89×</text>
+  <text x="975" y="471" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">2.19×</text>
 </svg>

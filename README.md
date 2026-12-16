@@ -19,7 +19,7 @@ ACID transactions use **serializable isolation by default**.
 
 [Quick start](#quick-start) · [SQL docs](https://zonetree.dev/docs/sql/) · [Server docs](https://zonetree.dev/docs/server/) · [Benchmarks](#performance) · [SQL features](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell)
 
-[![Native throughput compared with SQLite. ZoneTree.Sql handled 5.86× as many primary key lookups, 17.27× as many individually committed inserts and 11.43× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
+[![Native throughput compared with SQLite. ZoneTree.Sql handled 7.89× as many primary key lookups, 16.67× as many individually committed inserts and 6.88× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
 
 On a 20-core machine, ZoneTree.Sql led SQLite in **32 of 33**
 [read and write comparisons](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
@@ -180,13 +180,13 @@ Linux x64. We used .NET 11 Release with Native AOT for the native API and ADO.NE
 
 ### Concurrent reads and writes
 
-With 20 readers, ZoneTree.Sql handled **14_039_028 primary key lookups per second** across a million
-profiles. A single writer committed **272_487 inserts per second** with three secondary indexes.
+With 20 readers, ZoneTree.Sql handled **18_715_727 primary key lookups per second** across a million
+profiles. A single writer committed **253_318 inserts per second** with three secondary indexes.
 Both engines used WAL with `synchronous=NORMAL`.
 
 At `synchronous=FULL`, ZoneTree.Sql lets concurrent commits share a disk sync. With 16 writers
-it committed **3_242 inserts per second** compared with SQLite’s **391**. With 16 clients transferring
-money between accounts, ZoneTree.Sql completed **154_159 transfers per second** at `NORMAL`.
+it committed **3_244 inserts per second** compared with SQLite’s **402**. With 16 clients transferring
+money between accounts, ZoneTree.Sql completed **187_113 transfers per second** at `NORMAL`.
 
 [Read and write results by API](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes) · [Concurrent transactions](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#concurrent-transactions)
 
@@ -196,11 +196,11 @@ ZoneTree.Sql had lower median latency on **all 24 warm queries**, both with prep
 and with ad hoc SQL. Results matched across **191 inputs**. Both engines used compacted databases,
 and ZoneTree.Sql used its default parallelism.
 
-[![Prepared query speedups over SQLite, from 1.3× for customer payments to 41.8× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
+[![Prepared query speedups over SQLite, from 1.3× for customer payments to 41.1× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
 
-Grouping **609_283 order lines** by product took **4.57 ms** in ZoneTree.Sql and **191.35 ms** in SQLite.
-With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **30_825_497 lookups per second**,
-13.5× SQLite’s throughput.
+Grouping **609_283 order lines** by product took **4.13 ms** in ZoneTree.Sql and **169.73 ms** in SQLite.
+With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **28_128_019 lookups per second**,
+12.1× SQLite’s throughput.
 
 [Queries, timings and allocations](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md) · [SQL import results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-imports.md)
 
@@ -208,14 +208,14 @@ With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **30_825_49
 
 ZoneTree.Sql’s vectorized engine processes rows in batches and can split joins, aggregates, sorts
 and window functions across cores. It led SQLite on **all ten analytical queries** with all 20 cores
-available. Grouping 2 million rows into ten buckets took **6.7 ms** in ZoneTree.Sql and **608.7 ms** in SQLite.
+available. Grouping 2 million rows into ten buckets took **6.7 ms** in ZoneTree.Sql and **629.9 ms** in SQLite.
 
-[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 90.1× at SF1 and 142.4× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
+[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 99.2× at SF1 and 147.4× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
 
 The TPC-H-derived workload scales from about 6 million line items at SF1 to 60 million at SF10.
-At SF1, the best times for the 22 queries add up to **897.0 ms** for ZoneTree.Sql and **80_848.2 ms**
-for SQLite. Excluding SQLite’s slowest query at each scale still gives speedups of **15.6×** and
-**32.3×**. These are project benchmarks with no official TPC-H score.
+At SF1, the best times for the 22 queries add up to **823.2 ms** for ZoneTree.Sql and **81_667.3 ms**
+for SQLite. Excluding SQLite’s slowest query at each scale still gives speedups of **17.3×** and
+**33.5×**. These are project benchmarks with no official TPC-H score.
 
 [Analytics](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics) · [All 22 queries at both scales](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#tpc-h-derived-queries) · [Reproduce the results](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reproducing-the-results)
 

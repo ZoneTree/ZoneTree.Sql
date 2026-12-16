@@ -625,6 +625,11 @@ sealed partial class Shell
   /// </summary>
   void Dump(string table)
   {
+    static string DumpLiteral(in SqlValue value) =>
+        value is { Type: SqlType.Text, IsNull: false } && Expressions.UnicodeLiterals.NeedsEscapes(value.Span)
+            ? Encoding.UTF8.GetString(Expressions.UnicodeLiterals.Quote(value.Span))
+            : ValueFormat.Literal(value);
+
     var rows = SchemaRows();
     var tables = rows.Where(r => r[0] == "table" && (table == null || r[1].Equals(table, StringComparison.OrdinalIgnoreCase))).ToList();
     if (table != null && tables.Count == 0)
@@ -662,9 +667,7 @@ sealed partial class Shell
         {
           if (c > 0)
             line.Append(", ");
-          var value = statement.GetValue(c);
-          line.Append(value is { Type: SqlType.Text, IsNull: false }
-              ? Expressions.UnicodeLiterals.Quote(value.TextValue) : ValueFormat.Literal(value));
+          line.Append(DumpLiteral(statement.GetValue(c)));
         }
         line.Append(");");
         sb.Append(Sql(line.ToString())).Append('\n');
@@ -677,10 +680,10 @@ sealed partial class Shell
     {
       while (sequences.Step())
       {
-        var name = sequences.GetValue(0).TextValue;
-        if (!names.Contains(name))
+        var name = sequences.GetValue(0);
+        if (!names.Contains(name.TextValue))
           continue;
-        var literal = Expressions.UnicodeLiterals.Quote(name);
+        var literal = DumpLiteral(name);
         var value = sequences.GetValue(1).Int64.ToString(CultureInfo.InvariantCulture);
         sb.Append(Sql($"DELETE FROM sqlite_sequence WHERE name = {literal};")).Append('\n');
         sb.Append(Sql($"INSERT INTO sqlite_sequence VALUES({literal},{value});")).Append('\n');

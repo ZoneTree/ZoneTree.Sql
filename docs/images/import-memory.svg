@@ -31,26 +31,26 @@
   <text x="623" y="140" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">1_500</text>
   <text x="36" y="183" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Sakila</text>
   <text x="36" y="205" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">46_273 rows</text>
-  <rect x="225" y="169" width="19.81" height="13" rx="4" fill="#53e5c1" />
-  <rect x="225" y="188" width="5.26" height="13" rx="4" fill="#ffba76" />
-  <text x="747" y="192" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">74.68</text>
-  <text x="864" y="192" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">19.83</text>
+  <rect x="225" y="169" width="20.97" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="188" width="5.25" height="13" rx="4" fill="#ffba76" />
+  <text x="747" y="192" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">79.04</text>
+  <text x="864" y="192" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">19.78</text>
   <rect x="895" y="166" width="120.00" height="38" rx="9" fill="#1c364b" />
-  <text x="955" y="192" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+276.5%</text>
+  <text x="955" y="192" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+299.6%</text>
   <text x="36" y="255" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Northwind</text>
   <text x="36" y="277" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">625_890 rows</text>
-  <rect x="225" y="241" width="84.20" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="241" width="80.84" height="13" rx="4" fill="#53e5c1" />
   <rect x="225" y="260" width="23.41" height="13" rx="4" fill="#ffba76" />
-  <text x="747" y="264" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">317.35</text>
-  <text x="864" y="264" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">88.23</text>
+  <text x="747" y="264" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">304.67</text>
+  <text x="864" y="264" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">88.24</text>
   <rect x="895" y="238" width="120.00" height="38" rx="9" fill="#1c364b" />
-  <text x="955" y="264" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+259.7%</text>
+  <text x="955" y="264" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+245.3%</text>
   <text x="36" y="327" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="start">Employees</text>
   <text x="36" y="349" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">3_919_015 rows</text>
-  <rect x="225" y="313" width="355.82" height="13" rx="4" fill="#53e5c1" />
+  <rect x="225" y="313" width="341.64" height="13" rx="4" fill="#53e5c1" />
   <rect x="225" y="332" width="201.45" height="13" rx="4" fill="#ffba76" />
-  <text x="747" y="336" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">1_341.04</text>
+  <text x="747" y="336" fill="#53e5c1" font-size="20" font-weight="600" text-anchor="end">1_287.59</text>
   <text x="864" y="336" fill="#ffba76" font-size="20" font-weight="600" text-anchor="end">759.23</text>
   <rect x="895" y="310" width="120.00" height="38" rx="9" fill="#1c364b" />
-  <text x="955" y="336" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+76.6%</text>
+  <text x="955" y="336" fill="#f4f8ff" font-size="19" font-weight="700" text-anchor="middle">+69.6%</text>
 </svg>
