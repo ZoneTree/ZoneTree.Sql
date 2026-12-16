@@ -343,11 +343,11 @@ internal static class Functions
     {
       var bytes = a[0].Span;
       if (bytes.IsEmpty)
-        return SqlValue.Text(Array.Empty<byte>()); // SQLite returns empty text even for NULL.
+        return SqlValue.Text(Array.Empty<byte>());
       var utf8 = GC.AllocateUninitializedArray<byte>(BlobLength(2L * bytes.Length));
       Convert.TryToHexString(bytes, utf8, out var written);
       return SqlValue.Text(utf8, 0, written);
-    }, propagatesNull: false));
+    }));
 
     Register("unhex", 1, 2, t => Make("unhex", SqlType.Blob, t.Length == 1 ? [SqlType.Text] : [SqlType.Text, SqlType.Text], static (a, _) =>
     {

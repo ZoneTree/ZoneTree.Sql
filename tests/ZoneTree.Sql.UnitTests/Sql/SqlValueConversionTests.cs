@@ -90,10 +90,10 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
-  public void HexReturnsEmptyTextForNullAndEncodesAllBytes()
+  public void HexDistinguishesNullFromEmptyAndEncodesAllBytes()
   {
-    Assert.That(Query("SELECT typeof(hex(NULL)), quote(hex(NULL)), hex('€')"), Is.EqualTo("text|''|E282AC"));
+    Assert.That(Query("SELECT typeof(hex(NULL)), quote(hex(NULL)), hex('€')"), Is.EqualTo("null|NULL|E282AC"));
     Exec("CREATE TABLE b(v BLOB); INSERT INTO b VALUES(X'00FF'), (NULL), (X'')");
-    Assert.That(Query("SELECT quote(hex(v)) FROM b ORDER BY rowid"), Is.EqualTo("'00FF'\n''\n''"));
+    Assert.That(Query("SELECT quote(hex(v)) FROM b ORDER BY rowid"), Is.EqualTo("'00FF'\nNULL\n''"));
   }
 }

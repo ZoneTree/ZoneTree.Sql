@@ -621,7 +621,7 @@ public sealed class OutOfRowTests : SqlTestBase
   public void BinaryConcatenationPreservesBytesAndType()
   {
     Exec("CREATE TABLE b(v BLOB); INSERT INTO b VALUES(X'FF00'), (NULL)");
-    Assert.That(Query("SELECT typeof(v || X'41'), length(v || X'41'), CASE WHEN v IS NOT NULL THEN hex(v || X'41') END FROM b ORDER BY rowid"),
+    Assert.That(Query("SELECT typeof(v || X'41'), length(v || X'41'), hex(v || X'41') FROM b ORDER BY rowid"),
         Is.EqualTo("blob|3|FF0041\nnull|NULL|NULL"));
     Assert.That(Query("SELECT typeof(X'FF' || X'00'), typeof(X'41' || 'z')"), Is.EqualTo("blob|text"));
     using var read = Session.Prepare("SELECT ?1 || ?2");
