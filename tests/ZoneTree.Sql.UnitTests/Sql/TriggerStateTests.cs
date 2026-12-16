@@ -58,4 +58,16 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT changes(),total_changes(),x FROM t"), Is.EqualTo("1|3|12"));
     Assert.That(Query("SELECT count(*) FROM log"), Is.EqualTo("2"));
   }
+
+  [TestCase("BEFORE")]
+  [TestCase("AFTER")]
+  public void WhenSubqueriesObservePreviousFiringsInTheSameStatement(string time)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); CREATE TABLE log(n INTEGER); " +
+         $"CREATE TRIGGER ti {time} INSERT ON t WHEN NOT EXISTS (SELECT 1 FROM log) " +
+         "BEGIN INSERT INTO log VALUES(new.id); END; INSERT INTO t VALUES(1),(2),(3)");
+    Assert.That(Query("SELECT n FROM log"), Is.EqualTo("1"));
+    Exec("DELETE FROM log; INSERT INTO t VALUES(4),(5)");
+    Assert.That(Query("SELECT n FROM log"), Is.EqualTo("4"));
+  }
 }

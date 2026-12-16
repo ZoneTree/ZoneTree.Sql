@@ -138,6 +138,7 @@ internal sealed class DmlExecutor
   {
     public TriggerDef Definition;
     public VExpr When;
+    public bool WhenHasSubquery;
     public ExecutablePlan[] Steps;
     public DmlExecutor Nested;
     public DataChunk Row;
@@ -209,7 +210,9 @@ internal sealed class DmlExecutor
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table);
-      program.When = planner.Compile(binder.BindStandaloneOuter(trigger.When));
+      var predicate = binder.BindStandaloneOuter(trigger.When);
+      program.WhenHasSubquery = Binding.BoundExprs.Any(predicate, static e => e is Binding.BoundSubquery);
+      program.When = planner.Compile(predicate);
     }
     program.Steps = trigger.Body.Select(step =>
     {
@@ -289,6 +292,9 @@ internal sealed class DmlExecutor
       {
         if (program.When != null)
         {
+          // An earlier firing can change the tables read by an uncorrelated WHEN.
+          if (program.WhenHasSubquery)
+            context.ExecutionId = database.NextExecutionId();
           var v = program.When.Evaluate(DataChunk.OneRow, context);
           if (v.IsNull(0) || v.I64[0] == 0)
             continue;
