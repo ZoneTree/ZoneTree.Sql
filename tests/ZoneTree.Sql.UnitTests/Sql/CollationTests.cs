@@ -249,4 +249,17 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM (SELECT x FROM (SELECT 'A' x) UNION SELECT 'a' COLLATE NOCASE)"), Is.EqualTo("2"));
     Assert.That(Query("SELECT count(*) FROM (SELECT 'A' COLLATE BINARY UNION SELECT n FROM c)"), Is.EqualTo("2"));
   }
+
+  [Test]
+  public void RecursiveUnionUsesTheCompoundKeyToStopAtEquivalentRows()
+  {
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 'A' COLLATE NOCASE UNION SELECT 'a' FROM c) SELECT x FROM c"),
+        Is.EqualTo("A"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 'A' UNION SELECT 'a' COLLATE NOCASE FROM c) SELECT x FROM c"),
+        Is.EqualTo("A"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 'A' COLLATE BINARY UNION SELECT 'a' COLLATE NOCASE FROM c) SELECT x FROM c ORDER BY x"),
+        Is.EqualTo("A\na"));
+    Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'a' FROM c LIMIT 3) SELECT count(*) FROM c"),
+        Is.EqualTo("3"));
+  }
 }

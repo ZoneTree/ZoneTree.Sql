@@ -194,8 +194,8 @@ internal sealed class CteDefinition
 
   public bool Recursive { get; set; }
 
-  /// <summary>UNION (true) or UNION ALL (false) between the parts of a recursive CTE.</summary>
-  public bool RecursiveDistinct { get; set; }
+  /// <summary>Duplicate keys for recursive UNION. UNION ALL needs no set.</summary>
+  public Collation[] RecursiveCollations { get; set; }
 
   /// <summary>
   /// A recursive CTE's LIMIT and OFFSET, INTEGER, or null: the rows it adds to its result at most, after it

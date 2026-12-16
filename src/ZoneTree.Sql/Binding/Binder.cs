@@ -590,10 +590,11 @@ internal sealed class Binder
       definition.Columns = typed;
       definition.Initial = CastColumns(initial, typed);
       definition.Recursive = true;
-      definition.RecursiveDistinct = compoundBody.Operator == CompoundOperator.Union;
       var recursive = BindBody(compoundBody.Right, outer);
       if (recursive.Columns.Count != definition.Columns.Count)
         throw ZoneTreeSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
+      if (compoundBody.Operator == CompoundOperator.Union)
+        definition.RecursiveCollations = CompoundCollations(initial, recursive, compare: true);
       for (var i = 0; i < typed.Count; ++i)
       {
         var type = typed[i].Type;

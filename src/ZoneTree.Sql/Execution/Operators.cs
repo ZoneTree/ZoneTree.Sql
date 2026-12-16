@@ -2363,7 +2363,7 @@ internal sealed class RecursiveCteOp : Operator
 
   bool initialDone;
 
-  int[] groups = new int[DataChunk.DefaultCapacity];
+  int[] groups = [];
 
   DataChunk output;
 
@@ -2387,8 +2387,11 @@ internal sealed class RecursiveCteOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    seen ??= new GroupTable(Types, Types.Select(_ => Collation.Binary).ToArray());
-    seen.Clear();
+    if (cte.RecursiveCollations != null)
+    {
+      seen ??= new GroupTable(Types, cte.RecursiveCollations);
+      seen.Clear();
+    }
     produced = new ColumnStore(Types);
     context.WorkingTables[cte] = new ColumnStore(Types);
     remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
@@ -2413,20 +2416,21 @@ internal sealed class RecursiveCteOp : Operator
       return;
     var rowBytes = MemoryEstimate.RowBytes(Types);
     var bytes = MemoryEstimate.Rows(step.Columns, 0, step.Count, rowBytes, MemoryEstimate.HasBytes(Types));
-    var seenBytes = (seen.Count - seenBefore) * (rowBytes + 56) + MemoryEstimate.VariableBytes(seen.Keys.Columns, seenBefore, seen.Count - seenBefore);
+    var seenBytes = seen == null ? 0 : (seen.Count - seenBefore) * (rowBytes + 56) +
+        MemoryEstimate.VariableBytes(seen.Keys.Columns, seenBefore, seen.Count - seenBefore);
     held.Grow(memory, held.Held - stepBytes + bytes + seenBytes);
     stepBytes = bytes;
   }
 
   void Add(DataChunk chunk, ColumnStore target)
   {
-    if (!cte.RecursiveDistinct)
+    if (seen == null)
     {
       target.Append(chunk);
       return;
     }
     if (groups.Length < chunk.Count)
-      groups = new int[chunk.Count];
+      groups = new int[Math.Max(DataChunk.DefaultCapacity, chunk.Count)];
     var before = seen.Count;
     seen.Assign(chunk.Columns, chunk.Count, groups);
     var nextNew = before;
@@ -2460,7 +2464,7 @@ internal sealed class RecursiveCteOp : Operator
         return null;
       context.CheckCancellation();
       var step = new ColumnStore(Types);
-      var seenBefore = seen.Count;
+      var seenBefore = seen?.Count ?? 0;
       if (!initialDone)
       {
         DataChunk chunk;
