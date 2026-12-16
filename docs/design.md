@@ -652,7 +652,8 @@ cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
   applies at once.
 - **Every other pragma** reads, sets the session's own settings (`synchronous`, `foreign_keys`,
   `defer_foreign_keys`, `case_sensitive_like`, `busy_timeout`, `query_only = 1`), or is accepted for
-  compatibility and changes nothing (`user_version`, `cache_size`, `journal_mode` and the like): allowed.
+  compatibility and changes nothing (`cache_size`, `journal_mode` and the like). The metadata pragmas
+  `user_version`, `application_id` and `schema_version` return zero and reject writes in every session.
 - **When:** a refused statement fails at `Prepare`, and again when it runs, so a statement prepared before
   the restrictions were set, or kept in the session's cache, is refused too. Only `PRAGMA` and `VACUUM` are
   checked, so an unrestricted session, and every other statement, pays no more than a null check.

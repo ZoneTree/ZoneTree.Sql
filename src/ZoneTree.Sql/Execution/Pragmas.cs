@@ -86,9 +86,8 @@ internal static class Pragmas
   /// restricted read-only session (query_only = 0), and a memory limit or degree of parallelism past
   /// a cap (query_memory_limit, threads). The other pragmas read, set only the session's own settings (synchronous,
   /// foreign_keys, defer_foreign_keys, case_sensitive_like, number_type, busy_timeout), or are accepted for
-  /// compatibility and change nothing (user_version, application_id, cache_size, journal_mode and the
-  /// like); none reads or writes a file. An argument that does not parse is left to fail when the
-  /// pragma runs.
+  /// compatibility and change nothing (cache_size, journal_mode and the like). None reads or writes
+  /// a file. Invalid arguments and writes to read-only metadata fail when the pragma runs.
   /// </summary>
   public static void Authorize(ZoneTreeSqlRestrictions restrictions, PragmaStatement pragma)
   {
@@ -458,7 +457,7 @@ internal static class Pragmas
       case "schema_version":
         {
           if (argument != null)
-            return ([], null);
+            throw ZoneTreeSqlException.Error($"PRAGMA {name} is read-only. ZoneTree.Sql does not store this metadata.");
           var r = new Result((name, SqlType.Integer));
           r.Add(SqlValue.Integer(0));
           return (r.Columns, r.Rows);

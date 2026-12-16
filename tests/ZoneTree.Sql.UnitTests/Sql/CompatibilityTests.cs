@@ -4,6 +4,16 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 
 public sealed class CompatibilityTests : SqlTestBase
 {
+  [TestCase("user_version")]
+  [TestCase("application_id")]
+  [TestCase("schema_version")]
+  public void UnsupportedMetadataWritesFailExplicitly(string name)
+  {
+    Assert.That(() => Exec($"PRAGMA {name}=9"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains(name));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"PRAGMA main.{name}(9)"));
+    Assert.That(Query($"PRAGMA {name}"), Is.EqualTo("0"));
+  }
+
   [Test]
   public void AliasesWorkInDeclarationsAndCasts()
   {

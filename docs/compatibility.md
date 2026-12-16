@@ -304,6 +304,13 @@ INSERT INTO orders(description) VALUES('next') RETURNING id; -- 901 in this sess
   because ZoneTree.Sql reserves IDs in blocks. Exhausting the signed
   64-bit range raises `Full`.
 
+## Migration metadata
+
+`PRAGMA user_version`, `PRAGMA application_id` and `PRAGMA schema_version`
+return zero for compatibility. Assignments fail because ZoneTree.Sql does
+not persist those fields. Track migrations in an application table and
+update it in the same transaction as the schema change.
+
 ## What still needs review
 
 The source must use SQL syntax and values ZoneTree.Sql can bind. Quote text

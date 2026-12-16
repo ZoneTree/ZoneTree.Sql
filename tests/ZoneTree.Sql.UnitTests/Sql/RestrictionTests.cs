@@ -86,7 +86,7 @@ public sealed class RestrictionTests : SqlTestBase
       "PRAGMA busy_timeout = 2000", "PRAGMA query_only = 1", "PRAGMA query_only = 0", "PRAGMA query_memory_limit = 4096", "PRAGMA threads = 1",
       "PRAGMA table_info(t)", "PRAGMA table_xinfo(t)", "PRAGMA index_list(t)", "PRAGMA index_info(t_v)", "PRAGMA foreign_key_list(t)",
       "PRAGMA foreign_key_check", "PRAGMA table_list", "PRAGMA integrity_check", "PRAGMA quick_check", "PRAGMA journal_mode",
-      "PRAGMA encoding", "PRAGMA user_version", "PRAGMA user_version = 3", "PRAGMA cache_size = 100", "PRAGMA temp_store = MEMORY",
+      "PRAGMA encoding", "PRAGMA user_version", "PRAGMA cache_size = 100", "PRAGMA temp_store = MEMORY",
       "PRAGMA write_concurrency", "PRAGMA query_memory_limit", "PRAGMA threads", "PRAGMA synchronous",
     })
     {
