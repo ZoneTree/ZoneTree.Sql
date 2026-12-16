@@ -435,15 +435,14 @@ internal sealed class ForeignKeyEnforcer
     context.NewExecution(database.NextExecutionId());
     try
     {
-      switch (plan)
+      var result = plan switch
       {
-        case UpdatePlan u:
-          nested.Update(u, context);
-          break;
-        case DeletePlan d:
-          nested.Delete(d, context);
-          break;
-      }
+        UpdatePlan u => nested.Update(u, context),
+        DeletePlan d => nested.Delete(d, context),
+        _ => throw new InvalidOperationException(),
+      };
+      // Nested actions may themselves have advanced the counter.
+      context.Session.TotalChanges += result.Changes;
     }
     finally
     {

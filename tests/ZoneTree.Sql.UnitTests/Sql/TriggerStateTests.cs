@@ -27,4 +27,35 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("3\n3\n2"));
     Assert.That(Query("SELECT changes()"), Is.EqualTo("1"));
   }
+
+  [Test]
+  public void TotalCountsTriggerStepsAndCascadeWritesButChangesOnlyCountsDirectRows()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); CREATE TABLE child(k INTEGER REFERENCES t ON DELETE CASCADE); " +
+         "CREATE TABLE log(n INTEGER); CREATE TRIGGER cd AFTER DELETE ON child BEGIN INSERT INTO log VALUES(OLD.k); END; " +
+         "INSERT INTO t VALUES(1); INSERT INTO child VALUES(1),(1)");
+    Assert.That(Exec("DELETE FROM t"), Is.EqualTo(1));
+    Assert.That(Query("SELECT changes(),total_changes()"), Is.EqualTo("1|8"));
+  }
+
+  [Test]
+  public void RetryDoesNotDoubleCountDiscardedTriggerWrites()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,1); " +
+         "CREATE TABLE log(n INTEGER); CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN INSERT INTO log VALUES(NEW.x); END");
+    using var other = Database.OpenSession();
+    var first = true;
+    Database.CreateFunction("interfere", 1, Types.SqlType.Integer, args =>
+    {
+      if (first)
+      {
+        first = false;
+        other.Execute("UPDATE t SET x=x+10 WHERE id=1");
+      }
+      return args[0];
+    }, deterministic: false);
+    Exec("UPDATE t SET x=interfere(x)+1 WHERE id=1");
+    Assert.That(Query("SELECT changes(),total_changes(),x FROM t"), Is.EqualTo("1|3|12"));
+    Assert.That(Query("SELECT count(*) FROM log"), Is.EqualTo("2"));
+  }
 }

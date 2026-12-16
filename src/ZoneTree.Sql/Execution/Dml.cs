@@ -332,7 +332,7 @@ internal sealed class DmlExecutor
         {
           q.Root.Close();
         }
-        break;
+        return;
       case InsertPlan i:
         context.Session.Changes = nested.Insert(i, context).Changes;
         break;
@@ -342,7 +342,10 @@ internal sealed class DmlExecutor
       case DeletePlan d:
         context.Session.Changes = nested.Delete(d, context).Changes;
         break;
+      default:
+        throw new InvalidOperationException();
     }
+    context.Session.TotalChanges += context.Session.Changes;
   }
 
   TableWriter Writer(TableDef table)
