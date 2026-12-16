@@ -481,9 +481,14 @@ internal sealed class Binder
 
   void PushCtes(WithClause with, Scope outer)
   {
-    cteScopes.Add(new Dictionary<string, CteDefinition>(StringComparer.OrdinalIgnoreCase));
+    var scope = new Dictionary<string, CteDefinition>(with.Tables.Count, StringComparer.OrdinalIgnoreCase);
+    cteScopes.Add(scope);
     foreach (var cte in with.Tables)
+    {
+      if (scope.ContainsKey(cte.Name))
+        throw ZoneTreeSqlException.Error($"duplicate WITH table name: {cte.Name}");
       BindCte(cte, with.Recursive, outer);
+    }
   }
 
   void BindCte(CommonTableExpression cte, bool recursiveAllowed, Scope outer)

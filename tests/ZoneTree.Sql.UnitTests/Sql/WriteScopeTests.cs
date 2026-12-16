@@ -72,4 +72,16 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
          "UPDATE v SET a=u.y FROM u ORDER BY y LIMIT 2");
     Assert.That(Query("SELECT n FROM log"), Is.EqualTo("10\n10"));
   }
+
+  [Test]
+  public void DuplicateCteCannotRedirectAWriteButNestedScopeCanShadow()
+  {
+    Exec(Setup);
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("WITH u AS (SELECT 1 AS k), U AS (SELECT 2 AS k) DELETE FROM t WHERE id IN (SELECT k FROM u)"));
+    Assert.That(error.Message, Does.Contain("duplicate WITH"));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("3"));
+    Assert.That(Query("WITH u AS (SELECT 1 AS k) SELECT k,(WITH u AS (SELECT 2 AS k) SELECT k FROM u) FROM u"),
+        Is.EqualTo("1|2"));
+  }
 }
