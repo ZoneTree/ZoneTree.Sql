@@ -515,7 +515,8 @@ internal sealed class ForeignKeyEnforcer
       var column = child.Columns[fk.Columns[i]];
       if (value.Type == column.Type)
         args[n + i] = value;
-      else if (!Expressions.Conversions.TryConvertImplicit(value, column.Type, out args[n + i]))
+      else if (!Expressions.Conversions.TryConvertImplicit(value, column.Type, out args[n + i]) ||
+          !value.IsNull && args[n + i].IsNull)
       {
         // Only a matching child needs the assignment. Avoid an extra
         // lookup when the new key can be stored.

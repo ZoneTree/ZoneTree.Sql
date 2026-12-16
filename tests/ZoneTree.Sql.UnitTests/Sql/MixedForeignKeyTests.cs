@@ -232,6 +232,24 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [Test]
+  public void CascadeCannotClearAReferenceWhenTheNewParentKeyIsNotNull()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY, k TEXT UNIQUE);
+        CREATE TABLE c(k REAL REFERENCES p(k) ON UPDATE CASCADE);
+        INSERT INTO p VALUES(1,'1.0'),(2,'2.0');
+        INSERT INTO c VALUES(1);
+        UPDATE p SET k='NaN' WHERE id=2;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE p SET k='nan' WHERE id=1")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT k FROM p ORDER BY id"), Is.EqualTo("1.0\nNaN"));
+    Assert.That(Query("SELECT count(*) FROM c WHERE k=1"), Is.EqualTo("1"));
+    Exec("UPDATE p SET k=NULL WHERE id=1");
+    Assert.That(Query("SELECT k FROM c"), Is.EqualTo("NULL"));
+  }
+
   [TestCase("TEXT", "INTEGER", "'1'", "'01'")]
   [TestCase("DECIMAL(10,3)", "DECIMAL(10,2)", "1", "1.001")]
   public void CascadeCannotLeaveTheOldKeyAfterChildConversion(string parent, string child, string original, string next)
