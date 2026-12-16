@@ -85,6 +85,25 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Exec("DELETE FROM c; COMMIT");
   }
 
+  [TestCase("DECIMAL", "1", "1.0")]
+  [TestCase("REAL", "0.0", "-0.0")]
+  public void NumericUpdateCannotOrphanATextReference(string type, string original, string next)
+  {
+    Exec($"""
+        CREATE TABLE p(k TEXT PRIMARY KEY);
+        INSERT INTO p VALUES('{original}');
+        CREATE TABLE c(k {type} REFERENCES p(k) ON DELETE CASCADE);
+        INSERT INTO c VALUES('{original}');
+        """);
+    var update = $"UPDATE c SET k='{next}'";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(update)).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("SELECT CAST(k AS TEXT) FROM c"), Is.EqualTo(original));
+    Exec($"INSERT INTO p VALUES('{next}'); {update}; DELETE FROM p WHERE k='{original}'");
+    Assert.That(Query("SELECT CAST(k AS TEXT) FROM c"), Is.EqualTo(next));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("CASCADE", "")]
   [TestCase("SET NULL", "NULL")]
   public void ChildActionsUseParentConversion(string action, string expected)

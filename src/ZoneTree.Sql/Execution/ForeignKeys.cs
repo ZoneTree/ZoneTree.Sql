@@ -242,10 +242,22 @@ internal sealed class ForeignKeyEnforcer
       // leaves the stored child value unchanged. Always check that key.
       var changed = previous == null || fk == cascadeKey;
       var hasNull = false;
-      foreach (var c in fk.Columns)
+      for (var i = 0; i < fk.Columns.Length; ++i)
       {
-        if (!changed && Expressions.Comparison.Compare(previous[c], row[c], Collation.Binary) != 0)
-          changed = true;
+        var c = fk.Columns[i];
+        if (!changed)
+        {
+          changed = Expressions.Comparison.Compare(previous[c], row[c], Collation.Binary) != 0;
+          // A TEXT parent distinguishes 1 from 1.0 and 0.0 from -0.0.
+          // Check representation changes without formatting either value.
+          if (!changed && !row[c].IsNull &&
+              (row[c].Type == SqlType.Decimal && previous[c].DecimalValue.Scale != row[c].DecimalValue.Scale ||
+               row[c].Type == SqlType.Real && double.IsNegative(previous[c].Double) != double.IsNegative(row[c].Double)))
+          {
+            var parent = ParentKey(child, fk);
+            changed = parent.Parent.Columns[parent.Columns[i]].Type == SqlType.Text;
+          }
+        }
         hasNull |= row[c].IsNull;
         if (changed && hasNull)
           break;
