@@ -102,6 +102,8 @@ internal sealed class InsertPlan : ExecutablePlan
 internal sealed class UpsertPlan
 {
   public VirtualColumns OldVirtuals { get; init; }
+  public VirtualRowPair WhereVirtuals { get; init; }
+  public VirtualRowPair SetVirtuals { get; init; }
 
   public IndexDef TargetIndex { get; init; }
 
@@ -2191,7 +2193,7 @@ internal sealed partial class Planner
 
   // Which computed values must be present in a row being written? Trigger
   // programs are compiled separately and can inspect the complete NEW row.
-  internal bool[] WriteColumns(TableDef table, BoundUpsert[] upserts = null)
+  internal bool[] WriteColumns(TableDef table)
   {
     if (!table.HasVirtualColumns || catalog.TriggersOf(table.ObjectId).Length != 0)
       return null;
@@ -2206,21 +2208,6 @@ internal sealed partial class Planner
       foreach (var node in SqlNodes.Descendants(check.Expression))
         if (node is ColumnExpr c && table.FindColumn(c.Column) is { } column)
           required[column.Ordinal] = true;
-    if (upserts != null)
-    {
-      var read = new HashSet<int>();
-      foreach (var clause in upserts)
-      {
-        if (clause.DoNothing)
-          continue;
-        ColumnsWithOuter(clause.Where, read);
-        foreach (var set in clause.Sets)
-          ColumnsWithOuter(set.Value, read);
-      }
-      // An upsert's excluded row follows the existing row.
-      foreach (var i in read)
-        required[i % required.Length] = true;
-    }
     return required;
   }
 
@@ -2245,19 +2232,17 @@ internal sealed partial class Planner
       return null;
     // RETURNING sees only the final row. An old value or a rejected insert
     // candidate may not even have a valid result for the same expression.
-    bool[] extra = null;
+    VirtualColumns extra = null;
     if (required != null)
     {
       var read = new HashSet<int>();
       foreach (var e in returning.Expressions)
         ColumnsWithOuter(e, read);
-      foreach (var i in read)
-        if (i < table.ColumnCount && table.Columns[i].IsVirtual && !required[i])
-          (extra ??= new bool[required.Length])[i] = true;
+      extra = VirtualColumns.Additional(table, catalog, read, required);
     }
     return new ReturningPlan
     {
-      Virtuals = extra == null ? null : VirtualColumns.ForRead(table, catalog, extra),
+      Virtuals = extra,
       Expressions = returning.Expressions.Select(Compile).ToArray(),
       Columns = returning.Columns,
       ReadsTarget = returning.ReadsTarget,
@@ -2291,19 +2276,32 @@ internal sealed partial class Planner
   {
     Require(i.Source, AllColumns(i.Source));
     var (checks, names) = CompileChecks(i.Table);
-    var required = WriteColumns(i.Table, i.Upserts);
+    var required = WriteColumns(i.Table);
     var generated = CompileGenerated(i.Table, required: required);
     var returning = BuildReturning(i.Returning, i.Table, required);
     var upserts = i.Upserts == null ? null : new UpsertPlan[i.Upserts.Length];
     for (var n = 0; n < (upserts?.Length ?? 0); ++n)
     {
       var clause = i.Upserts[n];
+      VirtualRowPair whereInputs = null, setInputs = null;
+      if (!clause.DoNothing && required != null)
+      {
+        var read = new HashSet<int>();
+        ColumnsWithOuter(clause.Where, read);
+        whereInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
+        read.Clear();
+        foreach (var set in clause.Sets)
+          ColumnsWithOuter(set.Value, read);
+        setInputs = VirtualRowPair.Create(i.Table, catalog, read, required, required.Length);
+      }
       upserts[n] = new UpsertPlan
       {
         TargetIndex = clause.TargetIndex,
         TargetIsPrimaryKey = clause.TargetIsPrimaryKey,
         DoNothing = clause.DoNothing,
         OldVirtuals = clause.DoNothing ? null : VirtualColumns.ForWrite(i.Table, catalog, required),
+        WhereVirtuals = whereInputs,
+        SetVirtuals = setInputs,
         Update = clause.DoNothing ? null : new UpdatePlan
         {
           Table = i.Table,

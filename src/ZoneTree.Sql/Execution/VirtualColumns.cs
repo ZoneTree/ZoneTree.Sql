@@ -37,6 +37,21 @@ internal sealed class VirtualColumns
     return null;
   }
 
+  // A write already computes the virtuals needed for constraints and indexes.
+  // Only bind additional values when the expression that reads them will run.
+  public static VirtualColumns Additional(TableDef table, CatalogSnapshot catalog, HashSet<int> read,
+      bool[] available, int offset = 0)
+  {
+    bool[] extra = null;
+    foreach (var slot in read)
+    {
+      var i = slot - offset;
+      if ((uint)i < (uint)table.ColumnCount && table.Columns[i].IsVirtual && !available[i])
+        (extra ??= new bool[table.ColumnCount])[i] = true;
+    }
+    return extra == null ? null : new VirtualColumns(table, catalog, extra);
+  }
+
   VirtualColumns(TableDef table, CatalogSnapshot catalog, bool[] needed)
   {
     Inputs = new bool[table.ColumnCount + (table.IsRowidTable ? 1 : 0)];
@@ -94,6 +109,32 @@ internal sealed class VirtualColumns
     Evaluate(single, context);
     foreach (var (column, _) in expressions)
       row[column.Ordinal] = single.Get(column.Ordinal, 0);
+  }
+}
+
+/// <summary>Two rows in one expression scope, each with its own virtual inputs.</summary>
+internal sealed class VirtualRowPair(VirtualColumns first, VirtualColumns second)
+{
+  DataChunk secondRow;
+
+  public static VirtualRowPair Create(TableDef table, CatalogSnapshot catalog, HashSet<int> read,
+      bool[] available, int width)
+  {
+    var left = VirtualColumns.Additional(table, catalog, read, available);
+    var right = VirtualColumns.Additional(table, catalog, read, available, width);
+    return left == null && right == null ? null : new VirtualRowPair(left, right);
+  }
+
+  public void Evaluate(DataChunk pair, ExecContext context)
+  {
+    first?.Evaluate(pair, context);
+    if (second == null)
+      return;
+    // Share the second row's vectors. The executor can change between uses of a plan.
+    var offset = pair.ColumnCount / 2;
+    if (secondRow == null || secondRow.Columns[0] != pair.Columns[offset])
+      secondRow = new DataChunk(pair.Columns[offset..], 1);
+    second.Evaluate(secondRow, context);
   }
 }
 

@@ -60,6 +60,25 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void UpsertReadsVirtualInputsOnlyForTheSelectedBranchAndRow()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),w INTEGER AS(v+1));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5);
+        INSERT INTO t VALUES(1,-8) ON CONFLICT(id) DO UPDATE SET x=excluded.w WHERE excluded.v=8;
+        INSERT INTO t VALUES(2,-9223372036854775808) ON CONFLICT(id) DO UPDATE SET x=t.w WHERE t.v=5;
+        INSERT INTO t VALUES(3,-9223372036854775808) ON CONFLICT(id) DO UPDATE SET x=excluded.w;
+        INSERT INTO t VALUES(3,-7) ON CONFLICT(id) DO UPDATE SET x=t.w WHERE excluded.v=0;
+        INSERT INTO t VALUES(2,-9223372036854775808) ON CONFLICT(id) DO UPDATE SET x=excluded.w WHERE t.v=0;
+        """);
+    Assert.That(Query("SELECT x FROM t ORDER BY id"), Is.EqualTo("9\n6\n-9223372036854775808"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(3,4) ON CONFLICT DO UPDATE SET x=t.v"));
+    Assert.That(Query("""
+        INSERT INTO t VALUES(1,-5),(2,-3) ON CONFLICT DO UPDATE SET x=t.v+excluded.w RETURNING v
+        """), Is.EqualTo("15\n10"));
+  }
+
+  [Test]
   public void UnrelatedIndexesAndWritesDoNotDemandEveryVirtualValue()
   {
     Exec("""

@@ -871,10 +871,12 @@ internal sealed class DmlExecutor
     scope.Count = 1;
     if (upsert.Where != null)
     {
+      upsert.WhereVirtuals?.Evaluate(scope, context);
       var mask = upsert.Where.Evaluate(scope, context);
       if (mask.IsNull(0) || mask.I64[0] == 0)
         return true;
     }
+    upsert.SetVirtuals?.Evaluate(scope, context);
     var newRow = upsertRow ??= new SqlValue[width];
     oldRow.CopyTo(newRow, 0);
     foreach (var (ordinal, value) in upsert.Update.Sets)
