@@ -79,4 +79,35 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT COUNT(*) FROM t WHERE y=x*2"), Is.EqualTo("3001"));
     Assert.That(Query("SELECT y FROM t WHERE x=10"), Is.EqualTo("20"));
   }
+
+  [Test]
+  public void AddedDefaultsUseTheSameStoredTypesForEveryLayout()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY);
+        INSERT INTO t VALUES(1);
+        ALTER TABLE t ADD COLUMN b BLOB NOT NULL DEFAULT X'AB';
+        ALTER TABLE t ADD COLUMN d DECIMAL(5,2) DEFAULT 1.234 CHECK(d=1.23);
+        ALTER TABLE t ADD COLUMN n INTEGER NOT NULL DEFAULT (-5);
+        INSERT INTO t(id) VALUES(2);
+        """);
+    if (Database.Options.SingleFile)
+    {
+      var options = Database.Options;
+      Session.Dispose();
+      Database.Dispose();
+      Database = ZoneTreeSqlDatabase.Open(options);
+      Session = Database.OpenSession();
+    }
+    Assert.That(Query("SELECT hex(b),d,n FROM t ORDER BY id"), Is.EqualTo("AB|1.23|-5\nAB|1.23|-5"));
+  }
+
+  [TestCase("TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP")]
+  [TestCase("DECIMAL(3,2) DEFAULT 9.999")]
+  public void InvalidExistingDefaultCannotBePublished(string definition)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN y " + definition));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
+  }
 }

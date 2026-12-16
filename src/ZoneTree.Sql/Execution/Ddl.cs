@@ -1234,15 +1234,20 @@ internal sealed class DdlExecutor
             throw ZoneTreeSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
           var column = BuildColumn(cd, table.Columns.Length, table.Name);
           column.ColumnId = table.NextColumnId++;
-          if (column.NotNull && column.Generated == null && column.Default is null or LiteralExpr { Kind: LiteralKind.Null } && HasRows(table))
-            throw ZoneTreeSqlException.Error("Cannot add a NOT NULL column with default value NULL");
           if (column.Default != null && column.Default is not LiteralExpr && !(column.Default is UnaryExpr { Operand: LiteralExpr }))
             throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
+          var fillsExistingRows = false;
+          if (column.Generated == null && (column.NotNull || column.Default != null) && HasRows(table))
+          {
+            fillsExistingRows = column.Default != null && !TableCodec.ConstantDefault(column).IsNull;
+            if (column.NotNull && !fillsExistingRows)
+              throw ZoneTreeSqlException.Error("Cannot add a NOT NULL column with default value NULL");
+          }
           foreach (var cc in cd.Constraints)
           {
             if (cc.Kind == ColumnConstraintKind.References)
             {
-              if (Session.ForeignKeys && column.Default is not (null or LiteralExpr { Kind: LiteralKind.Null }) && HasRows(table))
+              if (Session.ForeignKeys && fillsExistingRows)
                 throw ZoneTreeSqlException.Error("Cannot add a REFERENCES column with a non-NULL default value");
               table.ForeignKeys.Add(ColumnReference(column, cc));
             }

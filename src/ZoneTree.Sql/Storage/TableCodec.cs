@@ -427,23 +427,34 @@ internal sealed class TableCodec
     }
   }
 
-  /// <summary>The value of a column a row's older layout does not store: its constant default.</summary>
-  public SqlValue MissingValue(ColumnDef column)
+  // Only an older layout needs these. Convert each constant once per codec,
+  // including UTF-8 encoding, exact decimal parsing and the declared scale.
+  SqlValue[] missingValues;
+
+  SqlValue MissingValue(ColumnDef column)
   {
-    if (column.Default is Parsing.LiteralExpr lit)
+    if (column.Default == null)
+      return SqlValue.NullOf(column.Type);
+    missingValues ??= new SqlValue[Table.Columns.Length];
+    ref var value = ref missingValues[column.Ordinal];
+    if (value.Type == SqlType.Null)
+      value = ConstantDefault(column);
+    return value;
+  }
+
+  internal static SqlValue ConstantDefault(ColumnDef column)
+  {
+    if (column.Default is Parsing.LiteralExpr literal)
     {
-      var v = lit.Kind switch
-      {
-        Parsing.LiteralKind.Integer => SqlValue.Integer(lit.Integer),
-        Parsing.LiteralKind.Real => SqlValue.Real(lit.Real),
-        Parsing.LiteralKind.String => SqlValue.Text(lit.Text),
-        Parsing.LiteralKind.True => SqlValue.Boolean(true),
-        Parsing.LiteralKind.False => SqlValue.Boolean(false),
-        _ => SqlValue.NullOf(column.Type),
-      };
-      return Conversions.TryConvertImplicit(in v, column.Type, out var converted) ? converted : SqlValue.NullOf(column.Type);
+      if (literal.Kind is Parsing.LiteralKind.CurrentDate or Parsing.LiteralKind.CurrentTime or Parsing.LiteralKind.CurrentTimestamp)
+        throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
+      return DecimalScale.Assign(Binding.Binder.BindConstant(literal, column.Type).Value, column);
     }
-    return SqlValue.NullOf(column.Type);
+    // A parenthesized signed literal is parsed as a unary expression.
+    var binder = new Binding.Binder(CatalogSnapshot.Empty, column.DefaultSql, null, false);
+    if (binder.BindStandalone(column.Default, column.Type) is not Binding.BoundConstant constant)
+      throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
+    return DecimalScale.Assign(constant.Value, column);
   }
 
   /// <summary>Decodes the key columns into values; when needed is given, only those ordinals.</summary>
