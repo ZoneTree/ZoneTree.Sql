@@ -586,12 +586,14 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
-  public void RepeatingAUsingNameMergesThatKeyOnlyOnce()
+  public void UsingRequiresDistinctKeysAndPreservesValidMultiColumnJoins()
   {
-    Exec(JoinTables);
-    Assert.That(Query("SELECT * FROM l FULL JOIN r USING(k,K) ORDER BY k"), Is.EqualTo("1\n2"));
-    Exec("INSERT INTO r VALUES (1)");
-    Assert.That(Query("SELECT * FROM l JOIN r USING(k,k)"), Is.EqualTo("1"));
+    Exec("CREATE TABLE a(k INTEGER,v INTEGER); CREATE TABLE b(k INTEGER,v INTEGER); " +
+         "INSERT INTO a VALUES(1,2),(1,3); INSERT INTO b VALUES(1,2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT * FROM a JOIN b USING(k,k)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT * FROM a FULL JOIN b USING(k,v,K)"));
+    Assert.That(Query("SELECT * FROM a JOIN b USING(k,v)"), Is.EqualTo("1|2"));
+    Assert.That(Query("SELECT * FROM a NATURAL FULL JOIN b ORDER BY v"), Is.EqualTo("1|2\n1|3"));
   }
 
   [Test]
