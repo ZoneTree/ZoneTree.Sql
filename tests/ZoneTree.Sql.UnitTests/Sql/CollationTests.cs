@@ -36,19 +36,28 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(Query("SELECT id FROM c ORDER BY id"), Is.EqualTo("1\n2"));
   }
 
-  [TestCase(true)]
-  [TestCase(false)]
-  public void SingleConstantInHonorsCollateBeforeListPruning(bool indexed)
+  [TestCase(null)]
+  [TestCase("s")]
+  [TestCase("s COLLATE BINARY")]
+  public void InListCollationDoesNotDependOnListLengthOrIndex(string index)
   {
     Exec("CREATE TABLE c(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE); INSERT INTO c VALUES (1,'a'),(2,'A')");
-    if (indexed)
-      Exec("CREATE INDEX ix ON c(s)");
+    if (index != null)
+      Exec($"CREATE INDEX ix ON c({index})");
     Assert.That(Query("SELECT id FROM c WHERE s IN (?1 COLLATE BINARY)", "A"), Is.EqualTo("2"));
-    Assert.That(Query("SELECT id FROM c WHERE s NOT IN ('A' COLLATE BINARY)"), Is.EqualTo("1"));
-    Assert.That(Query("SELECT count(*) FROM c WHERE s COLLATE NOCASE IN ('A' COLLATE BINARY)"), Is.EqualTo("2"));
-    Assert.That(Query("SELECT count(*) FROM c WHERE s IN ('A' COLLATE BINARY,'Z')"), Is.EqualTo("2"));
-    Exec("DELETE FROM c WHERE s IN ('A' COLLATE BINARY)");
+    Assert.That(Query("SELECT id FROM c WHERE s NOT IN ('Z', ?1 COLLATE BINARY)", "A"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM c WHERE s IN ('A' COLLATE BINARY,'Z')"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT s IN ('A' COLLATE BINARY,NULL) FROM c ORDER BY id"), Is.EqualTo("NULL\n1"));
+    Exec("DELETE FROM c WHERE s IN ('A' COLLATE BINARY,'Z' COLLATE BINARY)");
     Assert.That(Query("SELECT id FROM c"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ConflictingInListCollationsRequireAnExplicitLeftOperand()
+  {
+    const string list = "('A' COLLATE BINARY, 'Z' COLLATE NOCASE)";
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT 'a' IN " + list));
+    Assert.That(Query("SELECT 'a' COLLATE NOCASE IN " + list), Is.EqualTo("1"));
   }
 
   [Test]

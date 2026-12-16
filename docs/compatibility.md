@@ -128,9 +128,11 @@ first SELECT. To make the membership test case-insensitive, write
 `x COLLATE NOCASE IN (SELECT y FROM a UNION ALL SELECT z FROM b)`.
 The comparison used to eliminate duplicates in `UNION` is independent.
 
-A single constant or parameter in an `IN` list follows the same rule as
-equality. For example, `s IN ('A' COLLATE BINARY)` compares case-sensitively
-even when the column defaults to `NOCASE`. Longer lists and collection
+An `IN` list uses one collation for every item. An explicit `COLLATE` on
+the left wins. Otherwise an explicit collation in the list overrides the
+left operand's default. For example, `s IN ('A' COLLATE BINARY, 'Z')`
+compares both values case-sensitively even when `s` defaults to `NOCASE`.
+If items specify different collations, choose one on the left. Collection
 parameters use the left operand's collation.
 
 An explicit `COLLATE` inside a function can govern comparisons of its text

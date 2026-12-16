@@ -2634,15 +2634,25 @@ internal sealed class Binder
       parameter.Type = element;
       return new BoundInList { Operand = operand, Values = [parameter], ListIndex = list.Index, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation };
     }
-    var values = i.Values.Select(v => Settle(BindExpr(v, scope, mode))).ToList();
-    if (values.Count == 0)
+    if (i.Values.Count == 0)
       return BoundExprs.Constant(SqlValue.Boolean(i.Not));
-    // SQLite compares a single constant as an equality. Decide before
-    // pruning literals so a longer list keeps the left operand's collation.
-    var listCollation = values is [{ IsConstant: true, ExplicitCollation: true }]
-        ? PickCollation(operand, values[0]) : operand.Collation;
+    // Choose one comparison for the whole list before pruning any literals.
+    var values = new List<BoundExpr>(i.Values.Count);
+    var listCollation = operand.Collation;
+    var explicitItem = false;
+    foreach (var item in i.Values)
+    {
+      var value = Settle(BindExpr(item, scope, mode));
+      values.Add(value);
+      if (!value.ExplicitCollation || operand.ExplicitCollation)
+        continue;
+      if (explicitItem && listCollation != value.Collation)
+        throw ZoneTreeSqlException.Error("Conflicting collations in IN list. Specify COLLATE on the left operand.");
+      listCollation = value.Collation;
+      explicitItem = true;
+    }
     // Values of another storage class never match: x IN (...) is then false, or NULL if a value is NULL.
-    if (values.Count > 0 && values.All(v => v.Type == SqlType.Null || Unmatchable(operand, v) != null || Unmatchable(v, operand) != null))
+    if (values.All(v => v.Type == SqlType.Null || Unmatchable(operand, v) != null || Unmatchable(v, operand) != null))
     {
       BoundExpr anyNull = null;
       foreach (var v in values)
