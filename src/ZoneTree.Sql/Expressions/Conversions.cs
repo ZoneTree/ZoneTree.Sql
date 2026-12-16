@@ -20,8 +20,14 @@ internal static class Conversions
   /// float8 to numeric. 1.005 becomes 1.005, not the double's binary value 1.00499999999999989...,
   /// so it rounds as written, and 0.1 + 0.2 becomes 0.3.
   /// </summary>
-  static decimal RealToDecimal(double d) =>
-      decimal.TryParse(d.ToString("G15", Invariant), NumberStyles.Float, Invariant, out var m) ? m : (decimal)d;
+  static bool TryRealToDecimal(double d, out decimal value)
+  {
+    // Let the decimal parser check the displayed digits against the exact bounds.
+    Span<char> digits = stackalloc char[32];
+    value = default;
+    return d.TryFormat(digits, out var length, "G15", Invariant) &&
+        decimal.TryParse(digits[..length], NumberStyles.Float, Invariant, out value);
+  }
 
   internal static bool TryParseDate(ReadOnlySpan<char> text, out DateOnly value) =>
       DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", Invariant, DateTimeStyles.None, out value);
@@ -129,15 +135,12 @@ internal static class Conversions
             result = SqlValue.Decimal(value.Int64);
             return true;
           case SqlType.Real:
+            if (TryRealToDecimal(value.Double, out var number))
             {
-              var d = value.Double;
-              if (Math.Abs(d) < 7.9e28)
-              {
-                result = SqlValue.Decimal(RealToDecimal(d));
-                return true;
-              }
-              break;
+              result = SqlValue.Decimal(number);
+              return true;
             }
+            break;
           case SqlType.Text:
             if (decimal.TryParse(value.TextValue.Trim(), NumberStyles.Float, Invariant, out var m))
             {

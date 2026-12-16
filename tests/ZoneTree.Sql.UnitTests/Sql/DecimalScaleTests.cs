@@ -115,6 +115,20 @@ public sealed class DecimalScaleTests
   }
 
   [Test]
+  public void RealValuesNearDecimalLimitsAreNeitherRejectedNorClamped()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    const decimal expected = 79_100_000_000_000_000_000_000_000_000m;
+    Assert.That(s.ExecuteScalar("SELECT CAST(?1 AS DECIMAL)", 7.91e28), Is.EqualTo(expected));
+    s.Execute("CREATE TABLE t(v DECIMAL)");
+    s.Execute("INSERT INTO t VALUES(?1)", -7.91e28);
+    Assert.That(s.ExecuteScalar("SELECT v FROM t"), Is.EqualTo(-expected));
+    var error = Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(?1)", 7.93e28));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+  }
+
+  [Test]
   public void ARealStoresThroughTheDigitsItShows()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();
