@@ -177,7 +177,11 @@ internal static class DateTimeFunctions
             if (s.Equals("now", StringComparison.OrdinalIgnoreCase))
               result = context?.StatementTime ?? DateTime.UtcNow;
             else if (double.TryParse(s, NumberStyles.Float, Invariant, out var n))
+            {
+              if (!double.IsFinite(n))
+                return false;
               numeric = n;
+            }
             else if (!TryParseText(s, out result))
               return false;
             break;
@@ -185,26 +189,35 @@ internal static class DateTimeFunctions
       }
     }
     var modifiers = args.Length > 1 ? args[1..] : [];
-    if (!double.IsNaN(numeric))
+    var unix = false;
+    if (!modifiers.IsEmpty && !modifiers[0].IsNull)
     {
-      var unix = false;
-      foreach (var m in modifiers)
+      // Numeric interpretations apply to the original input only.
+      var first = modifiers[0].ToString();
+      if (first.Equals("unixepoch", StringComparison.OrdinalIgnoreCase) ||
+          first.Equals("julianday", StringComparison.OrdinalIgnoreCase))
       {
-        var s = m.IsNull ? "" : m.ToString().Trim().ToLowerInvariant();
-        if (s == "unixepoch")
-          unix = true;
-        else if (s == "auto")
-          unix = numeric < 0 || numeric > 5373484.5;
+        if (double.IsNaN(numeric))
+          return false;
+        unix = first[0] is 'u' or 'U';
+        modifiers = modifiers[1..];
       }
-      if (!TryNumeric(numeric, unix, out result, out yearOffset))
-        return false;
+      else if (first.Equals("auto", StringComparison.OrdinalIgnoreCase))
+      {
+        unix = numeric < 0 || numeric >= 5373484.5;
+        modifiers = modifiers[1..];
+      }
     }
+    if (!double.IsNaN(numeric) && !TryNumeric(numeric, unix, out result, out yearOffset))
+      return false;
     foreach (var m in modifiers)
     {
       if (m.IsNull)
         return false;
-      var s = m.ToString().Trim().ToLowerInvariant();
-      if (s is "unixepoch" or "auto" or "julianday" or "localtime" or "utc")
+      var s = m.ToString().TrimEnd().ToLowerInvariant();
+      if (s.Length == 0 || char.IsWhiteSpace(s[0]))
+        return false;
+      if (s is "localtime" or "utc")
         continue;
       if (s is "subsec" or "subsecond")
       {
