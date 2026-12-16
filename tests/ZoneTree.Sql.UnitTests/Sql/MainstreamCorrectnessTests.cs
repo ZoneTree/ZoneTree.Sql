@@ -106,6 +106,37 @@ public sealed class MainstreamCorrectnessTests
     Assert.That(db.NativeSession.ExecuteScalar("SELECT attempts FROM jobs WHERE id=2"), Is.Zero);
   }
 
+  [TestCase(true)]
+  [TestCase(false)]
+  public void ExplicitPrefixesIdentifySeparateSlotsThroughoutAScript(bool idFirst)
+  {
+    using var db = Open();
+    db.NativeSession.Execute("INSERT INTO jobs VALUES(2,0)");
+    using var cmd = new ZoneTreeSqlCommand(
+        "SELECT @id; UPDATE jobs SET attempts=4 WHERE id=:id; SELECT ?1,?2", db);
+    if (idFirst)
+      cmd.Parameters.AddWithValue("@id", 2L);
+    cmd.Parameters.AddWithValue(":id", 1L);
+    if (!idFirst)
+      cmd.Parameters.AddWithValue("@id", 2L);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read() && reader.GetInt64(0) == 2, Is.True);
+    Assert.That(reader.NextResult() && reader.Read(), Is.True);
+    Assert.That(Attempts(db), Is.EqualTo(4));
+    Assert.That(db.NativeSession.ExecuteScalar("SELECT attempts FROM jobs WHERE id=2"), Is.Zero);
+    Assert.That((reader.GetInt64(0), reader.GetInt64(1)), Is.EqualTo((2L, 1L)));
+  }
+
+  [Test]
+  public void UnmatchedParameterPrefixStillFallsBackToTheBareName()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand("SELECT @id; UPDATE jobs SET attempts=?1", db);
+    cmd.Parameters.AddWithValue(":id", 4L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(4));
+  }
+
   [Test]
   public void RepeatedNamesWithDifferentCaseBindEveryOccurrence()
   {

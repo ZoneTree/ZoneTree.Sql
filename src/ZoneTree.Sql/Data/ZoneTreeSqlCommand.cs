@@ -226,7 +226,7 @@ public sealed class ZoneTreeSqlParameterCollection : DbParameterCollection
     return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
   }
 
-  internal static string Strip(string name) =>
+  static string Strip(string name) =>
       name.Length > 0 && name[0] is '@' or ':' or '$' ? name[1..] : name;
 
   /// <inheritdoc/>
@@ -447,13 +447,23 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     statementsSession = null;
   }
 
-  static int NamedIndex(ZoneTreeSqlStatement statement, ref string name)
+  int NamedIndex(ZoneTreeSqlStatement statement, ref string name)
   {
     var index = statement.ParameterIndex(name);
-    if (index != 0)
+    if (index != 0 || !statement.HasNamedParameters || name[0] is not ('@' or ':' or '$'))
       return index;
-    name = ZoneTreeSqlParameterCollection.Strip(name);
-    return statement.ParameterIndex(name);
+    // Fall back to the bare name only if the script has no exact match.
+    // Otherwise a value for @id could overwrite :id in another statement.
+    var bare = name[1..];
+    index = statement.ParameterIndex(bare);
+    if (index == 0)
+      return 0;
+    if (statements.Count > 1)
+      foreach (var other in statements)
+        if (other != statement && other.ParameterIndex(name) != 0)
+          return 0;
+    name = bare;
+    return index;
   }
 
   // A numbered reference can reuse a slot named in an earlier statement.
