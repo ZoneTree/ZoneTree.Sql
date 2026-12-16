@@ -150,8 +150,7 @@ internal sealed class Binder
   public void RequireVisibleTables(long snapshotTimestamp)
   {
     foreach (var table in tables)
-      if (table.Version > snapshotTimestamp)
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {table.Name} changed after the transaction began");
+      table.RequireVisible(snapshotTimestamp);
   }
 
   sealed class CteScope(WithClause with, Scope outer)

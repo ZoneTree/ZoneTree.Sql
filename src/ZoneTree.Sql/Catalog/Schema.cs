@@ -361,6 +361,12 @@ internal sealed class TableDef
   /// <summary>The commit timestamp of the last DDL on this table.</summary>
   public long Version { get; set; }
 
+  public void RequireVisible(long snapshotTimestamp)
+  {
+    if (Version > snapshotTimestamp)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {Name} changed after the transaction began");
+  }
+
   /// <summary>Cleared when a DDL replaces this definition.</summary>
   public volatile bool IsCurrent = true;
 

@@ -67,6 +67,23 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("DROP INDEX uk; CREATE UNIQUE INDEX uk ON p(k)", "INSERT INTO c VALUES(1)")]
+  [TestCase("DROP INDEX uk; CREATE UNIQUE INDEX uk ON p(k)", "PRAGMA foreign_key_check")]
+  [TestCase("ALTER TABLE c ADD COLUMN extra INTEGER", "PRAGMA foreign_key_check(c)")]
+  public void DirectForeignKeyReadsRequireVisibleTables(string ddl, string statement)
+  {
+    Exec("CREATE TABLE p(k INTEGER); CREATE UNIQUE INDEX uk ON p(k); " +
+         "CREATE TABLE c(pid INTEGER REFERENCES p(k)); INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); " +
+         "BEGIN ISOLATION LEVEL SNAPSHOT");
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    using var other = Database.OpenSession();
+    other.Execute(ddl);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(statement)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Exec("ROLLBACK");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+  }
+
   [TestCase("BEGIN", "DELETE FROM p WHERE id=1", "CREATE TABLE c(pid INTEGER REFERENCES p(id))")]
   [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", "UPDATE p SET id=2", "ALTER TABLE c ADD COLUMN pid INTEGER REFERENCES p(id)")]
   public void ParentWriteCannotCommitPastANewForeignKey(string begin, string write, string ddl)

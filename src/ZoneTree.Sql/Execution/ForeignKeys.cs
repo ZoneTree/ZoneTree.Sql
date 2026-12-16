@@ -72,6 +72,9 @@ internal sealed class ForeignKeyEnforcer
       // Resolving a constraint alone needs no row buffers or key builders.
       if (keyRow == null)
       {
+        // This direct probe bypasses the binder's snapshot check. In
+        // particular a replacement unique index may still appear empty.
+        Parent.RequireVisible(tx.SnapshotTimestamp);
         codec = new TableCodec(Parent);
         keyRow = new SqlValue[codec.RowWidth];
       }
@@ -102,6 +105,7 @@ internal sealed class ForeignKeyEnforcer
   internal static IEnumerable<(SqlValue Rowid, string Parent, int Id)> Violations(
       TableDef table, IReadOnlyList<ForeignKeyDef> keys, CatalogSnapshot catalog, Transaction tx, Interruption interruption)
   {
+    table.RequireVisible(tx.SnapshotTimestamp);
     var codec = new TableCodec(table);
     var needed = new bool[codec.RowWidth];
     var row = new SqlValue[codec.RowWidth];
