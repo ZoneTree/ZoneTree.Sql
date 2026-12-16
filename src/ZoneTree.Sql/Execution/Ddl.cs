@@ -561,7 +561,11 @@ internal sealed class DdlExecutor
       throw ZoneTreeSqlException.Error(catalog.Indexes.ContainsKey(name) ? $"index {name} already exists" : $"there is already a table named {name}");
     }
     if (!catalog.Tables.TryGetValue(s.Table, out var original))
+    {
+      if (catalog.Views.ContainsKey(s.Table))
+        throw ZoneTreeSqlException.Error("views may not be indexed");
       throw ZoneTreeSqlException.Error($"no such table: main.{s.Table}");
+    }
     // Read-only transactions at this snapshot can scan the table only when this one wrote nothing yet.
     var ownWrites = tx.HasWrites;
     var table = Replace(original);

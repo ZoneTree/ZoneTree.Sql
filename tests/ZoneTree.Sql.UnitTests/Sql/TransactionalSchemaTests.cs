@@ -82,4 +82,13 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
          "INSERT INTO t VALUES(2); INSERT INTO tmp VALUES(3); " + ddl + "; COMMIT");
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2"));
   }
+
+  [Test]
+  public void CreatingAnIndexOnAViewDistinguishesItFromAMissingTable()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE VIEW v AS SELECT x FROM t");
+    Assert.That(() => Exec("CREATE INDEX vx ON v(x)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("views may not be indexed"));
+    Assert.That(() => Exec("CREATE INDEX xx ON missing(x)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("no such table"));
+    Assert.That(Exec("CREATE INDEX vx ON t(x)"), Is.Zero);
+  }
 }
