@@ -219,6 +219,12 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public bool DeferForeignKeys { get; set; }
 
+  internal void EndForeignKeyChecks()
+  {
+    deferredKeys = null;
+    DeferForeignKeys = false;
+  }
+
   /// <summary>Deferred foreign keys to check at commit: a child table, its key and the values.</summary>
   readonly record struct DeferredKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values)
   {
@@ -1470,8 +1476,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     if (explicitActive)
       Interlocked.Decrement(ref Database.OpenTransactions);
     temporaryAtBegin = null;
-    deferredKeys = null;
-    DeferForeignKeys = false;
+    EndForeignKeyChecks();
     explicitActive = false;
     explicitTx = null;
     pendingCatalog = null;
@@ -1911,6 +1916,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
     public bool Resume;
 
+    public bool DeferForeignKeys;
+
     /// <summary>The retries stopped at a wait, which the async method awaits.</summary>
     public readonly bool Stopped => Deadline != default && !Resume;
   }
@@ -1923,6 +1930,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   internal DmlResult RunAutocommit(Func<Transaction, DmlResult> run, ref AutocommitRetries retries)
   {
+    if (retries.Resume)
+      DeferForeignKeys = retries.DeferForeignKeys;
     var deadline = retries.Resume ? retries.Deadline : DateTime.UtcNow + BusyTimeout;
     var attempt = retries.Resume ? retries.Attempts : 0;
     retries = default;
@@ -1978,7 +1987,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
         else if (wait > 0)
         {
           // An async method's statement: the method awaits the wait, then runs the statement again.
-          retries = new AutocommitRetries { Attempts = attempt, Deadline = deadline, Wait = wait };
+          retries = new AutocommitRetries { Attempts = attempt, Deadline = deadline, Wait = wait, DeferForeignKeys = DeferForeignKeys };
           throw ZoneTreeSqlException.Conflict();
         }
       }

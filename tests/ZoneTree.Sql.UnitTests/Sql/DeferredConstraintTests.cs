@@ -70,4 +70,23 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.That(Query("PRAGMA foreign_keys"), Is.EqualTo("0"));
     Exec(end + "; PRAGMA foreign_keys=ON");
   }
+
+  [TestCase("INSERT INTO p VALUES(1)", false)]
+  [TestCase("INSERT INTO c VALUES(2)", true)]
+  [TestCase("CREATE TABLE t(x INTEGER)", false)]
+  [TestCase("CREATE TEMP TABLE t(x INTEGER)", false)]
+  [TestCase("DELETE FROM p", false)]
+  public void AutocommitEndsDeferralOnSuccessAndFailure(string statement, bool fails)
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); CREATE TABLE c(k INTEGER REFERENCES p(k)); " +
+         "PRAGMA defer_foreign_keys=ON");
+    if (fails)
+      Assert.Throws<ZoneTreeSqlException>(() => Exec(statement));
+    else
+      Exec(statement);
+    Assert.That(Query("PRAGMA defer_foreign_keys"), Is.EqualTo("0"));
+    Exec("BEGIN");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(99)"));
+    Exec("ROLLBACK");
+  }
 }

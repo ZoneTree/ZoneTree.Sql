@@ -1260,11 +1260,22 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       case ZoneTreeSqlStatementKind.Insert:
       case ZoneTreeSqlStatementKind.Update:
       case ZoneTreeSqlStatementKind.Delete:
-        RunDml();
-        break;
       case ZoneTreeSqlStatementKind.Ddl:
-        session.ExecuteDdl(Syntax, Sql, interruption);
-        Done();
+        try
+        {
+          if (kind == ZoneTreeSqlStatementKind.Ddl)
+          {
+            session.ExecuteDdl(Syntax, Sql, interruption);
+            Done();
+          }
+          else
+            RunDml();
+        }
+        finally
+        {
+          if (!session.InTransaction)
+            session.EndForeignKeyChecks();
+        }
         break;
       case ZoneTreeSqlStatementKind.Begin:
         session.Begin((BeginStatement)Syntax);
