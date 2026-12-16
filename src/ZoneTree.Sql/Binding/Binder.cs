@@ -728,7 +728,6 @@ internal sealed class Binder
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           var keyCollations = CompoundCollations(left, right, compound.Operator != CompoundOperator.UnionAll);
-          var rightColumns = right.Columns;
           // Unify the column types.
           var columns = new List<OutputColumn>();
           var leftExprs = new List<BoundExpr>();
@@ -758,7 +757,7 @@ internal sealed class Binder
           return new LogicalSetOperation
           {
             Left = left, Right = right, Operator = compound.Operator, Columns = columns,
-            KeyCollations = keyCollations, RightColumns = rightColumns,
+            KeyCollations = keyCollations,
           };
         }
       default:
@@ -1965,10 +1964,8 @@ internal sealed class Binder
       case SubqueryExpr s:
         {
           var sub = BindSubqueryPlan(s.Query, scope, out var correlated);
-          var visible = sub.Columns.Where(c => !c.Hidden).ToList();
-          if (visible.Count != 1)
-            throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
-          return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = visible[0].Type, Collation = visible[0].Collation };
+          var output = SingleOutput(sub);
+          return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = output.Type, Collation = output.Collation };
         }
       case RaiseExpr raise:
         {
@@ -2580,6 +2577,22 @@ internal sealed class Binder
     return types;
   }
 
+  static OutputColumn SingleOutput(LogicalNode sub)
+  {
+    OutputColumn output = null;
+    var count = 0;
+    foreach (var column in sub.Columns)
+    {
+      if (column.Hidden)
+        continue;
+      output = column;
+      ++count;
+    }
+    if (count != 1)
+      throw ZoneTreeSqlException.Error($"sub-select returns {count} columns - expected 1");
+    return output;
+  }
+
   BoundExpr BindIn(InExpr i, Scope scope, ExprMode mode)
   {
     var operand = Settle(BindExpr(i.Operand, scope, mode));
@@ -2590,35 +2603,27 @@ internal sealed class Binder
         Body = new SelectCore { Columns = [new ResultColumn { IsStar = true }], From = new TableReference { Name = i.Table } },
       };
       var sub = BindSubqueryPlan(query, scope, out var correlated);
-      var visible = sub.Columns.Where(c => !c.Hidden).ToList();
-      if (visible.Count != 1)
-        throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
-      // SQLite compares IN against the final SELECT expression, even when
-      // the compound's result names and types come from the whole query.
-      var source = sub is LogicalLimit limit ? limit.Input : sub;
-      if (source is LogicalSort sort)
-        source = sort.Input;
-      var comparison = source is LogicalSetOperation set ? set.RightColumns[0] : visible[0];
+      var output = SingleOutput(sub);
       var projected = new BoundColumn
       {
-        Type = visible[0].Type, Collation = comparison.Collation, ExplicitCollation = comparison.ExplicitCollation,
+        Type = output.Type, Collation = output.Collation, ExplicitCollation = output.ExplicitCollation,
       };
       if (Unmatchable(operand, projected) != null)
       {
         // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.
-        return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = BoundExprs.Constant(SqlValue.NullOf(visible[0].Type)), Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, NeverMatches = true };
+        return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = BoundExprs.Constant(SqlValue.NullOf(output.Type)), Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, NeverMatches = true };
       }
       var collation = PickCollation(operand, projected);
       var type = operand.Type == SqlType.Null ? projected.Type : projected.Type == SqlType.Null ? operand.Type : ComparisonType(operand, projected);
       operand = EqualityOperand(operand, type);
-      if (visible[0].Type != type && visible[0].Type != SqlType.Null &&
-          !(type == SqlType.Real && visible[0].Type == SqlType.Integer))
+      if (output.Type != type && output.Type != SqlType.Null &&
+          !(type == SqlType.Real && output.Type == SqlType.Integer))
       {
         sub = new LogicalProject
         {
           Input = sub,
-          Expressions = [new BoundCast { Operand = new BoundColumn { Index = 0, Type = visible[0].Type }, Type = type }],
-          Columns = [visible[0] with { Type = type }],
+          Expressions = [new BoundCast { Operand = new BoundColumn { Index = 0, Type = output.Type }, Type = type }],
+          Columns = [output with { Type = type }],
         };
       }
       return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = collation };

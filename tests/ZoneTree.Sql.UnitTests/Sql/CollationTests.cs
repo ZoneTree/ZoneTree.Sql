@@ -264,7 +264,7 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
-  public void CompoundMembershipComparesWithTheLastTermAfterSortingLimitingAndWidening()
+  public void CompoundMembershipUsesTheExposedColumnAfterSortingLimitingAndWidening()
   {
     Exec("CREATE TABLE c(n TEXT COLLATE NOCASE, s TEXT); INSERT INTO c VALUES('a','A')");
     Assert.That(Query("""
@@ -274,6 +274,13 @@ public sealed class CollationTests : SqlTestBase
                'a' IN (SELECT NULL UNION ALL SELECT 'A' COLLATE NOCASE ORDER BY 1 DESC LIMIT 1),
                s IN (SELECT 'a' UNION ALL SELECT 'X' COLLATE NOCASE),
                n IN (SELECT 'A' UNION ALL SELECT 'X' COLLATE BINARY) FROM c
-        """), Is.EqualTo("1|0|1|1|1|0"));
+        """), Is.EqualTo("0|1|0|0|0|1"));
+    Exec("CREATE VIEW v(x) AS SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'X' COLLATE BINARY");
+    Assert.That(Query("""
+        SELECT 'a' IN (SELECT x FROM v),
+               'a' COLLATE BINARY IN (SELECT x FROM v),
+               'a' IN (SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'X' COLLATE BINARY WHERE 0),
+               'a' COLLATE BINARY IN (SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'X')
+        """), Is.EqualTo("1|0|1|0"));
   }
 }
