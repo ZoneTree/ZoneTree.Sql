@@ -135,6 +135,17 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
   }
 
   [Test]
+  public void DirectKeysMustNameTheirOwnTableAndSchema()
+  {
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE t(x INTEGER, PRIMARY KEY(other.x))"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TEMP TABLE t(x INTEGER, UNIQUE(main.t.x))"));
+    Exec("CREATE TABLE t(x INTEGER, UNIQUE(main.t.x)); CREATE TEMP TABLE t(x INTEGER, UNIQUE(temp.t.x))");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX ix ON t(other.rowid)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE INDEX main.ix ON t(temp.t.x)"));
+    Exec("CREATE INDEX main.ix ON t(main.t.x); CREATE INDEX temp.ix ON t(temp.t.x)");
+  }
+
+  [Test]
   public void CreatingAnIndexOnAViewDistinguishesItFromAMissingTable()
   {
     Exec("CREATE TABLE t(x INTEGER); CREATE VIEW v AS SELECT x FROM t");

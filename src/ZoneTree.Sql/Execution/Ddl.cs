@@ -402,11 +402,20 @@ internal sealed class DdlExecutor
     return first;
   }
 
-  static KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
+  ColumnDef FindKeyColumn(TableDef table, ColumnExpr reference)
+  {
+    // Direct key columns bypass expression binding, including hidden rowids.
+    if (reference.Table != null && !reference.Table.Equals(table.Name, StringComparison.OrdinalIgnoreCase) ||
+        reference.Schema != null && CatalogSnapshot.IsTemporarySchema(reference.Schema) != temp)
+      throw ZoneTreeSqlException.Error($"no such column: {Text(reference)}");
+    return table.FindColumn(reference.Column);
+  }
+
+  KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
   {
     if (ic.Expression is not ColumnExpr ce)
       throw ZoneTreeSqlException.Error("expressions prohibited in PRIMARY KEY and UNIQUE constraints");
-    var column = table.FindColumn(ce.Column) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
+    var column = FindKeyColumn(table, ce) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
     var collation = column.Collation;
     if (ic.Collation != null && !Collations.TryParse(ic.Collation, out collation))
       throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
@@ -593,7 +602,7 @@ internal sealed class DdlExecutor
         columns.Add(new KeyColumn(KeyColumn.ExpressionOrdinal, ic.Descending, keyCollation));
         continue;
       }
-      var column = table.FindColumn(ce.Column);
+      var column = FindKeyColumn(table, ce);
       int ordinal;
       var collation = Collation.Binary;
       if (column == null)
