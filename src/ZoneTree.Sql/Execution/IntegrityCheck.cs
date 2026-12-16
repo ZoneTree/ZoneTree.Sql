@@ -12,12 +12,28 @@ namespace ZoneTree.Sql.Execution;
 /// </summary>
 internal static class IntegrityCheck
 {
-  public static List<string> Run(ZoneTreeSqlDatabase database, CatalogSnapshot catalog)
+  public static List<string> Run(ZoneTreeSqlSession session, string schema)
+  {
+    // Pending index definitions and their entries must be read in the same transaction.
+    var explicitTx = session.ExplicitTransaction(write: false);
+    var tx = explicitTx ?? session.AcquireReadTransaction();
+    try
+    {
+      return Check(session.Database, session.Catalog.ForSchema(schema), tx);
+    }
+    finally
+    {
+      if (explicitTx == null)
+        session.ReleaseReadTransaction(tx);
+    }
+  }
+
+  static List<string> Check(ZoneTreeSqlDatabase database, CatalogSnapshot catalog, Transaction tx)
   {
     var problems = new List<string>();
-    using var tx = new Transaction(database.Store, readOnly: true, snapshotIsolation: false, recordUndo: false);
     foreach (var table in catalog.Tables.Values)
     {
+      table.RequireVisible(tx.SnapshotTimestamp);
       var codec = new TableCodec(table);
       var row = new SqlValue[codec.RowWidth];
       var expected = table.Indexes.ToDictionary(i => i, _ => 0L);

@@ -398,7 +398,7 @@ internal static class Pragmas
       case "quick_check":
         {
           var r = new Result((name, SqlType.Text));
-          var problems = IntegrityCheck.Run(session.Database, catalog);
+          var problems = IntegrityCheck.Run(session, pragma.Name.Schema);
           if (problems.Count == 0)
             r.Add(SqlValue.Text("ok"));
           foreach (var p in problems.Take(100))

@@ -4,6 +4,29 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("PRAGMA integrity_check")]
+  [TestCase("PRAGMA quick_check")]
+  public void IntegrityCheckReadsTheTransactionsOwnIndexBuild(string check)
+  {
+    Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1); BEGIN; CREATE INDEX ix ON t(k); INSERT INTO t VALUES(2)");
+    Assert.That(Query(check), Is.EqualTo("ok"));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA index_list(t)"), Is.Empty);
+  }
+
+  [Test]
+  public void IntegrityCheckRejectsAnIndexNewerThanTheSnapshot()
+  {
+    Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1); BEGIN ISOLATION LEVEL SNAPSHOT");
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo("1"));
+    using var other = Database.OpenSession();
+    other.Execute("CREATE INDEX ix ON t(k)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("PRAGMA integrity_check"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Exec("COMMIT");
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
 
   [TestCase("CREATE UNIQUE INDEX ux ON t(k)", true)]
   [TestCase("CREATE UNIQUE INDEX ux ON t(k)", false)]
