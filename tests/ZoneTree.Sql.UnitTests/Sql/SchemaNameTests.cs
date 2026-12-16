@@ -136,4 +136,26 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Exec(create);
     Assert.That(Query(list), Is.EqualTo("trig"));
   }
+
+  [Test]
+  public void QualifiedColumnsDistinguishMainAndTemporaryRowsAcrossScopes()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TEMP TABLE t(x INTEGER); INSERT INTO main.t VALUES(3); " +
+         "INSERT INTO temp.t VALUES(5); CREATE VIEW v AS SELECT x FROM t; CREATE TEMP VIEW v AS SELECT x FROM t");
+    Assert.That(Query("SELECT main.t.x,temp.t.x FROM main.t CROSS JOIN temp.t"), Is.EqualTo("3|5"));
+    Assert.That(Query("SELECT main.v.x,temp.v.x FROM main.v CROSS JOIN temp.v"), Is.EqualTo("3|5"));
+    Assert.That(Query("SELECT (SELECT main.t.x+temp.t.x FROM temp.t) FROM main.t"), Is.EqualTo("8"));
+    Assert.That(Query("SELECT main.t.rowid,temp.t.rowid FROM main.t CROSS JOIN temp.t"), Is.EqualTo("1|1"));
+    Assert.That(Query("SELECT main.sqlite_schema.name FROM main.sqlite_schema WHERE type='table'"), Is.EqualTo("t"));
+  }
+
+  [TestCase("UPDATE temp.t SET x=9 WHERE main.t.x=2")]
+  [TestCase("DELETE FROM temp.t WHERE bogus.t.rowid=1")]
+  [TestCase("WITH t AS (SELECT 2 AS x) DELETE FROM temp.t WHERE x IN (SELECT main.t.x FROM t)")]
+  public void WrongColumnSchemaCannotSelectATarget(string sql)
+  {
+    Exec("CREATE TEMP TABLE t(x INTEGER); INSERT INTO t VALUES(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2"));
+  }
 }

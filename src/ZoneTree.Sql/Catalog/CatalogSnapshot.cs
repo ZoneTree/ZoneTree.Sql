@@ -32,10 +32,15 @@ internal sealed class CatalogSnapshot
   {
     if (schema == null)
       return this;
+    return IsTemporarySchema(schema) ? Temp ?? Empty : Main ?? this;
+  }
+
+  public static bool IsTemporarySchema(string schema)
+  {
     if (schema.Equals("main", StringComparison.OrdinalIgnoreCase))
-      return Main ?? this;
+      return false;
     if (schema.Equals("temp", StringComparison.OrdinalIgnoreCase) || schema.Equals("temporary", StringComparison.OrdinalIgnoreCase))
-      return Temp ?? Empty;
+      return true;
     throw ZoneTreeSqlException.Error($"unknown database {schema}");
   }
 

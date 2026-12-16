@@ -296,6 +296,8 @@ internal sealed class Binder
     public Collation Collation;
     public bool Hidden;
     public bool QualifiedOnly;
+    // Derived rows without a schema object (for example a CTE) have no schema qualifier.
+    public bool? Temporary;
     /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
     public bool MergedAway;
     /// <summary>Value of an unqualified USING key. Qualified references still read this table's slot.</summary>
@@ -337,6 +339,7 @@ internal sealed class Binder
       scope.Columns.Add(new ScopeColumn
       {
         Table = alias,
+        Temporary = table.Temporary,
         Name = c.Name,
         Index = offset + c.Ordinal,
         Type = c.Type,
@@ -351,13 +354,13 @@ internal sealed class Binder
       {
         if (table.FindColumn(name) != null)
           continue;
-        scope.Columns.Add(new ScopeColumn { Table = alias, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true });
+        scope.Columns.Add(new ScopeColumn { Table = alias, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true });
       }
     }
     scope.Tables.Add((alias, start, scope.Columns.Count - start));
   }
 
-  BoundExpr ResolveColumn(Scope scope, string table, string name, int depth = 0)
+  BoundExpr ResolveColumn(Scope scope, string table, string name, bool? temporary = null, int depth = 0)
   {
     SqlDepth.EnsureStack();
     ScopeColumn found = null;
@@ -366,6 +369,8 @@ internal sealed class Binder
       if (!string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
         continue;
       if (table == null ? c.QualifiedOnly : !string.Equals(c.Table, table, StringComparison.OrdinalIgnoreCase))
+        continue;
+      if (temporary.HasValue && c.Temporary != temporary)
         continue;
       if (found != null && found.Index != c.Index)
       {
@@ -397,7 +402,7 @@ internal sealed class Binder
     }
     if (scope.Parent != null)
     {
-      var outer = ResolveColumn(scope.Parent, table, name, depth + 1);
+      var outer = ResolveColumn(scope.Parent, table, name, temporary, depth + 1);
       if (outer != null)
         MarkReadsOuter(scope, depth);
       return outer;
@@ -437,7 +442,7 @@ internal sealed class Binder
     BoundExpr r;
     try
     {
-      r = ResolveColumn(scope, c.Table, c.Column);
+      r = ResolveColumn(scope, c.Table, c.Column, c.Schema == null ? null : CatalogSnapshot.IsTemporarySchema(c.Schema));
     }
     finally
     {
@@ -1333,7 +1338,7 @@ internal sealed class Binder
     }
   }
 
-  LogicalNode AddDerived(LogicalNode plan, List<OutputColumn> columns, string alias, Scope scope)
+  LogicalNode AddDerived(LogicalNode plan, List<OutputColumn> columns, string alias, Scope scope, bool? temporary = null)
   {
     var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
     var start = scope.Columns.Count;
@@ -1343,7 +1348,7 @@ internal sealed class Binder
       var c = columns[i];
       if (c.Hidden)
         continue;
-      scope.Columns.Add(new ScopeColumn { Table = alias, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source, Derived = true });
+      scope.Columns.Add(new ScopeColumn { Table = alias, Temporary = temporary, Name = c.Name, Index = offset + i, Type = c.Type, Collation = c.Collation, Source = c.Source, Derived = true });
       ++visible;
     }
     scope.Tables.Add((alias, start, visible));
@@ -1387,7 +1392,10 @@ internal sealed class Binder
     var schema = t.Name.Schema;
     var source = catalog.ForSchema(schema);
     if (name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master")
-      return AddDerived(SchemaTable(name.ToLowerInvariant().Contains("temp") || string.Equals(schema, "temp", StringComparison.OrdinalIgnoreCase)), SchemaColumns(alias), alias, scope);
+    {
+      var temp = name.Contains("temp", StringComparison.OrdinalIgnoreCase) || schema != null && CatalogSnapshot.IsTemporarySchema(schema);
+      return AddDerived(SchemaTable(temp), SchemaColumns(alias), alias, scope, temp);
+    }
     var table = source.FindTable(name);
     if (table != null)
     {
@@ -1408,7 +1416,7 @@ internal sealed class Binder
     {
       var (plan, columns) = BindViewQuery(view);
       var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, alias);
-      return AddDerived(plan, renamed, alias, scope);
+      return AddDerived(plan, renamed, alias, scope, view.Temporary);
     }
     throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
   }
