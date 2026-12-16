@@ -40,6 +40,35 @@ public sealed class SerializabilityRegressionTests
     Assert.That(seen[^1], Is.EqualTo(110));
   }
 
+  [Test]
+  public void DiscardedAttemptsDoNotConsumeTheNextAttemptsMemoryBudget()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    // Changing an indexed column buffers both row images. The limit fits
+    // one attempt with room to spare, but not two accumulated reservations.
+    a.Execute("""
+        CREATE TABLE counter(id INTEGER PRIMARY KEY, n INTEGER UNIQUE, payload BLOB);
+        INSERT INTO counter VALUES(1,10,zeroblob(8192));
+        """);
+    var calls = 0;
+    db.CreateFunction("interleave_once", 1, SqlType.Integer, args =>
+    {
+      if (++calls == 1)
+        b.Execute("UPDATE counter SET n=n+100 WHERE id=1");
+      return args[0];
+    }, deterministic: false);
+    a.QueryMemoryLimit = 24 * 1024;
+    Assert.That(a.Execute("UPDATE counter SET n=interleave_once(n)+1"), Is.EqualTo(1));
+    Assert.That(calls, Is.GreaterThanOrEqualTo(2));
+    Assert.That(b.ExecuteScalar("SELECT n FROM counter"), Is.EqualTo(111));
+    a.QueryMemoryLimit = 4096;
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => a.Execute("UPDATE counter SET n=n+1")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(b.ExecuteScalar("SELECT n FROM counter"), Is.EqualTo(111));
+  }
+
   [TestCase("paid=0")]
   [TestCase("id IN (SELECT id FROM reservations WHERE paid=0)")]
   [TestCase("EXISTS(SELECT 1 FROM reservations WHERE id=1 AND paid=0)")]

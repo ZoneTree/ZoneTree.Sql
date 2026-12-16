@@ -928,19 +928,24 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     return converted;
   }
 
-  ExecContext Context()
+  void PrepareContext()
   {
     var values = ConvertParameters(bound.ParameterTypes);
     context ??= new ExecContext { Database = session.Database, Session = session, Lists = lists };
     context.Parameters = values;
     context.Interruption = interruption;
     context.Profiling = analyzing;
-    // A trigger that failed to compile leaves its level counted: each execution counts from none.
-    context.TriggerDepth = 0;
-    // A budget per execution, only under a limit: without one nothing is counted.
+  }
+
+  ExecContext StartAttempt(Transaction tx)
+  {
+    // Discard the previous attempt's reservations and spill files together
+    // with its snapshot. Without a memory limit there is no budget to allocate.
     EndMemory();
     memory = session.NewQueryMemory();
     context.Memory = memory;
+    context.TriggerDepth = 0;
+    context.NewExecution(tx);
     return context;
   }
 
@@ -1426,14 +1431,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     for (var attempt = 0; ; ++attempt)
     {
       EnsurePlan();
-      var ctx = Context();
+      PrepareContext();
       var tx = session.ExplicitTransaction(write: false);
       if (tx == null)
       {
         ownTransaction = session.AcquireReadTransaction();
         tx = ownTransaction;
       }
-      ctx.NewExecution(tx);
+      var ctx = StartAttempt(tx);
       if (!SchemaCurrent(tx))
       {
         EndOwnTransaction();
@@ -1468,7 +1473,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     for (var attempt = 0; ; ++attempt)
     {
       EnsurePlan();
-      var ctx = Context();
+      PrepareContext();
       DmlResult result;
       try
       {
@@ -1480,7 +1485,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           var mark = session.MarkUndo(explicitTx);
           try
           {
-            result = RunPlan(explicitTx, ctx);
+            result = RunPlan(explicitTx);
           }
           catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Rollback)
           {
@@ -1507,7 +1512,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
             && session.TryTruncate(delete, deletePlan, Sql, out var removed))
           result = new DmlResult { Changes = removed };
         else
-          result = session.RunAutocommit(tx => RunPlan(tx, ctx), ref retries);
+          result = session.RunAutocommit(RunPlan, ref retries);
       }
       catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
       {
@@ -1519,11 +1524,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       {
         plan = null;
         continue;
-      }
-      finally
-      {
-        // DML has finished even when RETURNING leaves buffered rows to read.
-        ctx.ListSets?.Clear();
       }
       session.Changes = result.Changes;
       session.TotalChanges += result.Changes;
@@ -1544,11 +1544,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
   }
 
-  DmlResult RunPlan(Transaction tx, ExecContext ctx)
+  DmlResult RunPlan(Transaction tx)
   {
     // Each attempt of an autocommit statement's conflict retries: an interrupt or the timeout stops them.
-    ctx.CheckCancellation();
-    ctx.NewExecution(tx);
+    context.CheckCancellation();
+    var ctx = StartAttempt(tx);
     if (!SchemaCurrent(tx))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
     var result = new DmlResult();
@@ -1577,6 +1577,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     {
       // A retry or the next execution can reuse this context.
       ctx.ImmediateKeys = null;
+      // Collection lookups are charged to the current attempt's budget.
+      ctx.ListSets?.Clear();
     }
   }
 
