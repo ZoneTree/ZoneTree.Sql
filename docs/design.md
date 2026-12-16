@@ -1358,8 +1358,9 @@ query.Reset();
   - The retrying `ExecuteAsync` runs a synchronous body as `Execute` does, and awaits an asynchronous one, an
     async lambda or any body that returns a `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>`, in the
     transaction: it commits once the body's task completes, and runs the whole body again on a conflict. A
-    body typed to return a task through the synchronous overload is refused, as its awaits would run after
-    the commit. In serialized-writer mode each attempt awaits the gate and begins as `BEGIN IMMEDIATE` does,
+    task as the result of `Execute` or a nested task as the result of `ExecuteAsync` is rejected before the
+    body runs, since work could otherwise outlive the commit. In serialized-writer mode each attempt awaits
+    the gate and begins as `BEGIN IMMEDIATE` does,
     where `Execute` takes the gate at the body's first write.
 - **User code:** scalar and aggregate functions are registered on the database
   (`CreateFunction`, `CreateAggregate`); an aggregate also serves as a window function, and runs in

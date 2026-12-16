@@ -356,6 +356,25 @@ public sealed class AsyncExecutionTests : SqlTestBase
   }
 
   [Test]
+  public void TransactionCannotCommitWithAnUnawaitedTaskAsItsResult()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    var pending = new TaskCompletionSource();
+    Task Write(ZoneTreeSqlSession tx)
+    {
+      tx.Execute("INSERT INTO t VALUES (1)");
+      return pending.Task;
+    }
+
+    Assert.Throws<ArgumentException>(() => Session.Execute(Write));
+    Assert.Throws<ArgumentException>(() => Session.Execute(tx => tx.ExecuteAsync("INSERT INTO t VALUES (2)")));
+    Assert.Throws<ArgumentException>(() => Session.ExecuteAsync(tx => Task.FromResult(Write(tx))));
+    Assert.Throws<ArgumentException>(() => Session.ExecuteAsync(tx => ValueTask.FromResult(Write(tx))));
+    Assert.That(Session.InTransaction, Is.False);
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public async Task AnAutocommitStatementAwaitsTheWaitsBetweenItsRetries()
   {
     Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)");

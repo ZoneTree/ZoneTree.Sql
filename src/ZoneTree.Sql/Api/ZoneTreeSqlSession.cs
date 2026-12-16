@@ -1157,15 +1157,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// again, up to <paramref name="maxAttempts"/> times, with a short jittered wait from the
   /// second retry. The body must be safe to run again: its database work rolls back with
   /// each failed attempt, but its other side effects do not. Any other error rolls back and
-  /// propagates.
+  /// propagates. The result must be synchronous. Use ExecuteAsync for a body that returns a task.
   /// </summary>
   public T Execute<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
-    ObjectDisposedException.ThrowIf(disposed, this);
-    if (InTransaction)
-      throw new InvalidOperationException("A transaction is already active.");
+    CheckExecute<T>(body, maxAttempts);
     for (var attempt = 1; ; ++attempt)
     {
       BeginTransaction();
@@ -1214,11 +1210,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    if (Asynchronous<T>.Is)
-      throw new ArgumentException("The body returns a task, which would complete after the commit; an overload for a body that "
-          + "returns a task awaits it.", nameof(body));
-    CheckExecute(maxAttempts);
+    CheckExecute<T>(body, maxAttempts);
     return RunTransactionAsync(body, null, maxAttempts);
   }
 
@@ -1228,8 +1220,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public ValueTask ExecuteAsync(Action<ZoneTreeSqlSession> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    CheckExecute(maxAttempts);
+    CheckExecute<object>(body, maxAttempts);
     var run = RunTransactionAsync<object>(s =>
     {
       body(s);
@@ -1249,8 +1240,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   [OverloadResolutionPriority(1)]
   public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, Task<T>> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    CheckExecute(maxAttempts);
+    CheckExecute<T>(body, maxAttempts);
     return RunTransactionAsync<T>(null, s => new ValueTask<T>(body(s)), maxAttempts);
   }
 
@@ -1260,8 +1250,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public ValueTask<T> ExecuteAsync<T>(Func<ZoneTreeSqlSession, ValueTask<T>> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    CheckExecute(maxAttempts);
+    CheckExecute<T>(body, maxAttempts);
     return RunTransactionAsync(null, body, maxAttempts);
   }
 
@@ -1284,8 +1273,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public ValueTask ExecuteAsync(Func<ZoneTreeSqlSession, ValueTask> body, int maxAttempts = 10)
   {
-    ArgumentNullException.ThrowIfNull(body);
-    CheckExecute(maxAttempts);
+    CheckExecute<object>(body, maxAttempts);
     var run = RunTransactionAsync<object>(null, s => NoResult(body(s)), maxAttempts);
     return run.IsCompletedSuccessfully ? default : AwaitTransactionAsync(run);
   }
@@ -1304,8 +1292,12 @@ public sealed class ZoneTreeSqlSession : IDisposable
         || (typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(ValueTask<>));
   }
 
-  void CheckExecute(int maxAttempts)
+  void CheckExecute<T>(Delegate body, int maxAttempts)
   {
+    ArgumentNullException.ThrowIfNull(body);
+    // T is the result after any await. A task left here could run beyond the commit.
+    if (Asynchronous<T>.Is)
+      throw new ArgumentException("A transaction result cannot be a task. Use ExecuteAsync and await all work inside the body.", nameof(body));
     ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
     ObjectDisposedException.ThrowIf(disposed, this);
     if (InTransaction)
