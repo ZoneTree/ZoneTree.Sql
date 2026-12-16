@@ -643,13 +643,7 @@ internal sealed class TableWriter
   {
     if (Table.IsRowidTable)
     {
-      if (Table.RowidColumn >= 0)
-      {
-        if (newRow[Table.RowidColumn].IsNull)
-          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
-        newRow[Codec.RowidSlot] = newRow[Table.RowidColumn];
-      }
-      else if (newRow[Codec.RowidSlot].IsNull)
+      if (newRow[Codec.RowidSlot].IsNull)
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
         runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);

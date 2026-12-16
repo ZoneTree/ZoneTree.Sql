@@ -611,11 +611,15 @@ internal sealed class DmlExecutor
     {
       // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
       var preview = (SqlValue[])values.Clone();
-      if (table.IsRowidTable && preview[w.Codec.RowidSlot].IsNull && (table.RowidColumn < 0 || preview[table.RowidColumn].IsNull))
+      if (table.IsRowidTable)
       {
-        preview[w.Codec.RowidSlot] = SqlValue.Integer(-1);
+        ref var id = ref preview[w.Codec.RowidSlot];
+        if (table.RowidColumn >= 0 && !preview[table.RowidColumn].IsNull)
+          id = preview[table.RowidColumn];
+        if (id.IsNull)
+          id = SqlValue.Integer(-1);
         if (table.RowidColumn >= 0)
-          preview[table.RowidColumn] = SqlValue.Integer(-1);
+          preview[table.RowidColumn] = id;
       }
       ComputeGenerated(plan.Generated, preview, context);
       if (!Fire(context, table, before, null, preview, null))
@@ -906,6 +910,14 @@ internal sealed class DmlExecutor
     }
   }
 
+  void ComputeUpdateValues(UpdatePlan plan, SqlValue[] updated, ExecContext context)
+  {
+    // NEW, generated expressions and CHECK must all see the same rowid as the writer.
+    if (plan.Table.RowidColumn >= 0)
+      updated[writer.Codec.RowidSlot] = updated[plan.Table.RowidColumn];
+    ComputeGenerated(plan.Generated, updated, context);
+  }
+
   void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result, bool revisit,
       Action<SqlValue[], SqlValue[]> replaced = null)
   {
@@ -930,7 +942,7 @@ internal sealed class DmlExecutor
     if (plan.ReplaceDefaults != null)
       ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context);
     writer.PrepareValues(updated);
-    ComputeGenerated(plan.Generated, updated, context);
+    ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
@@ -949,7 +961,7 @@ internal sealed class DmlExecutor
       if (changed)
       {
         CopyUnassigned(plan, old, updated);
-        ComputeGenerated(plan.Generated, updated, context);
+        ComputeUpdateValues(plan, updated, context);
       }
     }
     if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context))
