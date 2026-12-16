@@ -267,7 +267,7 @@ internal sealed class Binder
   public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null, string alias = null)
   {
     var scope = new Scope(null);
-    AddTableToScope(scope, table, alias ?? table.Name, 0);
+    AddTableToScope(scope, table, alias, 0);
     var e = BindExpr(expr, scope, ExprMode.Plain);
     return target == SqlType.Null ? e : Coerce(e, target);
   }
@@ -296,6 +296,7 @@ internal sealed class Binder
     public Collation Collation;
     public bool Hidden;
     public bool QualifiedOnly;
+    public bool RenameQualifier;
     // Derived rows without a schema object (for example a CTE) have no schema qualifier.
     public bool? Temporary;
     /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
@@ -334,6 +335,8 @@ internal sealed class Binder
   void AddTableToScope(Scope scope, TableDef table, string alias, int offset)
   {
     var start = scope.Columns.Count;
+    var unaliased = alias == null;
+    alias ??= table.Name;
     foreach (var c in table.Columns)
     {
       scope.Columns.Add(new ScopeColumn
@@ -357,6 +360,9 @@ internal sealed class Binder
         scope.Columns.Add(new ScopeColumn { Table = alias, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true });
       }
     }
+    if (Renaming?.Target == table && unaliased && insideView == 0)
+      for (var i = start; i < scope.Columns.Count; ++i)
+        scope.Columns[i].RenameQualifier = true;
     scope.Tables.Add((alias, start, scope.Columns.Count - start));
   }
 
@@ -388,6 +394,8 @@ internal sealed class Binder
     {
       if (OnColumn != null && resolving != null && found.Source != null && !found.Derived && insideView == 0)
         OnColumn(resolving, found.Source);
+      if (found.RenameQualifier && resolving?.Table != null)
+        Renaming.Nodes.Add(resolving);
       if (depth > 0)
       {
         ++scope.OuterHits;
@@ -421,11 +429,26 @@ internal sealed class Binder
   /// </summary>
   public Action<ColumnExpr, ColumnDef> OnColumn { get; init; }
 
-  /// <summary>
-  /// Called for each table name that resolves to a table: FROM items (with their alias,
-  /// or null) and DML targets. ALTER TABLE RENAME TO finds references with it.
-  /// </summary>
+  // ALTER TABLE collects references at their point of resolution. An alias
+  // with the same spelling in another query block is a different name.
+  internal sealed class TableReferences(TableDef target)
+  {
+    public readonly TableDef Target = target;
+    public readonly HashSet<SqlNode> Nodes = [];
+  }
+
+  internal TableReferences Renaming { get; init; }
+
   public Action<ObjectName, TableDef, string> OnTable { get; init; }
+
+  void RecordTable(ObjectName name, TableDef table, string alias)
+  {
+    if (insideView != 0)
+      return;
+    OnTable?.Invoke(name, table, alias);
+    if (Renaming?.Target == table)
+      Renaming.Nodes.Add(name);
+  }
 
   /// <summary>The reference being resolved, for OnColumn.</summary>
   ColumnExpr resolving;
@@ -881,6 +904,8 @@ internal sealed class Binder
         {
           if (rc.StarTable != null && !string.Equals(alias, rc.StarTable, StringComparison.OrdinalIgnoreCase))
             continue;
+          if (rc.StarTable != null && count > 0 && scope.Columns[start].RenameQualifier)
+            Renaming.Nodes.Add(rc);
           for (var i = start; i < start + count; ++i)
           {
             var c = scope.Columns[i];
@@ -1400,10 +1425,9 @@ internal sealed class Binder
     if (table != null)
     {
       tables.Add(table);
-      if (OnTable != null && insideView == 0)
-        OnTable(t.Name, table, t.Alias);
+      RecordTable(t.Name, table, t.Alias);
       var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
-      AddTableToScope(scope, table, alias, offset);
+      AddTableToScope(scope, table, t.Alias, offset);
       var scan = new LogicalScan { Table = table, Alias = alias };
       foreach (var c in table.Columns)
         scan.Columns.Add(new OutputColumn(c.Name, c.Type, alias, c, c.Collation));
@@ -3168,8 +3192,7 @@ internal sealed class Binder
       throw ZoneTreeSqlException.Error($"no such table: {name}");
     }
     tables.Add(table);
-    if (OnTable != null && insideView == 0)
-      OnTable(name, table, null);
+    RecordTable(name, table, null);
     return table;
   }
 
@@ -3335,7 +3358,7 @@ internal sealed class Binder
       {
         if (s.Upserts[n].Target == null && n != s.Upserts.Count - 1)
           throw ZoneTreeSqlException.Error("only the final ON CONFLICT clause may omit its target");
-        insert.Upserts[n] = BindUpsert(s.Upserts[n], table, s.Alias ?? table.Name);
+        insert.Upserts[n] = BindUpsert(s.Upserts[n], table, s.Alias);
       }
     }
     return insert;
@@ -3355,9 +3378,11 @@ internal sealed class Binder
       {
         if (clause.Target[i].Expression is not ColumnExpr ce)
           throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns");
-        if (ce.Table != null && !ce.Table.Equals(alias, StringComparison.OrdinalIgnoreCase) ||
+        if (ce.Table != null && !ce.Table.Equals(alias ?? table.Name, StringComparison.OrdinalIgnoreCase) ||
             ce.Schema != null && CatalogSnapshot.IsTemporarySchema(ce.Schema) != table.Temporary)
           throw ZoneTreeSqlException.Error($"no such column: {Text(ce)}");
+        if (Renaming?.Target == table && ce.Table != null && alias == null)
+          Renaming.Nodes.Add(ce);
         var column = table.FindColumn(ce.Column);
         if (column == null)
         {
@@ -3493,7 +3518,7 @@ internal sealed class Binder
     if (returning == null)
       return null;
     var scope = new Scope(null);
-    AddTableToScope(scope, table, table.Name, 0);
+    AddTableToScope(scope, table, null, 0);
     var result = new BoundReturning { Expressions = [], Columns = [] };
     foreach (var rc in returning)
     {
@@ -3502,6 +3527,8 @@ internal sealed class Binder
         if (rc.StarTable != null && !rc.StarTable.Equals(table.Name, StringComparison.OrdinalIgnoreCase) &&
             !rc.StarTable.Equals(alias, StringComparison.OrdinalIgnoreCase))
           throw ZoneTreeSqlException.Error($"no such table: {rc.StarTable}");
+        if (Renaming?.Target == table && rc.StarTable != null && !rc.StarTable.Equals(alias, StringComparison.OrdinalIgnoreCase))
+          Renaming.Nodes.Add(rc);
         foreach (var c in table.Columns)
         {
           result.Expressions.Add(new BoundColumn { Index = c.Ordinal, Type = c.Type, Name = c.Name, Source = c, Collation = c.Collation });
@@ -3520,7 +3547,7 @@ internal sealed class Binder
   LogicalNode BindTarget(TableDef table, string alias, Expr where, out Scope scope)
   {
     scope = new Scope(rootScope);
-    AddTableToScope(scope, table, alias ?? table.Name, 0);
+    AddTableToScope(scope, table, alias, 0);
     var scan = TargetRows(table, alias ?? table.Name);
     var source = scan;
     if (where != null)
@@ -3567,7 +3594,7 @@ internal sealed class Binder
   {
     var scope = new Scope(rootScope);
     var alias = s.Alias ?? table.Name;
-    AddTableToScope(scope, table, alias, 0);
+    AddTableToScope(scope, table, s.Alias, 0);
     var scan = TargetRows(table, alias);
     if (table.View != null)
     {

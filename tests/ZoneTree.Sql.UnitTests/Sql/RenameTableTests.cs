@@ -46,4 +46,17 @@ public sealed class RenameTableTests : SqlTestBase
     Exec("INSERT INTO q VALUES (1, 'x')");
     Assert.That(Query("SELECT name FROM v"), Is.EqualTo("x"));
   }
+
+  [Test]
+  public void QualifiersFollowTheirOwnScopeIncludingStarsAndHiddenRowids()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(41); " +
+         "CREATE VIEW v AS SELECT t.*, t.rowid AS r, (SELECT t.x FROM t AS t) AS y FROM t; " +
+         "CREATE TABLE log(x INTEGER); CREATE TRIGGER ti AFTER INSERT ON t BEGIN " +
+         "INSERT INTO log SELECT t.* FROM t WHERE t.rowid=NEW.rowid; END; " +
+         "ALTER TABLE t RENAME TO u");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("41|1|41"));
+    Exec("INSERT INTO u VALUES(7)");
+    Assert.That(Query("SELECT * FROM log"), Is.EqualTo("7"));
+  }
 }

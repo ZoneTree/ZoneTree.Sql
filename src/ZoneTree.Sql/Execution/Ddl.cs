@@ -1597,32 +1597,24 @@ internal sealed class DdlExecutor
     }
   }
 
-  /// <summary>The references to a table that binding a view or trigger found.</summary>
-  sealed class TableRefs
+  static List<(int Start, int End, string Text)> TableEdits(Binder.TableReferences refs, string newName)
   {
-    public readonly List<ObjectName> Names = [];
-    public readonly List<ColumnExpr> Qualified = [];
-    public bool AliasedAsOld;
+    var edits = new List<(int, int, string)>(refs.Nodes.Count);
+    var quoted = ColumnRenamer.QuoteTable(newName);
+    foreach (var node in refs.Nodes)
+    {
+      var text = node switch
+      {
+        ObjectName n => Prefix(n.Schema) + quoted,
+        ColumnExpr c => Prefix(c.Schema) + quoted + "." + ColumnRenamer.Quote(c.Column),
+        ResultColumn => quoted + ".*",
+        _ => throw new InvalidOperationException(),
+      };
+      edits.Add((node.Start, node.End, text));
+    }
+    return edits;
 
-    public static (Action<ObjectName, TableDef, string> OnTable, Action<ColumnExpr, ColumnDef> OnColumn) Hooks(TableDef table, string old, TableRefs refs) => (
-        (name, t, alias) =>
-        {
-          if (ReferenceEquals(t, table) && !refs.Names.Contains(name))
-            refs.Names.Add(name);
-          if (alias != null && string.Equals(alias, old, StringComparison.OrdinalIgnoreCase))
-            refs.AliasedAsOld = true;
-        },
-        (c, source) =>
-        {
-          if (c.Table != null && string.Equals(c.Table, old, StringComparison.OrdinalIgnoreCase) && table.Columns.Contains(source) && !refs.Qualified.Contains(c))
-            refs.Qualified.Add(c);
-        });
-
-    /// <summary>The rewrites: the table's names, and the qualifiers that name it rather than an alias.</summary>
-    public IEnumerable<(int Start, int End, string Text)> Edits(string newName) =>
-        Names.Select(n => (n.Start, n.End, (n.Schema != null ? ColumnRenamer.Quote(n.Schema) + "." : "") + ColumnRenamer.QuoteTable(newName)))
-            .Concat(AliasedAsOld ? [] : Qualified.Select(c => (c.Start, c.End,
-                (c.Schema != null ? ColumnRenamer.Quote(c.Schema) + "." : "") + ColumnRenamer.QuoteTable(newName) + "." + ColumnRenamer.Quote(c.Column))));
+    static string Prefix(string schema) => schema == null ? "" : ColumnRenamer.Quote(schema) + ".";
   }
 
   /// <summary>
@@ -1639,11 +1631,10 @@ internal sealed class DdlExecutor
     var boundViews = new List<string>();
     foreach (var view in catalog.Views.Values.ToList())
     {
-      var refs = new TableRefs();
-      var (onTable, onColumn) = TableRefs.Hooks(current, old, refs);
+      var refs = new Binder.TableReferences(current);
       try
       {
-        new Binder(snapshot, view.Sql, null, false) { OnTable = onTable, OnColumn = onColumn }
+        new Binder(snapshot, view.Sql, null, false) { Renaming = refs }
             .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
       }
       catch (ZoneTreeSqlException)
@@ -1651,7 +1642,7 @@ internal sealed class DdlExecutor
         continue;
       }
       boundViews.Add(view.Name);
-      var edits = refs.Edits(newName).ToList();
+      var edits = TableEdits(refs, newName);
       if (edits.Count > 0)
         views.Add((view, ColumnRenamer.Apply(view.Sql, edits)));
     }
@@ -1659,12 +1650,11 @@ internal sealed class DdlExecutor
     var boundTriggers = new List<string>();
     foreach (var trigger in catalog.Triggers.Values.ToList())
     {
-      var refs = new TableRefs();
-      var (onTable, onColumn) = TableRefs.Hooks(current, old, refs);
-      if (!Binds(trigger, snapshot, onColumn, out _, onTable))
+      var refs = new Binder.TableReferences(current);
+      if (!Binds(trigger, snapshot, null, out _, refs))
         continue;
       boundTriggers.Add(trigger.Name);
-      var edits = refs.Edits(newName).ToList();
+      var edits = TableEdits(refs, newName);
       if (string.Equals(trigger.Table, old, StringComparison.OrdinalIgnoreCase))
         edits.AddRange(ColumnRenamer.TableAfterOn(trigger.Sql, old, newName));
       if (edits.Count > 0)
@@ -1770,7 +1760,7 @@ internal sealed class DdlExecutor
 
   /// <summary>Binds a trigger's WHEN and body over its table or view; false, with the error, when it does not bind.</summary>
   static bool Binds(TriggerDef trigger, CatalogSnapshot snapshot, Action<ColumnExpr, ColumnDef> onColumn, out string message,
-      Action<ObjectName, TableDef, string> onTable = null)
+      Binder.TableReferences refs = null)
   {
     message = null;
     var target = snapshot.FindTable(trigger.Table);
@@ -1779,7 +1769,7 @@ internal sealed class DdlExecutor
       return false;
     Binder NewBinder()
     {
-      var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn, OnTable = onTable };
+      var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn, Renaming = refs };
       if (target != null)
         b.UseTriggerScope(target);
       else
