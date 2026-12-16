@@ -23,6 +23,22 @@ internal sealed class CatalogSnapshot
   /// <summary>Increments with every published change.</summary>
   public long Version { get; }
 
+  // A session overlay retains both source maps for qualified references.
+  public CatalogSnapshot Main { get; init; }
+
+  public CatalogSnapshot Temp { get; init; }
+
+  public CatalogSnapshot ForSchema(string schema)
+  {
+    if (schema == null)
+      return this;
+    if (schema.Equals("main", StringComparison.OrdinalIgnoreCase))
+      return Main ?? this;
+    if (schema.Equals("temp", StringComparison.OrdinalIgnoreCase) || schema.Equals("temporary", StringComparison.OrdinalIgnoreCase))
+      return Temp ?? Empty;
+    throw ZoneTreeSqlException.Error($"unknown database {schema}");
+  }
+
   /// <summary>The functions the application registered on the database; every snapshot of it shares them.</summary>
   public Expressions.FunctionRegistry Functions { get; init; }
 
@@ -82,5 +98,6 @@ internal sealed class CatalogBuilder
     version = snapshot.Version;
   }
 
-  public CatalogSnapshot Build() => new(Tables, Indexes, Views, version + 1, Triggers) { Functions = functions };
+  public CatalogSnapshot Build(CatalogSnapshot main = null, CatalogSnapshot temp = null) =>
+      new(Tables, Indexes, Views, version + 1, Triggers) { Functions = functions, Main = main, Temp = temp };
 }

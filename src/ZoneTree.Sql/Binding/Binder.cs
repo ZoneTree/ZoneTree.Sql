@@ -1335,11 +1335,10 @@ internal sealed class Binder
       }
     }
     var schema = t.Name.Schema;
-    if (schema != null && !schema.Equals("main", StringComparison.OrdinalIgnoreCase) && !schema.Equals("temp", StringComparison.OrdinalIgnoreCase))
-      throw ZoneTreeSqlException.Error($"unknown database {schema}");
+    var source = catalog.ForSchema(schema);
     if (name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master")
-      return AddDerived(SchemaTable(name.ToLowerInvariant().Contains("temp")), SchemaColumns(alias), alias, scope);
-    var table = catalog.FindTable(name);
+      return AddDerived(SchemaTable(name.ToLowerInvariant().Contains("temp") || string.Equals(schema, "temp", StringComparison.OrdinalIgnoreCase)), SchemaColumns(alias), alias, scope);
+    var table = source.FindTable(name);
     if (table != null)
     {
       tables.Add(table);
@@ -1354,7 +1353,7 @@ internal sealed class Binder
         scan.Columns.Add(new OutputColumn("rowid", SqlType.Integer, alias) { Hidden = true });
       return scan;
     }
-    var view = catalog.FindView(name);
+    var view = source.FindView(name);
     if (view != null)
     {
       // A view is bound as a subquery; CTE scopes of the referencing query do not apply.
@@ -1388,6 +1387,7 @@ internal sealed class Binder
   /// <summary>sqlite_schema: one row per table, index, view and trigger, as SQLite lists them.</summary>
   LogicalNode SchemaTable(bool temp)
   {
+    var catalog = this.catalog.ForSchema(temp ? "temp" : "main");
     var rows = new List<List<BoundExpr>>();
     void Add(string type, string name, string table, long root, string sql) => rows.Add(
     [
@@ -3098,10 +3098,11 @@ internal sealed class Binder
   /// </summary>
   TableDef WritableTable(ObjectName name, TriggerEvent ev, IEnumerable<string> setColumns = null)
   {
-    var table = catalog.FindTable(name.Name);
+    var source = catalog.ForSchema(name.Schema);
+    var table = source.FindTable(name.Name);
     if (table == null)
     {
-      var view = catalog.FindView(name.Name);
+      var view = source.FindView(name.Name);
       if (view != null)
       {
         var triggers = catalog.TriggersOf(view.Name).Where(t => t.Time == TriggerTime.InsteadOf && t.Event == ev);

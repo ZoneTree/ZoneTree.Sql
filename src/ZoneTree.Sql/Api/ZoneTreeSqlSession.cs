@@ -577,14 +577,20 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         var b = shared.ToBuilder();
         foreach (var (name, t) in temporary.Tables)
+        {
+          b.Views.Remove(name);
           b.Tables[name] = t;
+        }
         foreach (var (name, i) in temporary.Indexes)
           b.Indexes[name] = i;
         foreach (var (name, v) in temporary.Views)
+        {
+          b.Tables.Remove(name);
           b.Views[name] = v;
+        }
         foreach (var (name, t) in temporary.Triggers)
           b.Triggers[name] = t;
-        merged = b.Build();
+        merged = b.Build(shared, temporary);
         mergedShared = shared;
         mergedTemporary = temporary;
       }

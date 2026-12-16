@@ -201,7 +201,7 @@ internal static class Pragmas
   {
     var name = pragma.Name.Name.ToLowerInvariant();
     var argument = Argument(pragma);
-    var catalog = session.Catalog;
+    var catalog = session.Catalog.ForSchema(pragma.Name.Schema);
     switch (name)
     {
       case "table_info":
