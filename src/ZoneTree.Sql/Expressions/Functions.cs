@@ -35,6 +35,9 @@ internal sealed class ScalarFunction
 
   public ScalarInvoke Invoke { get; init; }
 
+  // The collation used inside a scalar comparison, independent of COLLATE on its result.
+  public Catalog.Collation InputCollation { get; init; }
+
   /// <summary>Registered by the application on a database, not built in.</summary>
   public bool Registered { get; init; }
 
@@ -178,6 +181,39 @@ internal static class Functions
 
   static bool IsTextLike(SqlType t) => t is SqlType.Text or SqlType.Blob or SqlType.Null;
 
+  static SqlValue NullIf(ReadOnlySpan<SqlValue> args, Catalog.Collation collation) =>
+      !args[0].IsNull && !args[1].IsNull && Comparison.Compare(in args[0], in args[1], collation) == 0
+          ? SqlValue.NullOf(args[0].Type) : args[0];
+
+  static SqlValue MinMax(ReadOnlySpan<SqlValue> args, bool max, Catalog.Collation collation)
+  {
+    var best = args[0];
+    for (var i = 1; i < args.Length; ++i)
+    {
+      var order = Comparison.Compare(in args[i], in best, collation);
+      // Scalar min takes the last equal argument, max the first.
+      if (max ? order > 0 : order <= 0)
+        best = args[i];
+    }
+    return best;
+  }
+
+  public static ScalarFunction WithInputCollation(ScalarFunction function, Catalog.Collation collation)
+  {
+    var max = function.Name == "max";
+    return new ScalarFunction
+    {
+      Name = function.Name,
+      ReturnType = function.ReturnType,
+      ArgumentTypes = function.ArgumentTypes,
+      PropagatesNull = function.PropagatesNull,
+      InputCollation = collation,
+      Invoke = function.Name == "nullif"
+          ? (a, _) => NullIf(a, collation)
+          : (a, _) => MinMax(a, max, collation),
+    };
+  }
+
   static void RegisterBuiltIns()
   {
     Register("abs", 1, 1, t => t[0] switch
@@ -224,14 +260,8 @@ internal static class Functions
     Register("nullif", 2, 2, t =>
     {
       var common = CommonType(t);
-      return Make("nullif", t[0] == SqlType.Null ? common : t[0], [common, common], static (a, _) =>
-      {
-        if (a[0].IsNull)
-          return a[0];
-        if (!a[1].IsNull && Comparison.Compare(in a[0], in a[1], Catalog.Collation.Binary) == 0)
-          return SqlValue.NullOf(a[0].Type);
-        return a[0];
-      }, propagatesNull: false);
+      return Make("nullif", t[0] == SqlType.Null ? common : t[0], [common, common],
+          static (a, _) => NullIf(a, Catalog.Collation.Binary), propagatesNull: false);
     });
 
     Register("iif", 3, 3, t =>
@@ -353,17 +383,7 @@ internal static class Functions
       Register(name, 2, int.MaxValue, t =>
       {
         var common = CommonType(t);
-        return Make(name, common, Repeat(common, t.Length), (a, _) =>
-        {
-          var best = a[0];
-          for (var i = 1; i < a.Length; ++i)
-          {
-            var c = Comparison.Compare(in a[i], in best, Catalog.Collation.Binary);
-            if (isMax ? c > 0 : c < 0)
-              best = a[i];
-          }
-          return best;
-        });
+        return Make(name, common, Repeat(common, t.Length), (a, _) => MinMax(a, isMax, Catalog.Collation.Binary));
       });
     }
 

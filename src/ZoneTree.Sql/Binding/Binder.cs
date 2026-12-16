@@ -1330,7 +1330,8 @@ internal sealed class Binder
       case BoundFunction x:
         {
           var y = (BoundFunction)b;
-          return x.Function.Name == y.Function.Name && x.Function.Deterministic && ListEquals(x.Arguments, y.Arguments);
+          return x.Function.Name == y.Function.Name && x.Function.Deterministic &&
+              x.Function.InputCollation == y.Function.InputCollation && ListEquals(x.Arguments, y.Arguments);
         }
       case BoundAggregate x:
         {
@@ -2748,6 +2749,21 @@ internal sealed class Binder
     finally
     {
       deferFolding = previous;
+    }
+    if (resolved is { Registered: false, Name: "min" or "max" or "nullif" } && resolved.ArgumentTypes[0] == SqlType.Text)
+    {
+      // Unlike binary operators these functions take the first argument with
+      // a collation, even a BINARY column before a later explicit COLLATE.
+      foreach (var argument in arguments)
+      {
+        if (argument.Collation != Collation.Binary)
+        {
+          resolved = Functions.WithInputCollation(resolved, argument.Collation);
+          break;
+        }
+        if (argument.ExplicitCollation || argument is BoundColumn or BoundOuterColumn)
+          break;
+      }
     }
     resolved = WithJsonArguments(resolved, arguments);
     var call = new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType };

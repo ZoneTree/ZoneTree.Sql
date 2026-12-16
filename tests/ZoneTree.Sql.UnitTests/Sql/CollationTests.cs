@@ -215,4 +215,20 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(Query("SELECT b FROM a ORDER BY b"), Is.EqualTo("2\n10"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(3,10)"));
   }
+
+  [Test]
+  public void ScalarComparisonsChooseTheFirstCollatingArgument()
+  {
+    Exec("CREATE TABLE c(n TEXT COLLATE NOCASE, s TEXT); INSERT INTO c VALUES ('a','a')");
+    Assert.That(Query("""
+        SELECT nullif(n,'A'), nullif(s,'A' COLLATE NOCASE), min(n,'B'), max('B',n),
+               min('A' COLLATE NOCASE,'a'), max('A' COLLATE NOCASE,'a'),
+               min('aa' COLLATE by_length,'z'), nullif('a ' COLLATE RTRIM,'a')
+        FROM c
+        """), Is.EqualTo("NULL|a|a|B|a|A|z|NULL"));
+    Assert.That(Query("""
+        SELECT count(nullif('A' COLLATE BINARY,n)), count(nullif('A',n)),
+               count(nullif(n,'A') COLLATE BINARY), count(nullif(n COLLATE BINARY,'A')) FROM c
+        """), Is.EqualTo("1|0|0|1"));
+  }
 }
