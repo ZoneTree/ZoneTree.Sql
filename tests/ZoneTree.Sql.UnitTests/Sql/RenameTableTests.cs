@@ -59,4 +59,15 @@ public sealed class RenameTableTests : SqlTestBase
     Exec("INSERT INTO u VALUES(7)");
     Assert.That(Query("SELECT * FROM log"), Is.EqualTo("7"));
   }
+
+  [TestCase("")]
+  [TestCase("(id,x)")]
+  public void ColumnRenameRewritesUpsertAssignmentsInsideTriggers(string columns)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER UNIQUE); CREATE TABLE src(k INTEGER); " +
+         $"CREATE TRIGGER ti AFTER INSERT ON src BEGIN INSERT INTO t{columns} VALUES(1,NEW.k) " +
+         "ON CONFLICT(x) DO NOTHING ON CONFLICT(id) DO UPDATE SET x=excluded.x; END; " +
+         "ALTER TABLE t RENAME COLUMN x TO y; INSERT INTO src VALUES(2),(3),(3)");
+    Assert.That(Query("SELECT y FROM t"), Is.EqualTo("3"));
+  }
 }

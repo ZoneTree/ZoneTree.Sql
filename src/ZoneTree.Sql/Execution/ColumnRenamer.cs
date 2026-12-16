@@ -132,26 +132,35 @@ internal static class ColumnRenamer
     {
       switch (step)
       {
-        case InsertStatement { Columns: not null } insert when Is(insert.Table.Name, table):
+        case InsertStatement insert when Is(insert.Table.Name, table):
+          if (insert.Columns != null)
           {
             var open = AfterParen(tokens, TokenAt(tokens, insert.Table.End), sql.Length);
             if (open > 0)
               edits.AddRange(ListNames(sql, tokens, open, column, newName));
-            break;
           }
+          foreach (var upsert in insert.Upserts)
+            if (upsert.Sets != null)
+              RenameSets(upsert.Sets);
+          break;
         case UpdateStatement update when Is(update.Table.Name, table):
-          foreach (var set in update.Sets)
-          {
-            for (var i = TokenAt(tokens, set.Start); i < tokens.Count && tokens[i].Start < set.Value.Start && tokens[i].Kind != TokenKind.Equal; ++i)
-            {
-              if (Name(sql, tokens[i]) is { } name && Is(name, column))
-                edits.Add((tokens[i].Start, tokens[i].End, Quote(newName)));
-            }
-          }
+          RenameSets(update.Sets);
           break;
       }
     }
     return Apply(sql, edits);
+
+    void RenameSets(List<SetClause> sets)
+    {
+      foreach (var set in sets)
+      {
+        for (var i = TokenAt(tokens, set.Start); i < tokens.Count && tokens[i].Start < set.Value.Start && tokens[i].Kind != TokenKind.Equal; ++i)
+        {
+          if (Name(sql, tokens[i]) is { } name && Is(name, column))
+            edits.Add((tokens[i].Start, tokens[i].End, Quote(newName)));
+        }
+      }
+    }
   }
 
   public static string Apply(string sql, IEnumerable<(int Start, int End, string Text)> edits)
