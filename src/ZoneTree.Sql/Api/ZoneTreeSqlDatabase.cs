@@ -400,6 +400,20 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   internal TableRuntime Runtime(TableDef table) => runtimes.GetOrAdd(table.StorageId, static _ => new TableRuntime());
 
+  int nextTableStorageId;
+
+  // Called under DdlGate. A rollback restores the catalog counter, but the
+  // discarded table's rowid allocator and durable reservations survive it.
+  internal int AllocateTableStorageId(CatalogStore.DatabaseRecord record, bool autoIncrement)
+  {
+    var id = Math.Max(record.NextStorageId, nextTableStorageId);
+    // On reopen only the reservations survive.
+    while (autoIncrement && ReadRowidHighWater(id) > 0)
+      ++id;
+    nextTableStorageId = record.NextStorageId = id + 1;
+    return id;
+  }
+
   static StoreKey HighWaterKey(int storageId)
   {
     var b = new KeyBuilder();

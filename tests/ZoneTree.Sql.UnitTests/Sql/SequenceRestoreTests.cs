@@ -204,6 +204,31 @@ public sealed class SequenceRestoreTests : SqlTestBase
     Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("1"));
   }
 
+  [TestCase("")]
+  [TestCase("TEMP")]
+  public void RolledBackCreationCannotReserveIdsForANewTable(string schema)
+  {
+    var path = Path.Combine(Path.GetTempPath(), $"sequence-{Guid.NewGuid():N}.ztdb");
+    var options = new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true };
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var session = db.OpenSession())
+        session.Execute($"BEGIN; CREATE {schema} TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT); " +
+            "INSERT INTO t VALUES(9223372036854775807); ROLLBACK");
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var session = db.OpenSession())
+      {
+        session.Execute($"CREATE {schema} TABLE fresh(id INTEGER PRIMARY KEY AUTOINCREMENT)");
+        Assert.That(session.ExecuteScalar("INSERT INTO fresh DEFAULT VALUES RETURNING id"), Is.EqualTo(1L));
+      }
+    }
+    finally
+    {
+      File.Delete(path);
+    }
+  }
+
   [Test]
   public void UpdatedRowidStaysReservedAfterDeletionAndReopen()
   {

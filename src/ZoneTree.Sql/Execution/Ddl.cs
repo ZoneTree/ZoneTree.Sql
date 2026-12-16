@@ -213,7 +213,7 @@ internal sealed class DdlExecutor
       }
     }
     table.ObjectId = NextObjectId();
-    table.StorageId = NextStorageId();
+    table.StorageId = temp ? database.NextTemporaryId() : database.AllocateTableStorageId(Record, table.AutoIncrement);
     table.CreatedSinceOpen = true;
     table.OverflowStorageId = NextStorageId();
     table.Sql = source == null ? DefinitionSql(s) : MaterializedDefinition(table);
@@ -1222,7 +1222,7 @@ internal sealed class DdlExecutor
   {
     var copy = Replace(table);
     DeleteStorage(copy.StorageId);
-    copy.StorageId = NextStorageId();
+    copy.StorageId = database.AllocateTableStorageId(Record, copy.AutoIncrement);
     copy.CreatedSinceOpen = true;
     // The out-of-row chunks go with the rows.
     DeleteStorage(copy.OverflowStorageId);

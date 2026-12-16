@@ -68,6 +68,15 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
   }
 
   [Test]
+  public void SavepointRollbackIsolatesRowidsOfDiscardedTables()
+  {
+    Exec("BEGIN; SAVEPOINT s; CREATE TABLE abandoned(id INTEGER PRIMARY KEY); " +
+         "INSERT INTO abandoned VALUES(9223372036854775807); ROLLBACK TO s; " +
+         "CREATE TABLE fresh(v TEXT); INSERT INTO fresh VALUES('first'); COMMIT");
+    Assert.That(Query("SELECT rowid FROM fresh"), Is.EqualTo("1"));
+  }
+
+  [Test]
   public void NestedRollbackRestoresEarlierTableAndTempDefinitions()
   {
     Exec("BEGIN; CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1); CREATE TEMP TABLE tmp(k INTEGER); " +

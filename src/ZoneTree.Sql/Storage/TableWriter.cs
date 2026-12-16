@@ -147,7 +147,10 @@ internal sealed class TableRuntime
       if (initialized)
         return;
       var max = LastStoredRowid(database, table);
-      if (table.AutoIncrement)
+      // TEMP ids restart on open. Their counters must never use durable reservations.
+      if (table.Temporary)
+        reserved = long.MaxValue;
+      else if (table.AutoIncrement)
       {
         // Ids up to the persisted mark may have been handed out before a restart.
         var mark = database.ReadRowidHighWater(table.StorageId);
