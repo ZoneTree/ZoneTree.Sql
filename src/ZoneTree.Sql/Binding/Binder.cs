@@ -807,9 +807,15 @@ internal sealed class Binder
   // Larger literals are constant expressions and must never wrap into a slot.
   static bool TryOrdinal(Expr expr, out int position)
   {
-    if (expr is LiteralExpr { Kind: LiteralKind.Integer, Integer: >= int.MinValue and <= int.MaxValue } literal)
+    var negate = false;
+    while (expr is UnaryExpr { Operator: UnaryOperator.Plus or UnaryOperator.Negate } unary)
     {
-      position = (int)literal.Integer;
+      negate ^= unary.Operator == UnaryOperator.Negate;
+      expr = unary.Operand;
+    }
+    if (expr is LiteralExpr { Kind: LiteralKind.Integer, Integer: > int.MinValue and <= int.MaxValue } literal)
+    {
+      position = negate ? -(int)literal.Integer : (int)literal.Integer;
       return true;
     }
     position = 0;

@@ -498,4 +498,15 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query($"SELECT count(*) OVER (ORDER BY x {order} RANGE BETWEEN 0.1 {direction} AND 0.1 {direction}) " +
         "FROM w ORDER BY x"), Is.EqualTo(expected));
   }
+
+  [Test]
+  public void SignedPositionalTermsUseTheResultSlotAndRangeCheck()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT id,-id FROM t ORDER BY +2"), Is.EqualTo("3|-3\n2|-2\n1|-1"));
+    Assert.That(Query("SELECT k,count(*) FROM t GROUP BY +1 ORDER BY -(-1)"), Is.EqualTo("10|2\n20|1"));
+    Assert.That(Query("SELECT 2,1 UNION ALL SELECT 1,2 ORDER BY +2"), Is.EqualTo("2|1\n1|2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t ORDER BY -1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t GROUP BY -1"));
+  }
 }
