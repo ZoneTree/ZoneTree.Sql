@@ -121,6 +121,17 @@ internal sealed class Transaction : IDisposable
 
   public void MarkWritten(Catalog.TableDef table) => (WrittenTables ??= []).Add(table);
 
+  // Snapshot reads normally allow phantoms. A schema validation scan must
+  // still cover every row that will be visible when the new schema commits.
+  public void ProtectTable(Catalog.TableDef table)
+  {
+    var prefix = new KeyBuilder();
+    prefix.WriteInt64(table.StorageId);
+    var lower = prefix.ToKey();
+    prefix.AppendPrefixEnd();
+    writer.ProtectRange(in lower, prefix.ToKey());
+  }
+
   public int UndoMark => undo?.Count ?? 0;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]

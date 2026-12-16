@@ -765,6 +765,8 @@ internal sealed class DdlExecutor
     var parts = ownWrites || temp ? null : GatherInParallel(table, index, lower, upper, prefixLength, memory, buffers);
     if (parts == null)
     {
+      if (tx.SnapshotIsolation)
+        tx.Writer.ProtectRange(in lower, in upper);
       var entries = new IndexEntries(table, memory);
       buffers.Add(entries);
       using (var it = tx.CreateIterator(false, 64, false))
@@ -1079,6 +1081,8 @@ internal sealed class DdlExecutor
               return;
             throw ZoneTreeSqlException.Error($"no such table: {name}");
           }
+          if (tx.SnapshotIsolation)
+            tx.ProtectTable(table);
           ApplyDropActions(table);
           catalog.Tables.Remove(name);
           foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
@@ -1235,6 +1239,8 @@ internal sealed class DdlExecutor
       case AlterTableAction.AddColumn:
         {
           var table = Replace(original);
+          if (tx.SnapshotIsolation)
+            tx.ProtectTable(table);
           var cd = s.AddedColumn;
           if (table.FindColumn(cd.Name) != null)
             throw ZoneTreeSqlException.Error($"duplicate column name: {cd.Name}");
