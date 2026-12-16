@@ -62,6 +62,29 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("DATE", "TIMESTAMP", "'2020-01-02'", "'2020-01-02 00:00:00.0000001'")]
+  [TestCase("DECIMAL", "REAL", "1", "1.0000000000000002")]
+  public void NarrowingCannotMakeDifferentKeysMatch(string parent, string child, string key, string different)
+  {
+    Exec($"""
+        CREATE TABLE p(k {parent} PRIMARY KEY);
+        INSERT INTO p VALUES({key});
+        CREATE TABLE c(k {child} REFERENCES p(k) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED);
+        INSERT INTO c VALUES({key});
+        BEGIN;
+        INSERT INTO c VALUES({different});
+        """);
+    Assert.That(Query("SELECT c.k=p.k FROM c CROSS JOIN p ORDER BY c.rowid"), Is.EqualTo("1\n0"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|2|p|0"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("DELETE FROM p");
+    Assert.That(Query("SELECT rowid FROM c"), Is.EqualTo("2"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("DELETE FROM c; COMMIT");
+  }
+
   [TestCase("CASCADE", "")]
   [TestCase("SET NULL", "NULL")]
   public void ChildActionsUseParentConversion(string action, string expected)

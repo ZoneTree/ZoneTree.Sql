@@ -58,13 +58,26 @@ internal static class Comparison
     return order != 0 ? order : ((double)integer).CompareTo(real);
   }
 
-  // A membership lookup can use the other side's key representation only
-  // if it describes the same number. NULL handling belongs to the caller.
+  // These assignments can succeed while changing the result of equality.
+  public static bool CanLoseEquality(SqlType source, SqlType target) =>
+      source == SqlType.Integer && target == SqlType.Real ||
+      source == SqlType.Timestamp && target == SqlType.Date ||
+      source == SqlType.Real && target == SqlType.Decimal;
+
+  // A lookup can use the other side's representation only if the
+  // converted key still compares equal. NULL handling belongs to the caller.
   public static bool TryEqualityKey(in SqlValue value, SqlType target, out SqlValue key)
   {
     if (!Conversions.TryConvertImplicit(value, target, out key))
       return false;
-    return value.IsNull || target != SqlType.Real || value.Type != SqlType.Integer || IntegerReal(value.Int64, key.Double) == 0;
+    if (value.IsNull || !CanLoseEquality(value.Type, target))
+      return true;
+    return target switch
+    {
+      SqlType.Date => value.Int64 % TimeSpan.TicksPerDay == 0,
+      SqlType.Decimal => (double)key.DecimalValue == value.Double,
+      _ => IntegerReal(value.Int64, key.Double) == 0,
+    };
   }
 
   static int Rank(SqlType t) => t switch

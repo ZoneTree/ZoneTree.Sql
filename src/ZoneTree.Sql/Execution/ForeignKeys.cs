@@ -87,7 +87,7 @@ internal sealed class ForeignKeyEnforcer
         var type = Parent.Columns[ordinal].Type;
         if (value.Type == type)
           keyRow[ordinal] = value;
-        else if (checking || value.Type == SqlType.Integer && type == SqlType.Real)
+        else if (checking || Expressions.Comparison.CanLoseEquality(value.Type, type))
         {
           if (!Expressions.Comparison.TryEqualityKey(value, type, out keyRow[ordinal]))
             return false;
@@ -218,13 +218,13 @@ internal sealed class ForeignKeyEnforcer
   static Collation ParentCollation(TableDef parent, ForeignKeyDef fk, int[] columns, int i) =>
       fk.ParentColumns == null ? parent.Key[i].Collation : parent.Columns[columns[i]].KeyCollation;
 
-  static string ChildPredicate(TableDef child, ForeignKeyDef fk, TableDef parent, int[] columns, bool integerChild = false) =>
+  static string ChildPredicate(TableDef child, ForeignKeyDef fk, TableDef parent, int[] columns, bool originalChild = false) =>
       string.Join(" AND ", fk.Columns.Select((c, i) =>
       {
         var name = Quote(child.Columns[c].Name);
         var target = parent.Columns[columns[i]];
         var source = child.Columns[c].Type;
-        var convert = target.Type != source && !(integerChild && source == SqlType.Integer && target.Type == SqlType.Real);
+        var convert = target.Type != source && !(originalChild && Expressions.Comparison.CanLoseEquality(source, target.Type));
         if (convert)
           name = $"CAST({name} AS {target.Type.DeclaredName()})";
         var collation = ParentCollation(parent, fk, columns, i);
@@ -327,20 +327,18 @@ internal sealed class ForeignKeyEnforcer
     // looking for children, which can require a scan for every missing key.
     if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, values, null))
       return false;
-    // A queued child key can contain an integer with no exact REAL key.
-    // Look for that original integer, even if an adjacent valid row remains.
-    // A queued parent key instead carries REAL values for these components.
-    var integerChild = false;
+    // A queued child key may have no exact parent representation. Look
+    // for the original value, even if an adjacent valid child remains.
     for (var i = 0; i < values.Length; ++i)
-      if (values[i].Type == SqlType.Integer && lookup.Parent.Columns[lookup.Columns[i]].Type == SqlType.Real)
-        integerChild = true;
-    return HasChild(child, fk, lookup, values, context, integerChild);
+      if (Expressions.Comparison.CanLoseEquality(values[i].Type, lookup.Parent.Columns[lookup.Columns[i]].Type))
+        return HasChild(child, fk, lookup, values, context, originalChild: true);
+    return HasChild(child, fk, lookup, values, context);
   }
 
-  bool HasChild(TableDef child, ForeignKeyDef fk, ParentLookup lookup, SqlValue[] values, ExecContext context, bool integerChild = false)
+  bool HasChild(TableDef child, ForeignKeyDef fk, ParentLookup lookup, SqlValue[] values, ExecContext context, bool originalChild = false)
   {
-    var (childPlan, _) = Plan(child, fk, integerChild ? "integer-child" : "child", () =>
-        $"SELECT 1 FROM {Quote(child.Name)} WHERE {ChildPredicate(child, fk, lookup.Parent, lookup.Columns, integerChild)} LIMIT 1", context);
+    var (childPlan, _) = Plan(child, fk, originalChild ? "original-child" : "child", () =>
+        $"SELECT 1 FROM {Quote(child.Name)} WHERE {ChildPredicate(child, fk, lookup.Parent, lookup.Columns, originalChild)} LIMIT 1", context);
     return Exists((QueryPlan)childPlan, values, context);
   }
 
