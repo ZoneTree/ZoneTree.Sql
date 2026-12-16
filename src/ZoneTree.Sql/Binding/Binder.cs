@@ -286,7 +286,7 @@ internal sealed class Binder
   /// <summary>Binds an expression whose names resolve to the root scope: a trigger's WHEN.</summary>
   public BoundExpr BindStandaloneOuter(Expr expr) => ToCondition(BindExpr(expr, new Scope(rootScope), ExprMode.Plain));
 
-  /// <summary>Binds an expression over the columns of a table: CHECK, partial-index WHERE, generated columns.</summary>
+  /// <summary>Binds an expression over the columns of a table for an index or generated column.</summary>
   public BoundExpr BindOverTable(Expr expr, TableDef table, string alias = null)
   {
     var scope = new Scope(null);
@@ -294,7 +294,12 @@ internal sealed class Binder
     return BindExpr(expr, scope, ExprMode.Plain);
   }
 
-  public BoundExpr BindCheck(Expr expression, TableDef table) => ToCondition(BindOverTable(expression, table));
+  public BoundExpr BindCheck(Expr expression, TableDef table)
+  {
+    var scope = new Scope(null);
+    AddTableToScope(scope, table, null, 0);
+    return ToCondition(BindExpr(expression, scope, ExprMode.Plain));
+  }
 
   public BoundExpr BindPartialIndex(IndexDef index)
   {

@@ -2125,12 +2125,25 @@ internal sealed partial class Planner
 
   // ───────────────────────────── DML ─────────────────────────────
 
-  internal (VExpr[] Checks, string[] Names) CompileChecks(TableDef table)
+  internal (VExpr[] Checks, string[] Names) CompileChecks(TableDef table, bool[] required)
   {
     if (table.Checks.Count == 0)
       return ([], []);
     var binder = new Binder(catalog, null, null, false);
-    var checks = table.Checks.Select(c => Compile(binder.BindCheck(c.Expression, table))).ToArray();
+    var checks = new VExpr[table.Checks.Count];
+    // Collect the bound inputs. Walking the SQL names would also require
+    // virtual values used only on a skipped path through the constraint.
+    var read = required == null ? null : new HashSet<int>();
+    for (var i = 0; i < checks.Length; ++i)
+    {
+      var check = binder.BindCheck(table.Checks[i].Expression, table);
+      if (read != null)
+        BoundExprs.Columns(check, read);
+      checks[i] = Compile(check);
+    }
+    if (read != null)
+      foreach (var ordinal in read)
+        required[ordinal] = true;
     var names = table.Checks.Select(c => c.Name ?? c.Sql ?? "CHECK").ToArray();
     return (checks, names);
   }
@@ -2237,10 +2250,6 @@ internal sealed partial class Planner
     foreach (var fk in table.ForeignKeys)
       foreach (var ordinal in fk.Columns)
         required[ordinal] = true;
-    foreach (var check in table.Checks)
-      foreach (var node in SqlNodes.Descendants(check.Expression))
-        if (node is ColumnExpr c && table.FindColumn(c.Column) is { } column)
-          required[column.Ordinal] = true;
     if (refresh != null)
     {
       var read = new HashSet<int>();
@@ -2316,8 +2325,8 @@ internal sealed partial class Planner
   InsertPlan BuildInsert(BoundInsert i)
   {
     Require(i.Source, AllColumns(i.Source));
-    var (checks, names) = CompileChecks(i.Table);
     var required = WriteColumns(i.Table);
+    var (checks, names) = CompileChecks(i.Table, required);
     var generated = CompileGenerated(i.Table, required: required);
     var returning = BuildReturning(i.Returning, i.Table, required);
     var upserts = i.Upserts == null ? null : new UpsertPlan[i.Upserts.Length];
@@ -2636,6 +2645,7 @@ internal sealed partial class Planner
     // A subquery may read the table being updated: every row reads it as the statement
     // found it, so the new rows are all computed before the first is written.
     var snapshotSets = u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value));
+    var (checks, names) = CompileChecks(table, required);
     var generated = CompileGenerated(table, updated, required);
     var materialize = updated.Overlaps(keyOrdinals) || snapshotSets || HasSubquery(u.Source);
     // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
@@ -2650,7 +2660,6 @@ internal sealed partial class Planner
     if (limit != null)
       source = new LimitOp(source, limit.Limit == null ? null : Compile(limit.Limit),
           limit.Offset == null ? null : Compile(limit.Offset));
-    var (checks, names) = CompileChecks(u.Table);
     return new UpdatePlan
     {
       Bound = u,

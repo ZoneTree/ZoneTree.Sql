@@ -125,6 +125,23 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void CheckConstraintsEvaluateOnlySelectedVirtualInputs()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),d INTEGER AS(id+1),
+                       CHECK(CASE WHEN x<-10 THEN 1 ELSE v<8 END), CHECK(d>1));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5);
+        UPDATE t SET x=-9223372036854775808 WHERE id=2;
+        ALTER TABLE t ADD COLUMN extra INTEGER CHECK(iif(x<-10,1,v<7));
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET x=-8 WHERE id=1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t(id,x) VALUES(3,-7)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t(id,x) VALUES(0,-5)"));
+    Exec("UPDATE t SET x=-4 WHERE id=1; DELETE FROM t WHERE id=2");
+    Assert.That(Query("SELECT v,d FROM t"), Is.EqualTo("4|2"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""

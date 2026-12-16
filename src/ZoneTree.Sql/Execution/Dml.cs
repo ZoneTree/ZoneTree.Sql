@@ -618,9 +618,9 @@ internal sealed class DmlExecutor
     var w = Writer(table);
     var tx = context.Transaction;
     var column = table.Columns[^1];
-    var (checks, names) = planner.CompileChecks(table);
-    var generated = column.GeneratedStored ? planner.CompileAddedColumn(table) : null;
     var required = Planner.WriteColumns(table);
+    var (checks, names) = planner.CompileChecks(table, required);
+    var generated = column.GeneratedStored ? planner.CompileAddedColumn(table) : null;
     var virtuals = VirtualColumns.ForWrite(table, database.Catalog, required);
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
