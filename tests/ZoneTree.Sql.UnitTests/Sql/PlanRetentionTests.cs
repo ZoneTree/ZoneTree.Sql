@@ -120,6 +120,8 @@ public sealed class PlanRetentionTests
       Assert.That(sorted.HoldsPlan, Is.True);
       sorted.Reset();
       Assert.That(sorted.HoldsPlan, Is.False);
+      Assert.That(sorted.GetName(0), Is.EqualTo("id"));
+      Assert.That(sorted.HoldsPlan, Is.False, "Unchanged metadata should not recreate a released plan.");
     }
   }
 

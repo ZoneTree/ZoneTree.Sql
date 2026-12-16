@@ -455,13 +455,23 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void EnsureColumns()
   {
-    if (sequenceStatement || columns != null)
+    if (sequenceStatement || started && columns != null)
       return;
     if (kind is ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
         or ZoneTreeSqlStatementKind.Delete)
     {
-      // An execution keeps its plan to its end, so its columns are that plan's: planning again here would replace
-      // the operators its rows come from.
+      // Only an idle statement follows new bindings and schema changes.
+      // Its columns can outlive a large plan released after the previous run.
+      if (!started)
+      {
+        CheckLifetime();
+        if (columns != null)
+        {
+          var catalog = session.Catalog;
+          if (BindingMatches(catalog, FunctionsVersion(catalog)))
+            return;
+        }
+      }
       if (!started || plan == null)
         EnsurePlan();
       columns = plan switch
@@ -828,6 +838,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   static long FunctionsVersion(CatalogSnapshot catalog) => catalog.Functions?.Version ?? 0;
 
+  bool BindingMatches(CatalogSnapshot catalog, long functions) =>
+      ReferenceEquals(boundCatalog, catalog) && boundFunctions == functions
+      && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch();
+
   void EnsurePlan()
   {
     if (kind is not (ZoneTreeSqlStatementKind.Query or ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update
@@ -853,9 +867,9 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     // A plan is valid for the schema, functions and LIKE case rule it was bound with, and its parameters' types.
     var functions = FunctionsVersion(catalog);
-    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == functions
-        && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch())
+    if (plan != null && BindingMatches(catalog, functions))
       return;
+    columns = null;
     var hints = ParameterHints();
     // The executor also holds compiled trigger and cascade programs.
     if (boundFunctions != functions)
@@ -880,7 +894,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     plan = planner.Build(bound, lists);
     dml ??= new DmlExecutor(session.Database);
     boundCatalog = catalog;
-    columns = null;
     root = (plan as QueryPlan)?.Root;
   }
 
@@ -917,7 +930,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     if (hinted == null)
       return true;
-    if (lists != null && !plan.ListSizesMatch(lists))
+    if (lists != null && plan != null && !plan.ListSizesMatch(lists))
       return false;
     foreach (var i in hinted)
       if (!boundHints[i].Matches(ParameterType(i), in parameters[i]))

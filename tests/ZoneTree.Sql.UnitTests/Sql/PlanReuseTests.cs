@@ -81,6 +81,36 @@ public sealed class PlanReuseTests : SqlTestBase
   }
 
   [Test]
+  public void MetadataBeforeExecutionTracksTheCurrentParameterType()
+  {
+    using var query = Session.Prepare("SELECT ?1 AS v");
+    query.Bind(1, 7L);
+    Assert.That(query.GetColumnType(0), Is.EqualTo(Types.SqlType.Integer));
+    query.Bind(1, "seven");
+    Assert.That(query.GetColumnType(0), Is.EqualTo(Types.SqlType.Text));
+    Assert.That(query.Step() && query.GetString(0) == "seven", Is.True);
+    query.Reset();
+    query.ClearBindings();
+    Assert.That(query.GetColumnType(0), Is.EqualTo(Types.SqlType.Null));
+  }
+
+  [Test]
+  public void MetadataBeforeExecutionTracksSchemaChangesAndRollback()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    using var query = Session.Prepare("SELECT * FROM t");
+    Assert.That(query.ColumnCount, Is.EqualTo(1));
+    Exec("BEGIN; ALTER TABLE t ADD COLUMN v TEXT");
+    Assert.That(query.ColumnCount, Is.EqualTo(2));
+    Assert.That(query.GetName(1), Is.EqualTo("v"));
+    Assert.That(query.Step(), Is.False);
+    Exec("ROLLBACK");
+    Assert.That(query.ColumnCount, Is.EqualTo(2), "The completed result still describes its execution");
+    query.Reset();
+    Assert.That(query.ColumnCount, Is.EqualTo(1));
+  }
+
+  [Test]
   public void ReusesAPlanUntilTheSchemaChanges()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
