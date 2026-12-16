@@ -104,7 +104,7 @@ internal sealed class Binder
 {
   CatalogSnapshot catalog;
 
-  string sql;
+  readonly string sql;
 
   readonly SqlType[] parameterHints;
 
@@ -381,7 +381,7 @@ internal sealed class Binder
         });
       }
     }
-    if (Renaming?.Target == table && unaliased && insideView == 0)
+    if (Renaming?.Target == table && unaliased && currentView == null)
       for (var i = start; i < scope.Columns.Count; ++i)
         scope.Columns[i].RenameQualifier = true;
     scope.Tables.Add((alias, start, scope.Columns.Count - start));
@@ -413,7 +413,7 @@ internal sealed class Binder
     }
     if (found != null)
     {
-      if (OnColumn != null && resolving != null && found.Source != null && !found.Hidden && !found.Derived && insideView == 0)
+      if (OnColumn != null && resolving != null && found.Source != null && !found.Hidden && !found.Derived && currentView == null)
         OnColumn(resolving, found.Source);
       if (found.RenameQualifier && resolving?.Table != null)
         Renaming.Nodes.Add(resolving);
@@ -464,7 +464,7 @@ internal sealed class Binder
 
   void RecordTable(ObjectName name, TableDef table, string alias)
   {
-    if (insideView != 0)
+    if (currentView != null)
       return;
     OnTable?.Invoke(name, table, alias);
     if (Renaming?.Target == table)
@@ -474,8 +474,8 @@ internal sealed class Binder
   /// <summary>The reference being resolved, for OnColumn.</summary>
   ColumnExpr resolving;
 
-  /// <summary>Above 0 while a view's stored query binds: its references are in the view's text, not this one's.</summary>
-  int insideView;
+  /// <summary>The stored query that owns the current name scope and syntax spans.</summary>
+  ViewDef currentView;
 
   /// <summary>Binds trigger bodies of a view: OLD and NEW are rows of the view.</summary>
   public void UseViewTriggerScope(ViewDef view, TriggerEvent ev) => UseTriggerScope(ViewTable(view), ev);
@@ -981,9 +981,10 @@ internal sealed class Binder
 
   string Text(SqlNode node)
   {
-    if (sql == null || node.End <= node.Start || node.End > sql.Length)
+    var text = currentView?.Sql ?? sql;
+    if (text == null || node.End <= node.Start || node.End > text.Length)
       return "?";
-    return sql[node.Start..node.End];
+    return text[node.Start..node.End];
   }
 
   string ResultName(ResultColumn column, BoundExpr value)
@@ -1623,6 +1624,8 @@ internal sealed class Binder
       var renamed = view.Columns == null ? OutputColumn.UniqueNames(columns) : RenameColumns(columns, view.Columns, alias);
       return AddDerived(plan, renamed, alias, scope, view.Temporary);
     }
+    if (schema == null && currentView is { Temporary: false })
+      throw ZoneTreeSqlException.Error($"no such table: main.{name}");
     throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
   }
 
@@ -3638,21 +3641,18 @@ internal sealed class Binder
     // and CTEs. A temporary view can see both schemas.
     var saved = cteScopes.ToList();
     var outerCatalog = catalog;
-    var outerSql = sql;
+    var outerView = currentView;
     cteScopes.Clear();
     if (!view.Temporary)
       catalog = catalog.Main ?? catalog;
-    ++insideView;
-    // The stored syntax spans are relative to CREATE VIEW, not its caller.
-    sql = view.Sql;
+    currentView = view;
     try
     {
       return BindQuery(view.Query, null);
     }
     finally
     {
-      --insideView;
-      sql = outerSql;
+      currentView = outerView;
       catalog = outerCatalog;
       cteScopes.AddRange(saved);
     }

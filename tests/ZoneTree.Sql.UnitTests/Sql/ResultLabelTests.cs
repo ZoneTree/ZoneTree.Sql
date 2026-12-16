@@ -48,4 +48,12 @@ public sealed class ResultLabelTests(string storage) : SqlTestBase(storage)
     Exec("INSERT INTO v VALUES(1,2,3,4)");
     Assert.That(Query("SELECT x FROM log"), Is.EqualTo("3"));
   }
+
+  [Test]
+  public void MissingTablesInStoredViewsReportTheirSchema()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE VIEW v AS SELECT x FROM t; DROP TABLE t; CREATE TEMP TABLE t(y INTEGER)");
+    Assert.That(() => Query("SELECT * FROM v"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("main.t"));
+    Assert.That(() => Query("SELECT * FROM missing"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.EqualTo("no such table: missing"));
+  }
 }
