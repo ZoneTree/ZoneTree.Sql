@@ -84,4 +84,28 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("WITH u AS (SELECT 1 AS k) SELECT k,(WITH u AS (SELECT 2 AS k) SELECT k FROM u) FROM u"),
         Is.EqualTo("1|2"));
   }
+
+  [Test]
+  public void ForwardCteShadowsPhysicalTableAndUsesDeclarationScope()
+  {
+    Exec(Setup);
+    Assert.That(Exec("WITH a AS (WITH b AS (SELECT 1 AS k) SELECT k FROM u), " +
+        "u AS (SELECT k FROM b), b AS (SELECT 2 AS k) DELETE FROM t WHERE id IN (SELECT k FROM a)"), Is.EqualTo(1));
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("1\n3"));
+    Assert.That(Query("SELECT id,(WITH a AS (SELECT k FROM u), u AS (SELECT t.x AS k) SELECT k FROM a) FROM t ORDER BY id"),
+        Is.EqualTo("1|1\n3|3"));
+  }
+
+  [TestCase("u AS (SELECT k FROM u)")]
+  [TestCase("a AS (SELECT k FROM u), u AS (SELECT k FROM a)")]
+  [TestCase("u(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM u JOIN a USING(k)), a AS (SELECT k FROM u)")]
+  public void CircularCteCannotFallThroughToPhysicalTable(string definitions)
+  {
+    Exec(Setup);
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec($"WITH RECURSIVE {definitions} DELETE FROM t WHERE id IN (SELECT k FROM u)"));
+    Assert.That(error.Message, Does.Contain("circular reference"));
+    Assert.That(Query("WITH u AS (SELECT k FROM main.u) SELECT count(*) FROM u"), Is.EqualTo("3"));
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("3"));
+  }
 }

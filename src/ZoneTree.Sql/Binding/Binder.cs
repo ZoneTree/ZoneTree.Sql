@@ -140,7 +140,15 @@ internal sealed class Binder
 
   readonly HashSet<TableDef> tables = [];
 
-  readonly List<Dictionary<string, CteDefinition>> cteScopes = [];
+  sealed class CteScope(WithClause with, Scope outer)
+      : Dictionary<string, (CommonTableExpression Source, CteDefinition Definition)>(with.Tables.Count, StringComparer.OrdinalIgnoreCase)
+  {
+    public readonly Scope Outer = outer;
+    public readonly bool Recursive = with.Recursive;
+    public CteDefinition Binding;
+  }
+
+  readonly List<CteScope> cteScopes = [];
   Dictionary<CteDefinition, Scope> correlatedCtes;
 
   /// <summary>
@@ -481,33 +489,38 @@ internal sealed class Binder
 
   void PushCtes(WithClause with, Scope outer)
   {
-    var scope = new Dictionary<string, CteDefinition>(with.Tables.Count, StringComparer.OrdinalIgnoreCase);
+    // A name shadows schema objects throughout its WITH, including in earlier definitions.
+    var scope = new CteScope(with, outer);
     cteScopes.Add(scope);
     foreach (var cte in with.Tables)
-    {
-      if (scope.ContainsKey(cte.Name))
+      if (!scope.TryAdd(cte.Name, (cte, null)))
         throw ZoneTreeSqlException.Error($"duplicate WITH table name: {cte.Name}");
-      BindCte(cte, with.Recursive, outer);
-    }
+    foreach (var cte in with.Tables)
+      if (scope[cte.Name].Definition == null)
+        BindCte(cte, scope);
   }
 
-  void BindCte(CommonTableExpression cte, bool recursiveAllowed, Scope outer)
+  CteDefinition BindCte(CommonTableExpression cte, CteScope scope)
   {
-    var definition = new CteDefinition { Name = cte.Name };
+    var outer = scope.Outer;
+    var previous = scope.Binding;
+    var definition = scope.Binding = new CteDefinition { Name = cte.Name };
+    scope[cte.Name] = (cte, definition);
     // How deeply the CTE's binding nested, the CTEs it reads included: a query that reads it nests as deeply.
     var outerDeepest = deepest;
     deepest = depth;
     var before = OuterHits(outer);
-    BindCteQuery(cte, definition, recursiveAllowed, outer);
+    BindCteQuery(cte, definition, scope.Recursive, outer);
+    scope.Binding = previous;
     if (OuterHits(outer) != before)
       (correlatedCtes ??= [])[definition] = outer;
     definition.Depth = deepest - depth;
     deepest = Math.Max(outerDeepest, deepest);
+    return definition;
   }
 
   void BindCteQuery(CommonTableExpression cte, CteDefinition definition, bool recursiveAllowed, Scope outer)
   {
-    var scope = cteScopes[^1];
     var isRecursive = recursiveAllowed && cte.Query.Body is CompoundBody compound &&
         compound.Operator is CompoundOperator.Union or CompoundOperator.UnionAll &&
         ReferencesName(compound.Right, cte.Name);
@@ -525,7 +538,6 @@ internal sealed class Binder
       definition.Initial = CastColumns(initial, typed);
       definition.Recursive = true;
       definition.RecursiveDistinct = compoundBody.Operator == CompoundOperator.Union;
-      scope[cte.Name] = definition;
       var recursive = BindBody(compoundBody.Right, outer);
       if (recursive.Columns.Count != definition.Columns.Count)
         throw ZoneTreeSqlException.Error($"SELECTs to the left and right of UNION do not have the same number of result columns");
@@ -556,7 +568,6 @@ internal sealed class Binder
     var (plan, columns) = BindQuery(cte.Query, outer);
     definition.Columns = RenameColumns(columns, cte.Columns, cte.Name);
     definition.Plan = plan;
-    scope[cte.Name] = definition;
   }
 
   static List<OutputColumn> RenameColumns(List<OutputColumn> columns, List<string> names, string table)
@@ -597,8 +608,28 @@ internal sealed class Binder
   {
     for (var i = cteScopes.Count - 1; i >= 0; --i)
     {
-      if (cteScopes[i].TryGetValue(name, out var cte))
+      var scope = cteScopes[i];
+      if (!scope.TryGetValue(name, out var entry))
+        continue;
+      if (entry.Definition is { } cte)
+      {
+        if (cte.Plan == null && !(cte.Recursive && cte == scope.Binding))
+          throw ZoneTreeSqlException.Error($"circular reference: {name}");
         return cte;
+      }
+      // Bind a forward reference in its declaring scope, outside any nested WITH at the use site.
+      if (i == cteScopes.Count - 1)
+        return BindCte(entry.Source, scope);
+      var nested = cteScopes.GetRange(i + 1, cteScopes.Count - i - 1);
+      cteScopes.RemoveRange(i + 1, nested.Count);
+      try
+      {
+        return BindCte(entry.Source, scope);
+      }
+      finally
+      {
+        cteScopes.AddRange(nested);
+      }
     }
     return null;
   }
