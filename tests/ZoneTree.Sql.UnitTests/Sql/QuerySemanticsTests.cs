@@ -566,4 +566,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(() => Query("SELECT coalesce(min(id)+5,11) AS m FROM t GROUP BY id HAVING max(m+5)<10"),
         Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("misuse of aliased aggregate m"));
   }
+
+  [TestCase("RIGHT")]
+  [TestCase("FULL")]
+  public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)
+  {
+    Exec("CREATE TABLE a(k INTEGER); CREATE TABLE b(k INTEGER); CREATE TABLE c(k INTEGER); " +
+         "INSERT INTO a VALUES(1); INSERT INTO b VALUES(1); INSERT INTO c VALUES(1)");
+    Assert.That(() => Query($"SELECT * FROM a {kind} JOIN (b,c) USING(k)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ambiguous column name: k"));
+    Assert.That(() => Query($"SELECT * FROM a NATURAL {kind} JOIN (b,c)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ambiguous"));
+    Assert.That(() => Query($"SELECT * FROM a,b {kind} JOIN c USING(k)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ambiguous reference to k"));
+    Assert.That(Query($"SELECT * FROM a {kind} JOIN (b JOIN c USING(k)) USING(k)"), Is.EqualTo("1"));
+    Assert.That(Query($"SELECT * FROM a {kind} JOIN (SELECT * FROM b,c) USING(k)"), Is.EqualTo("1|1"));
+    Assert.That(Query("SELECT * FROM a LEFT JOIN (b,c) USING(k)"), Is.EqualTo("1|1"));
+  }
 }

@@ -1720,6 +1720,25 @@ internal sealed class Binder
         });
   }
 
+  static ScopeColumn UsingColumn(Scope scope, int count, string name, JoinKind kind, bool right)
+  {
+    ScopeColumn found = null;
+    for (var i = 0; i < count; ++i)
+    {
+      var column = scope.Columns[i];
+      if (column.Hidden || column.MergedAway || !string.Equals(column.Name, name, StringComparison.OrdinalIgnoreCase))
+        continue;
+      // INNER and LEFT use the first match. A merged key that can take
+      // its value from the right must identify one visible pair.
+      if (kind is not (JoinKind.Right or JoinKind.Full))
+        return column;
+      if (found != null)
+        throw ZoneTreeSqlException.Error(right ? $"ambiguous column name: {name}" : $"ambiguous reference to {name} in USING()");
+      found = column;
+    }
+    return found ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
+  }
+
   LogicalNode BindJoin(JoinSource j, Scope scope)
   {
     // Each join nests the tables before it one level deeper.
@@ -1749,10 +1768,8 @@ internal sealed class Binder
     {
       foreach (var name in usingColumns)
       {
-        var l = scope.Columns.Take(leftCount).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-            ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
-        var r = rightScope.Columns.FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-            ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
+        var l = UsingColumn(scope, leftCount, name, kind, right: false);
+        var r = UsingColumn(rightScope, rightScope.Columns.Count, name, kind, right: true);
         var lhs = l.Read(false);
         var rhs = r.Read(false);
         condition = BoundExprs.And(condition, Compare(BinaryOp.Equal, lhs, rhs));
@@ -1777,10 +1794,7 @@ internal sealed class Binder
     if (kind == JoinKind.Cross)
       kind = JoinKind.Inner;
     var columns = new List<OutputColumn>(left.Columns);
-    if (kind is JoinKind.Left or JoinKind.Full)
-      columns.AddRange(right.Columns);
-    else
-      columns.AddRange(right.Columns);
+    columns.AddRange(right.Columns);
     depth -= QueryLevels;
     return new LogicalJoin { Left = left, Right = right, Kind = kind, Condition = condition, Columns = columns };
   }
