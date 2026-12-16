@@ -381,7 +381,12 @@ jobs:
           echo '<configuration><packageSources><clear/><add key="local" value="feed"/></packageSources></configuration>' > daemon.config
           # Without a framework, the SDK treats tools/any as pre-.NET 6 and requests an x64 apphost on Apple Silicon.
           dotnet tool install --framework net11.0 --tool-path installed --configfile daemon.config --version "$VERSION" ZoneTree.Sql.Server.Daemon
-          "installed/$EXE" --version
+          # Native tool installs use a .cmd launcher on Windows and a symlink on Unix.
+          if [ "$RUNNER_OS" = Windows ]; then
+            MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c 'installed\ztsqld.cmd' --version
+          else
+            installed/ztsqld --version
+          fi
 
           mkdir -p artifacts/packages
           cp "feed/ZoneTree.Sql.Server.Daemon.$RID.$VERSION.nupkg" artifacts/packages/
