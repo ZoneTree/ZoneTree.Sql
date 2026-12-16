@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections;
 using System.Data;
 using System.Data.Common;
@@ -455,39 +456,87 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     return statement.ParameterIndex(name);
   }
 
-  // Only a mixed collection needs a map. Numbering spans the script, so
-  // reserve slots supplied by name even in the other statements.
-  void BindMixedPositions(ZoneTreeSqlStatement statement)
+  // A numbered reference can reuse a slot named in an earlier statement.
+  // Mixed collections also need to know which slots are already claimed.
+  bool NeedsSlotMap(ZoneTreeSqlStatement statement)
+  {
+    var items = parameters.Items;
+    if (items.Count == 0)
+      return false;
+    if (statements.Count > 1)
+      foreach (var parameter in statement.Syntax.ParameterSpan)
+        if (parameter.Name == null)
+          return items.Exists(static p => p.ParameterName.Length != 0);
+
+    var positional = items[0].ParameterName.Length == 0;
+    for (var i = 1; i < items.Count; ++i)
+      if ((items[i].ParameterName.Length == 0) != positional)
+        return true;
+    return false;
+  }
+
+  void BindBySlot(ZoneTreeSqlStatement statement)
   {
     var count = statement.ParameterCount;
-    Span<bool> reserved = count <= 256 ? stackalloc bool[count] : new bool[count];
-    reserved.Clear();
+    if (count <= 256)
+    {
+      BindBySlot(statement, stackalloc int[count]);
+      return;
+    }
+    var rented = ArrayPool<int>.Shared.Rent(count);
+    try
+    {
+      BindBySlot(statement, rented.AsSpan(0, count));
+    }
+    finally
+    {
+      ArrayPool<int>.Shared.Return(rented);
+    }
+  }
+
+  void BindBySlot(ZoneTreeSqlStatement statement, Span<int> slots)
+  {
+    var items = parameters.Items;
+    var count = slots.Length;
+    // One-based collection positions leave zero for a missing parameter.
+    slots.Clear();
     foreach (var s in statements)
     {
-      foreach (var p in parameters.Items)
+      if (!s.HasNamedParameters)
+        continue;
+      for (var i = 0; i < items.Count; ++i)
       {
-        var name = p.ParameterName;
-        if (string.IsNullOrEmpty(name))
+        var name = items[i].ParameterName;
+        if (name.Length == 0)
           continue;
         var index = NamedIndex(s, ref name);
         if (index > 0 && index <= count)
-          reserved[index - 1] = true;
+          slots[index - 1] = i + 1;
         if (index > 0 && s.HasNameAliases)
           foreach (var alias in s.Syntax.ParameterSpan)
             if (alias.Index <= count && ZoneTreeSqlStatement.MatchesName(alias.Name, name))
-              reserved[alias.Index - 1] = true;
+              slots[alias.Index - 1] = i + 1;
       }
     }
     var slot = 0;
-    foreach (var p in parameters.Items)
+    for (var i = 0; i < items.Count; ++i)
     {
-      if (!string.IsNullOrEmpty(p.ParameterName))
+      if (items[i].ParameterName.Length != 0)
         continue;
-      while (slot < count && reserved[slot])
+      while (slot < count && slots[slot] != 0)
         ++slot;
       if (slot == count)
         break;
-      p.Bind(statement, ++slot);
+      slots[slot++] = i + 1;
+    }
+    foreach (var parameter in statement.Syntax.ParameterSpan)
+    {
+      ref var source = ref slots[parameter.Index - 1];
+      if (source != 0)
+      {
+        items[source - 1].Bind(statement, parameter.Index);
+        source = 0;
+      }
     }
   }
 
@@ -500,21 +549,18 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     // Reset preserves native bindings. A command's collection can change
     // between executions, and each statement can use a different subset.
     statement.ClearBindings();
+    if ((statements.Count > 1 || items.Count > 1 && statement.HasNamedParameters) && NeedsSlotMap(statement))
+    {
+      BindBySlot(statement);
+      return;
+    }
     var positional = 0;
     foreach (var p in items)
     {
       var name = p.ParameterName;
       int index;
       if (string.IsNullOrEmpty(name))
-      {
-        if (positional == 0 && items.Count > 1 && (statement.HasNamedParameters || statements.Count > 1) &&
-            items.Exists(static x => !string.IsNullOrEmpty(x.ParameterName)))
-        {
-          BindMixedPositions(statement);
-          positional = statement.ParameterCount;
-        }
         index = ++positional;
-      }
       else
       {
         index = NamedIndex(statement, ref name);

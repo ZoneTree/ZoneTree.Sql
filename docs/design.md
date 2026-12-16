@@ -1416,8 +1416,9 @@ query.Reset();
 - **Parameters** support names with the `@`, `:` and `$` prefixes and positional `?`. Name binding ignores
   case. Binding `id` supplies all three prefixes. An explicit prefix selects the matching name when present.
   With both named and unnamed parameters, unnamed values fill the slots left unbound by name in numerical
-  order across the script. A fully positional collection binds every slot by number. The SQL type is
-  inferred from the .NET value or taken from `DbType` when set. Each execution binds the current parameter collection.
+  order across the script. A fully positional collection binds every slot by number. In `SELECT @id; SELECT ?1`,
+  both statements use the same value. The SQL type is inferred from the .NET value or taken from `DbType`
+  when set. Each execution binds the current parameter collection.
   An omitted scalar parameter has the value `NULL` even if an earlier execution supplied a value.
   A reader binds all its statements before executing the first one. Reusing the same command closes the
   previous reader before the next execution binds its parameters.

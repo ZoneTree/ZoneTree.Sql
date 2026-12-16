@@ -89,6 +89,23 @@ public sealed class MainstreamCorrectnessTests
     Assert.That(Attempts(db), Is.EqualTo(6));
   }
 
+  [TestCase("4", false)]
+  [TestCase("?", true)]
+  [TestCase("COALESCE(?257,?2)", true)]
+  public void NumberedReferencesKeepValuesNamedInEarlierStatements(string value, bool mixed)
+  {
+    using var db = Open();
+    db.NativeSession.Execute("INSERT INTO jobs VALUES(2,0)");
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = $"SELECT @id; UPDATE jobs SET attempts={value} WHERE id=?1 OR ?1 IS NULL";
+    cmd.Parameters.AddWithValue("@id", 1L);
+    if (mixed)
+      cmd.Parameters.AddWithValue("", 4L);
+    Assert.That(cmd.ExecuteNonQuery(), Is.EqualTo(1));
+    Assert.That(Attempts(db), Is.EqualTo(4));
+    Assert.That(db.NativeSession.ExecuteScalar("SELECT attempts FROM jobs WHERE id=2"), Is.Zero);
+  }
+
   [Test]
   public void RepeatedNamesWithDifferentCaseBindEveryOccurrence()
   {
