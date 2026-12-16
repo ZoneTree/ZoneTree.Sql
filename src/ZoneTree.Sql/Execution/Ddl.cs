@@ -28,6 +28,10 @@ internal sealed class DdlExecutor
   /// <summary>The tables this DDL replaced or created, whose versions are set at commit.</summary>
   public readonly List<TableDef> Changed;
 
+  // Earlier statements in this transaction may still need their definitions
+  // after a failed DDL statement or ROLLBACK TO.
+  readonly int firstChange;
+
   /// <summary>
   /// TEMP objects: catalog is the session's temporary objects, which are not stored, and
   /// storage and object ids come from the temporary range.
@@ -57,6 +61,7 @@ internal sealed class DdlExecutor
     this.temp = temp;
     this.visible = visible;
     Changed = changed;
+    firstChange = changed.Count;
   }
 
   void WriteTable(TableDef table)
@@ -973,7 +978,7 @@ internal sealed class DdlExecutor
   /// <summary>A copy of a table definition for this DDL to change; the old one becomes stale at publish.</summary>
   TableDef Replace(TableDef table)
   {
-    if (Changed.Contains(table))
+    if (Changed.IndexOf(table, firstChange) >= 0)
       return table;
     var copy = table.Clone();
     catalog.Tables[copy.Name] = copy;
