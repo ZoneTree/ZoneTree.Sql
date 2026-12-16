@@ -462,6 +462,21 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void ReturningNullDoesNotChargeThePreviousRowsPayloadAgain()
+  {
+    using var db = Open(0);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(x TEXT)");
+    s.QueryMemoryLimit = 12 * 1024;
+    var rows = Rows(s, "INSERT INTO t VALUES(repeat('x',8192)),(NULL) RETURNING x", sort: false);
+    Assert.That(rows, Is.EqualTo(new[] { new string('x', 8192), "NULL" }));
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Rows(s, "INSERT INTO t VALUES(repeat('x',8192)),(NULL),(repeat('y',8192)) RETURNING x", sort: false));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(2));
+  }
+
+  [Test]
   public void PragmaAndSessionLimit()
   {
     using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, QueryMemoryLimit = 1 << 20 });

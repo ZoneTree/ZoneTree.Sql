@@ -219,8 +219,16 @@ internal static class MemoryEstimate
         continue;
       }
       var bytes = v.Bytes;
-      for (var i = start; i < start + count; ++i)
-        n += bytes[i].Length;
+      if (v.HasNulls)
+      {
+        // A reused NULL slot can still contain the previous row's bytes.
+        for (var i = start; i < start + count; ++i)
+          if (v.Nulls[i] == 0)
+            n += bytes[i].Length;
+      }
+      else
+        for (var i = start; i < start + count; ++i)
+          n += bytes[i].Length;
     }
     return n;
   }
