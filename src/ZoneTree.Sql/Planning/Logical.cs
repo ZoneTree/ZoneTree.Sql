@@ -16,6 +16,54 @@ internal sealed record OutputColumn(string Name, SqlType Type, string Table = nu
 
   // A column supplies a collation even when its declared ordering is BINARY.
   public Collation? KeyCollation { get; init; }
+
+  // A derived row needs addressable names. Preserve duplicates in direct
+  // SELECT results and avoid allocating a lookup for narrow unique rows.
+  public static List<OutputColumn> UniqueNames(List<OutputColumn> columns)
+  {
+    Dictionary<string, int> names = null;
+    var result = columns;
+    for (var i = 0; i < columns.Count; ++i)
+    {
+      var column = columns[i];
+      if (column.Hidden)
+        continue;
+      if (names == null)
+      {
+        if (i < 12)
+        {
+          var j = 0;
+          while (j < i && (columns[j].Hidden || !column.Name.Equals(columns[j].Name, StringComparison.OrdinalIgnoreCase)))
+            ++j;
+          if (j == i)
+            continue;
+        }
+        names = new(columns.Count, StringComparer.OrdinalIgnoreCase);
+        for (var j = 0; j < i; ++j)
+          if (!columns[j].Hidden)
+            names.Add(columns[j].Name, 0);
+      }
+      if (names.TryAdd(column.Name, 0))
+        continue;
+      var stem = column.Name;
+      var end = stem.Length;
+      while (end > 0 && char.IsAsciiDigit(stem[end - 1]))
+        --end;
+      if (end > 0 && end < stem.Length && stem[end - 1] == ':')
+        stem = stem[..(end - 1)];
+      var counter = names.ContainsKey(stem) ? stem : column.Name;
+      var suffix = names[counter];
+      string unique;
+      do
+        unique = stem + ":" + (++suffix).ToString(System.Globalization.CultureInfo.InvariantCulture);
+      while (!names.TryAdd(unique, 0));
+      names[counter] = suffix;
+      if (result == columns)
+        result = new(columns);
+      result[i] = column with { Name = unique };
+    }
+    return result;
+  }
 }
 
 internal sealed class SortKey

@@ -638,7 +638,7 @@ internal sealed class Binder
     var visible = columns.Where(c => !c.Hidden).ToList();
     if (names != null && names.Count != visible.Count)
       throw ZoneTreeSqlException.Error($"table {table} has {visible.Count} values for {names.Count} columns");
-    return visible.Select((c, i) => c with { Name = names?[i] ?? c.Name, Table = table }).ToList();
+    return OutputColumn.UniqueNames(visible.Select((c, i) => c with { Name = names?[i] ?? c.Name, Table = table }).ToList());
   }
 
   static bool ReferencesName(QueryBody body, string name)
@@ -1485,7 +1485,7 @@ internal sealed class Binder
       case SubqueryReference s:
         {
           var (plan, columns) = BindQuery(s.Query, scope.Parent);
-          return AddDerived(plan, columns, s.Alias, scope);
+          return AddDerived(plan, OutputColumn.UniqueNames(columns), s.Alias, scope);
         }
       case JoinSource j:
         return BindJoin(j, scope);
@@ -1574,7 +1574,7 @@ internal sealed class Binder
     if (view != null)
     {
       var (plan, columns) = BindViewQuery(view);
-      var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, alias);
+      var renamed = view.Columns == null ? OutputColumn.UniqueNames(columns) : RenameColumns(columns, view.Columns, alias);
       return AddDerived(plan, renamed, alias, scope, view.Temporary);
     }
     throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
@@ -3533,7 +3533,7 @@ internal sealed class Binder
   TableDef ViewTable(ViewDef view)
   {
     var (plan, columns) = BindViewQuery(view);
-    var renamed = view.Columns == null ? columns : RenameColumns(columns, view.Columns, view.Name);
+    var renamed = view.Columns == null ? OutputColumn.UniqueNames(columns) : RenameColumns(columns, view.Columns, view.Name);
     var visible = Enumerable.Range(0, renamed.Count).Where(i => !renamed[i].Hidden).ToList();
     if (visible.Count != renamed.Count)
     {

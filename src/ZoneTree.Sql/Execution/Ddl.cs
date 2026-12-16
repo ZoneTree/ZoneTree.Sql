@@ -498,14 +498,11 @@ internal sealed class DdlExecutor
   static TableDef CreateTableAs(CreateTableStatement s, QueryPlan source)
   {
     var table = new TableDef { Name = s.Name.Name, IsRowidTable = true, RowidColumn = -1, Key = [new KeyColumn(-1, false, Collation.Binary)] };
-    var visible = source.Columns.Where(c => !c.Hidden).ToList();
+    var visible = OutputColumn.UniqueNames(source.Columns.Where(c => !c.Hidden).ToList());
     var columns = new List<ColumnDef>();
     foreach (var c in visible)
     {
       var name = c.Name;
-      var n = 1;
-      while (columns.Any(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)))
-        name = c.Name + ":" + n++;
       var type = c.Type == SqlType.Null ? SqlType.Text : c.Type;
       columns.Add(new ColumnDef { Name = name, Ordinal = columns.Count, ColumnId = columns.Count, Type = type, DeclaredType = type.DeclaredName(), Collation = c.Collation });
     }

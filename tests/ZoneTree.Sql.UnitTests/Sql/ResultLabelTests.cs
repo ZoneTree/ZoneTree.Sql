@@ -31,4 +31,21 @@ public sealed class ResultLabelTests(string storage) : SqlTestBase(storage)
     Assert.That(Labels("SELECT v.x,(Y) FROM v"), Is.EqualTo(new[] { "x", "y" }));
     Assert.That(Labels("INSERT INTO t VALUES (1,NULL) RETURNING oid,(beTA)"), Is.EqualTo(new[] { "Alpha", "BeTa" }));
   }
+
+  [Test]
+  public void DerivedRowsHaveAddressableNamesWithoutRenamingDirectResults()
+  {
+    const string projection = "SELECT 1 a,2 a,3 A,4 \"a:1\"";
+    Assert.That(Labels(projection), Is.EqualTo(new[] { "a", "a", "A", "a:1" }));
+    Exec("CREATE VIEW v AS " + projection + "; CREATE TABLE t AS " + projection);
+    foreach (var source in new[] { "v", "t", "(" + projection + ")" })
+    {
+      Assert.That(Labels("SELECT * FROM " + source), Is.EqualTo(new[] { "a", "a:1", "A:2", "a:3" }));
+      Assert.That(Query("SELECT a,\"a:1\",\"a:2\",\"a:3\" FROM " + source), Is.EqualTo("1|2|3|4"));
+    }
+    Assert.That(Query("WITH c(x,x) AS (SELECT 1,2) SELECT x,\"x:1\" FROM c"), Is.EqualTo("1|2"));
+    Exec("CREATE TABLE log(x INTEGER); CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(NEW.\"a:2\"); END");
+    Exec("INSERT INTO v VALUES(1,2,3,4)");
+    Assert.That(Query("SELECT x FROM log"), Is.EqualTo("3"));
+  }
 }
