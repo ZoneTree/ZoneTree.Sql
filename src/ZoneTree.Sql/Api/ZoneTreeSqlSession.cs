@@ -352,7 +352,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   public bool InTransaction => explicitActive;
 
   // BEGIN is lazy. Track transaction boundaries independently of the
-  // storage transaction, including boundaries reached through SQL.
+  // storage transaction, including SQL and session resets.
   internal long TransactionVersion { get; private set; }
 
   bool readOnly;
@@ -2205,6 +2205,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
       RestoreTemporary();
       EndExplicit();
     }
+    else
+      ++TransactionVersion; // Discard pending reader statements left by the previous user, even in autocommit.
     // The statements gave their read transactions back to this cache.
     ReleaseCachedSnapshot();
     DropTemporary();

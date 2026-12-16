@@ -188,7 +188,9 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   public override bool Read()
   {
     LeaveRow();
-    if (current == null)
+    // Step starts a new execution after Reset. An old reader must never
+    // restart its statement, especially a write with RETURNING.
+    if (current == null || !current.Running)
       return false;
     if (firstRowPending)
     {

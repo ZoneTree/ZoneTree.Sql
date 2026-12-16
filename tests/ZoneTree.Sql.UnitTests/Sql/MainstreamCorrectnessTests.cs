@@ -179,4 +179,46 @@ public sealed class MainstreamCorrectnessTests
     reader.Dispose();
     Assert.That(db.State, Is.EqualTo(System.Data.ConnectionState.Open));
   }
+
+  [Test]
+  public void ReaderCannotReplayReturningAfterSessionReset()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(
+        "UPDATE jobs SET attempts=attempts+1 RETURNING attempts; UPDATE jobs SET attempts=10", db);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    db.NativeSession.Reset();
+    var more = reader.Read();
+    Assert.That(Attempts(db), Is.EqualTo(1));
+    Assert.That(more, Is.False);
+    reader.Dispose();
+    Assert.That(Attempts(db), Is.EqualTo(1));
+  }
+
+  [Test]
+  public void ReexecutingTheCommandCannotRestartAnOldReturningReader()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand("UPDATE jobs SET attempts=attempts+1 RETURNING attempts", db);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(cmd.ExecuteScalar(), Is.EqualTo(2));
+    var more = reader.Read();
+    Assert.That(Attempts(db), Is.EqualTo(2));
+    Assert.That(more, Is.False);
+  }
+
+  [Test]
+  public void SessionResetDiscardsEvenAnExhaustedReadersPendingStatements()
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(PendingWrite, db);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(reader.Read(), Is.False);
+    db.NativeSession.Reset();
+    reader.Dispose();
+    Assert.That(Attempts(db), Is.Zero);
+  }
 }
