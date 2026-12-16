@@ -1,10 +1,7 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
-[TestFixture("memory")]
-[TestFixture("single-file")]
-public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
+public sealed class DateFunctionTests : SqlTestBase
 {
-
   [TestCase("datetime(0,'unixepoc')", "NULL")]
   [TestCase("datetime(0)", "-4713-11-24 12:00:00")]
   [TestCase("datetime(1721425.5)", "0001-01-01 00:00:00")]
@@ -63,8 +60,6 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   {
     Assert.That(Query("SELECT date('2000-01-01','-24:00'),date('2000-01-01','+24:00:00.000')"),
         Is.EqualTo("1999-12-31|2000-01-02"));
-    Exec("CREATE TABLE t(x TIMESTAMP)");
-    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('2024-02-31 12:00:00')"));
   }
 
   [TestCase("date('2000-01-31','+1 month')", "2000-03-02")]
@@ -96,8 +91,6 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
     Assert.That(Query($"SELECT unixepoch({t},?1)", "subsec"), Is.EqualTo("0.125"));
     Assert.That(Query("SELECT unixepoch('1969-12-31 23:59:59.875','subsec')"), Is.EqualTo("-0.125"));
     Assert.That(Query("SELECT typeof(unixepoch('subsec'))"), Is.EqualTo("real"));
-    Exec("CREATE TABLE modifiers(m TEXT); INSERT INTO modifiers VALUES('subsec'),('+0 seconds')");
-    Assert.That(Query($"SELECT unixepoch({t},m) FROM modifiers ORDER BY rowid"), Is.EqualTo("0.125\n0"));
   }
 
   [TestCase("24:01")]
@@ -105,4 +98,24 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   [TestCase("24:00:00.001")]
   public void HourTwentyFourOnlyRepresentsMidnight(string clock) =>
       Assert.That(Query("SELECT datetime(?1),datetime('2000-01-01','+'||?1)", clock), Is.EqualTo("NULL|NULL"));
+}
+
+[TestFixture("memory")]
+[TestFixture("single-file")]
+public sealed class StoredDateFunctionTests(string storage) : SqlTestBase(storage)
+{
+  [Test]
+  public void InvalidCalendarInputCannotBeStoredInATimestamp()
+  {
+    Exec("CREATE TABLE t(x TIMESTAMP)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('2024-02-31 12:00:00')"));
+  }
+
+  [Test]
+  public void StoredModifiersCanVaryBetweenRows()
+  {
+    const string t = "'1970-01-01 00:00:00.125'";
+    Exec("CREATE TABLE modifiers(m TEXT); INSERT INTO modifiers VALUES('subsec'),('+0 seconds')");
+    Assert.That(Query($"SELECT unixepoch({t},m) FROM modifiers ORDER BY rowid"), Is.EqualTo("0.125\n0"));
+  }
 }

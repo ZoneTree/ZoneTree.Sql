@@ -1,10 +1,7 @@
 namespace ZoneTree.Sql.UnitTests.Sql;
 
-[TestFixture("memory")]
-[TestFixture("single-file")]
-public sealed class PrintfTests(string storage) : SqlTestBase(storage)
+public sealed class PrintfTests : SqlTestBase
 {
-
   [Test]
   public void IntegerFormatsHonorRadixSignPrecisionAndGrouping()
   {

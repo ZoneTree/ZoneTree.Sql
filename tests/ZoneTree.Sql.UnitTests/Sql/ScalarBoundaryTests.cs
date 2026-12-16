@@ -34,33 +34,6 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT 0.5 IS TRUE COLLATE NOCASE,2 IS (1=1),?1 IS TRUE", -0.5), Is.EqualTo("1|0|1"));
   }
 
-  [TestCase("trim", "😃", "😃")]
-  [TestCase("ltrim", "😃😀", "😀😃")]
-  [TestCase("rtrim", "😀😃", "😃😀")]
-  public void TrimUsesOnlyWholeCharactersFromTheExplicitSet(string function, string first, string second)
-  {
-    Assert.That(Query($"SELECT {function}(' hi ',''),{function}('😀😃😀','😀'),{function}('😃😀😃','😃')"),
-        Is.EqualTo($" hi |{first}|{(function == "trim" ? "😀" : second)}"));
-  }
-
-  [Test]
-  public void InvalidLogarithmInputsGiveNull()
-  {
-    Assert.That(Query("SELECT log(0),ln(0),log2(0),log10(0),log(2,0),log(0,100),log(1,100),log(0.5,2)"),
-        Is.EqualTo("NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL"));
-    Assert.That(Query("SELECT log(2,65536),log(100),ln(1)"), Is.EqualTo("16|2|0"));
-  }
-
-  [Test]
-  public void LikeEscapeConsumesOneUnicodeCharacterAndRequiresAFollowingLiteral()
-  {
-    Assert.That(Query("SELECT 'AB' LIKE 'A%b' ESCAPE 'b','ab' NOT LIKE 'ab' ESCAPE 'b','' LIKE '%' ESCAPE '%'"),
-        Is.EqualTo("0|1|0"));
-    Assert.That(Query("SELECT 'a%' LIKE 'a😀%' ESCAPE '😀','😀' LIKE '!😀' ESCAPE '!','a😀b😀c' LIKE '%😀_'"),
-        Is.EqualTo("1|1|1"));
-    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT 'a' LIKE 'a' ESCAPE '😀b'"));
-  }
-
   [Test]
   public void MixedNumericComparisonsKeepEveryIntegerBit()
   {
@@ -125,5 +98,35 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("9007199254740993|0|9007199254740993\nNULL|1|2"));
     Assert.That(Query("SELECT nullif(9007199254740993,9007199254740992.0), nullif(?1,?2)", 9007199254740993L, 0.5),
         Is.EqualTo("9007199254740993|9007199254740993"));
+  }
+}
+
+public sealed class ScalarExpressionTests : SqlTestBase
+{
+  [TestCase("trim", "😃", "😃")]
+  [TestCase("ltrim", "😃😀", "😀😃")]
+  [TestCase("rtrim", "😀😃", "😃😀")]
+  public void TrimUsesOnlyWholeCharactersFromTheExplicitSet(string function, string first, string second)
+  {
+    Assert.That(Query($"SELECT {function}(' hi ',''),{function}('😀😃😀','😀'),{function}('😃😀😃','😃')"),
+        Is.EqualTo($" hi |{first}|{(function == "trim" ? "😀" : second)}"));
+  }
+
+  [Test]
+  public void InvalidLogarithmInputsGiveNull()
+  {
+    Assert.That(Query("SELECT log(0),ln(0),log2(0),log10(0),log(2,0),log(0,100),log(1,100),log(0.5,2)"),
+        Is.EqualTo("NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL"));
+    Assert.That(Query("SELECT log(2,65536),log(100),ln(1)"), Is.EqualTo("16|2|0"));
+  }
+
+  [Test]
+  public void LikeEscapeConsumesOneUnicodeCharacterAndRequiresAFollowingLiteral()
+  {
+    Assert.That(Query("SELECT 'AB' LIKE 'A%b' ESCAPE 'b','ab' NOT LIKE 'ab' ESCAPE 'b','' LIKE '%' ESCAPE '%'"),
+        Is.EqualTo("0|1|0"));
+    Assert.That(Query("SELECT 'a%' LIKE 'a😀%' ESCAPE '😀','😀' LIKE '!😀' ESCAPE '!','a😀b😀c' LIKE '%😀_'"),
+        Is.EqualTo("1|1|1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT 'a' LIKE 'a' ESCAPE '😀b'"));
   }
 }
