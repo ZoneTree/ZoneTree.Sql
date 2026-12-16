@@ -760,8 +760,11 @@ internal sealed class DmlExecutor
     var (before, after) = triggers;
     if (before.Length > 0)
     {
+      // INSERT has no OLD row. An upsert only needs this buffer later, when
+      // it decodes the conflicting row. Keep the candidate's rowid untouched.
+      var preview = oldRow;
+      values.CopyTo(preview, 0);
       // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
-      var preview = (SqlValue[])values.Clone();
       if (table.IsRowidTable)
       {
         ref var id = ref preview[w.Codec.RowidSlot];
@@ -772,6 +775,7 @@ internal sealed class DmlExecutor
         if (table.RowidColumn >= 0)
           preview[table.RowidColumn] = id;
       }
+      w.PrepareValues(preview);
       ComputeGenerated(plan.Generated, preview, context);
       if (!Fire(context, before, null, preview))
         return;

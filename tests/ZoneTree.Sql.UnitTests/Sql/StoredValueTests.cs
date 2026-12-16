@@ -27,6 +27,38 @@ public sealed class StoredValueTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void BeforeInsertSeesScaledValuesAndTheirGeneratedColumns()
+  {
+    Exec("""
+        CREATE TABLE t(x DECIMAL(5,1), g DECIMAL AS(x*2));
+        CREATE TABLE log(x DECIMAL, g DECIMAL);
+        CREATE TRIGGER bi BEFORE INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x, NEW.g); END;
+        CREATE TRIGGER limit_x BEFORE INSERT ON t WHEN NEW.x>=1 BEGIN SELECT RAISE(ABORT,'too much'); END;
+        INSERT INTO t(x) VALUES(0.64);
+        """);
+    Assert.That(Query("SELECT * FROM log"), Is.EqualTo("0.6|1.2"));
+    var error = Assert.Catch<ZoneTreeSqlException>(() => Exec("INSERT INTO t(x) VALUES(0.98)"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Constraint));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("0.6|1.2"));
+    Assert.That(Query("SELECT count(*) FROM log"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void InsertPreviewIsSeparateFromTheConflictingRowOfAnUpsert()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x DECIMAL(5,1));
+        INSERT INTO t VALUES(1,1);
+        CREATE TABLE log(x DECIMAL);
+        CREATE TRIGGER bi BEFORE INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x); END;
+        INSERT INTO t VALUES(1,0.64),(2,0.98),(1,3.21)
+        ON CONFLICT(id) DO UPDATE SET x=t.x+excluded.x;
+        """);
+    Assert.That(Query("SELECT x FROM log ORDER BY rowid"), Is.EqualTo("0.6\n1.0\n3.2"));
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|4.8\n2|1.0"));
+  }
+
+  [Test]
   public void AssignedKeyParticipatesInValidation()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY CHECK(id>100),x TEXT)");
