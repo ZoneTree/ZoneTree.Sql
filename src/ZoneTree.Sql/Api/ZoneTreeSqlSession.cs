@@ -598,38 +598,47 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
-  static bool NamesTemp(ObjectName name) => name?.Schema != null && (name.Schema.Equals("temp", StringComparison.OrdinalIgnoreCase) || name.Schema.Equals("temporary", StringComparison.OrdinalIgnoreCase));
-
-  static bool NamesMain(ObjectName name) => name?.Schema != null && name.Schema.Equals("main", StringComparison.OrdinalIgnoreCase);
-
   /// <summary>Whether DDL creates, changes or drops a TEMP object.</summary>
   bool IsTemporaryDdl(Statement statement)
   {
-    switch (statement)
+    var name = statement switch
     {
-      case CreateTableStatement s:
-        return s.Temporary || NamesTemp(s.Name);
-      case CreateViewStatement s:
-        return s.Temporary || NamesTemp(s.Name);
-      case CreateTriggerStatement s:
-        return s.Temporary || NamesTemp(s.Name) || temporary.Tables.ContainsKey(s.Table);
-      case CreateIndexStatement s:
-        return !NamesMain(s.Name) && temporary.Tables.ContainsKey(s.Table);
-      case DropStatement s:
-        if (NamesMain(s.Name))
-          return false;
-        return s.Kind switch
-        {
-          ObjectKind.Table => temporary.Tables.ContainsKey(s.Name.Name),
-          ObjectKind.View => temporary.Views.ContainsKey(s.Name.Name),
-          ObjectKind.Index => temporary.Indexes.ContainsKey(s.Name.Name),
-          _ => temporary.Triggers.ContainsKey(s.Name.Name),
-        } || NamesTemp(s.Name);
-      case AlterTableStatement s:
-        return !NamesMain(s.Table) && temporary.Tables.ContainsKey(s.Table.Name);
-      default:
-        return false;
+      CreateTableStatement t => t.Name,
+      CreateViewStatement v => v.Name,
+      CreateTriggerStatement t => t.Name,
+      CreateIndexStatement i => i.Name,
+      DropStatement d => d.Name,
+      AlterTableStatement a => a.Table,
+      _ => null,
+    };
+    var temporaryKeyword = statement is CreateTableStatement { Temporary: true }
+        or CreateViewStatement { Temporary: true } or CreateTriggerStatement { Temporary: true };
+    if (name?.Schema is { } schema)
+    {
+      if (schema.Equals("temp", StringComparison.OrdinalIgnoreCase) || schema.Equals("temporary", StringComparison.OrdinalIgnoreCase))
+        return true;
+      if (!schema.Equals("main", StringComparison.OrdinalIgnoreCase))
+        throw ZoneTreeSqlException.Error($"unknown database {schema}");
+      if (temporaryKeyword)
+        throw ZoneTreeSqlException.Error("temporary objects must be created in the temp schema");
+      return false;
     }
+    if (temporaryKeyword)
+      return true;
+    return statement switch
+    {
+      CreateTriggerStatement s => temporary.Tables.ContainsKey(s.Table) || temporary.Views.ContainsKey(s.Table),
+      CreateIndexStatement s => temporary.Tables.ContainsKey(s.Table),
+      DropStatement s => s.Kind switch
+      {
+        ObjectKind.Table => temporary.Tables.ContainsKey(s.Name.Name),
+        ObjectKind.View => temporary.Views.ContainsKey(s.Name.Name),
+        ObjectKind.Index => temporary.Indexes.ContainsKey(s.Name.Name),
+        _ => temporary.Triggers.ContainsKey(s.Name.Name),
+      },
+      AlterTableStatement s => temporary.Tables.ContainsKey(s.Table.Name),
+      _ => false,
+    };
   }
 
   /// <summary>

@@ -37,4 +37,17 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM main.t"), Is.EqualTo("1"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM t"));
   }
+
+  [TestCase("ALTER TABLE temp.t ADD COLUMN z TEXT")]
+  [TestCase("CREATE INDEX temp.ix ON t(k)")]
+  [TestCase("DROP TABLE unknown.t")]
+  [TestCase("CREATE TEMP TABLE main.other(x INTEGER)")]
+  [TestCase("CREATE TABLE unknown.other(x INTEGER)")]
+  public void DdlNeverFallsThroughToMain(string sql)
+  {
+    Exec("CREATE TABLE t(k INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Exec("INSERT INTO main.t VALUES(1)");
+    Assert.That(Query("SELECT name FROM main.sqlite_schema"), Is.EqualTo("t"));
+  }
 }
