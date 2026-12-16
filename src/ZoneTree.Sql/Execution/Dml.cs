@@ -478,6 +478,7 @@ internal sealed class DmlExecutor
     ResetChunk(tableChunk);
     PutRow(values, 0);
     tableChunk.Count = 1;
+    returning.Virtuals?.Evaluate(tableChunk, context);
     var execution = context.ExecutionId;
     var vectors = returning.Vectors;
     try
@@ -605,7 +606,7 @@ internal sealed class DmlExecutor
     var (checks, names) = planner.CompileChecks(table);
     var generated = !column.GeneratedStored ? null :
         planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
-    var required = planner.WriteColumns(table, null);
+    var required = planner.WriteColumns(table);
     if (required != null && column.GeneratedStored)
       foreach (var node in SqlNodes.Descendants(column.Generated))
         if (node is ColumnExpr c && table.FindColumn(c.Column) is { } input)

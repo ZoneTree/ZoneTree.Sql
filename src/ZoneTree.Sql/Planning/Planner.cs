@@ -46,6 +46,7 @@ internal sealed class QueryPlan : ExecutablePlan
 
 internal sealed class ReturningPlan
 {
+  public VirtualColumns Virtuals { get; init; }
   public bool ReadsTarget { get; init; }
   public Vector[] Vectors { get; init; }
 
@@ -2190,7 +2191,7 @@ internal sealed partial class Planner
 
   // Which computed values must be present in a row being written? Trigger
   // programs are compiled separately and can inspect the complete NEW row.
-  internal bool[] WriteColumns(TableDef table, BoundReturning returning, BoundUpsert[] upserts = null)
+  internal bool[] WriteColumns(TableDef table, BoundUpsert[] upserts = null)
   {
     if (!table.HasVirtualColumns || catalog.TriggersOf(table.ObjectId).Length != 0)
       return null;
@@ -2205,21 +2206,17 @@ internal sealed partial class Planner
       foreach (var node in SqlNodes.Descendants(check.Expression))
         if (node is ColumnExpr c && table.FindColumn(c.Column) is { } column)
           required[column.Ordinal] = true;
-    if (returning != null || upserts != null)
+    if (upserts != null)
     {
       var read = new HashSet<int>();
-      if (returning != null)
-        foreach (var e in returning.Expressions)
-          ColumnsWithOuter(e, read);
-      if (upserts != null)
-        foreach (var clause in upserts)
-        {
-          if (clause.DoNothing)
-            continue;
-          ColumnsWithOuter(clause.Where, read);
-          foreach (var set in clause.Sets)
-            ColumnsWithOuter(set.Value, read);
-        }
+      foreach (var clause in upserts)
+      {
+        if (clause.DoNothing)
+          continue;
+        ColumnsWithOuter(clause.Where, read);
+        foreach (var set in clause.Sets)
+          ColumnsWithOuter(set.Value, read);
+      }
       // An upsert's excluded row follows the existing row.
       foreach (var i in read)
         required[i % required.Length] = true;
@@ -2242,14 +2239,31 @@ internal sealed partial class Planner
     Require(source, columns);
   }
 
-  ReturningPlan BuildReturning(BoundReturning returning) =>
-      returning == null ? null : new ReturningPlan
-      {
-        Expressions = returning.Expressions.Select(Compile).ToArray(),
-        Columns = returning.Columns,
-        ReadsTarget = returning.ReadsTarget,
-        Vectors = new Vector[returning.Expressions.Count],
-      };
+  ReturningPlan BuildReturning(BoundReturning returning, TableDef table, bool[] required)
+  {
+    if (returning == null)
+      return null;
+    // RETURNING sees only the final row. An old value or a rejected insert
+    // candidate may not even have a valid result for the same expression.
+    bool[] extra = null;
+    if (required != null)
+    {
+      var read = new HashSet<int>();
+      foreach (var e in returning.Expressions)
+        ColumnsWithOuter(e, read);
+      foreach (var i in read)
+        if (i < table.ColumnCount && table.Columns[i].IsVirtual && !required[i])
+          (extra ??= new bool[required.Length])[i] = true;
+    }
+    return new ReturningPlan
+    {
+      Virtuals = extra == null ? null : VirtualColumns.ForRead(table, catalog, extra),
+      Expressions = returning.Expressions.Select(Compile).ToArray(),
+      Columns = returning.Columns,
+      ReadsTarget = returning.ReadsTarget,
+      Vectors = new Vector[returning.Expressions.Count],
+    };
+  }
 
   (int Ordinal, VExpr Value)[] CompileReplaceDefaults(TableDef table, ConflictAction action, VExpr[] defaults = null)
   {
@@ -2277,9 +2291,9 @@ internal sealed partial class Planner
   {
     Require(i.Source, AllColumns(i.Source));
     var (checks, names) = CompileChecks(i.Table);
-    var required = WriteColumns(i.Table, i.Returning, i.Upserts);
+    var required = WriteColumns(i.Table, i.Upserts);
     var generated = CompileGenerated(i.Table, required: required);
-    var returning = BuildReturning(i.Returning);
+    var returning = BuildReturning(i.Returning, i.Table, required);
     var upserts = i.Upserts == null ? null : new UpsertPlan[i.Upserts.Length];
     for (var n = 0; n < (upserts?.Length ?? 0); ++n)
     {
@@ -2554,7 +2568,7 @@ internal sealed partial class Planner
 
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
-    var required = WriteColumns(u.Table, u.Returning);
+    var required = WriteColumns(u.Table);
     RequireWriteSource(u.Source, u.Table, required, u);
     // A view's rows are not stored: the scan under its query keeps no row references.
     var scan = u.Table.View == null ? FindScan(u.Source) : null;
@@ -2611,14 +2625,15 @@ internal sealed partial class Planner
       RefreshSets = !snapshotSets,
       Checks = checks,
       CheckNames = names,
-      Returning = BuildReturning(u.Returning),
+      Returning = BuildReturning(u.Returning, u.Table, required),
       Generated = generated,
     };
   }
 
   DeletePlan BuildDelete(BoundDelete d)
   {
-    RequireWriteSource(d.Source, d.Table, WriteColumns(d.Table, d.Returning));
+    var required = WriteColumns(d.Table);
+    RequireWriteSource(d.Source, d.Table, required);
     var scan = d.Table.View == null ? FindScan(d.Source) : null;
     if (scan != null)
     {
@@ -2630,7 +2645,7 @@ internal sealed partial class Planner
       Bound = d,
       Table = d.Table,
       Source = BuildOperator(d.Source),
-      Returning = BuildReturning(d.Returning),
+      Returning = BuildReturning(d.Returning, d.Table, required),
     };
   }
 }

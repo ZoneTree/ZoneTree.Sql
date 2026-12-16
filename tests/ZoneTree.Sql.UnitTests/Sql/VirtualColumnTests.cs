@@ -44,6 +44,22 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReturningReadsOnlyTheRowThatWasWritten()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-9223372036854775808);
+        """);
+    Assert.That(Query("UPDATE t SET x=-7 WHERE id=1 RETURNING v"), Is.EqualTo("7"));
+    Assert.That(Query("""
+        INSERT INTO t VALUES(2,-9223372036854775808) ON CONFLICT(id) DO UPDATE SET x=-8 RETURNING v
+        """), Is.EqualTo("8"));
+    Assert.That(Query("INSERT INTO t VALUES(1,-9223372036854775808) ON CONFLICT DO NOTHING RETURNING v"), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Query("UPDATE t SET x=-9223372036854775808 RETURNING v"));
+    Assert.That(Query("DELETE FROM t RETURNING v"), Is.EqualTo("7\n8"));
+  }
+
+  [Test]
   public void UnrelatedIndexesAndWritesDoNotDemandEveryVirtualValue()
   {
     Exec("""
