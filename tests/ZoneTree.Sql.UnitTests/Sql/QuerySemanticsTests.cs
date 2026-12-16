@@ -8,6 +8,38 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("COALESCE(a.id,-1)")]
+  [TestCase("CASE WHEN a.id IS NULL THEN -1 ELSE a.id END")]
+  public void ProjectedFallbackCannotOverwriteAnOuterJoinColumn(string fallback)
+  {
+    Exec("""
+        CREATE TABLE src(id INT PRIMARY KEY, f INT);
+        INSERT INTO src VALUES (1,1),(2,2),(3,NULL),(4,NULL);
+        CREATE TABLE dst(original INT NOT NULL, fallback INT);
+        """);
+    const string from = "FROM src a RIGHT JOIN src b ON a.id=b.f";
+    Assert.That(Query($"SELECT a.id,{fallback},a.id IS NULL {from} ORDER BY b.id"),
+        Is.EqualTo("1|1|0\n2|2|0\nNULL|-1|1\nNULL|-1|1"));
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec($"INSERT INTO dst SELECT a.id,{fallback} {from}"));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.NotNull));
+    Assert.That(Query("SELECT count(*) FROM dst"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void ConstantFallbackAfterAFullScanBatchKeepsTheOriginalNulls()
+  {
+    const int size = Execution.DataChunk.DefaultCapacity;
+    Exec($"""
+        CREATE TABLE src(id INT PRIMARY KEY, v INT);
+        WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id < {size + 2})
+        INSERT INTO src SELECT id,CASE WHEN id <= {size} THEN id END FROM seq;
+        CREATE TABLE dst(original INT, fallback INT);
+        INSERT INTO dst SELECT v, COALESCE(v,-1) FROM src;
+        """);
+    Assert.That(Query("SELECT count(*), count(original) FROM dst WHERE fallback=-1"), Is.EqualTo("2|0"));
+  }
+
   [TestCase("ASC")]
   [TestCase("DESC")]
   public void IndexDirectionCannotChangeNullOrderingOrDeleteTarget(string direction)

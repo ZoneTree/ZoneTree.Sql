@@ -291,6 +291,8 @@ internal sealed class ProjectOp : Operator
 
   readonly DataChunk output;
 
+  Vector[] expandedConstants;
+
   public ProjectOp(Operator input, VExpr[] expressions, SqlType[] types)
   {
     this.input = input;
@@ -338,9 +340,11 @@ internal sealed class ProjectOp : Operator
       var v = expressions[i].Evaluate(chunk, context);
       if (v.IsConstant && chunk.Count > 1)
       {
-        // Downstream operators index every row; give them a full vector.
-        var copy = output.Columns[i];
-        if (copy == null || copy == v || copy.Type != v.Type)
+        // CASE and COALESCE can return an input column in one batch and a
+        // constant in the next. Only expand into vectors owned by this operator.
+        expandedConstants ??= new Vector[expressions.Length];
+        ref var copy = ref expandedConstants[i];
+        if (copy == null || copy.Type != v.Type)
           copy = new Vector(v.Type, Math.Max(chunk.Count, DataChunk.DefaultCapacity));
         copy.IsConstant = true;
         copy.HasNulls = false;
