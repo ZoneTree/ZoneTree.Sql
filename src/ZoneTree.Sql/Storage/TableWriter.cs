@@ -211,13 +211,17 @@ internal sealed class TableWriter
     Codec = new TableCodec(table);
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
-    scaledDecimals = table.Columns.Where(c => DecimalScale.Of(c) >= 0).ToArray();
+    scaledDecimals = table.Columns.Where(c => c.Generated == null && DecimalScale.Of(c) >= 0).ToArray();
     threshold = database.Options.OutOfRowThreshold;
   }
 
   /// <summary>Rounds the values of DECIMAL(p, s) columns to their scale and checks their precision.</summary>
-  void ScaleDecimals(SqlValue[] row)
+  public void PrepareValues(SqlValue[] row, ConflictAction action)
   {
+    if (action == ConflictAction.Replace)
+      foreach (var c in Table.Columns)
+        if (c.NotNull && c.Default != null && c.Generated == null && row[c.Ordinal].IsNull && c.Ordinal != Table.RowidColumn)
+          row[c.Ordinal] = Codec.MissingValue(c);
     foreach (var c in scaledDecimals)
       row[c.Ordinal] = DecimalScale.Assign(in row[c.Ordinal], c);
   }
@@ -249,25 +253,14 @@ internal sealed class TableWriter
         continue;
       if (action == ConflictAction.Ignore)
         return false;
-      if (action == ConflictAction.Replace && c.Default != null)
-      {
-        row[c.Ordinal] = Codec.MissingValue(c);
-        if (!row[c.Ordinal].IsNull)
-          continue;
-      }
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}");
     }
     return true;
   }
 
-  /// <summary>
-  /// Inserts a row. Returns false when a conflict skipped it under IGNORE.
-  /// </summary>
-  public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action)
+  /// <summary>Assign the stored key before evaluating dependent expressions.</summary>
+  public bool PrepareInsert(Transaction tx, SqlValue[] row, ConflictAction action)
   {
-    // A REPLACE deletes stored rows, whose keys an ingest cannot take.
-    if (action != ConflictAction.Replace)
-      tx.RequestIngest();
     var fresh = false;
     if (Table.IsRowidTable)
     {
@@ -293,8 +286,18 @@ internal sealed class TableWriter
         row[Table.RowidColumn] = row[Codec.RowidSlot];
       LastRowid = rowid;
     }
-    if (scaledDecimals.Length > 0)
-      ScaleDecimals(row);
+    PrepareValues(row, action);
+    return fresh;
+  }
+
+  /// <summary>
+  /// Inserts a row. Returns false when a conflict skipped it under IGNORE.
+  /// </summary>
+  public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action, bool fresh)
+  {
+    // A REPLACE deletes stored rows, whose keys an ingest cannot take.
+    if (action != ConflictAction.Replace)
+      tx.RequestIngest();
     if (!CheckNotNull(row, action))
       return false;
     var prefix = Codec.WriteRowKey(keys, row);
@@ -611,8 +614,6 @@ internal sealed class TableWriter
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
         runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
     }
-    if (scaledDecimals.Length > 0)
-      ScaleDecimals(newRow);
     if (!CheckNotNull(newRow, action))
       return false;
     var prefix = Codec.WriteRowKey(keys, newRow);

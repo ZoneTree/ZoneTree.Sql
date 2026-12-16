@@ -461,7 +461,7 @@ internal sealed class DdlExecutor
             row[c] = v.IsNull || v.Type == table.Columns[c].Type ? (v.IsNull ? SqlValue.NullOf(table.Columns[c].Type) : v) : Expressions.Conversions.ConvertImplicit(in v, table.Columns[c].Type);
           }
           row[writer.Codec.RowidSlot] = SqlValue.NullOf(SqlType.Integer);
-          writer.Insert(tx, row, ConflictAction.Abort);
+          writer.Insert(tx, row, ConflictAction.Abort, writer.PrepareInsert(tx, row, ConflictAction.Abort));
         }
       }
     }

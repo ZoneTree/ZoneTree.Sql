@@ -522,7 +522,8 @@ internal sealed class DmlExecutor
       PutRow(values, 0);
       tableChunk.Count = 1;
       var v = expression.Evaluate(tableChunk, context).Get(0);
-      values[ordinal] = v.IsNull ? SqlValue.NullOf(writer.Table.Columns[ordinal].Type) : v;
+      var column = writer.Table.Columns[ordinal];
+      values[ordinal] = v.IsNull ? SqlValue.NullOf(column.Type) : DecimalScale.Assign(v, column);
     }
   }
 
@@ -531,10 +532,26 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     var w = writer;
     var tx = context.Transaction;
+    var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
+    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert);
+    if (before.Length > 0)
+    {
+      // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
+      var preview = (SqlValue[])values.Clone();
+      if (table.IsRowidTable && preview[w.Codec.RowidSlot].IsNull && (table.RowidColumn < 0 || preview[table.RowidColumn].IsNull))
+      {
+        preview[w.Codec.RowidSlot] = SqlValue.Integer(-1);
+        if (table.RowidColumn >= 0)
+          preview[table.RowidColumn] = SqlValue.Integer(-1);
+      }
+      ComputeGenerated(plan.Generated, preview, context);
+      if (!Fire(context, table, before, null, preview, null))
+        return;
+    }
+    var fresh = w.PrepareInsert(tx, values, action);
     ComputeGenerated(plan.Generated, values, context);
     if (plan.Upsert != null && TryUpsert(plan, context, values, result))
       return;
-    // CHECK constraints run on the row with its rowid still unknown, as in SQLite.
     if (plan.Checks.Length > 0)
     {
       ResetChunk(tableChunk);
@@ -549,24 +566,9 @@ internal sealed class DmlExecutor
         return;
       }
     }
-    var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
-    var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Insert);
-    if (before.Length > 0)
-    {
-      // NEW.rowid is -1 before the rowid is chosen, as in SQLite.
-      var preview = (SqlValue[])values.Clone();
-      if (table.IsRowidTable && preview[w.Codec.RowidSlot].IsNull && (table.RowidColumn < 0 || preview[table.RowidColumn].IsNull))
-      {
-        preview[w.Codec.RowidSlot] = SqlValue.Integer(-1);
-        if (table.RowidColumn >= 0)
-          preview[table.RowidColumn] = SqlValue.Integer(-1);
-      }
-      if (!Fire(context, table, before, null, preview, null))
-        return;
-    }
     if (table.ForeignKeys.Count > 0)
       Keys(context)?.CheckParents(table, values, context);
-    if (!w.Insert(tx, values, action))
+    if (!w.Insert(tx, values, action, fresh))
       return;
     ++result.Changes;
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
@@ -660,6 +662,7 @@ internal sealed class DmlExecutor
     var newRow = (SqlValue[])oldRow.Clone();
     foreach (var (ordinal, value) in upsert.Sets)
       newRow[ordinal] = value.Evaluate(scope, context).Get(0);
+    w.PrepareValues(newRow, ConflictAction.Abort);
     if (plan.Checks.Length > 0)
     {
       ResetChunk(tableChunk);
@@ -870,6 +873,7 @@ internal sealed class DmlExecutor
         CopyUnassigned(plan, old, updated);
       }
     }
+    writer.PrepareValues(updated, plan.Action);
     ComputeGenerated(plan.Generated, updated, context);
     if (plan.Checks.Length > 0)
     {
