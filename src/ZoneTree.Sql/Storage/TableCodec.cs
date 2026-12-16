@@ -103,11 +103,7 @@ internal sealed class TableCodec
     return builder.ToKey();
   }
 
-  /// <summary>
-  /// Builds an index entry for a row: its key, and its value. The row key's bytes
-  /// after the table's storage id identify the row.
-  /// </summary>
-  public void IndexEntry(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix, out StoreKey key, out byte[] value)
+  bool WriteIndexColumns(IndexDef index, ReadOnlySpan<SqlValue> row)
   {
     var b = entryKeys;
     b.Clear();
@@ -130,6 +126,24 @@ internal sealed class TableCodec
       hasNull |= v.IsNull;
       WriteKeyValue(b, in v, type, c.Descending, c.Collation);
     }
+    return hasNull;
+  }
+
+  /// <summary>A unique key already checked for NULL needs no row suffix or entry value for a lookup.</summary>
+  public StoreKey UniqueLookupKey(IndexDef index, ReadOnlySpan<SqlValue> row)
+  {
+    WriteIndexColumns(index, row);
+    return entryKeys.ToKey();
+  }
+
+  /// <summary>
+  /// Builds an index entry for a row: its key, and its value. The row key's bytes
+  /// after the table's storage id identify the row.
+  /// </summary>
+  public void IndexEntry(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix, out StoreKey key, out byte[] value)
+  {
+    var b = entryKeys;
+    var hasNull = WriteIndexColumns(index, row);
     if (index.Unique && !hasNull)
     {
       key = b.ToKey();

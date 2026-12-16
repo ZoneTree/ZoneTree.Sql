@@ -351,17 +351,21 @@ internal sealed class TableWriter
       var index = Table.Indexes[i];
       if (!ChecksUnique(index, row))
         continue;
-      Codec.IndexEntry(index, row, suffix, out var entryKey, out var newEntryValue);
+      StoreKey entryKey;
       bool present;
       byte[] entryValue;
       if (i == lastCheck)
       {
+        Codec.IndexEntry(index, row, suffix, out entryKey, out var newEntryValue);
         present = !tx.TryAdd(in entryKey, newEntryValue, out entryValue);
         if (!present)
           entryAdded = i;
       }
       else
+      {
+        entryKey = Codec.UniqueLookupKey(index, row);
         present = tx.TryGetForInsert(in entryKey, out entryValue);
+      }
       if (!present)
         continue;
       var policy = action == ConflictAction.Default ? index.UniqueAction : action;
@@ -434,7 +438,7 @@ internal sealed class TableWriter
       var index = Table.Indexes[i];
       if (index.UniqueAction == ConflictAction.Replace || !ChecksUnique(index, row))
         continue;
-      Codec.IndexEntry(index, row, [], out var entry, out _);
+      var entry = Codec.UniqueLookupKey(index, row);
       if (!tx.TryGetForInsert(in entry, out var value))
         continue;
       if (original is { } ownKey)
@@ -685,7 +689,7 @@ internal sealed class TableWriter
         if (!keyChanged && !IndexColumnsChanged(index, oldRow, newRow)
             && (index.Where == null || database.PartialIndexMatches(index, oldRow)))
           continue;
-        Codec.IndexEntry(index, newRow, newSuffix, out var entryKey, out _);
+        var entryKey = Codec.UniqueLookupKey(index, newRow);
         if (!tx.TryGetForInsert(in entryKey, out var entryValue))
           continue;
         var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);

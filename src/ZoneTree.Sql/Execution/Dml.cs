@@ -93,9 +93,11 @@ internal sealed class DmlExecutor
   static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev)
   {
     var all = context.Session?.Catalog.TriggersOf(table.Name) ?? [];
-    if (all.Length == 0)
-      return all;
-    return all.Where(t => t.Time == time && t.Event == ev).ToArray();
+    return all.Length == 0 ? all : Filter(all, time, ev);
+
+    // Keep the predicate's closure off the common path with no triggers.
+    static TriggerDef[] Filter(TriggerDef[] triggers, TriggerTime time, TriggerEvent ev) =>
+        triggers.Where(t => t.Time == time && t.Event == ev).ToArray();
   }
 
   TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context)
@@ -672,7 +674,7 @@ internal sealed class DmlExecutor
     {
       if (!w.ChecksUnique(upsert.TargetIndex, values))
         return false;
-      codec.IndexEntry(upsert.TargetIndex, values, [], out var entryKey, out _);
+      var entryKey = codec.UniqueLookupKey(upsert.TargetIndex, values);
       if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
         return false;
       existingKey = codec.RowKeyFromIndexEntry(upsert.TargetIndex, in entryKey, entryValue, keys);
@@ -722,7 +724,7 @@ internal sealed class DmlExecutor
     {
       if (!writer.ChecksUnique(index, values))
         continue;
-      codec.IndexEntry(index, values, [], out var entryKey, out _);
+      var entryKey = codec.UniqueLookupKey(index, values);
       if (!tx.TryGetForUpdate(in entryKey, out var entryValue))
         continue;
       existingKey = codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys);
