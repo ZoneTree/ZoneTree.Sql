@@ -323,6 +323,8 @@ internal sealed class Binder
     public int OuterHits;
     /// <summary>Set when this scope's query read a column of an enclosing scope.</summary>
     public bool ReadsOuter;
+    public bool CanAggregate;
+    public List<(BoundAggregate Aggregate, BoundOuterColumn Reference)> OuterAggregates;
   }
 
   enum ExprMode
@@ -893,6 +895,7 @@ internal sealed class Binder
       input = new LogicalFilter { Input = input, Predicate = predicate, Columns = input.Columns };
     }
 
+    scope.CanAggregate = true;
     // The select list, with * expanded.
     var items = new List<SelectItem>();
     foreach (var rc in core.Columns)
@@ -986,7 +989,8 @@ internal sealed class Binder
       }
     }
 
-    var isAggregate = core.GroupBy != null && core.GroupBy.Count > 0 ||
+    scope.CanAggregate = false;
+    var isAggregate = scope.OuterAggregates != null || core.GroupBy != null && core.GroupBy.Count > 0 ||
         items.Any(i => HasAggregate(i.Expr)) ||
         (core.Having != null) ||
         orderItems.Any(o => o.Expr != null && HasAggregate(o.Expr));
@@ -1022,7 +1026,14 @@ internal sealed class Binder
       }
       var aggregates = new List<BoundAggregate>();
       if (core.Having != null)
+      {
+        scope.CanAggregate = true;
         having = BindExpr(core.Having, scope, ExprMode.AllowAggregates);
+        scope.CanAggregate = false;
+      }
+      if (scope.OuterAggregates != null)
+        foreach (var (aggregate, reference) in scope.OuterAggregates)
+          reference.Index = ((BoundColumn)Lift(aggregate, groupExprs, aggregates)).Index;
       var aggregateNode = new LogicalAggregate { Input = input, GroupBy = groupExprs };
       foreach (var item in items)
         item.Expr = Lift(item.Expr, groupExprs, aggregates);
@@ -2508,6 +2519,61 @@ internal sealed class Binder
     return Aggregates.IsAggregate(name, count);
   }
 
+  // Bind at the nearest level supplying input columns. A constant-only
+  // aggregate, including COUNT(*), counts rows of its own query.
+  static BoundOuterColumn MoveAggregate(BoundAggregate aggregate, Scope scope)
+  {
+    var depth = int.MaxValue;
+    if (BoundExprs.Any(aggregate, e =>
+    {
+      if (e is BoundOuterColumn outer)
+        depth = Math.Min(depth, outer.Depth);
+      return e is BoundColumn or BoundSubquery;
+    }) || depth == int.MaxValue)
+      return null;
+
+    var owner = scope;
+    for (var i = 0; i < depth; ++i)
+      owner = owner.Parent;
+    if (!owner.CanAggregate)
+      throw ZoneTreeSqlException.Error($"misuse of aggregate function {aggregate.Function.Name}()");
+
+    BoundExpr Rebase(BoundExpr expression)
+    {
+      if (expression is BoundOuterColumn column)
+      {
+        if (column.Depth == depth)
+          return new BoundColumn
+          {
+            Index = column.Index, Type = column.Type, Name = column.Name, Collation = column.Collation,
+            ExplicitCollation = column.ExplicitCollation,
+          };
+        column.Depth -= depth;
+        return column;
+      }
+      return MapChildren(expression, Rebase);
+    }
+
+    for (var i = 0; i < aggregate.Arguments.Count; ++i)
+      aggregate.Arguments[i] = Rebase(aggregate.Arguments[i]);
+    if (aggregate.Filter != null)
+      aggregate.Filter = Rebase(aggregate.Filter);
+    if (aggregate.OrderBy != null)
+      foreach (var key in aggregate.OrderBy)
+        key.Expression = Rebase(key.Expression);
+
+    var pending = owner.OuterAggregates ??= [];
+    var reference = new BoundOuterColumn
+    {
+      // Keep references distinct until the owner knows its grouped row layout.
+      Depth = depth, Index = ~pending.Count, Lifted = true, Type = aggregate.Type,
+      Collation = aggregate.Collation, ExplicitCollation = aggregate.ExplicitCollation,
+      IsJson = aggregate.Function.WithJsonArguments != null,
+    };
+    pending.Add((aggregate, reference));
+    return reference;
+  }
+
   BoundExpr BindFunction(FunctionExpr f, Scope scope, ExprMode mode)
   {
     if (f.Over != null || f.OverName != null)
@@ -2518,9 +2584,9 @@ internal sealed class Binder
     }
     if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
     {
-      if (mode == ExprMode.Plain)
-        throw ZoneTreeSqlException.Error($"misuse of aggregate function {f.Name}()");
-      // The arguments of an aggregate cannot contain other aggregates.
+      // An aggregate in an inner WHERE can still belong to an enclosing SELECT.
+      var allowed = scope.CanAggregate;
+      scope.CanAggregate = false;
       var args = BindArguments(f.Arguments, scope, ExprMode.Plain);
       if (f.Name.Equals("count", StringComparison.OrdinalIgnoreCase) && !f.Star && args.Count == 0)
         f.Star = true;
@@ -2546,7 +2612,12 @@ internal sealed class Binder
         }).ToList(),
         Type = function.ReturnType,
       };
+      scope.CanAggregate = allowed;
       InheritFunctionCollation(aggregate, args);
+      if (scope.ReadsOuter && MoveAggregate(aggregate, scope) is { } reference)
+        return reference;
+      if (mode == ExprMode.Plain)
+        throw ZoneTreeSqlException.Error($"misuse of aggregate function {f.Name}()");
       return aggregate;
     }
     if (f.OrderBy != null)
@@ -2690,7 +2761,7 @@ internal sealed class Binder
   {
     SqlDepth.EnsureStack();
     if (e is BoundFunction { Function.ProducesJson: true } or BoundConstant { IsJson: true } or BoundColumn { IsJson: true } or
-        BoundAggregate { Function.WithJsonArguments: not null } or BoundWindow { Aggregate.WithJsonArguments: not null })
+        BoundOuterColumn { IsJson: true } or BoundAggregate { Function.WithJsonArguments: not null } or BoundWindow { Aggregate.WithJsonArguments: not null })
       return JsonArgument.Document;
     if (e.Type != SqlType.Text)
       return JsonArgument.Plain;

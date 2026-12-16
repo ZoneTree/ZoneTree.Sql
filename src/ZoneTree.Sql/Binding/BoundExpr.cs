@@ -88,6 +88,7 @@ internal sealed class BoundOuterColumn : BoundExpr
 
   /// <summary>A shared reference only needs to move to its grouped slot once.</summary>
   public bool Lifted { get; set; }
+  public bool IsJson { get; set; }
 
   public string Name { get; set; }
 }
