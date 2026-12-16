@@ -104,7 +104,7 @@ internal sealed class Binder
 {
   CatalogSnapshot catalog;
 
-  readonly string sql;
+  string sql;
 
   readonly SqlType[] parameterHints;
 
@@ -3543,10 +3543,13 @@ internal sealed class Binder
     // and CTEs. A temporary view can see both schemas.
     var saved = cteScopes.ToList();
     var outerCatalog = catalog;
+    var outerSql = sql;
     cteScopes.Clear();
     if (!view.Temporary)
       catalog = catalog.Main ?? catalog;
     ++insideView;
+    // The stored syntax spans are relative to CREATE VIEW, not its caller.
+    sql = view.Sql;
     try
     {
       return BindQuery(view.Query, null);
@@ -3554,6 +3557,7 @@ internal sealed class Binder
     finally
     {
       --insideView;
+      sql = outerSql;
       catalog = outerCatalog;
       cteScopes.AddRange(saved);
     }
