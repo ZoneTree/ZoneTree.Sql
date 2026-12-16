@@ -282,19 +282,18 @@ internal sealed class Binder
   public BoundExpr BindStandaloneOuter(Expr expr) => ToCondition(BindExpr(expr, new Scope(rootScope), ExprMode.Plain));
 
   /// <summary>Binds an expression over the columns of a table: CHECK, partial-index WHERE, generated columns.</summary>
-  public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null, string alias = null)
+  public BoundExpr BindOverTable(Expr expr, TableDef table, string alias = null)
   {
     var scope = new Scope(null);
     AddTableToScope(scope, table, alias, 0);
-    var e = BindExpr(expr, scope, ExprMode.Plain);
-    return target == SqlType.Null ? e : Coerce(e, target);
+    return BindExpr(expr, scope, ExprMode.Plain);
   }
 
   public BoundExpr BindCheck(Expr expression, TableDef table) => ToCondition(BindOverTable(expression, table));
 
   public BoundExpr BindPartialIndex(IndexDef index)
   {
-    var predicate = BindOverTable(index.Where, index.Table, SqlType.Boolean);
+    var predicate = ToCondition(BindOverTable(index.Where, index.Table));
     if (BoundExprs.Any(predicate, static x => x is BoundFunction { Function.Deterministic: false }))
       throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in partial index predicates");
     return predicate;

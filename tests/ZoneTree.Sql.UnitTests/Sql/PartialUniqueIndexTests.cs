@@ -14,6 +14,20 @@ public sealed class PartialUniqueIndexTests
   }
 
   [Test]
+  public void NumericPredicatesUseWhereTruthDuringIndexBuildAndWrites()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(k INTEGER, active INTEGER); INSERT INTO t VALUES(1,2),(1,0),(1,NULL)");
+    s.Execute("CREATE UNIQUE INDEX ix ON t(k) WHERE active");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(1,-1)"));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.Unique));
+    s.Execute("UPDATE t SET active=0 WHERE active; INSERT INTO t VALUES(1,-1)");
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t WHERE active"), Is.EqualTo(1L));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void RowsOutsideTheConditionDoNotConflict()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();
