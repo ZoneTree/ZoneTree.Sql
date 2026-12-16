@@ -122,6 +122,12 @@ public enum ZoneTreeSqlConstraint
 /// </summary>
 public class ZoneTreeSqlException : DbException
 {
+  // Only an applicable constraint or trigger RAISE selects FAIL or ROLLBACK.
+  // Foreign keys, conversion errors and runtime faults keep statement undo.
+  internal Parsing.ConflictAction Resolution { get; init; }
+
+  internal long CompletedChanges { get; set; }
+
   /// <summary>What went wrong.</summary>
   public ZoneTreeSqlErrorCode Code { get; }
 

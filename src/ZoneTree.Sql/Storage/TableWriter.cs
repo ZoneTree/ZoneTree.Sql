@@ -231,16 +231,16 @@ internal sealed class TableWriter
   string ColumnList(IEnumerable<int> ordinals) =>
       string.Join(", ", ordinals.Select(o => Table.Name + "." + (o == Codec.RowidSlot ? "rowid" : Table.Columns[o].Name)));
 
-  ZoneTreeSqlException PrimaryKeyViolation() =>
-      new(Table.IsRowidTable ? ZoneTreeSqlConstraint.PrimaryKey : ZoneTreeSqlConstraint.PrimaryKey,
+  ZoneTreeSqlException PrimaryKeyViolation(ConflictAction action) =>
+      new(ZoneTreeSqlConstraint.PrimaryKey,
           Table.IsRowidTable && Table.RowidColumn < 0
               ? $"UNIQUE constraint failed: {Table.Name}.rowid"
-              : $"UNIQUE constraint failed: {ColumnList(Table.Key.Select(k => k.Ordinal))}");
+              : $"UNIQUE constraint failed: {ColumnList(Table.Key.Select(k => k.Ordinal))}") { Resolution = action };
 
-  ZoneTreeSqlException UniqueViolation(IndexDef index) =>
+  ZoneTreeSqlException UniqueViolation(IndexDef index, ConflictAction action) =>
       new(ZoneTreeSqlConstraint.Unique, index.HasExpressions
           ? $"UNIQUE constraint failed: index '{index.Name}'"
-          : $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}");
+          : $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}") { Resolution = action };
 
   /// <summary>Checks NOT NULL; returns false to skip the row under IGNORE.</summary>
   public bool CheckNotNull(SqlValue[] row, ConflictAction action)
@@ -253,7 +253,7 @@ internal sealed class TableWriter
         continue;
       if (action == ConflictAction.Ignore)
         return false;
-      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}");
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}") { Resolution = action };
     }
     return true;
   }
@@ -332,7 +332,7 @@ internal sealed class TableWriter
             suffix = keys.Span[prefix..];
             break;
           default:
-            throw PrimaryKeyViolation();
+            throw PrimaryKeyViolation(action);
         }
       }
     }
@@ -369,7 +369,7 @@ internal sealed class TableWriter
             break;
           }
         default:
-          throw UniqueViolation(index);
+          throw UniqueViolation(index, action);
       }
     }
     if (!rowAdded)
@@ -628,7 +628,7 @@ internal sealed class TableWriter
           DeleteExisting(tx, in newKey, current, newRow, replaced);
           break;
         default:
-          throw PrimaryKeyViolation();
+          throw PrimaryKeyViolation(action);
       }
     }
     byte[] oldSuffix = null;
@@ -659,7 +659,7 @@ internal sealed class TableWriter
               DeleteExisting(tx, in otherKey, otherValue, newRow, replaced);
             break;
           default:
-            throw UniqueViolation(index);
+            throw UniqueViolation(index, action);
         }
       }
     }

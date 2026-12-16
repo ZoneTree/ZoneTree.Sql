@@ -1351,7 +1351,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
-  internal bool CommitWrite(Transaction tx)
+  internal bool CommitWrite(Transaction tx, bool allowDeferredSync = true)
   {
     if (tx.IsReadOnly || (!tx.HasWrites && tx.Sequences == null))
       return tx.TryCommit(false);
@@ -1371,7 +1371,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
       if (tx.Sequences != null)
         ApplySequences(tx);
-      if (!deferSync || pendingSync != null)
+      if (!allowDeferredSync || !deferSync || pendingSync != null)
         return tx.TryCommit(Durable);
       return TryCommitDeferringSync(tx);
     }
@@ -1883,11 +1883,21 @@ public sealed class ZoneTreeSqlSession : IDisposable
         deferredKeys = null;
         try
         {
-          var result = run(tx);
-          // An autocommit statement checks its deferred keys when it ends.
-          CheckDeferredKeys(tx);
-          if (CommitWrite(tx))
-            return result;
+          try
+          {
+            var result = run(tx);
+            CheckDeferredKeys(tx);
+            if (CommitWrite(tx))
+              return result;
+          }
+          catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
+          {
+            // Commit the successful prefix before reporting FAIL, even to an
+            // async caller. A commit conflict retries the entire attempt.
+            CheckDeferredKeys(tx);
+            if (CommitWrite(tx, allowDeferredSync: false))
+              throw;
+          }
         }
         catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy)
         {

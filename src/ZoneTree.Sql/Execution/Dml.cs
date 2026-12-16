@@ -9,10 +9,11 @@ using ZoneTree.Sql.Types;
 namespace ZoneTree.Sql.Execution;
 
 /// <summary>RAISE() inside a trigger. IGNORE skips the row that fired the trigger.</summary>
-internal sealed class TriggerRaiseException(ConflictAction action, string message)
-    : ZoneTreeSqlException(action == ConflictAction.Ignore ? ZoneTreeSqlErrorCode.Error : ZoneTreeSqlErrorCode.Constraint, message)
+internal sealed class TriggerRaiseException : ZoneTreeSqlException
 {
-  public ConflictAction Action { get; } = action;
+  public TriggerRaiseException(ConflictAction action, string message)
+      : base(action == ConflictAction.Ignore ? ZoneTreeSqlErrorCode.Error : ZoneTreeSqlErrorCode.Constraint, message)
+      => Resolution = action;
 }
 
 /// <summary>
@@ -194,7 +195,7 @@ internal sealed class DmlExecutor
           RunStep(step, program.Nested, context);
         }
       }
-      catch (TriggerRaiseException e) when (e.Action == ConflictAction.Ignore)
+      catch (TriggerRaiseException e) when (e.Resolution == ConflictAction.Ignore)
       {
         return false;
       }
@@ -298,7 +299,7 @@ internal sealed class DmlExecutor
       {
         if (action == ConflictAction.Ignore)
           return false;
-        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Check, $"CHECK constraint failed: {names[i]}");
+        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Check, $"CHECK constraint failed: {names[i]}") { Resolution = action };
       }
     }
     return true;
@@ -498,7 +499,7 @@ internal sealed class DmlExecutor
     return (old, incoming) => keys.ParentChanged(table, old, null, context, incoming);
   }
 
-  public DmlResult Insert(InsertPlan plan, ExecContext context)
+  public DmlResult Insert(InsertPlan plan, ExecContext context, DmlResult result = null)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -506,7 +507,8 @@ internal sealed class DmlExecutor
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);
-    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    result ??= new DmlResult();
+    result.Returning = NewReturning(plan.Returning);
     var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
     if (plan.ValuesRows != null)
     {
@@ -725,7 +727,7 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── UPDATE ─────────────────────────────
 
-  public DmlResult Update(UpdatePlan plan, ExecContext context)
+  public DmlResult Update(UpdatePlan plan, ExecContext context, DmlResult result = null)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -733,7 +735,8 @@ internal sealed class DmlExecutor
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);
-    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    result ??= new DmlResult();
+    result.Returning = NewReturning(plan.Returning);
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
     var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
     var revisit = plan.Action == ConflictAction.Replace || MayChangeTargets(context, table, TriggerEvent.Update);
@@ -942,7 +945,7 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── DELETE ─────────────────────────────
 
-  public DmlResult Delete(DeletePlan plan, ExecContext context, bool dropping = false)
+  public DmlResult Delete(DeletePlan plan, ExecContext context, DmlResult result = null, bool dropping = false)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -950,7 +953,8 @@ internal sealed class DmlExecutor
     var w = Writer(table);
     var tx = context.Transaction;
     tx.MarkWritten(table);
-    var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    result ??= new DmlResult();
+    result.Returning = NewReturning(plan.Returning);
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old)>();
     plan.Source.Open(context);
     try

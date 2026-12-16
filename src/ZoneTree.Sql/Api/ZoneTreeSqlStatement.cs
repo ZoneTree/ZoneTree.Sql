@@ -1453,6 +1453,16 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           {
             result = RunPlan(explicitTx, ctx);
           }
+          catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Rollback)
+          {
+            session.Rollback();
+            throw;
+          }
+          catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
+          {
+            // Preserve earlier rows and any enclosing savepoint's undo log.
+            throw;
+          }
           catch
           {
             explicitTx.UndoTo(mark);
@@ -1460,7 +1470,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           }
           finally
           {
-            if (!session.KeepsUndo)
+            if (!explicitTx.IsEnded && !session.KeepsUndo)
               explicitTx.ReleaseUndo(mark);
           }
         }
@@ -1469,6 +1479,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           result = new DmlResult { Changes = removed };
         else
           result = session.RunAutocommit(tx => RunPlan(tx, ctx), ref retries);
+      }
+      catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
+      {
+        session.Changes = e.CompletedChanges;
+        session.TotalChanges += e.CompletedChanges;
+        throw;
       }
       catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Schema && !session.InTransaction && attempt < 10)
       {
@@ -1506,13 +1522,22 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     ctx.Transaction = tx;
     if (!SchemaCurrent(tx))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
-    return plan switch
+    var result = new DmlResult();
+    try
     {
-      InsertPlan p => dml.Insert(p, ctx),
-      UpdatePlan p => dml.Update(p, ctx),
-      DeletePlan p => dml.Delete(p, ctx),
-      _ => throw new InvalidOperationException(),
-    };
+      return plan switch
+      {
+        InsertPlan p => dml.Insert(p, ctx, result),
+        UpdatePlan p => dml.Update(p, ctx, result),
+        DeletePlan p => dml.Delete(p, ctx, result),
+        _ => throw new InvalidOperationException(),
+      };
+    }
+    catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
+    {
+      e.CompletedChanges = result.Changes;
+      throw;
+    }
   }
 
   (List<OutputColumn>, ColumnStore) Explain(ExplainStatement explain)
