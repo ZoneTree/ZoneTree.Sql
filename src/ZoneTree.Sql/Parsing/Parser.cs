@@ -2280,7 +2280,7 @@ internal sealed class Parser
         var values = ParseExprList();
         // Redundant parentheses around a lone subquery keep its full row set.
         // In a list or a larger expression it is still a scalar subquery.
-        if (values is [SubqueryExpr query])
+        if (values.Count == 1 && values[0] is SubqueryExpr query)
           expr.Subquery = query.Query;
         else
           expr.Values = values;
