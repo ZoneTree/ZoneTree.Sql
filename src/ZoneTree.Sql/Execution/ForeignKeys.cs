@@ -103,7 +103,7 @@ internal sealed class ForeignKeyEnforcer
       columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
     // A named parent key must be unique over all rows under the declared collations.
     bool Matches(KeyColumn[] key) => key.Length == columns.Length &&
-        key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].Collation == k.Collation) &&
+        key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].KeyCollation == k.Collation) &&
         columns.All(c => key.Any(k => k.Ordinal == c));
     index = null;
     if (columns.Length != fk.Columns.Length || (fk.ParentColumns != null && !Matches(parent.Key) &&

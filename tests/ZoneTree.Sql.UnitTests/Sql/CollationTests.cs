@@ -205,4 +205,14 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(() => ZoneTreeSqlDatabase.RegisterCollation("same_twice", utf8 => Encoding.UTF8.GetBytes("x")), Throws.InvalidOperationException);
     Assert.That(() => ZoneTreeSqlDatabase.RegisterCollation("NOCASE", key), Throws.ArgumentException);
   }
+
+  [Test]
+  public void CompoundTextInheritsTheLeftDeclarationWithoutChangingNumericKeys()
+  {
+    Exec("CREATE TABLE a(k INTEGER COLLATE NOCASE PRIMARY KEY, b INTEGER COLLATE NOCASE UNIQUE); CREATE TABLE c(k INTEGER REFERENCES a(k),b INTEGER REFERENCES a(b))");
+    Exec("INSERT INTO a VALUES(1,10),(2,2); INSERT INTO c VALUES(1,2)");
+    Assert.That(Query("SELECT b FROM (SELECT b FROM a UNION ALL SELECT 'bbb') WHERE b='BbB'"), Is.EqualTo("bbb"));
+    Assert.That(Query("SELECT b FROM a ORDER BY b"), Is.EqualTo("2\n10"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(3,10)"));
+  }
 }

@@ -144,6 +144,10 @@ internal sealed class ColumnDef
 
   public Collation Collation { get; set; }
 
+  // A compound SELECT may promote a numeric column to TEXT and inherit its
+  // declared collation. Numeric keys themselves always use binary order.
+  public Collation KeyCollation => Type == SqlType.Text ? Collation : Collation.Binary;
+
   /// <summary>The DEFAULT expression, or null.</summary>
   public Expr Default { get; set; }
 

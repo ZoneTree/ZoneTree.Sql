@@ -259,13 +259,13 @@ internal sealed class DdlExecutor
               throw ZoneTreeSqlException.Error($"table \"{table.Name}\" has more than one primary key");
             primaryDeclared = true;
             table.PrimaryKeyAction = cc.OnConflict;
-            primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.Collation));
+            primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.KeyCollation));
             primaryAutoIncrement = cc.AutoIncrement;
             primaryIsDescending = cc.Descending;
             primaryTypeName = cd.Type?.Name;
             break;
           case ColumnConstraintKind.Unique:
-            uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.Collation)], cc.OnConflict));
+            uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.KeyCollation)], cc.OnConflict));
             break;
           case ColumnConstraintKind.Check:
             table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
@@ -408,7 +408,7 @@ internal sealed class DdlExecutor
     var collation = column.Collation;
     if (ic.Collation != null && !Collations.TryParse(ic.Collation, out collation))
       throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
-    return new KeyColumn(column.Ordinal, ic.Descending, collation);
+    return new KeyColumn(column.Ordinal, ic.Descending, column.Type == SqlType.Text ? collation : Collation.Binary);
   }
 
   static ForeignKeyDef ColumnReference(ColumnDef column, ColumnConstraint constraint) => new()
@@ -462,8 +462,6 @@ internal sealed class DdlExecutor
         case ColumnConstraintKind.Collate:
           if (!Collations.TryParse(cc.Collation, out var collation))
             throw ZoneTreeSqlException.Error($"no such collation sequence: {cc.Collation}");
-          if (type != SqlType.Text)
-            collation = Collation.Binary;
           column.Collation = collation;
           break;
         case ColumnConstraintKind.Generated:
@@ -493,7 +491,7 @@ internal sealed class DdlExecutor
   static string MaterializedDefinition(TableDef table)
   {
     var columns = table.Columns.Select(c => ColumnRenamer.Quote(c.Name) + " " + c.DeclaredType +
-        (c.Type == SqlType.Text && c.Collation != Collation.Binary ? " COLLATE " + ColumnRenamer.Quote(c.Collation.Name()) : ""));
+        (c.Collation != Collation.Binary ? " COLLATE " + ColumnRenamer.Quote(c.Collation.Name()) : ""));
     return $"CREATE {(table.Temporary ? "TEMP " : "")}TABLE {ColumnRenamer.QuoteTable(table.Name)}({string.Join(", ", columns)})";
   }
 
@@ -605,7 +603,7 @@ internal sealed class DdlExecutor
       else
       {
         ordinal = column.Ordinal;
-        collation = column.Collation;
+        collation = column.KeyCollation;
       }
       if (ic.Collation != null)
       {
