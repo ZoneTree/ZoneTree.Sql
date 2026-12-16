@@ -40,6 +40,7 @@ when porting queries or [importing a dump](compatibility.md).
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
 | Foreign keys | Off unless `PRAGMA foreign_keys = ON` | On by default (`Foreign Keys=false` or the PRAGMA turns them off) |
+| Changing `PRAGMA foreign_keys` in a transaction | Silently ignored | An error unless the value already matches. Set it before `BEGIN` or the outermost `SAVEPOINT`. The same rule applies to `session.ForeignKeys`. |
 | Immediate foreign keys | Checked at the end of each statement | Checked per row, which rejects a statement that inserts a child before its parent |
 | Primary key columns | May hold NULL in rowid tables (a legacy bug) | `NOT NULL` |
 | Conflict policies in triggers | The outer statement's explicit policy takes precedence | An explicit policy on a trigger step takes precedence. Steps without one inherit the nearest enclosing policy. For example, an outer `OR REPLACE` preserves an inner `OR IGNORE`. |

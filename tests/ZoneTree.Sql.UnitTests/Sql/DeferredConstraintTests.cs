@@ -63,10 +63,14 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
   public void CannotDisableOrEnableForeignKeysMidTransaction(string begin, string end)
   {
     Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); CREATE TABLE c(k INTEGER REFERENCES p(k)); " +
-         begin + "; PRAGMA foreign_keys=OFF");
+         begin + "; PRAGMA foreign_keys=ON");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("PRAGMA foreign_keys=OFF"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("PRAGMA foreign_keys=nonsense"));
+    Assert.Throws<ZoneTreeSqlException>(() => Session.ForeignKeys = false);
     Assert.That(Query("PRAGMA foreign_keys"), Is.EqualTo("1"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(2)"));
-    Exec(end + "; PRAGMA foreign_keys=OFF; " + begin + "; PRAGMA foreign_keys=ON");
+    Exec(end + "; PRAGMA foreign_keys=OFF; " + begin + "; PRAGMA foreign_keys=OFF");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("PRAGMA foreign_keys=ON"));
     Assert.That(Query("PRAGMA foreign_keys"), Is.EqualTo("0"));
     Exec(end + "; PRAGMA foreign_keys=ON");
   }

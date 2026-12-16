@@ -212,9 +212,18 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   /// <summary>
   /// PRAGMA foreign_keys: enforces foreign key constraints. Starts at
-  /// <see cref="ZoneTreeSqlOptions.ForeignKeys"/>.
+  /// <see cref="ZoneTreeSqlOptions.ForeignKeys"/>. Change it only outside a transaction.
   /// </summary>
-  public bool ForeignKeys { get; set; }
+  public bool ForeignKeys
+  {
+    get;
+    set
+    {
+      if (InTransaction && value != field)
+        throw ZoneTreeSqlException.Error("Change PRAGMA foreign_keys before starting a transaction or after it ends");
+      field = value;
+    }
+  }
 
   /// <summary>
   /// PRAGMA defer_foreign_keys: every foreign key is checked when the transaction
