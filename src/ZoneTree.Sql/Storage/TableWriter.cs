@@ -91,7 +91,7 @@ internal sealed class TableRuntime
       Initialize(database, table);
     if (id > Volatile.Read(ref reserved))
       Reserve(database, table, id, ahead: false);
-    Observe(database, table, id);
+    TryClaim(database, table, id);
   }
 
   /// <summary>
@@ -116,21 +116,6 @@ internal sealed class TableRuntime
       current = seen;
     }
     return false;
-  }
-
-  /// <summary>An explicit rowid moves the counter past it.</summary>
-  public void Observe(ZoneTreeSqlDatabase database, TableDef table, long rowid)
-  {
-    if (!initialized)
-      Initialize(database, table);
-    var current = Volatile.Read(ref next);
-    while (rowid > current)
-    {
-      var seen = Interlocked.CompareExchange(ref next, rowid, current);
-      if (seen == current)
-        return;
-      current = seen;
-    }
   }
 
   static long LastStoredRowid(ZoneTreeSqlDatabase database, TableDef table)
@@ -677,7 +662,7 @@ internal sealed class TableWriter
       if (newRow[Codec.RowidSlot].IsNull)
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
-        runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
+        runtime.TryClaim(database, Table, newRow[Codec.RowidSlot].Int64);
     }
     var prefix = Codec.WriteRowKey(keys, newRow);
     var newKey = keys.ToKey();

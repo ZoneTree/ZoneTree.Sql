@@ -205,6 +205,26 @@ public sealed class SequenceRestoreTests : SqlTestBase
   }
 
   [Test]
+  public void UpdatedRowidStaysReservedAfterDeletionAndReopen()
+  {
+    var path = Path.Combine(Path.GetTempPath(), $"sequence-{Guid.NewGuid():N}.ztdb");
+    var options = new ZoneTreeSqlOptions { DataDirectory = path, SingleFile = true };
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var session = db.OpenSession())
+        session.Execute($"{Table}; INSERT INTO t DEFAULT VALUES; UPDATE t SET id=5000; DELETE FROM t WHERE id=5000");
+      using (var db = ZoneTreeSqlDatabase.Open(options))
+      using (var session = db.OpenSession())
+        Assert.That(session.ExecuteScalar(Next), Is.GreaterThan(5000L));
+    }
+    finally
+    {
+      File.Delete(path);
+    }
+  }
+
+  [Test]
   public void SequenceOnAnEmptyTableSurvivesReopening()
   {
     var path = Path.Combine(Path.GetTempPath(), "sequence-" + Guid.NewGuid().ToString("N"));
