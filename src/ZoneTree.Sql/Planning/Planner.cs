@@ -2040,7 +2040,7 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table)
+  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null)
   {
     var generated = table.Columns.Where(c => c.Generated != null).ToList();
     if (generated.Count == 0)
@@ -2062,6 +2062,10 @@ internal sealed partial class Planner
           continue;
         if (reads.Contains(c.Ordinal))
           throw ZoneTreeSqlException.Error($"generated column loop on \"{c.Name}\"");
+        // Propagate writes in dependency order. A generated key can move the
+        // scan cursor even when no indexed column appears directly in SET.
+        if (updated != null && reads.Overlaps(updated))
+          updated.Add(c.Ordinal);
         ordered.Add(c);
         done.Add(c.Ordinal);
         progress = true;
@@ -2408,6 +2412,7 @@ internal sealed partial class Planner
     // A subquery may read the table being updated: every row reads it as the statement
     // found it, so the new rows are all computed before the first is written.
     var snapshotSets = u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value));
+    var generated = CompileGenerated(table, updated);
     var materialize = updated.Overlaps(keyOrdinals) || snapshotSets || HasSubquery(u.Source);
     // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
     if (scan != null && !materialize)
@@ -2435,7 +2440,7 @@ internal sealed partial class Planner
       Checks = checks,
       CheckNames = names,
       Returning = BuildReturning(u.Returning),
-      Generated = CompileGenerated(u.Table),
+      Generated = generated,
     };
   }
 

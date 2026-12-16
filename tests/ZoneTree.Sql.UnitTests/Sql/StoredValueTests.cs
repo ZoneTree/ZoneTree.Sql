@@ -77,4 +77,16 @@ public sealed class StoredValueTests(string storage) : SqlTestBase(storage)
         """);
     Assert.That(Query("SELECT x FROM t"), Is.EqualTo("1"));
   }
+
+  [TestCase("g", "g")]
+  [TestCase("g+1", "g+1")]
+  public void MovingGeneratedIndexKeysCannotVisitATargetTwice(string key, string predicate)
+  {
+    Exec($"CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,g INTEGER AS (b*2),b INTEGER AS (x+1) STORED); " +
+         $"CREATE INDEX ix ON t({key}); INSERT INTO t(id,x) SELECT value,value FROM generate_series(1,6000)");
+    var sql = $"UPDATE t SET x=x+10000 WHERE {predicate}>=2 AND {predicate}<60000";
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql), Does.Contain("INDEX ix"));
+    Assert.That(Exec(sql), Is.EqualTo(6_000));
+    Assert.That(Query("SELECT count(*) FROM t WHERE x<>id+10000 OR g<>(x+1)*2"), Is.EqualTo("0"));
+  }
 }
