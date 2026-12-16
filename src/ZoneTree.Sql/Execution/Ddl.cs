@@ -190,6 +190,12 @@ internal sealed class DdlExecutor
     else
       table = BuildTable(s);
     table.Temporary = temp;
+    if (Array.Exists(table.Columns, static c => c.Generated != null))
+    {
+      if (!Array.Exists(table.Columns, static c => c.Generated == null))
+        throw ZoneTreeSqlException.Error("must have at least one non-generated column");
+      Planner.BindGenerated(visible ?? catalog.Build(), table);
+    }
     if (table.Checks.Count != 0)
     {
       // Bind after all columns are known, including references to later columns.
@@ -455,6 +461,9 @@ internal sealed class DdlExecutor
           column.Collation = collation;
           break;
         case ColumnConstraintKind.Generated:
+          if (column.Generated != null)
+            throw ZoneTreeSqlException.Error($"multiple generated expressions for column {column.Name}");
+          SqlNodes.RequireRowLocal(cc.Expression, "generated columns");
           column.Generated = cc.Expression;
           column.GeneratedSql = Text(cc.Expression);
           column.GeneratedStored = cc.Stored;
@@ -463,6 +472,8 @@ internal sealed class DdlExecutor
     }
     if (column.Default != null)
     {
+      if (column.Generated != null)
+        throw ZoneTreeSqlException.Error("cannot use DEFAULT on a generated column");
       // The default must be a valid value of the column's type.
       SqlNodes.RequireRowLocal(column.Default, "DEFAULT expressions");
       var binder = new Binder(CatalogSnapshot.Empty, sql, null, false);

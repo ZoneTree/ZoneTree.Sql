@@ -2040,46 +2040,69 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null)
+  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool validate = false)
   {
-    var generated = table.Columns.Where(c => c.Generated != null).ToList();
-    if (generated.Count == 0)
+    if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
+    var ordered = BindGenerated(catalog, table, updated, validate);
+    var result = new (int, VExpr)[ordered.Length];
+    for (var i = 0; i < ordered.Length; ++i)
+      result[i] = (ordered[i].Ordinal, Compile(ordered[i].Value));
+    return result;
+  }
+
+  // CREATE validates the same dependency order used by writes, without compiling an execution plan.
+  internal static (int Ordinal, BoundExpr Value)[] BindGenerated(CatalogSnapshot catalog, TableDef table,
+      HashSet<int> updated = null, bool validate = true)
+  {
     var binder = new Binder(catalog, table.Sql, null, false);
-    var bound = generated.ToDictionary(c => c, c => binder.BindOverTable(c.Generated, table));
-    var ordered = new List<ColumnDef>();
-    var done = new HashSet<int>();
-    while (ordered.Count < generated.Count)
+    var generated = new List<(ColumnDef Column, BoundExpr Value)>();
+    foreach (var column in table.Columns)
     {
-      var progress = false;
-      foreach (var c in generated)
+      if (column.Generated == null)
+        continue;
+      var value = binder.BindOverTable(column.Generated, table);
+      if (validate && BoundExprs.Any(value, e => e is BoundFunction { Function.Deterministic: false }))
+        throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in generated columns");
+      generated.Add((column, value));
+    }
+    var ordered = new (int, BoundExpr)[generated.Count];
+    var done = new bool[table.Columns.Length];
+    var reads = new HashSet<int>();
+    var count = 0;
+    while (count < generated.Count)
+    {
+      var before = count;
+      foreach (var (c, value) in generated)
       {
-        if (done.Contains(c.Ordinal))
+        if (done[c.Ordinal])
           continue;
-        var reads = new HashSet<int>();
-        BoundExprs.Columns(bound[c], reads);
-        if (reads.Any(r => r < table.Columns.Length && table.Columns[r].Generated != null && !done.Contains(r) && r != c.Ordinal))
+        reads.Clear();
+        BoundExprs.Columns(value, reads);
+        var ready = true;
+        foreach (var r in reads)
+        {
+          if (r == c.Ordinal)
+            throw ZoneTreeSqlException.Error($"generated column loop on \"{c.Name}\"");
+          if (r < table.Columns.Length && table.Columns[r].Generated != null && !done[r])
+            ready = false;
+        }
+        if (!ready)
           continue;
-        if (reads.Contains(c.Ordinal))
-          throw ZoneTreeSqlException.Error($"generated column loop on \"{c.Name}\"");
         // Propagate writes in dependency order. A generated key can move the
         // scan cursor even when no indexed column appears directly in SET.
         if (updated != null && reads.Overlaps(updated))
           updated.Add(c.Ordinal);
-        ordered.Add(c);
-        done.Add(c.Ordinal);
-        progress = true;
+        var e = value;
+        if (e.Type != c.Type && e.Type != SqlType.Null)
+          e = new BoundCast { Operand = e, Type = c.Type, Implicit = true, Store = true };
+        ordered[count++] = (c.Ordinal, e);
+        done[c.Ordinal] = true;
       }
-      if (!progress)
+      if (count == before)
         throw ZoneTreeSqlException.Error($"generated column loop on table {table.Name}");
     }
-    return ordered.Select(c =>
-    {
-      var e = bound[c];
-      if (e.Type != c.Type && e.Type != SqlType.Null)
-        e = new BoundCast { Operand = e, Type = c.Type, Implicit = true, Store = true };
-      return (c.Ordinal, Compile(e));
-    }).ToArray();
+    return ordered;
   }
 
   ReturningPlan BuildReturning(BoundReturning returning) =>

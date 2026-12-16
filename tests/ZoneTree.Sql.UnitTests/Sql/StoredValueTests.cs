@@ -89,4 +89,29 @@ public sealed class StoredValueTests(string storage) : SqlTestBase(storage)
     Assert.That(Exec(sql), Is.EqualTo(6_000));
     Assert.That(Query("SELECT count(*) FROM t WHERE x<>id+10000 OR g<>(x+1)*2"), Is.EqualTo("0"));
   }
+
+  [TestCase("x INTEGER AS(1)")]
+  [TestCase("x INTEGER, g INTEGER AS(x+1) DEFAULT 3")]
+  [TestCase("x INTEGER, g INTEGER AS(x+1) AS(2)")]
+  [TestCase("x INTEGER, g INTEGER AS(g+1)")]
+  [TestCase("x INTEGER, g INTEGER AS(h+1), h INTEGER AS(g+1)")]
+  [TestCase("x INTEGER, g INTEGER AS(missing+1)")]
+  [TestCase("x INTEGER, g INTEGER AS((SELECT 1))")]
+  [TestCase("x INTEGER, g INTEGER AS(abs(random()))")]
+  public void InvalidGeneratedColumnsCannotLeaveAnUnwritableTable(string definition)
+  {
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TABLE t({definition})"));
+    Exec("CREATE TABLE t(x INTEGER,g INTEGER AS(h+1),h INTEGER AS(x+1)); INSERT INTO t(x) VALUES(1)");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|3|2"));
+  }
+
+  [TestCase("AS(random())")]
+  [TestCase("AS((SELECT 7))")]
+  [TestCase("DEFAULT 1 AS(x+1)")]
+  public void InvalidGeneratedColumnDoesNotChangeExistingRows(string definition)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"ALTER TABLE t ADD COLUMN g INTEGER {definition}"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2"));
+  }
 }
