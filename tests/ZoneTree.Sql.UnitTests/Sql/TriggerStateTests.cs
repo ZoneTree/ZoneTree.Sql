@@ -93,4 +93,24 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
     Assert.That(Exec("UPDATE t SET x=x+1"), Is.EqualTo(6_000));
     Assert.That(Query("SELECT count(*),sum(x),max(x) FROM t"), Is.EqualTo("6001|6050|50"));
   }
+
+  [Test]
+  public void TriggerStepsAndCascadesShareTheOuterStatementClock()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY,stamp TEXT);
+        CREATE TABLE c(pid INTEGER REFERENCES p ON UPDATE CASCADE);
+        CREATE TABLE log(first TEXT,second TEXT);
+        INSERT INTO p VALUES(1,NULL);
+        INSERT INTO c VALUES(1);
+        CREATE TRIGGER u AFTER UPDATE ON c BEGIN
+          INSERT INTO log SELECT stamp,datetime('now','subsec') FROM p WHERE id=new.pid;
+        END;
+        CREATE TRIGGER v AFTER UPDATE ON p BEGIN
+          INSERT INTO log VALUES(new.stamp,datetime('now','subsec'));
+        END;
+        UPDATE p SET id=2,stamp=datetime('now','subsec');
+        """);
+    Assert.That(Query("SELECT count(*),count(DISTINCT first),sum(first=second) FROM log"), Is.EqualTo("2|1|2"));
+  }
 }

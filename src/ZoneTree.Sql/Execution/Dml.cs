@@ -310,7 +310,8 @@ internal sealed class DmlExecutor
         }
         foreach (var step in program.Steps)
         {
-          context.NewExecution(database.NextExecutionId());
+          // A trigger step has fresh result caches but shares the statement clock.
+          context.ExecutionId = database.NextExecutionId();
           RunStep(step, program.Nested, context);
         }
       }

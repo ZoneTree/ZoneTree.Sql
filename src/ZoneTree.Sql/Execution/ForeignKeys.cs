@@ -432,7 +432,8 @@ internal sealed class ForeignKeyEnforcer
     var saved = context.Parameters;
     var execution = context.ExecutionId;
     context.Parameters = Convert(all, plan.Bound.ParameterTypes);
-    context.NewExecution(database.NextExecutionId());
+    // Cascades are part of the same statement, including its 'now' value.
+    context.ExecutionId = database.NextExecutionId();
     try
     {
       var result = plan switch
