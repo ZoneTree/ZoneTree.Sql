@@ -116,4 +116,37 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad(k TEXT UNIQUE ON CONFLICT IGNORE, UNIQUE(k) ON CONFLICT ABORT)"));
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("a"));
   }
+
+  [Test]
+  public void ExplicitPolicyOverridesTriggerInsertWithoutChangingSharedSyntax()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER UNIQUE,v TEXT); INSERT INTO u VALUES(1,'old'); " +
+         "CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT OR IGNORE INTO u VALUES(NEW.x,'new'); END");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR ABORT INTO t VALUES(1)"));
+    Exec("INSERT INTO t VALUES(1)");
+    Assert.That(Query("SELECT v FROM u"), Is.EqualTo("old"));
+    Exec("INSERT OR REPLACE INTO t VALUES(1)");
+    Assert.That(Query("SELECT v FROM u"), Is.EqualTo("new"));
+  }
+
+  [Test]
+  public void IgnoreFlowsThroughNestedTriggerSteps()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER UNIQUE); CREATE TABLE v(x INTEGER); " +
+         "INSERT INTO u VALUES(1); INSERT INTO v VALUES(1); " +
+         "CREATE TRIGGER ti AFTER INSERT ON t BEGIN DELETE FROM v; END; " +
+         "CREATE TRIGGER vd AFTER DELETE ON v BEGIN INSERT INTO u VALUES(OLD.x); END; " +
+         "INSERT OR IGNORE INTO t VALUES(1),(2)");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1\n2"));
+    Assert.That(Query("SELECT * FROM v"), Is.Empty);
+  }
+
+  [Test]
+  public void OuterUpdateOverridesTriggerUpdatePolicy()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER UNIQUE); INSERT INTO t VALUES(0); INSERT INTO u VALUES(1),(2); " +
+         "CREATE TRIGGER tu AFTER UPDATE ON t BEGIN UPDATE OR ABORT u SET k=NEW.x WHERE k=2; END; UPDATE OR IGNORE t SET x=1");
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM u ORDER BY k"), Is.EqualTo("1\n2"));
+  }
 }

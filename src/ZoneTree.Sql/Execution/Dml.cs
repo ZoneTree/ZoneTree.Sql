@@ -61,7 +61,10 @@ internal sealed class DmlExecutor
     public DataChunk Row;
   }
 
-  readonly Dictionary<TriggerDef, TriggerProgram> programs = [];
+  readonly Dictionary<(TriggerDef, ConflictAction), TriggerProgram> programs = [];
+
+  // A DELETE step has no OR clause, but its triggers still inherit the outer policy.
+  ConflictAction inheritedAction;
 
   ForeignKeyEnforcer foreignKeys;
 
@@ -100,7 +103,7 @@ internal sealed class DmlExecutor
         triggers.Where(t => t.Time == time && t.Event == ev).ToArray();
   }
 
-  TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context)
+  TriggerProgram Program(TriggerDef trigger, TableDef table, ExecContext context, ConflictAction action)
   {
     var catalog = context.Session.Catalog;
     var caseSensitiveLike = context.Session.CaseSensitiveLike;
@@ -110,9 +113,11 @@ internal sealed class DmlExecutor
       programCatalog = catalog;
       programCaseSensitiveLike = caseSensitiveLike;
     }
-    if (programs.TryGetValue(trigger, out var program))
+    if (action == ConflictAction.Default)
+      action = inheritedAction;
+    if (programs.TryGetValue((trigger, action), out var program))
       return program;
-    program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) };
+    program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) { inheritedAction = action } };
     var planner = new Planner(database, catalog);
     if (trigger.When != null)
     {
@@ -124,13 +129,22 @@ internal sealed class DmlExecutor
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table);
-      return planner.Build(binder.Bind(step));
+      // Override only this bound program. The trigger syntax is shared across sessions.
+      var bound = binder.Bind(step);
+      if (action != ConflictAction.Default)
+      {
+        if (bound is Binding.BoundInsert insert)
+          insert.Action = action;
+        else if (bound is Binding.BoundUpdate update)
+          update.Action = action;
+      }
+      return planner.Build(bound);
     }).ToArray();
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     program.Row = new DataChunk([.. types, .. types], 1);
-    programs[trigger] = program;
+    programs[(trigger, action)] = program;
     return program;
   }
 
@@ -152,7 +166,7 @@ internal sealed class DmlExecutor
   /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
   /// the row is skipped.
   /// </summary>
-  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, HashSet<int> updated)
+  bool Fire(ExecContext context, TableDef table, TriggerDef[] triggers, SqlValue[] oldRow, SqlValue[] newRow, HashSet<int> updated, ConflictAction action = ConflictAction.Default)
   {
     if (triggers.Length == 0)
       return true;
@@ -166,7 +180,7 @@ internal sealed class DmlExecutor
       if (active.Contains(trigger))
         continue;
       // Bound before it counts as active: one that fails to bind marks nothing, and fires once it binds.
-      var program = Program(trigger, table, context);
+      var program = Program(trigger, table, context, action);
       var row = program.Row;
       var width = row.Columns.Length / 2;
       for (var c = 0; c < width; ++c)
@@ -393,7 +407,7 @@ internal sealed class DmlExecutor
     void Run(SqlValue[] values)
     {
       CompleteRow(plan, context, values);
-      Fire(context, table, triggers, null, values, null);
+      Fire(context, table, triggers, null, values, null, plan.Action);
       ReturnRow(plan.Returning, result, values, context);
     }
     if (plan.ValuesRows != null)
@@ -432,7 +446,7 @@ internal sealed class DmlExecutor
         var ordinal = plan.Sets[i].Ordinal;
         updated[ordinal] = sets[i].IsNull ? SqlValue.NullOf(table.Columns[ordinal].Type) : sets[i];
       }
-      Fire(context, table, triggers, old, updated, setOrdinals);
+      Fire(context, table, triggers, old, updated, setOrdinals, plan.Action);
       ReturnRow(plan.Returning, result, updated, context);
     }
     return result;
@@ -622,7 +636,7 @@ internal sealed class DmlExecutor
           preview[table.RowidColumn] = id;
       }
       ComputeGenerated(plan.Generated, preview, context);
-      if (!Fire(context, table, before, null, preview, null))
+      if (!Fire(context, table, before, null, preview, null, plan.Action))
         return;
     }
     if (plan.ReplaceDefaults != null)
@@ -642,7 +656,7 @@ internal sealed class DmlExecutor
     ++result.Changes;
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
-      Fire(context, table, after, null, values, null);
+      Fire(context, table, after, null, values, null, plan.Action);
     context.Session.LastInsertRowid = table.IsRowidTable ? values[w.Codec.RowidSlot].Int64 : context.Session.LastInsertRowid;
     if (plan.Returning != null)
     {
@@ -955,7 +969,7 @@ internal sealed class DmlExecutor
     }
     if (before.Length > 0)
     {
-      if (!Fire(context, table, before, old, updated, setOrdinals) ||
+      if (!Fire(context, table, before, old, updated, setOrdinals, plan.Action) ||
           !Refresh(context, in key, ref value, old, out var changed))
         return;
       if (changed)
@@ -993,7 +1007,7 @@ internal sealed class DmlExecutor
     if (keys != null && keys.Referencing(table).Count > 0)
       keys.ParentChanged(table, old, updated, context);
     if (after.Length > 0)
-      Fire(context, table, after, old, updated, setOrdinals);
+      Fire(context, table, after, old, updated, setOrdinals, plan.Action);
     if (plan.Returning != null)
     {
       ResetChunk(tableChunk);
