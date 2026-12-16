@@ -64,4 +64,11 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
     Assert.That(Query(@"SELECT printf('%#q:%#Q:%#q',?1,'a\b','a\b'),format('%#!.1Q:%#8q',?1,char(10))", input),
         Is.EqualTo(@"ä\u000a\\''x:'a\b':a\\b|'ä':  \u000a"));
   }
+
+  [Test]
+  public void PercentAndNoOpDirectivesDoNotConsumeValues()
+  {
+    Assert.That(Query("SELECT printf('a%n%5%:%d:%-3%:%s:%',7,'end'), format('%*n:%s',3,'ok')"),
+        Is.EqualTo("a    %:7:%  :end:%|:ok"));
+  }
 }

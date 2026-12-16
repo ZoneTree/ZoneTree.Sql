@@ -821,7 +821,10 @@ internal static class Printf
       }
       ++i;
       if (i >= format.Length)
+      {
+        sb.Append('%');
         break;
+      }
       var alternate = false;
       var bang = false;
       var group = false;
@@ -876,9 +879,13 @@ internal static class Printf
       if (i >= format.Length)
         break;
       var conversion = (char)format[i++];
+      // Neither a literal percent nor SQLite's no-op %n consumes a value.
+      if (conversion == 'n')
+        continue;
       if (conversion == '%')
       {
-        sb.Append('%');
+        var pad = Math.Max(0, width - 1);
+        sb.Append(' ', leftAlign ? 0 : pad).Append('%').Append(' ', leftAlign ? pad : 0);
         continue;
       }
       var arg = next < args.Length ? args[next++] : SqlValue.Null;
