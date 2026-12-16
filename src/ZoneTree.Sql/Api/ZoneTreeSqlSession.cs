@@ -666,7 +666,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// TEMP DDL: changes only this session's objects, so it takes no DDL gate and publishes
   /// nothing. Its row writes (a DROP's deletions, an index's entries) are transactional.
   /// </summary>
-  void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default)
+  void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default, ZoneTreeSqlStatement command = null)
   {
     var visible = Catalog;
     var builder = temporary.ToBuilder();
@@ -679,7 +679,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       if (autocommit)
         deferredKeys = null;
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement);
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement, command);
       next = builder.Build();
       if (autocommit)
         CheckDeferredKeys(tx, next);
@@ -1843,12 +1843,14 @@ public sealed class ZoneTreeSqlSession : IDisposable
       t.Rollback();
   }
 
-  internal void ExecuteDdl(Statement statement, string sql, Interruption interruption = default)
+  internal void ExecuteDdl(ZoneTreeSqlStatement command, Interruption interruption)
   {
+    var statement = command.Syntax;
+    var sql = command.Sql;
     EnsureWritable();
     if (IsTemporaryDdl(statement))
     {
-      ExecuteTemporaryDdl(statement, sql, interruption);
+      ExecuteTemporaryDdl(statement, sql, interruption, command);
       return;
     }
     if (explicitActive)
@@ -1861,7 +1863,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       var mark = tx.UndoMark;
       try
       {
-        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption, Session = this }.Execute(statement);
+        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption, Session = this }.Execute(statement, command);
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
       }
@@ -1906,7 +1908,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
           deferredKeys = null;
-          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement);
+          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement, command);
           var snapshot = builder.Build();
           CheckDeferredKeys(tx, snapshot);
           Database.SchemaLock.EnterWriteLock();

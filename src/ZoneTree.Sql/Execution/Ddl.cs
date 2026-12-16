@@ -137,12 +137,12 @@ internal sealed class DdlExecutor
     savedRecord = (record.NextObjectId, record.NextStorageId);
   }
 
-  public void Execute(Statement statement)
+  public void Execute(Statement statement, ZoneTreeSqlStatement command)
   {
     switch (statement)
     {
       case CreateTableStatement s:
-        CreateTable(s);
+        CreateTable(s, command);
         break;
       case CreateIndexStatement s:
         CreateIndex(s);
@@ -167,7 +167,7 @@ internal sealed class DdlExecutor
 
   // ───────────────────────────── CREATE TABLE ─────────────────────────────
 
-  void CreateTable(CreateTableStatement s)
+  void CreateTable(CreateTableStatement s, ZoneTreeSqlStatement command)
   {
     var name = s.Name.Name;
     if (NameTaken(name))
@@ -180,8 +180,13 @@ internal sealed class DdlExecutor
       throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
     TableDef table;
     QueryPlan source = null;
+    SqlValue[] parameters = null;
+    SqlList?[] lists = null;
     if (s.AsSelect != null)
-      table = CreateTableAs(s, out source);
+    {
+      source = command.PlanCreateSource(s.AsSelect, out parameters, out lists);
+      table = CreateTableAs(s, source);
+    }
     else
       table = BuildTable(s);
     table.Temporary = temp;
@@ -204,7 +209,7 @@ internal sealed class DdlExecutor
       WriteIndex(index);
     Changed.Add(table);
     if (source != null)
-      PopulateFromSelect(table, source);
+      PopulateFromSelect(table, source, parameters, lists);
   }
 
   TableDef BuildTable(CreateTableStatement s)
@@ -464,16 +469,10 @@ internal sealed class DdlExecutor
     return $"CREATE {(table.Temporary ? "TEMP " : "")}TABLE {ColumnRenamer.QuoteTable(table.Name)}({string.Join(", ", columns)})";
   }
 
-  TableDef CreateTableAs(CreateTableStatement s, out QueryPlan source)
+  static TableDef CreateTableAs(CreateTableStatement s, QueryPlan source)
   {
-    // Bind once against the session's visible tables before the destination
-    // can shadow the source. Its schema only determines where we write.
-    var snapshot = Session.Catalog;
-    var binder = new Binder(snapshot, sql, null, Session.CaseSensitiveLike);
-    var bound = (BoundQuery)binder.Bind(new SelectStatement { Query = s.AsSelect, Start = s.AsSelect.Start, End = s.AsSelect.End });
-    source = (QueryPlan)new Planner(database, snapshot).Build(bound);
     var table = new TableDef { Name = s.Name.Name, IsRowidTable = true, RowidColumn = -1, Key = [new KeyColumn(-1, false, Collation.Binary)] };
-    var visible = bound.Columns.Where(c => !c.Hidden).ToList();
+    var visible = source.Columns.Where(c => !c.Hidden).ToList();
     var columns = new List<ColumnDef>();
     foreach (var c in visible)
     {
@@ -490,11 +489,16 @@ internal sealed class DdlExecutor
     return table;
   }
 
-  void PopulateFromSelect(TableDef table, QueryPlan plan)
+  void PopulateFromSelect(TableDef table, QueryPlan plan, SqlValue[] parameters, SqlList?[] lists)
   {
     // The query runs under the session's memory budget, as a query does: its sorts and hash tables spill.
     using var memory = Session?.NewQueryMemory();
-    var context = new ExecContext { Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow, ExecutionId = database.NextExecutionId(), Interruption = Interruption, Memory = memory };
+    var context = new ExecContext
+    {
+      Database = database, Session = Session, Transaction = tx, StatementTime = DateTime.UtcNow,
+      ExecutionId = database.NextExecutionId(), Interruption = Interruption, Memory = memory,
+      Parameters = parameters, Lists = lists,
+    };
     var writer = new TableWriter(database, table);
     var row = new SqlValue[writer.Codec.RowWidth];
     plan.Root.Open(context);

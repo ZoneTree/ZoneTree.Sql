@@ -823,9 +823,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog)
         && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch())
       return;
-    var hints = new SqlType[parameters.Length];
-    for (var i = 0; i < hints.Length; ++i)
-      hints[i] = ParameterHint(i);
+    var hints = ParameterHints();
     boundFunctions = FunctionsVersion(catalog);
     var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
     try
@@ -850,6 +848,28 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     root = (plan as QueryPlan)?.Root;
   }
 
+  SqlType[] ParameterHints()
+  {
+    if (parameters.Length == 0)
+      return [];
+    var hints = new SqlType[parameters.Length];
+    for (var i = 0; i < hints.Length; ++i)
+      hints[i] = ParameterHint(i);
+    return hints;
+  }
+
+  // Bind once before the destination can shadow the source. Only the resulting schema
+  // and rows survive the statement, so these values and lists stay local to execution.
+  internal QueryPlan PlanCreateSource(SelectQuery query, out SqlValue[] values, out SqlList?[] collections)
+  {
+    var catalog = session.Catalog;
+    var binder = new Binder(catalog, Sql, ParameterHints(), session.CaseSensitiveLike);
+    var source = binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
+    values = ConvertParameters(source.ParameterTypes);
+    collections = lists;
+    return (QueryPlan)new Planner(session.Database, catalog).Build(source, lists);
+  }
+
   int[] hinted;
 
   // Use the same hint when checking a cached plan as when binding a fresh one.
@@ -870,13 +890,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // Execution reads bindings until Reset. Only a coercion (including a typed
   // NULL) needs a separate buffer, since the original must survive replanning.
-  SqlValue[] ConvertParameters()
+  SqlValue[] ConvertParameters(SqlType[] types)
   {
     if (lists != null)
       for (var i = 0; i < lists.Length; ++i)
         if (lists[i] is { Type: SqlType.Null })
           throw ExpectedList(i + 1);
-    var types = bound.ParameterTypes;
     var count = Math.Min(parameters.Length, types.Length);
     for (var i = 0; i < count; ++i)
       if (types[i] != SqlType.Null && types[i] != parameters[i].Type)
@@ -906,7 +925,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   ExecContext Context()
   {
-    var values = ConvertParameters();
+    var values = ConvertParameters(bound.ParameterTypes);
     context ??= new ExecContext { Database = session.Database, Session = session, Lists = lists };
     context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = values;
@@ -1232,7 +1251,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     try
     {
       EnsurePlan();
-      ConvertParameters();
+      ConvertParameters(bound.ParameterTypes);
       return true;
     }
     catch (Exception)
@@ -1269,7 +1288,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         {
           if (kind == ZoneTreeSqlStatementKind.Ddl)
           {
-            session.ExecuteDdl(Syntax, Sql, interruption);
+            session.ExecuteDdl(this, interruption);
             Done();
           }
           else

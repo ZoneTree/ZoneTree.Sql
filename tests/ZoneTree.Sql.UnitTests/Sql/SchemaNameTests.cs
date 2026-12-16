@@ -158,4 +158,30 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2"));
   }
+
+  [TestCase("")]
+  [TestCase("TEMP")]
+  public void CreateAsSelectConsumesBindingsWithoutStoringThem(string schema)
+  {
+    Exec("CREATE TABLE src(id INTEGER PRIMARY KEY); INSERT INTO src VALUES(1),(2),(3); BEGIN");
+    using (var statement = Session.Prepare($"CREATE {schema} TABLE dst AS SELECT id,?1 AS label FROM src WHERE id IN ?2"))
+    {
+      statement.Bind(1, "abc");
+      statement.BindList(2, new[] { 1, 3 });
+      Assert.That(statement.Step(), Is.False);
+    }
+    Exec("COMMIT; DROP TABLE src");
+    Assert.That(Query("SELECT * FROM dst ORDER BY id"), Is.EqualTo("1|abc\n3|abc"));
+    Assert.That(Query($"SELECT sql FROM {(schema.Length == 0 ? "main" : "temp")}.sqlite_schema WHERE name='dst'"),
+        Does.Not.Contain("?"));
+  }
+
+  [Test]
+  public void ParameterizedCreateAsSelectUsesScriptSlotsAndRollsBackOnFailure()
+  {
+    Exec("SELECT ?1; CREATE TABLE dst AS SELECT ?2 AS n", "ignore", 42);
+    Assert.That(Query("SELECT n+1 FROM dst"), Is.EqualTo("43"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad AS SELECT 1 IN ?1 AS v"));
+    Assert.That(Query("SELECT name FROM sqlite_schema"), Is.EqualTo("dst"));
+  }
 }
