@@ -255,9 +255,12 @@ internal struct ShiftLeftInt64 : IInt64BinaryOp
 {
   public static bool Apply(long a, long b, out long r)
   {
+    // A negative count shifts in the opposite direction. Clamp before
+    // negation since the magnitude of long.MinValue cannot fit in a long.
     if (b < 0)
-      return ShiftRightInt64.Apply(a, -b, out r);
-    r = b >= 64 ? 0 : a << (int)b;
+      r = a >> (b <= -64 ? 63 : (int)-b);
+    else
+      r = b >= 64 ? 0 : a << (int)b;
     return true;
   }
 }
@@ -267,8 +270,9 @@ internal struct ShiftRightInt64 : IInt64BinaryOp
   public static bool Apply(long a, long b, out long r)
   {
     if (b < 0)
-      return ShiftLeftInt64.Apply(a, -b, out r);
-    r = b >= 64 ? (a < 0 ? -1 : 0) : a >> (int)b;
+      r = b <= -64 ? 0 : a << (int)-b;
+    else
+      r = a >> (b >= 64 ? 63 : (int)b);
     return true;
   }
 }
