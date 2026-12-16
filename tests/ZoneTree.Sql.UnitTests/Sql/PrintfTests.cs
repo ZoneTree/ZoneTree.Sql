@@ -79,4 +79,10 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("2A:0x2A:11th:-22nd:103rd:001st:02nd"));
     Assert.That(Query("SELECT format('prefix%k%s','ignored','tail')"), Is.EqualTo("prefix"));
   }
+
+  [Test]
+  public void MissingFormatReturnsNullLikeAnExplicitNull()
+  {
+    Assert.That(Query("SELECT format(), printf(), format(NULL,1,2), printf(NULL)"), Is.EqualTo("NULL|NULL|NULL|NULL"));
+  }
 }

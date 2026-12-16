@@ -466,8 +466,8 @@ internal static class Functions
     Register("sqlite_version", 0, 0, t => Make("sqlite_version", SqlType.Text, [], static (_, _) => SqlValue.Text("3.46.0")));
     Register("zonetree_sql_version", 0, 0, t => Make("zonetree_sql_version", SqlType.Text, [], static (_, _) => SqlValue.Text(EngineVersion)));
 
-    Register("printf", 1, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
-    Register("format", 1, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
+    Register("printf", 0, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
+    Register("format", 0, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
 
     RegisterMath();
   }
