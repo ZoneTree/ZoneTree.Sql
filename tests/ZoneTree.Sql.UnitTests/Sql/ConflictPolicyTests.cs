@@ -149,4 +149,22 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
     Assert.That(Query("SELECT * FROM u ORDER BY k"), Is.EqualTo("1\n2"));
   }
+
+  [TestCase("", "ROLLBACK", false)]
+  [TestCase("TEMP", "ROLLBACK", false)]
+  [TestCase("", "ABORT", true)]
+  public void DropCascadeHonorsTriggerRollback(string temp, string action, bool remainsOpen)
+  {
+    Exec($"CREATE {temp} TABLE p(id INTEGER PRIMARY KEY); " +
+         $"CREATE {temp} TABLE c(pid INTEGER REFERENCES p(id) ON DELETE CASCADE); " +
+         "INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); " +
+         $"CREATE {temp} TRIGGER stop BEFORE DELETE ON c BEGIN SELECT RAISE({action},'stop'); END; " +
+         "BEGIN; INSERT INTO p VALUES(9)");
+    Assert.Catch<ZoneTreeSqlException>(() => Exec("DROP TABLE p"));
+    Assert.That(Session.InTransaction, Is.EqualTo(remainsOpen));
+    if (remainsOpen)
+      Exec("COMMIT");
+    Assert.That(Query("SELECT * FROM p ORDER BY id"), Is.EqualTo(remainsOpen ? "1\n9" : "1"));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+  }
 }

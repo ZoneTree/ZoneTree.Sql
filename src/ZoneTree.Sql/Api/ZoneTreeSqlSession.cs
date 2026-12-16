@@ -636,6 +636,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneTreeSqlException.Conflict();
     }
+    catch (ZoneTreeSqlException e) when (!autocommit && e.Resolution == ConflictAction.Rollback)
+    {
+      Rollback();
+      throw;
+    }
     catch
     {
       if (autocommit)
@@ -646,7 +651,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
     finally
     {
-      if (!autocommit && !KeepsUndo)
+      if (!autocommit && !tx.IsEnded && !KeepsUndo)
         tx.ReleaseUndo(mark);
     }
     foreach (var t in temporary.Tables.Values)
@@ -1811,6 +1816,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
       }
+      catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Rollback)
+      {
+        Rollback();
+        throw;
+      }
       catch
       {
         tx.UndoTo(mark);
@@ -1829,7 +1839,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
       finally
       {
-        if (!KeepsUndo)
+        if (!tx.IsEnded && !KeepsUndo)
           tx.ReleaseUndo(mark);
       }
       return;
