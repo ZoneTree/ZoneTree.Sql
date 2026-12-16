@@ -264,10 +264,10 @@ internal sealed class Binder
   public BoundExpr BindStandaloneOuter(Expr expr) => ToCondition(BindExpr(expr, new Scope(rootScope), ExprMode.Plain));
 
   /// <summary>Binds an expression over the columns of a table: CHECK, partial-index WHERE, generated columns.</summary>
-  public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null)
+  public BoundExpr BindOverTable(Expr expr, TableDef table, SqlType target = SqlType.Null, string alias = null)
   {
     var scope = new Scope(null);
-    AddTableToScope(scope, table, table.Name, 0);
+    AddTableToScope(scope, table, alias ?? table.Name, 0);
     var e = BindExpr(expr, scope, ExprMode.Plain);
     return target == SqlType.Null ? e : Coerce(e, target);
   }
@@ -3333,7 +3333,7 @@ internal sealed class Binder
       {
         if (s.Upserts[n].Target == null && n != s.Upserts.Count - 1)
           throw ZoneTreeSqlException.Error("only the final ON CONFLICT clause may omit its target");
-        insert.Upserts[n] = BindUpsert(s.Upserts[n], table);
+        insert.Upserts[n] = BindUpsert(s.Upserts[n], table, s.Alias ?? table.Name);
       }
     }
     return insert;
@@ -3343,15 +3343,24 @@ internal sealed class Binder
   static BoundExpr StoreConversion(BoundExpr e, SqlType target) =>
       new BoundCast { Operand = e, Type = target, Implicit = true, Store = true };
 
-  BoundUpsert BindUpsert(UpsertClause clause, TableDef table)
+  BoundUpsert BindUpsert(UpsertClause clause, TableDef table, string alias)
   {
     var upsert = new BoundUpsert { DoNothing = clause.DoNothing };
     if (clause.Target != null)
     {
-      var ordinals = clause.Target.Select(t => t.Expression is ColumnExpr ce
-          ? table.FindColumn(ce.Column)?.Ordinal ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}")
-          : throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns")).ToArray();
-      var predicate = clause.TargetWhere == null ? null : BindOverTable(clause.TargetWhere, table);
+      var ordinals = new int[clause.Target.Count];
+      for (var i = 0; i < ordinals.Length; ++i)
+      {
+        if (clause.Target[i].Expression is not ColumnExpr ce)
+          throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns");
+        if (ce.Table != null && !ce.Table.Equals(alias, StringComparison.OrdinalIgnoreCase) ||
+            ce.Schema != null && CatalogSnapshot.IsTemporarySchema(ce.Schema) != table.Temporary)
+          throw ZoneTreeSqlException.Error($"no such column: {Text(ce)}");
+        var column = table.FindColumn(ce.Column) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
+        ordinals[i] = column.Ordinal;
+        OnColumn?.Invoke(ce, column);
+      }
+      var predicate = clause.TargetWhere == null ? null : BindOverTable(clause.TargetWhere, table, alias: alias);
       bool Matches(KeyColumn[] key)
       {
         if (key.Length != ordinals.Length)
@@ -3378,7 +3387,7 @@ internal sealed class Binder
     {
       // The scope: the existing row, then excluded.*.
       var scope = new Scope(null);
-      AddTableToScope(scope, table, table.Name, 0);
+      AddTableToScope(scope, table, alias, 0);
       var excludedOffset = table.Columns.Length + 1;
       var firstExcluded = scope.Columns.Count;
       AddTableToScope(scope, table, "excluded", excludedOffset);

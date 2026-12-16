@@ -106,4 +106,25 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|y|10\n4|a|1"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(5,'a',1) ON CONFLICT DO NOTHING ON CONFLICT(k) DO NOTHING"));
   }
+
+  [Test]
+  public void InsertAliasAppliesToConflictTargetPredicateAndUpdate()
+  {
+    Exec("CREATE TABLE t(k INTEGER,x INTEGER,live INTEGER); CREATE UNIQUE INDEX ix ON t(k) WHERE live=1; " +
+         "INSERT INTO t VALUES(1,10,1)");
+    const string sql = "INSERT INTO t AS a VALUES(1,5,1) ON CONFLICT(a.k) WHERE a.live=1 " +
+                       "DO UPDATE SET x=a.x+excluded.x WHERE a.k=excluded.k RETURNING x";
+    Assert.That(Query(sql), Is.EqualTo("15"));
+  }
+
+  [TestCase("other.k")]
+  [TestCase("temp.t.k")]
+  [TestCase("excluded.k")]
+  public void ConflictTargetMustBelongToInsertTable(string target)
+  {
+    Exec("CREATE TABLE t(k INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,10)");
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec($"INSERT INTO t VALUES(1,5) ON CONFLICT({target}) DO UPDATE SET x=0"));
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("10"));
+  }
 }
