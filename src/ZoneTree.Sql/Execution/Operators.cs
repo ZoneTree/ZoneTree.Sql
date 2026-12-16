@@ -2265,6 +2265,8 @@ internal sealed class CteScanOp : Operator
 {
   readonly LogicalCteRef reference;
 
+  readonly int[] slots;
+
   readonly Planner planner;
 
   ColumnStore rows;
@@ -2273,16 +2275,26 @@ internal sealed class CteScanOp : Operator
 
   DataChunk output;
 
-  public CteScanOp(LogicalCteRef reference, Planner planner)
+  public CteScanOp(LogicalCteRef reference, Planner planner, bool[] needed)
   {
     this.reference = reference;
     this.planner = planner;
     Types = reference.Types;
+    // Forwarded columns keep their physical ordinals. Only materialize the
+    // slots the readers use, then gather back into those same ordinals.
+    if (needed != null && Array.IndexOf(needed, false) >= 0)
+    {
+      slots = new int[needed.Count(static used => used)];
+      var n = 0;
+      for (var i = 0; i < needed.Length; ++i)
+        if (needed[i])
+          slots[n++] = i;
+    }
   }
 
   protected override void OpenCore(ExecContext context)
   {
-    rows = planner.MaterializeCte(reference, context);
+    rows = planner.MaterializeCte(reference, context, slots);
     position = 0;
   }
 
@@ -2296,7 +2308,14 @@ internal sealed class CteScanOp : Operator
     Span<int> sel = stackalloc int[n];
     for (var i = 0; i < n; ++i)
       sel[i] = position + i;
-    rows.Gather(sel, output, Types.Length);
+    if (slots == null)
+      rows.Gather(sel, output, Types.Length);
+    else
+    {
+      for (var i = 0; i < slots.Length; ++i)
+        output.Columns[slots[i]].Gather(rows.Columns[i], sel);
+      output.Count = n;
+    }
     position += n;
     return output;
   }

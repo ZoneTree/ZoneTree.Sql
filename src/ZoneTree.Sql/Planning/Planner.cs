@@ -450,6 +450,13 @@ internal sealed partial class Planner
   void RequireCte(LogicalCteRef reference, HashSet<int> required)
   {
     var cte = reference.Cte;
+    // A scan already unions its readers' masks. An unused CTE may contain
+    // another reference that never reaches the planner.
+    if (cte.Forwarded.Scan != null)
+    {
+      Require(cte.Plan, required);
+      return;
+    }
     requiredCtes ??= [];
     var seen = requiredCtes.TryGetValue(cte, out var pending);
     if (seen && pending.Readers == null)
@@ -632,7 +639,9 @@ internal sealed partial class Planner
       case LogicalTrim t:
         return new TrimOp(BuildOperator(t.Input), t.Count);
       case LogicalCteRef c:
-        return new CteScanOp(c, this);
+        if (c.Inline is { } direct)
+          return BuildOperator(direct);
+        return new CteScanOp(c, this, c.Cte.Forwarded.Scan is { } source ? NeededOf(source) : null);
       case LogicalRecursiveRef r:
         return new WorkingTableScanOp(r.Cte, r.Types);
       case LogicalGenerateSeries g:
@@ -1092,7 +1101,10 @@ internal sealed partial class Planner
 
   Operator BuildFilter(LogicalFilter f)
   {
-    if (f.Input is LogicalScan scan)
+    var input = f.Input;
+    while (input is LogicalCteRef { Inline: { } source })
+      input = source;
+    if (input is LogicalScan scan)
     {
       var access = BuildAccess(scan, f.Predicate, out var residual);
       if (access is OrderedAccess oa)
@@ -2116,7 +2128,7 @@ internal sealed partial class Planner
 
   readonly Dictionary<CteDefinition, Operator> cteOperators = [];
 
-  public ColumnStore MaterializeCte(LogicalCteRef reference, ExecContext context)
+  public ColumnStore MaterializeCte(LogicalCteRef reference, ExecContext context, int[] slots)
   {
     // The CTE's plan runs inside the plan that reads it: CTEs that read CTEs recurse as deep as they nest.
     SqlDepth.EnsureStack();
@@ -2136,9 +2148,20 @@ internal sealed partial class Planner
           ? new RecursiveCteOp(cte, BuildOperator(cte.Initial), BuildOperator(cte.Plan),
               cte.RecursiveLimit == null ? null : Compile(cte.RecursiveLimit), cte.RecursiveOffset == null ? null : Compile(cte.RecursiveOffset))
           : BuildOperator(cte.Plan);
+      if (slots != null)
+      {
+        var columns = new VExpr[slots.Length];
+        var types = new SqlType[slots.Length];
+        for (var i = 0; i < slots.Length; ++i)
+        {
+          types[i] = op.Types[slots[i]];
+          columns[i] = new VColumn(slots[i]) { Type = types[i] };
+        }
+        op = new ProjectOp(op, columns, types);
+      }
       cteOperators[cte] = op;
     }
-    var rows = new ColumnStore(cte.Columns.Select(c => c.Type).ToArray());
+    var rows = new ColumnStore(op.Types);
     MemoryHold held = default;
     op.Open(context);
     try

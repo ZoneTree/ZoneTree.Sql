@@ -87,6 +87,44 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void SimpleCteKeepsVirtualGuardsAndSharesMultiReaderResults()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; });
+    Exec("""
+        CREATE TABLE t(x INTEGER,v INTEGER AS(abs(x)),valid BOOLEAN AS(x>-10),w INTEGER AS(observe(x)));
+        INSERT INTO t VALUES(-9223372036854775808),(-5),(NULL);
+        """);
+    Assert.That(Query("""
+        WITH q AS (SELECT * FROM t) SELECT CASE WHEN x<-10 THEN 0 ELSE v END FROM q ORDER BY x
+        """), Is.EqualTo("NULL\n0\n5"));
+    Assert.That(Query("""
+        WITH q(m,ok) AS (SELECT v,valid FROM t) SELECT m FROM q WHERE ok
+        """), Is.EqualTo("5"));
+    Assert.That(Query("""
+        WITH first AS (SELECT * FROM t WHERE x IS NOT NULL), q(m,ok) AS (SELECT v,valid FROM first)
+        SELECT max(CASE WHEN ok THEN m END) FROM q
+        """), Is.EqualTo("5"));
+    Assert.That(Query("""
+        WITH q(k,m) AS (SELECT rowid,v FROM t) SELECT if(k=1,0,m) FROM q ORDER BY k
+        """), Is.EqualTo("0\n5\nNULL"));
+    Assert.That(Query("""
+        WITH q AS (SELECT valid FROM t), unused AS (SELECT * FROM q) SELECT count(valid) FROM q
+        """), Is.EqualTo("2"));
+    Assert.That(Query("""
+        WITH q AS (SELECT * FROM t) SELECT (SELECT count(*) FROM q),(SELECT count(*) FROM q)
+        """), Is.EqualTo("3|3"));
+    Assert.That(calls, Is.Zero);
+    Assert.That(Query("""
+        WITH q(k,n) AS (SELECT rowid,w FROM t) SELECT (SELECT max(n) FROM q),(SELECT count(n) FROM q)
+        """), Is.EqualTo("-5|2"));
+    Assert.That(calls, Is.EqualTo(3));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("""
+        WITH q AS MATERIALIZED (SELECT * FROM t) SELECT v FROM q WHERE valid
+        """));
+  }
+
+  [Test]
   public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
   {
     Exec("""

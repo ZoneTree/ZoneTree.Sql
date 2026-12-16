@@ -207,10 +207,12 @@ internal sealed class LogicalTrim : LogicalNode
   public override IEnumerable<LogicalNode> Inputs => [Input];
 }
 
-/// <summary>A common table expression referenced by a query, materialized once.</summary>
+/// <summary>A reference to a common table expression. Multiple readers share one result.</summary>
 internal sealed class LogicalCteRef : LogicalNode
 {
   public CteDefinition Cte { get; set; }
+
+  public LogicalNode Inline => Cte.Readers == 1 && Cte.Forwarded.Scan != null ? Cte.Plan : null;
 
   /// <summary>Enclosing rows between this use and a correlated WITH definition.</summary>
   public int? OuterOffset { get; set; }
@@ -231,6 +233,9 @@ internal sealed class CteDefinition
   public string Name { get; set; }
 
   public int Readers { get; set; }
+
+  /// <summary>Visible aliases over physical scan slots for a direct projection with virtual columns.</summary>
+  public (LogicalScan Scan, List<BoundExpr> Expressions) Forwarded { get; set; }
 
   public List<OutputColumn> Columns { get; set; }
 

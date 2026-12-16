@@ -716,6 +716,16 @@ internal sealed class Binder
     var (plan, columns) = BindQuery(cte.Query, outer);
     definition.Columns = RenameColumns(columns, cte.Columns, cte.Name);
     definition.Plan = plan;
+    // Expose the same slots as a derived table. Keep the reference until all
+    // readers are known, so a shared definition still executes only once.
+    if (cte.Materialized != true && plan is LogicalProject project && ForwardedScan(project) is { } scan &&
+        (project.Input is not LogicalFilter filter || !BoundExprs.Any(filter.Predicate, static e =>
+            e is BoundOuterColumn or BoundSubquery or BoundFunction { Function.Deterministic: false } or
+                BoundFunction { Function.Registered: true })))
+    {
+      definition.Forwarded = (scan, project.Expressions);
+      definition.Plan = project.Input;
+    }
   }
 
   static List<OutputColumn> RenameColumns(List<OutputColumn> columns, List<string> names, string table)
@@ -1643,7 +1653,8 @@ internal sealed class Binder
   static LogicalScan ForwardedScan(LogicalProject project)
   {
     var input = project.Input is LogicalFilter filter ? filter.Input : project.Input;
-    return input is LogicalScan { Table.HasVirtualColumns: true } scan &&
+    var scan = input as LogicalScan ?? (input as LogicalCteRef)?.Cte.Forwarded.Scan;
+    return scan is { Table.HasVirtualColumns: true } &&
         project.Expressions.TrueForAll(static e => e is BoundColumn) &&
         project.Expressions.Exists(static e => e is BoundColumn { Source.IsVirtual: true })
         ? scan : null;
@@ -1652,7 +1663,8 @@ internal sealed class Binder
   LogicalNode AddDerived(LogicalNode plan, List<OutputColumn> columns, string alias, Scope scope, bool? temporary = null)
   {
     var project = plan as LogicalProject;
-    var scan = project == null ? null : ForwardedScan(project);
+    var (scan, expressions) = project == null
+        ? (plan as LogicalCteRef)?.Cte.Forwarded ?? default : (ForwardedScan(project), project.Expressions);
     var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
     var start = scope.Columns.Count;
     var visible = 0;
@@ -1665,7 +1677,7 @@ internal sealed class Binder
       slot.Table = alias;
       slot.Temporary = temporary;
       slot.Name = c.Name;
-      slot.Index = offset + (scan == null ? i : ((BoundColumn)project.Expressions[i]).Index);
+      slot.Index = offset + (scan == null ? i : ((BoundColumn)expressions[i]).Index);
       slot.Type = c.Type;
       slot.Collation = c.Collation;
       slot.Source = c.Source;
@@ -1674,7 +1686,7 @@ internal sealed class Binder
       ++visible;
     }
     scope.Tables.Add((alias, start, visible));
-    return scan == null ? plan : project.Input;
+    return scan != null && project != null ? project.Input : plan;
   }
 
   LogicalNode BindTableReference(TableReference t, Scope scope)
@@ -1695,7 +1707,7 @@ internal sealed class Binder
         if (cte.Recursive && cte.Plan == null)
           return AddDerived(new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }, cte.Columns, alias, scope);
         ++cte.Readers;
-        var node = new LogicalCteRef { Cte = cte, Columns = cte.Columns };
+        var node = new LogicalCteRef { Cte = cte, Columns = cte.Forwarded.Scan?.Columns ?? cte.Columns };
         if (correlatedCtes != null && correlatedCtes.TryGetValue(cte, out var owner))
         {
           // A nested reader depends on the same row as the WITH definition.
