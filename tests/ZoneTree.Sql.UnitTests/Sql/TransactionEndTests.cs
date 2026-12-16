@@ -10,6 +10,33 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class TransactionEndTests : SqlTestBase
 {
+  [TestCase("SAVEPOINT initial")]
+  [TestCase("BEGIN IMMEDIATE")]
+  [TestCase("BEGIN EXCLUSIVE")]
+  public void BusyTransactionStartLeavesTheSessionInAutocommit(string sql)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    {
+      InMemory = true, WriteConcurrency = WriteConcurrency.Serialized
+    });
+    using var writer = db.OpenSession();
+    using var contender = db.OpenSession();
+    writer.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); BEGIN IMMEDIATE");
+    contender.BusyTimeout = TimeSpan.Zero;
+    contender.DeferForeignKeys = true;
+    var before = contender.TransactionVersion;
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => contender.Execute(sql)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    Assert.That(contender.InTransaction, Is.False);
+    Assert.That(db.OpenTransactions, Is.EqualTo(1));
+    Assert.That(contender.DeferForeignKeys, Is.True);
+    Assert.That(contender.TransactionVersion, Is.EqualTo(before));
+
+    writer.Rollback();
+    contender.Execute("INSERT INTO t VALUES(1)");
+    Assert.That(writer.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(1));
+  }
+
   /// <summary>More rows than a query fetches at once, so reading them all reads the table again.</summary>
   const int Rows = 5000;
 

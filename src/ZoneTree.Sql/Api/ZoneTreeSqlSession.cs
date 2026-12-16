@@ -1126,27 +1126,30 @@ public sealed class ZoneTreeSqlSession : IDisposable
     ThrowIfDisposed();
     if (explicitActive)
       throw ZoneTreeSqlException.Error("cannot start a transaction within a transaction");
-    explicitActive = true;
-    ++TransactionVersion;
+    // Block truncate before taking a snapshot. Publish the transaction to
+    // the session only after a requested immediate start succeeds.
     Interlocked.Increment(ref Database.OpenTransactions);
-    temporaryAtBegin = temporary;
-    explicitReadOnly = statement.ReadOnly;
-    explicitSnapshot = statement.Snapshot;
-    if (statement.Mode != TransactionMode.Deferred && !explicitReadOnly && !ReadOnly)
+    if (statement.Mode != TransactionMode.Deferred && !statement.ReadOnly && !ReadOnly)
     {
       try
       {
         // IMMEDIATE takes the writer gate before the snapshot, so the transaction cannot conflict.
         if (Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
           AcquireWriterGate();
-        explicitTx = new Transaction(Database.Store, false, explicitSnapshot, recordUndo: true);
+        explicitTx = new Transaction(Database.Store, false, statement.Snapshot, recordUndo: true);
       }
       catch
       {
-        EndExplicit();
+        Interlocked.Decrement(ref Database.OpenTransactions);
+        ReleaseWriterGate();
         throw;
       }
     }
+    explicitActive = true;
+    ++TransactionVersion;
+    temporaryAtBegin = temporary;
+    explicitReadOnly = statement.ReadOnly;
+    explicitSnapshot = statement.Snapshot;
   }
 
   /// <summary>
@@ -1615,12 +1618,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   internal void Savepoint(string name)
   {
-    var started = false;
-    if (!explicitActive)
-    {
-      Begin(new BeginStatement());
-      started = true;
-    }
+    var started = !explicitActive;
+    if (started)
+      Begin(new BeginStatement { Mode = TransactionMode.Immediate });
     var tx = ExplicitTransaction(write: !ReadOnly);
     savepoints.Add(new(name, MarkUndo(tx), started, tx.Sequences?.Mark,
         pendingSnapshot, pendingChanged?.Count ?? 0, temporary));
