@@ -148,15 +148,8 @@ internal static class Pragmas
       {
         var fk = table.ForeignKeys[table.ForeignKeys.Count - 1 - id];
         var parent = catalog.FindTable(fk.ParentTable);
-        string[] parentColumns;
-        if (fk.ParentColumns != null)
-          parentColumns = [.. fk.ParentColumns];
-        else if (parent == null)
-          parentColumns = null;
-        else if (parent.IsRowidTable)
-          parentColumns = [parent.RowidColumn >= 0 ? parent.Columns[parent.RowidColumn].Name : "rowid"];
-        else
-          parentColumns = parent.Key.Select(k => parent.Columns[k.Ordinal].Name).ToArray();
+        var parentColumns = parent == null ? null : ForeignKeyEnforcer.ResolveColumns(table, fk, parent)
+            .Select(c => parent.Columns[c].Name).ToArray();
         var children = fk.Columns.Select(c => "c." + Quote(table.Columns[c].Name)).ToArray();
         var sql = $"SELECT {(table.IsRowidTable ? "c.rowid" : "NULL")} FROM {Quote(table.Name)} AS c WHERE " +
             string.Join(" AND ", children.Select(c => c + " IS NOT NULL"));

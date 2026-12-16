@@ -42,4 +42,23 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE c SET k=9"));
     Assert.That(Query("SELECT k,pid FROM c"), Is.EqualTo("0|1"));
   }
+
+  [TestCase("")]
+  [TestCase("CREATE UNIQUE INDEX u ON p(k) WHERE k IS NOT NULL")]
+  [TestCase("CREATE UNIQUE INDEX u ON p(k COLLATE NOCASE)")]
+  public void ParentKeyMustBeUniqueWithTheDeclaredComparison(string index)
+  {
+    Exec("CREATE TABLE p(k TEXT); INSERT INTO p VALUES('a'); CREATE TABLE c(k TEXT REFERENCES p(k));" + index);
+    Assert.That(() => Exec("INSERT INTO c VALUES('a')"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("foreign key mismatch"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("PRAGMA foreign_key_check"));
+  }
+
+  [Test]
+  public void RowMayReferenceItsOwnNewKey()
+  {
+    Exec("CREATE TABLE p(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); INSERT INTO p VALUES(1,1)");
+    Exec("UPDATE p SET id=2,pid=2");
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("2|2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE p SET pid=3"));
+  }
 }

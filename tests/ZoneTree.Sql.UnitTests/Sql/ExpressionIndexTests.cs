@@ -18,7 +18,6 @@ public sealed class ExpressionIndexTests : SqlTestBase
   public void Fill()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, a INTEGER, b INTEGER, CHECK (a >= 0))");
-    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, tname TEXT REFERENCES t (name))");
     Exec("INSERT INTO t VALUES (1, 'Alpha', 1, 2), (2, 'beta', 2, 2)");
     // Created over rows: the entries are backfilled.
     Exec("CREATE INDEX t_lower ON t (lower(name))");
@@ -100,6 +99,7 @@ public sealed class ExpressionIndexTests : SqlTestBase
   [Test]
   public void RenameColumnRewritesItsReferences()
   {
+    Exec("CREATE TABLE c (id INTEGER PRIMARY KEY, tname TEXT REFERENCES t (name))");
     Exec("ALTER TABLE t RENAME COLUMN name TO title");
     Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name IN ('t', 'c', 't_lower') ORDER BY name"), Is.EqualTo(
         "CREATE TABLE c (id INTEGER PRIMARY KEY, tname TEXT REFERENCES t (title))\n" +

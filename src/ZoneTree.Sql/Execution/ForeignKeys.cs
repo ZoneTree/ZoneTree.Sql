@@ -34,11 +34,20 @@ internal sealed class ForeignKeyEnforcer
 
   static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
+  readonly Dictionary<ForeignKeyDef, (TableDef Parent, int[] Columns)> parentKeys = [];
+
   /// <summary>The parent's referenced columns: the named ones, or its primary key.</summary>
   (TableDef Parent, int[] Columns) ParentKey(TableDef child, ForeignKeyDef fk)
   {
+    if (parentKeys.TryGetValue(fk, out var cached))
+      return cached;
     var parent = catalog.FindTable(fk.ParentTable)
         ?? throw ZoneTreeSqlException.Error($"no such table: main.{fk.ParentTable}");
+    return parentKeys[fk] = (parent, ResolveColumns(child, fk, parent));
+  }
+
+  internal static int[] ResolveColumns(TableDef child, ForeignKeyDef fk, TableDef parent)
+  {
     int[] columns;
     if (fk.ParentColumns == null)
     {
@@ -48,9 +57,14 @@ internal sealed class ForeignKeyEnforcer
     }
     else
       columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
-    if (columns.Length != fk.Columns.Length)
+    // A named parent key must be unique over all rows under the declared collations.
+    bool Matches(KeyColumn[] key) => key.Length == columns.Length &&
+        key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].Collation == k.Collation) &&
+        columns.All(c => key.Any(k => k.Ordinal == c));
+    if (columns.Length != fk.Columns.Length || (fk.ParentColumns != null &&
+        !Matches(parent.Key) && !parent.Indexes.Any(ix => ix.Unique && ix.Where == null && Matches(ix.Columns))))
       throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
-    return (parent, columns);
+    return columns;
   }
 
   (ExecutablePlan Plan, int Parameters) Plan(TableDef table, ForeignKeyDef fk, string kind, Func<string> sql, ExecContext context)
@@ -98,6 +112,8 @@ internal sealed class ForeignKeyEnforcer
       if (!changed)
         continue;
       var (parent, columns) = ParentKey(child, fk);
+      if (parent == child && ReferencesSelf(row, fk, parent, columns))
+        continue;
       var (plan, count) = Plan(child, fk, "parent", () =>
           $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
           string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
@@ -113,6 +129,20 @@ internal sealed class ForeignKeyEnforcer
       }
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
+  }
+
+  static bool ReferencesSelf(SqlValue[] row, ForeignKeyDef fk, TableDef parent, int[] columns)
+  {
+    for (var i = 0; i < columns.Length; ++i)
+    {
+      var column = parent.Columns[columns[i]];
+      var v = row[fk.Columns[i]];
+      if (v.Type != column.Type)
+        v = Expressions.Conversions.ConvertImplicit(v, column.Type);
+      if (Expressions.Comparison.Compare(v, row[column.Ordinal], column.Collation) != 0)
+        return false;
+    }
+    return true;
   }
 
   /// <summary>
