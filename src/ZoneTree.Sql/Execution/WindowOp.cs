@@ -494,7 +494,10 @@ internal sealed partial class WindowOp : Operator
     var subtract = preceding != descending;
     // A shifted integer may exceed Int64. For DECIMAL keep the fractional
     // part separate so adding a large integral offset cannot round it away.
-    var real = v.F64 == null ? 0 : v.F64[current] + (subtract ? -offset.Real : offset.Real);
+    // For PRECEDING shift the candidate, for FOLLOWING shift the current
+    // value. Subtracting from the other side rounds differently for REAL.
+    var step = descending ? -offset.Real : offset.Real;
+    var real = v.F64 == null ? 0 : preceding ? v.F64[current] : v.F64[current] + step;
     var target = subtract ? -offset.Whole : offset.Whole;
     decimal fraction = 0;
     if (v.I64 != null)
@@ -539,7 +542,7 @@ internal sealed partial class WindowOp : Operator
           cmp = subtract ? 1 : -1;
       }
       else if (v.F64 != null)
-        cmp = v.F64[row].CompareTo(real);
+        cmp = (preceding ? v.F64[row] + step : v.F64[row]).CompareTo(real);
       else
       {
         var integral = decimal.Floor(v.Dec[row]);

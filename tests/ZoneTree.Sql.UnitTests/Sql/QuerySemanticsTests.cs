@@ -487,4 +487,15 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Exec(Seed);
     Assert.That(Query("SELECT count(*) FILTER (WHERE k = 10) OVER () FROM t"), Is.EqualTo("2\n2\n2"));
   }
+
+  [TestCase("ASC", "PRECEDING", "0\n1")]
+  [TestCase("ASC", "FOLLOWING", "1\n0")]
+  [TestCase("DESC", "PRECEDING", "0\n0")]
+  [TestCase("DESC", "FOLLOWING", "0\n0")]
+  public void RealRangeOffsetsShiftTheCorrectSideOfTheBoundary(string order, string direction, string expected)
+  {
+    Exec("CREATE TABLE w(x REAL); INSERT INTO w VALUES(0.3),(0.4)");
+    Assert.That(Query($"SELECT count(*) OVER (ORDER BY x {order} RANGE BETWEEN 0.1 {direction} AND 0.1 {direction}) " +
+        "FROM w ORDER BY x"), Is.EqualTo(expected));
+  }
 }
