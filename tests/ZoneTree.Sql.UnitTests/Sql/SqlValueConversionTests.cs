@@ -66,6 +66,24 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
+  public void IntegerCastsTruncateTheNumericPrefixBeforeRoundingCanChangeIt()
+  {
+    Assert.That(Query("""
+        SELECT CAST('9007199254740993.9' AS INTEGER),
+               CAST(' -9223372036854775806.99 dollars' AS INTEGER),
+               CAST(CAST('9007199254740993.0' AS BLOB) AS INTEGER),
+               CAST('0.999999999999999999999999999999' AS INTEGER),
+               CAST('1.234e2' AS INTEGER), CAST('-.2' AS INTEGER),
+               CAST('1e400' AS INTEGER)
+        """), Is.EqualTo("9007199254740993|-9223372036854775806|9007199254740993|0|123|0|9223372036854775807"));
+    Assert.That(Query("""
+        SELECT CAST('0.999999999999999999999999999999e0' AS INTEGER),
+               CAST('-9.2233720368547758069e18' AS INTEGER),
+               CAST('12345e-2x' AS INTEGER), CAST('0e999999999999' AS INTEGER)
+        """), Is.EqualTo("0|-9223372036854775806|123|0"));
+  }
+
+  [Test]
   public void DecimalCastsKeepSignificantDigitsInTextAndBlobPrefixes()
   {
     Assert.That(Query("""

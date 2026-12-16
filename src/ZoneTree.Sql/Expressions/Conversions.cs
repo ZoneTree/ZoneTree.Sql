@@ -365,35 +365,63 @@ internal static class Conversions
     return (long)d;
   }
 
-  /// <summary>SQLite's text to integer: the longest integer prefix after leading spaces.</summary>
+  /// <summary>Truncate the numeric prefix toward zero, saturating at the integer limits.</summary>
   public static long TextToInteger(string s)
   {
-    var real = TextToReal(s, out var isInteger, out var integer);
-    if (isInteger)
-      return integer;
-    return RealToInteger(real);
-  }
-
-  public static double TextToReal(string s) => TextToReal(s, out _, out _);
-
-  static double TextToReal(string s, out bool isInteger, out long integer)
-  {
-    isInteger = false;
-    integer = 0;
-    var text = NumericPrefix(s, out var whole);
+    var text = NumericPrefix(s, out var integerLength);
     if (text.IsEmpty)
       return 0;
-    if (whole && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out integer))
+    var exponent = text[integerLength..].IndexOfAny('e', 'E');
+    if (exponent >= 0)
     {
-      isInteger = true;
-      return integer;
+      exponent += integerLength;
+      return ScaledInteger(text[..exponent], integerLength, text[(exponent + 1)..]);
     }
+    if (integerLength == 0 || !char.IsAsciiDigit(text[integerLength - 1]))
+      return 0;
+    if (long.TryParse(text[..integerLength], NumberStyles.AllowLeadingSign, Invariant, out var integer))
+      return integer;
+    return text[0] == '-' ? long.MinValue : long.MaxValue;
+  }
+
+  // Move the decimal point before truncating. Even a decimal intermediate
+  // can round a long string of fractional nines up to the next integer.
+  static long ScaledInteger(ReadOnlySpan<char> digits, int point, ReadOnlySpan<char> exponent)
+  {
+    if (!int.TryParse(exponent, NumberStyles.AllowLeadingSign, Invariant, out var shift))
+      shift = exponent[0] == '-' ? int.MinValue : int.MaxValue;
+    var negative = digits[0] == '-';
+    var start = digits[0] is '-' or '+' ? 1 : 0;
+    var remaining = (long)point - start + shift;
+    ulong value = 0;
+    for (var i = start; remaining > 0; ++i)
+    {
+      if (i < digits.Length && digits[i] == '.')
+        continue;
+      if (i >= digits.Length && value == 0)
+        return 0;
+      if (value > (ulong)long.MaxValue / 10)
+        return negative ? long.MinValue : long.MaxValue;
+      value = value * 10 + (i < digits.Length ? (uint)(digits[i] - '0') : 0);
+      --remaining;
+    }
+    if (value > long.MaxValue)
+      return negative ? long.MinValue : long.MaxValue;
+    return negative ? -(long)value : (long)value;
+  }
+
+  public static double TextToReal(string s)
+  {
+    var text = NumericPrefix(s, out var integerLength);
+    if (text.IsEmpty)
+      return 0;
+    if (text.Length == integerLength && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out var integer))
+      return integer;
     return double.Parse(text, NumberStyles.Float, Invariant);
   }
 
-  static ReadOnlySpan<char> NumericPrefix(ReadOnlySpan<char> s, out bool whole)
+  static ReadOnlySpan<char> NumericPrefix(ReadOnlySpan<char> s, out int integerLength)
   {
-    whole = false;
     var i = 0;
     while (i < s.Length && char.IsWhiteSpace(s[i]))
       ++i;
@@ -403,8 +431,8 @@ internal static class Conversions
     var digitsStart = i;
     while (i < s.Length && char.IsAsciiDigit(s[i]))
       ++i;
-    var intEnd = i;
-    var hasDigits = intEnd > digitsStart;
+    integerLength = i - start;
+    var hasDigits = i > digitsStart;
     if (i < s.Length && s[i] == '.')
     {
       ++i;
@@ -426,7 +454,6 @@ internal static class Conversions
       if (e > expStart)
         i = e;
     }
-    whole = i == intEnd;
     return s[start..i];
   }
 
