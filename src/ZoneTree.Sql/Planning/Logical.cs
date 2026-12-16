@@ -142,6 +142,8 @@ internal sealed class LogicalSetOperation : LogicalNode
   // Original expression metadata before casts unify the result types.
   public List<OutputColumn> RightColumns { get; init; }
 
+  public LogicalSetOperation Previous { get; init; }
+
   public override IEnumerable<LogicalNode> Inputs => [Left, Right];
 }
 

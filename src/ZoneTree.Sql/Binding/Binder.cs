@@ -706,6 +706,7 @@ internal sealed class Binder
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           var keyCollations = CompoundCollations(left, right, compound.Operator != CompoundOperator.UnionAll);
+          var previous = left as LogicalSetOperation;
           var rightColumns = right.Columns;
           // Unify the column types.
           var columns = new List<OutputColumn>();
@@ -736,7 +737,7 @@ internal sealed class Binder
           return new LogicalSetOperation
           {
             Left = left, Right = right, Operator = compound.Operator, Columns = columns,
-            KeyCollations = keyCollations, RightColumns = rightColumns,
+            KeyCollations = keyCollations, RightColumns = rightColumns, Previous = previous,
           };
         }
       default:
@@ -849,7 +850,18 @@ internal sealed class Binder
     {
       var index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
       if (index < 0)
-        throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
+      {
+        // Other terms may name the same output positions differently. Walk
+        // back through their original columns so the leftmost match wins.
+        for (var set = plan as LogicalSetOperation; set != null; set = set.Previous)
+        {
+          var match = ResolveOrderTermAgainstOutput(term.Expression, set.RightColumns);
+          if (match >= 0)
+            index = match;
+        }
+        if (index < 0)
+          throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
+      }
       var col = plan.Columns[index];
       var collation = col.KeyCollation ?? col.Collation;
       BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = collation };

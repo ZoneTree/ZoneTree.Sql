@@ -521,4 +521,16 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT sum(id) AS x FROM t ORDER BY max(x)"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT row_number() OVER () AS x FROM t ORDER BY sum(x)"));
   }
+
+  [Test]
+  public void CompoundOrderCanUseLaterAliasesAndPrefersTheLeftmostMatch()
+  {
+    Assert.That(Query("SELECT 3 AS a UNION ALL SELECT NULL AS b ORDER BY b"), Is.EqualTo("NULL\n3"));
+    Assert.That(Query("""
+        SELECT 3 AS a,2 AS b UNION ALL SELECT 1 AS c,5 AS d
+        UNION ALL SELECT 2 AS d,6.5 AS c ORDER BY c
+        """), Is.EqualTo("1|5\n2|6.5\n3|2"));
+    Assert.That(Query("SELECT 2 AS a,1 AS b UNION ALL SELECT 1 AS b,2 AS a ORDER BY a LIMIT 1"), Is.EqualTo("1|2"));
+    Assert.That(() => Query("SELECT 1 a UNION ALL SELECT 2 b ORDER BY missing"), Throws.TypeOf<ZoneTreeSqlException>());
+  }
 }
