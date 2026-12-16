@@ -1,0 +1,85 @@
+using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+public sealed class SetOperationLifetimeTests
+{
+  sealed class Input : Operator
+  {
+    public int Opened;
+    public int Closed;
+    public bool Fail;
+    bool done;
+
+    readonly long key;
+
+    public Input(long key)
+    {
+      this.key = key;
+      Types = [SqlType.Integer];
+    }
+
+    protected override void OpenCore(ExecContext context)
+    {
+      ++Opened;
+      done = false;
+    }
+
+    protected override DataChunk NextCore(ExecContext context)
+    {
+      if (Fail)
+        throw new InvalidOperationException();
+      if (done)
+        return null;
+      done = true;
+      var chunk = new DataChunk(Types, 1) { Count = 1 };
+      chunk.Columns[0].I64[0] = key;
+      return chunk;
+    }
+
+    public override void Close() => ++Closed;
+
+    public override string Describe() => "INPUT";
+  }
+
+  [TestCase(CompoundOperator.UnionAll, 1)]
+  [TestCase(CompoundOperator.UnionAll, 2)]
+  [TestCase(CompoundOperator.Union, 1)]
+  [TestCase(CompoundOperator.Union, 2)]
+  [TestCase(CompoundOperator.Except, 1)]
+  [TestCase(CompoundOperator.Intersect, 1)]
+  public void EarlyExitClosesEachOpenedInputAndReleasesReservations(CompoundOperator operation, int take)
+  {
+    using var memory = new QueryMemory(1_000_000, 0, null, null);
+    var left = new Input(1);
+    var right = new Input(operation == CompoundOperator.Intersect ? 1 : 2);
+    var set = new SetOperationOp(left, right, operation, [Collation.Binary]);
+    foreach (var budget in new[] { null, memory })
+    {
+      var context = new ExecContext { Memory = budget };
+      set.Open(context);
+      for (var i = 0; i < take; ++i)
+        Assert.That(set.Next(context), Is.Not.Null);
+      set.Close();
+      set.Close();
+      Assert.That(left.Closed, Is.EqualTo(left.Opened));
+      Assert.That(right.Closed, Is.EqualTo(right.Opened));
+      Assert.That(memory.Used, Is.Zero);
+    }
+  }
+
+  [Test]
+  public void FailedMembershipBuildClosesBothInputs()
+  {
+    var left = new Input(1);
+    var right = new Input(2) { Fail = true };
+    var set = new SetOperationOp(left, right, CompoundOperator.Intersect, [Collation.Binary]);
+    Assert.Throws<InvalidOperationException>(() => set.Open(new ExecContext()));
+    set.Close();
+    Assert.That(left.Closed, Is.EqualTo(1));
+    Assert.That(right.Closed, Is.EqualTo(1));
+  }
+}

@@ -947,11 +947,6 @@ internal sealed partial class SetOperationOp
   /// </summary>
   void OpenBudgeted(ExecContext context, QueryMemory memory)
   {
-    ResetSpill();
-    left.Open(context);
-    onRight = false;
-    seen ??= new GroupTable(Types, collations);
-    seen.Clear();
     distinct = new SpillingAggregator(Types, collations, [], memory, 0, false, seen, []);
     hasher ??= new GroupTable(Types, collations);
     if (!Membership)
@@ -959,7 +954,7 @@ internal sealed partial class SetOperationOp
     rightRows ??= new GroupTable(Types, collations);
     rightRows.Clear();
     rightMemory = memory;
-    right.Open(context);
+    OpenRight(context);
     DataChunk chunk;
     while ((chunk = right.Next(context)) != null)
     {
@@ -991,32 +986,8 @@ internal sealed partial class SetOperationOp
       memory.Release(rightReserved);
       rightReserved = 0;
     }
-    right.Close();
+    CloseRight();
     rightSpill?.Finish();
-  }
-
-  /// <summary>The next chunk of the left side, then for unions of the right; null at the end.</summary>
-  DataChunk NextInput(ExecContext context)
-  {
-    while (true)
-    {
-      if (!onRight)
-      {
-        var chunk = left.Next(context);
-        if (chunk != null)
-          return chunk;
-        left.Close();
-        if (op is not (Parsing.CompoundOperator.Union or Parsing.CompoundOperator.UnionAll))
-          return null;
-        onRight = true;
-        right.Open(context);
-        continue;
-      }
-      var r = right.Next(context);
-      if (r == null)
-        right.Close();
-      return r;
-    }
   }
 
   void ProbeRight(GroupTable set, Vector[] columns, int n)
@@ -1149,7 +1120,7 @@ internal sealed partial class SetOperationOp
           leftSpill.Add(SpillHash.Partition(hasher.Hash(chunk.Columns, i), 0), row, i);
         sequence += n;
       }
-      left.Close();
+      CloseLeft();
       leftSpill.Finish();
       for (var p = 0; p < leftSpill.Count; ++p)
       {

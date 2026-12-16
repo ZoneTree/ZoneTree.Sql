@@ -2104,7 +2104,8 @@ internal sealed partial class SetOperationOp : Operator
 
   GroupTable rightRows;
 
-  bool onRight;
+  bool leftOpen;
+  bool rightOpen;
 
   DataChunk output;
 
@@ -2125,22 +2126,24 @@ internal sealed partial class SetOperationOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    if (op != Parsing.CompoundOperator.UnionAll && context.Memory is { } memory)
-    {
-      OpenBudgeted(context, memory);
-      return;
-    }
+    if (leftOpen || rightOpen || distinct != null)
+      Close();
+    leftOpen = true;
     left.Open(context);
-    onRight = false;
     if (op == Parsing.CompoundOperator.UnionAll)
       return;
     seen ??= new GroupTable(Types, collations);
     seen.Clear();
+    if (context.Memory is { } memory)
+    {
+      OpenBudgeted(context, memory);
+      return;
+    }
     if (op is Parsing.CompoundOperator.Intersect or Parsing.CompoundOperator.Except)
     {
       rightRows ??= new GroupTable(Types, collations);
       rightRows.Clear();
-      right.Open(context);
+      OpenRight(context);
       DataChunk chunk;
       while ((chunk = right.Next(context)) != null)
       {
@@ -2150,7 +2153,7 @@ internal sealed partial class SetOperationOp : Operator
           groups = new int[Math.Max(chunk.Count, DataChunk.DefaultCapacity)];
         rightRows.Assign(chunk.Columns, chunk.Count, groups);
       }
-      right.Close();
+      CloseRight();
     }
   }
 
@@ -2195,6 +2198,59 @@ internal sealed partial class SetOperationOp : Operator
       output.Gather(chunk, groups.AsSpan(0, count));
       return output;
     }
+  }
+
+  void OpenRight(ExecContext context)
+  {
+    rightOpen = true;
+    right.Open(context);
+  }
+
+  void CloseLeft()
+  {
+    if (!leftOpen)
+      return;
+    leftOpen = false;
+    left.Close();
+  }
+
+  void CloseRight()
+  {
+    if (!rightOpen)
+      return;
+    rightOpen = false;
+    right.Close();
+  }
+
+  // LIMIT, EXISTS or a stopped reader may leave either input partially read.
+  // A failure while building the membership set can leave both open.
+  public override void Close()
+  {
+    try { CloseLeft(); }
+    finally
+    {
+      try { CloseRight(); }
+      finally { ResetSpill(); }
+    }
+  }
+
+  DataChunk NextInput(ExecContext context)
+  {
+    if (leftOpen)
+    {
+      var chunk = left.Next(context);
+      if (chunk != null)
+        return chunk;
+      CloseLeft();
+      if (!Membership)
+        OpenRight(context);
+    }
+    if (!rightOpen)
+      return null;
+    var next = right.Next(context);
+    if (next == null)
+      CloseRight();
+    return next;
   }
 
   public override string Describe() => op.ToString().ToUpperInvariant();
