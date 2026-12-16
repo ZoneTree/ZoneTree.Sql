@@ -46,7 +46,7 @@ internal sealed class DdlExecutor
 
   /// <summary>
   /// The session running the DDL: CREATE INDEX reads and sorts with its degree of parallelism, and
-  /// CREATE TABLE AS runs its query in it. Null for the truncate's swap.
+  /// CREATE TABLE AS runs its query in it. Null for a truncate swap or TEMP cleanup.
   /// </summary>
   public ZoneTreeSqlSession Session { get; init; }
 

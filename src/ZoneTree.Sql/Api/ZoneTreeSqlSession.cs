@@ -699,7 +699,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       if (autocommit)
         deferredKeys = null;
-      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement, command);
+      // Reset and Dispose discard the entire TEMP schema. Only an explicit
+      // SQL command should run referential actions and their triggers.
+      new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible)
+          { Interruption = interruption, Session = command == null ? null : this }.Execute(statement, command);
       next = builder.Build();
       if (autocommit)
       {

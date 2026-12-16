@@ -91,6 +91,26 @@ public sealed class SessionResetTests : SqlTestBase
   }
 
   [Test]
+  public void DiscardingTemporaryTablesNeverFiresCascadesAgainstMain()
+  {
+    Exec("CREATE TABLE audit(k INTEGER)");
+    const string setup = """
+        CREATE TEMP TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE c(pid INTEGER REFERENCES p ON DELETE CASCADE);
+        CREATE TEMP TRIGGER log AFTER DELETE ON c BEGIN INSERT INTO audit VALUES(OLD.pid); END;
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        """;
+    using (var owner = Database.OpenSession())
+    {
+      owner.Execute(setup);
+      owner.Reset();
+      Assert.That(Query("SELECT * FROM audit"), Is.Empty);
+      owner.Execute(setup);
+    }
+    Assert.That(Query("SELECT * FROM audit"), Is.Empty);
+  }
+
+  [Test]
   public void DropsTheSessionsTempObjectsAndNoOthers()
   {
     Exec("CREATE TABLE main_t (id INTEGER PRIMARY KEY, v TEXT)");
