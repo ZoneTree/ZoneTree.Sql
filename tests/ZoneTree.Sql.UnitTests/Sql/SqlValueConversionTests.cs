@@ -65,6 +65,26 @@ public sealed class SqlValueConversionTests : SqlTestBase
     }
   }
 
+  [Test]
+  public void IntegerKeysParseDecimalAndExponentTextExactly()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    Exec("INSERT INTO t VALUES('9007199254740993.0'),('1234567890123456789e0'),('2.5e1')");
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("25\n9007199254740993\n1234567890123456789"));
+    Exec("INSERT INTO t VALUES(?1), (?2)", "9223372036854775807.0", "-9223372036854775808e0");
+    Assert.That(Query("SELECT min(id),max(id) FROM t"), Is.EqualTo("-9223372036854775808|9223372036854775807"));
+  }
+
+  [TestCase("1.0000000000000001")]
+  [TestCase("5e-400")]
+  [TestCase("9223372036854775808.0")]
+  public void IntegerStorageRejectsTextThatOnlyRoundsToAnInteger(string text)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(?1)", text));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+  }
+
   [TestCase("INSERT INTO b SELECT 2")]
   [TestCase("INSERT INTO b SELECT x FROM t")]
   [TestCase("UPDATE t SET flag=x")]

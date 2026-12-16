@@ -90,14 +90,12 @@ internal static class Conversions
           case SqlType.Text:
             {
               var s = value.TextValue.Trim();
-              if (long.TryParse(s, NumberStyles.AllowLeadingSign, Invariant, out var l))
+              // Keep the plain integer fast path. Parse decimal and exponent forms
+              // as integers too, so rounding through a double cannot change a key.
+              if (long.TryParse(s, NumberStyles.AllowLeadingSign, Invariant, out var l) ||
+                  long.TryParse(s, NumberStyles.Float, Invariant, out l))
               {
                 result = SqlValue.Integer(l);
-                return true;
-              }
-              if (double.TryParse(s, NumberStyles.Float, Invariant, out var d) && Math.Floor(d) == d && Math.Abs(d) < 9.2e18)
-              {
-                result = SqlValue.Integer((long)d);
                 return true;
               }
               break;
