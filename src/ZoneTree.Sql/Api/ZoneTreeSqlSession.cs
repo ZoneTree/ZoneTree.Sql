@@ -34,8 +34,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   bool holdsWriterGate;
 
-  readonly record struct SavepointState(string Name, int Mark, bool Started, SequenceRestore.RestorePoint? Sequences,
-      CatalogSnapshot Pending, int Changed, CatalogSnapshot Temporary, int Deferred);
+  internal readonly record struct UndoPoint(int Writes, int Deferred);
+
+  readonly record struct SavepointState(string Name, UndoPoint Mark, bool Started, SequenceRestore.RestorePoint? Sequences,
+      CatalogSnapshot Pending, int Changed, CatalogSnapshot Temporary);
 
   readonly List<SavepointState> savepoints = [];
 
@@ -696,7 +698,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var changed = new List<TableDef>();
     var autocommit = !explicitActive;
     var tx = autocommit ? new Transaction(Database.Store, false, false, recordUndo: false) : ExplicitTransaction(write: true);
-    var mark = autocommit ? 0 : tx.UndoMark;
+    var mark = autocommit ? default : MarkUndo(tx);
     try
     {
       if (autocommit)
@@ -725,13 +727,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (autocommit)
         tx.Rollback();
       else
-        tx.UndoTo(mark);
+        UndoTo(tx, mark);
       throw;
     }
     finally
     {
       if (!autocommit && !tx.IsEnded && !KeepsUndo)
-        tx.ReleaseUndo(mark);
+        tx.ReleaseUndo(mark.Writes);
     }
     foreach (var t in temporary.Tables.Values)
     {
@@ -1566,6 +1568,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
     ReleaseWriterGate();
   }
 
+  // Statement rollback and ROLLBACK TO must discard the deferred checks
+  // added by the writes they undo, while retaining every earlier check.
+  internal UndoPoint MarkUndo(Transaction tx) => new(tx.UndoMark, deferredKeys?.Count ?? 0);
+
+  internal void UndoTo(Transaction tx, UndoPoint mark)
+  {
+    tx.UndoTo(mark.Writes);
+    if (deferredKeys?.Count > mark.Deferred)
+      deferredKeys.RemoveRange(mark.Deferred, deferredKeys.Count - mark.Deferred);
+  }
+
   internal void Savepoint(string name)
   {
     var started = false;
@@ -1575,8 +1588,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
       started = true;
     }
     var tx = ExplicitTransaction(write: !ReadOnly);
-    savepoints.Add(new(name, tx.UndoMark, started, tx.Sequences?.Mark,
-        pendingSnapshot, pendingChanged?.Count ?? 0, temporary, deferredKeys?.Count ?? 0));
+    savepoints.Add(new(name, MarkUndo(tx), started, tx.Sequences?.Mark,
+        pendingSnapshot, pendingChanged?.Count ?? 0, temporary));
   }
 
   internal void Release(string name)
@@ -1596,7 +1609,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     if (i < 0)
       throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
     var point = savepoints[i];
-    explicitTx?.UndoTo(point.Mark);
+    UndoTo(explicitTx, point.Mark);
     // Catalog snapshots share unchanged definitions. Only rebuild a builder if DDL ran.
     if (!ReferenceEquals(pendingSnapshot, point.Pending))
     {
@@ -1608,8 +1621,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
         pendingChanged.RemoveRange(point.Changed, pendingChanged.Count - point.Changed);
     }
     RestoreTemporary(point.Temporary);
-    if (deferredKeys?.Count > point.Deferred)
-      deferredKeys.RemoveRange(point.Deferred, deferredKeys.Count - point.Deferred);
     if (explicitTx?.Sequences is { } restore)
     {
       if (point.Sequences is { } sequences)
@@ -1895,7 +1906,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       pendingCatalog ??= Database.Catalog.ToBuilder();
       pendingChanged ??= [];
       var changedBefore = pendingChanged.Count;
-      var mark = tx.UndoMark;
+      var mark = MarkUndo(tx);
       try
       {
         var renamed = new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged)
@@ -1911,7 +1922,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       }
       catch
       {
-        tx.UndoTo(mark);
+        UndoTo(tx, mark);
         // The transaction's schema is what its earlier DDL made, and without any it has none to publish at COMMIT.
         if (pendingSnapshot == null)
         {
@@ -1928,7 +1939,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       finally
       {
         if (!tx.IsEnded && !KeepsUndo)
-          tx.ReleaseUndo(mark);
+          tx.ReleaseUndo(mark.Writes);
       }
       return;
     }

@@ -1487,7 +1487,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         {
           if (!SchemaCurrent(explicitTx))
             throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed after the transaction began");
-          var mark = explicitTx.UndoMark;
+          var mark = session.MarkUndo(explicitTx);
           try
           {
             result = RunPlan(explicitTx, ctx);
@@ -1504,13 +1504,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
           }
           catch
           {
-            explicitTx.UndoTo(mark);
+            session.UndoTo(explicitTx, mark);
             throw;
           }
           finally
           {
             if (!explicitTx.IsEnded && !session.KeepsUndo)
-              explicitTx.ReleaseUndo(mark);
+              explicitTx.ReleaseUndo(mark.Writes);
           }
         }
         else if (Syntax is DeleteStatement delete && plan is DeletePlan deletePlan

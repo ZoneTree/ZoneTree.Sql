@@ -68,6 +68,32 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
       "CREATE TABLE c(x INTEGER, pid INTEGER REFERENCES p(k) DEFERRABLE INITIALLY DEFERRED); " +
       "BEGIN; INSERT INTO c VALUES(0,1); ";
 
+  [TestCase("INSERT INTO c VALUES(3,99),(1,7)")]
+  [TestCase("DROP TABLE root")]
+  [TestCase("DROP TABLE temp.root")]
+  public void StatementRollbackDiscardsOnlyItsOwnDeferredChecks(string statement)
+  {
+    // An imported orphan must not be rechecked because a second reference
+    // to the same parent appeared only in a rolled-back statement.
+    Exec("PRAGMA foreign_keys=OFF; CREATE TABLE p(id INTEGER PRIMARY KEY); " +
+         "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p DEFERRABLE INITIALLY DEFERRED); " +
+         "INSERT INTO c VALUES(1,99); PRAGMA foreign_keys=ON");
+    if (statement.StartsWith("DROP", StringComparison.Ordinal))
+    {
+      var schema = statement.Contains("temp.", StringComparison.Ordinal) ? "TEMP" : "";
+      Exec($"CREATE {schema} TABLE root(k INTEGER PRIMARY KEY); " +
+           $"CREATE {schema} TABLE link(k INTEGER REFERENCES root ON DELETE CASCADE); " +
+           "INSERT INTO root VALUES(1); INSERT INTO link VALUES(1); " +
+           "CREATE TEMP TRIGGER fail AFTER DELETE ON link BEGIN INSERT INTO c VALUES(3,99); SELECT RAISE(ABORT,'stop'); END");
+    }
+    Exec("BEGIN; INSERT INTO c VALUES(2,7)");
+    Assert.Catch<ZoneTreeSqlException>(() => Exec(statement));
+    Assert.That(Query("SELECT id FROM c ORDER BY id"), Is.EqualTo("1\n2"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("INSERT INTO p VALUES(7); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|1|p|0"));
+  }
+
   [Test]
   public void RenamingAChildCannotHideAViolation()
   {
