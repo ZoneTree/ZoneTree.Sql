@@ -702,9 +702,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
       new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: visible) { Interruption = interruption, Session = this }.Execute(statement, command);
       next = builder.Build();
       if (autocommit)
+      {
         CheckDeferredKeys(tx, tempSchema: next);
-      if (autocommit && !tx.TryCommit(Durable))
-        throw ZoneTreeSqlException.Conflict();
+        // TEMP cascades can fire triggers that write shared tables.
+        var committed = tx.WrittenTables == null ? tx.TryCommit(Durable) : CommitWrite(tx, allowDeferredSync: false);
+        if (!committed)
+          throw ZoneTreeSqlException.Conflict();
+      }
     }
     catch (ZoneTreeSqlException e) when (!autocommit && e.Resolution == ConflictAction.Rollback)
     {

@@ -21,6 +21,33 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
   }
 
   [Test]
+  public void TemporaryDropValidatesTriggerWritesToMainBeforeCommit()
+  {
+    using var other = Database.OpenSession();
+    Database.CreateFunction("add_index", 1, Types.SqlType.Integer, args =>
+    {
+      other.Execute("CREATE UNIQUE INDEX ix ON audit(k)");
+      return args[0];
+    }, deterministic: false);
+    Exec("""
+        CREATE TABLE audit(k INTEGER);
+        CREATE TEMP TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE c(pid INTEGER REFERENCES p ON DELETE CASCADE);
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        CREATE TEMP TRIGGER log AFTER DELETE ON c BEGIN
+          INSERT INTO audit VALUES(OLD.pid);
+          SELECT add_index(1);
+        END;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE temp.p")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Assert.That(Query("SELECT * FROM audit"), Is.Empty);
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("1"));
+    Exec("DROP TRIGGER log; DROP TABLE temp.p");
+  }
+
+  [Test]
   public void FailedIndexBuildDoesNotMutateThePreviousStatementSchema()
   {
     Exec("BEGIN; CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1),(1)");
