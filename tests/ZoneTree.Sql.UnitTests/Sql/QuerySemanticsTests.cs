@@ -119,6 +119,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void UnusedCteChainsDoNotForceUnusedColumnsInReachableReaders()
+  {
+    Exec(Readings);
+    const string source = """
+        WITH unused AS (SELECT * FROM nested),
+             nested AS (WITH alias AS (SELECT v FROM q) SELECT v FROM alias),
+             q AS (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings)
+
+        """;
+    Assert.That(Query(source + "SELECT sum(id) FROM q"), Is.EqualTo("3"));
+    Assert.That(Query(source + "SELECT (SELECT sum(id) FROM q),(SELECT max(id) FROM q)"), Is.EqualTo("3|2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query(source + "SELECT (SELECT sum(id) FROM q),v FROM unused"));
+  }
+
+  [Test]
   public void WindowLimitAndAssignmentSubqueriesContributeTheirCteInputs()
   {
     Exec(Readings);

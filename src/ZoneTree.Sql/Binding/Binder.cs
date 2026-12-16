@@ -1706,7 +1706,7 @@ internal sealed class Binder
           deepest = reached;
         if (cte.Recursive && cte.Plan == null)
           return AddDerived(new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }, cte.Columns, alias, scope);
-        ++cte.Readers;
+        cte.RegisterReader(cteScopes.FindLast(static s => s.Binding != null)?.Binding);
         var node = new LogicalCteRef { Cte = cte, Columns = cte.Forwarded.Scan?.Columns ?? cte.Columns };
         if (correlatedCtes != null && correlatedCtes.TryGetValue(cte, out var owner))
         {

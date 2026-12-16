@@ -453,8 +453,7 @@ internal sealed partial class Planner
   void RequireCte(LogicalCteRef reference, HashSet<int> required)
   {
     var cte = reference.Cte;
-    // A scan already unions its readers' masks. An unused CTE may contain
-    // another reference that never reaches the planner.
+    // A forwarded scan already unions its readers' masks.
     if (cte.Forwarded.Scan != null)
     {
       Require(cte.Plan, required);

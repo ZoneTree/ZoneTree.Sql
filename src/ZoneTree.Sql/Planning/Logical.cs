@@ -232,7 +232,26 @@ internal sealed class CteDefinition
 {
   public string Name { get; set; }
 
-  public int Readers { get; set; }
+  public int Readers { get; private set; }
+
+  List<CteDefinition> dependencies;
+
+  // Bind even unused definitions to validate them, but count their inputs
+  // only once the statement actually reaches the definition.
+  public void RegisterReader(CteDefinition owner)
+  {
+    if (owner != null)
+    {
+      (owner.dependencies ??= []).Add(this);
+      return;
+    }
+    if (++Readers != 1 || dependencies == null)
+      return;
+    SqlDepth.EnsureStack();
+    foreach (var input in dependencies)
+      input.RegisterReader(null);
+    dependencies = null;
+  }
 
   /// <summary>Visible aliases over physical scan slots for a direct projection with virtual columns.</summary>
   public (LogicalScan Scan, List<BoundExpr> Expressions) Forwarded { get; set; }
