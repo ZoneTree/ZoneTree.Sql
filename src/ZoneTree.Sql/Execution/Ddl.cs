@@ -1303,6 +1303,7 @@ internal sealed class DdlExecutor
           var cd = s.AddedColumn;
           if (table.FindColumn(cd.Name) != null)
             throw ZoneTreeSqlException.Error($"duplicate column name: {cd.Name}");
+          CheckRowidShadowing(table, cd.Name);
           if (cd.Constraints.Any(c => c.Kind is ColumnConstraintKind.PrimaryKey or ColumnConstraintKind.Unique))
             throw ZoneTreeSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
           var column = BuildColumn(cd, table.Columns.Length, table.Name);
@@ -1438,9 +1439,30 @@ internal sealed class DdlExecutor
           var column = table.FindColumn(s.ColumnName) ?? throw ZoneTreeSqlException.Error($"no such column: \"{s.ColumnName}\"");
           if (table.FindColumn(s.NewName) != null)
             throw ZoneTreeSqlException.Error($"duplicate column name: {s.NewName}");
+          if (column.Ordinal != table.RowidColumn)
+            CheckRowidShadowing(table, s.NewName);
           RenameColumn(table, column, s.NewName);
           break;
         }
+    }
+  }
+
+  // A new name can capture the hidden rowid when stored SQL is rebound.
+  // Existing index entries and generated values would then disagree with it.
+  static void CheckRowidShadowing(TableDef table, string name)
+  {
+    if (!table.IsRowidTable || name.ToLowerInvariant() is not ("rowid" or "oid" or "_rowid_"))
+      return;
+    if (table.Checks.Any(c => Mentions(c.Expression, name)) ||
+        table.Columns.Any(c => c.Generated != null && Mentions(c.Generated, name)))
+      throw ZoneTreeSqlException.Error($"column {name} would shadow the rowid used in table {table.Name}");
+    foreach (var index in table.Indexes)
+    {
+      // Direct keys retain only their ordinal. Recover the alias from the
+      // definition so dumping and restoring the index preserves its meaning.
+      if (Names(index, name) || (index.Columns.Any(k => k.Ordinal == table.ColumnCount) &&
+          ((CreateIndexStatement)SqlParser.ParseOne(index.Sql)).Columns.Any(k => Mentions(k.Expression, name))))
+        throw ZoneTreeSqlException.Error($"column {name} would shadow the rowid used in index {index.Name}");
     }
   }
 

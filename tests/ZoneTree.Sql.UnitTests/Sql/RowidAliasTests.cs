@@ -39,6 +39,28 @@ public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT rowid,oid FROM u"), Is.EqualTo("7|8"));
   }
 
+  [TestCase("CREATE INDEX ix ON t(rowid+1)", "ADD COLUMN ROWID INTEGER DEFAULT 100")]
+  [TestCase("CREATE UNIQUE INDEX ix ON t(v) WHERE oid>1", "RENAME COLUMN x TO oid")]
+  [TestCase("CREATE INDEX ix ON t(_rowid_)", "ADD COLUMN _rowid_ TEXT")]
+  [TestCase("ALTER TABLE t ADD COLUMN g INTEGER AS (rowid+1)", "RENAME COLUMN x TO rowid")]
+  [TestCase("ALTER TABLE t ADD COLUMN y INTEGER CHECK(oid>0)", "ADD COLUMN oid INTEGER DEFAULT -1")]
+  public void AlterCannotRetargetStoredRowidReferences(string dependency, string change)
+  {
+    Exec($"CREATE TABLE t(v INTEGER,x INTEGER); INSERT INTO t VALUES(99,100),(409,100); {dependency}");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"ALTER TABLE t {change}"));
+    Assert.That(Query("SELECT v FROM t WHERE rowid+1=2"), Is.EqualTo("99"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void UnusedRowidNamesCanStillBeDeclared()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); CREATE INDEX ix ON t(oid+1); " +
+         "ALTER TABLE t ADD COLUMN rowid INTEGER; ALTER TABLE t RENAME COLUMN x TO _rowid_; " +
+         "ALTER TABLE t RENAME COLUMN id TO oid; INSERT INTO t VALUES(1,2,3)");
+    Assert.That(Query("SELECT oid,_rowid_,rowid FROM t WHERE oid+1=2"), Is.EqualTo("1|2|3"));
+  }
+
   [Test]
   public void WithoutRowidKeepsAnIntegerPrimaryKeyExplicit()
   {
