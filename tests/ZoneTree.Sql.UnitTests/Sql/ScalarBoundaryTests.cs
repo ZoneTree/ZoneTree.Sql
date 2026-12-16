@@ -87,6 +87,26 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ARealAlternativeCannotRoundAnExactDecimalComparison()
+  {
+    Exec("""
+        CREATE TABLE t(i INTEGER PRIMARY KEY,d DECIMAL,r REAL);
+        INSERT INTO t VALUES(9007199254740992,9007199254740993,0.0),
+                            (9007199254740993,9007199254740993,0.0),
+                            (9223372036854775807,9223372036854775807,NULL);
+        """);
+    Assert.That(Query("""
+        SELECT i=d,i IN (d,r),d IN (r,i),CASE i WHEN d THEN 1 WHEN r THEN 2 ELSE 0 END,
+               CASE d WHEN r THEN 2 WHEN i THEN 1 ELSE 0 END FROM t ORDER BY i
+        """), Is.EqualTo("0|0|0|0|0\n1|1|1|1|1\n1|1|1|1|1"));
+    Assert.That(Query("SELECT i FROM t WHERE i IN (CAST('9007199254740993' AS DECIMAL),0.0)"),
+        Is.EqualTo("9007199254740993"));
+    // A real comparison still widens the decimal. Converting the REAL to a
+    // single decimal key would lose valid matches at this magnitude.
+    Assert.That(Query("SELECT count(*) FROM t WHERE d IN (1,9007199254740992.0)"), Is.EqualTo("2"));
+  }
+
+  [Test]
   public void MixedNumericInSubqueriesKeepNullAndEmptySetSemantics()
   {
     Exec("CREATE TABLE c(i INTEGER PRIMARY KEY,r REAL); INSERT INTO c VALUES(9007199254740993,9007199254740992.0),(1,1.0),(2,NULL)");

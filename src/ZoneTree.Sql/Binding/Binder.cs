@@ -2723,12 +2723,15 @@ internal sealed class Binder
     }
     if (common == SqlType.Null)
       common = SqlType.Integer;
-    operand = EqualityOperand(operand, common);
+    var keepDecimals = NeedsExactDecimals(operand, values, common);
+    operand = EqualityOperand(operand, common, keepDecimals);
     for (var index = 0; index < values.Count; ++index)
     {
-      var element = EqualityOperand(values[index], common);
-      // Exact numeric literals can still use the column's multi-point seek.
+      var element = EqualityOperand(values[index], common, keepDecimals);
+      // One REAL can compare equal to several decimals, so it cannot
+      // become a single DECIMAL seek key.
       if (element.Type != operand.Type && element is BoundConstant literal &&
+          !(operand.Type == SqlType.Decimal && element.Type == SqlType.Real) &&
           Comparison.TryNumericKey(literal.Value, operand.Type, out var key))
         element = BoundExprs.Constant(key);
       values[index] = element;
@@ -2738,10 +2741,16 @@ internal sealed class Binder
         new BoundBinary { Op = combine, Left = matches, Right = nullableMiss, Type = SqlType.Boolean });
   }
 
-  // Equality can compare a typed INTEGER to a REAL without rounding the
-  // integer. Untyped parameters still take their context's type.
-  BoundExpr EqualityOperand(BoundExpr value, SqlType common) =>
-      common == SqlType.Real && value.Type == SqlType.Integer && value is not BoundParameter
+  // IN and simple CASE compare each alternative independently. Keep exact
+  // pairs exact even when another arm is REAL. An all-REAL list can still
+  // widen a decimal operand once and use the REAL set lookup.
+  static bool NeedsExactDecimals(BoundExpr operand, List<BoundExpr> alternatives, SqlType common) =>
+      common == SqlType.Real && operand is not BoundParameter &&
+      (operand.Type == SqlType.Integer || operand.Type == SqlType.Decimal &&
+          alternatives.Exists(static e => e.Type is SqlType.Integer or SqlType.Decimal));
+
+  BoundExpr EqualityOperand(BoundExpr value, SqlType common, bool keepDecimals = false) =>
+      common == SqlType.Real && (value.Type == SqlType.Integer || keepDecimals && value.Type == SqlType.Decimal) && value is not BoundParameter
           ? value : Coerce(value, common);
 
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
@@ -2796,9 +2805,10 @@ internal sealed class Binder
         for (var i = 0; i < whens.Count; ++i)
           whenCollations[i] = PickCollation(operand, whens[i]);
       }
-      operand = EqualityOperand(operand, compareType);
+      var keepDecimals = NeedsExactDecimals(operand, whens, compareType);
+      operand = EqualityOperand(operand, compareType, keepDecimals);
       for (var i = 0; i < whens.Count; ++i)
-        whens[i] = EqualityOperand(whens[i], compareType);
+        whens[i] = EqualityOperand(whens[i], compareType, keepDecimals);
     }
     for (var i = 0; i < thens.Count; ++i)
       thens[i] = Coerce(thens[i], type);

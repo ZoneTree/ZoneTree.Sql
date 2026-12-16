@@ -1277,6 +1277,8 @@ internal sealed class VInList : VExpr
 
   HashSet<long> longSet;
 
+  Vector[] listInputs;
+
   bool setHasNull;
 
   public VInList(VExpr operand, VExpr[] values, bool not, Collation collation, bool constantList)
@@ -1478,7 +1480,9 @@ internal sealed class VInList : VExpr
       }
       return o;
     }
-    var lists = new Vector[values.Length];
+    // Mixed exact and approximate values can require pairwise comparisons.
+    // Reuse the scratch slots across input batches, including one-row writes.
+    var lists = listInputs ??= new Vector[values.Length];
     var allConstant = v.IsConstant;
     for (var e = 0; e < values.Length; ++e)
     {
@@ -1522,6 +1526,7 @@ internal sealed class VInList : VExpr
       else
         o.I64[i] = not ? 1 : 0;
     }
+    Array.Clear(lists);
     return o;
   }
 }
