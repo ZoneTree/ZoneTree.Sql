@@ -939,10 +939,11 @@ internal sealed class DmlExecutor
     // A trigger can insert a row ahead of a live scan even if SET leaves all keys alone.
     // Finish selecting targets before any trigger runs, including across chunk boundaries.
     var materialize = plan.Materialize || hasTriggers;
-    // Refreshing one changed target can evaluate SET again, invalidating the
-    // batch vectors. Copy the whole batch first, reusing the list across batches.
-    List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = materialize || revisit ? [] : null;
-    var sets = new Vector[plan.Sets.Length];
+    // For a target that can change or disappear, evaluate ordinary SET
+    // expressions once, after refreshing it. FROM and subquery assignments
+    // still need the original statement snapshot.
+    var sets = revisit && plan.RefreshSets ? null : new Vector[plan.Sets.Length];
+    List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)> targets = materialize ? [] : null;
     plan.Source.Open(context);
     try
     {
@@ -953,19 +954,26 @@ internal sealed class DmlExecutor
         if (n == 0)
           continue;
         // Rows read before the first write are held: past a memory limit the statement fails cleanly.
-        if (materialize)
-          context.Memory?.Reserve(n * (64L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
-        if (revisit && !materialize)
-          targets.EnsureCapacity(n);
-        for (var i = 0; i < sets.Length; ++i)
-          sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
+        if (materialize && context.Memory != null)
+        {
+          var copies = sets == null ? 1 : 2;
+          context.Memory.Reserve(n * (copies * 32L * w.Codec.RowWidth + 48) +
+              copies * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
+        }
+        if (sets != null)
+          for (var i = 0; i < sets.Length; ++i)
+            sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
         for (var r = 0; r < n; ++r)
         {
           var old = new SqlValue[w.Codec.RowWidth];
           TableCodec.ReadRow(chunk, r, old);
-          var updated = (SqlValue[])old.Clone();
-          for (var i = 0; i < sets.Length; ++i)
-            updated[plan.Sets[i].Ordinal] = sets[i].Get(r);
+          SqlValue[] updated = null;
+          if (sets != null)
+          {
+            updated = (SqlValue[])old.Clone();
+            for (var i = 0; i < sets.Length; ++i)
+              updated[plan.Sets[i].Ordinal] = sets[i].Get(r);
+          }
           StoreKey key;
           byte[] value;
           if (chunk.RowKeys != null)
@@ -982,13 +990,7 @@ internal sealed class DmlExecutor
           if (targets != null)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit: false, cascadeKey: cascadeKey);
-        }
-        if (revisit && !materialize)
-        {
-          foreach (var target in targets)
-            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, triggers, revisit, replaced, cascadeKey);
-          targets.Clear();
+            ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced, cascadeKey);
         }
       }
     }
@@ -996,7 +998,7 @@ internal sealed class DmlExecutor
     {
       plan.Source.Close();
     }
-    if (materialize)
+    if (targets != null)
       foreach (var (key, value, old, updated) in targets)
         ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced, cascadeKey);
     return result;
@@ -1111,18 +1113,18 @@ internal sealed class DmlExecutor
     {
       if (!Refresh(plan, context, in key, ref value, old, out var changed))
         return;
-      if (changed)
+      if (updated == null)
       {
-        if (plan.RefreshSets)
-        {
-          ResetChunk(tableChunk);
-          PutRow(old, 0);
-          tableChunk.Count = 1;
-          foreach (var (ordinal, expression) in plan.Sets)
-            updated[ordinal] = expression.EvaluateRow(tableChunk, 0, context);
-        }
-        CopyUnassigned(plan, old, updated);
+        updated = row;
+        old.CopyTo(updated, 0);
+        ResetChunk(tableChunk);
+        PutRow(old, 0);
+        tableChunk.Count = 1;
+        foreach (var (ordinal, expression) in plan.Sets)
+          updated[ordinal] = expression.EvaluateRow(tableChunk, 0, context);
       }
+      else if (changed)
+        CopyUnassigned(plan, old, updated);
     }
     if (plan.ReplaceDefaults != null)
       ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context);

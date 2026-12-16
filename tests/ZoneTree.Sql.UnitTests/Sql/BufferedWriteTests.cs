@@ -6,6 +6,54 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
 {
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE); INSERT INTO t VALUES(1,10),(2,20);";
 
+  [TestCase(0)]
+  [TestCase(8192)]
+  public void VolatileSetRunsOnceForEachCurrentTarget(int bytes)
+  {
+    var seen = new List<long>();
+    Database.CreateFunction("observe", 1, Types.SqlType.Integer, args =>
+    {
+      seen.Add(args[0].Int64);
+      return Types.SqlValue.Integer(seen.Count);
+    }, deterministic: false);
+    Exec($"""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER, stamp INTEGER, payload BLOB);
+        INSERT INTO t VALUES(1,10,0,zeroblob({bytes})),(2,20,0,zeroblob({bytes})),(3,30,0,zeroblob({bytes}));
+        CREATE TRIGGER u AFTER UPDATE OF stamp ON t WHEN NEW.id=1 BEGIN
+          UPDATE t SET x=25 WHERE id=2;
+          DELETE FROM t WHERE id=3;
+        END;
+        """);
+    Assert.That(Exec("UPDATE t SET stamp=observe(x), x=x+1"), Is.EqualTo(2));
+    Assert.That(Query("SELECT id,x,stamp FROM t ORDER BY id"), Is.EqualTo("1|11|1\n2|26|2"));
+    Assert.That(seen, Is.EqualTo(new long[] { 10, 25 }));
+  }
+
+  [Test]
+  public void StreamingReplaceEvaluatesEachAssignmentOnceWithOutOfRowValues()
+  {
+    var calls = 0;
+    Database.CreateFunction("stamp", 0, Types.SqlType.Integer, _ => Types.SqlValue.Integer(++calls), deterministic: false);
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER, payload BLOB);
+        INSERT INTO t VALUES(1,10,zeroblob(8192)),(2,20,zeroblob(8192));
+        """);
+    Assert.That(Query("UPDATE OR REPLACE t SET x=stamp() RETURNING id,x,length(payload)"), Is.EqualTo("1|1|8192\n2|2|8192"));
+    Assert.That(calls, Is.EqualTo(2));
+  }
+
+  [Test]
+  public void TriggerRemovesInvalidInputBeforeItsAssignment()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER);
+        INSERT INTO t VALUES(1,-10),(2,-9223372036854775808);
+        CREATE TRIGGER u AFTER UPDATE ON t WHEN NEW.id=1 BEGIN DELETE FROM t WHERE id=2; END;
+        """);
+    Assert.That(Exec("UPDATE t SET x=abs(x)"), Is.EqualTo(1));
+    Assert.That(Query("SELECT id,x FROM t"), Is.EqualTo("1|10"));
+  }
+
   [Test]
   public void ReplaceDoesNotResurrectAQueuedRow()
   {
