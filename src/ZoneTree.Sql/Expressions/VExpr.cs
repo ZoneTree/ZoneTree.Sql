@@ -1527,10 +1527,10 @@ internal sealed class VLike : VExpr
       var escapeChar = -1;
       if (e != null)
       {
-        var es = e.Get(i).TextValue;
-        if (es.Length != 1)
+        var es = e.Get(i).Span;
+        if (System.Text.Rune.DecodeFromUtf8(es, out var rune, out var size) != System.Buffers.OperationStatus.Done || size != es.Length)
           throw ZoneTreeSqlException.Error("ESCAPE expression must be a single character");
-        escapeChar = es[0];
+        escapeChar = rune.Value;
       }
       if (matcher == null || cachedPattern != patternText || cachedEscape != escapeChar)
       {

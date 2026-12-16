@@ -50,4 +50,14 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL"));
     Assert.That(Query("SELECT log(2,65536),log(100),ln(1)"), Is.EqualTo("16|2|0"));
   }
+
+  [Test]
+  public void LikeEscapeConsumesOneUnicodeCharacterAndRequiresAFollowingLiteral()
+  {
+    Assert.That(Query("SELECT 'AB' LIKE 'A%b' ESCAPE 'b','ab' NOT LIKE 'ab' ESCAPE 'b','' LIKE '%' ESCAPE '%'"),
+        Is.EqualTo("0|1|0"));
+    Assert.That(Query("SELECT 'a%' LIKE 'a😀%' ESCAPE '😀','😀' LIKE '!😀' ESCAPE '!','a😀b😀c' LIKE '%😀_'"),
+        Is.EqualTo("1|1|1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT 'a' LIKE 'a' ESCAPE '😀b'"));
+  }
 }

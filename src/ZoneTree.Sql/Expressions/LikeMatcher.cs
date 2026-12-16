@@ -116,22 +116,18 @@ internal abstract class LikeMatcher
     {
       this.caseSensitive = caseSensitive;
       var list = new List<int>();
-      for (var i = 0; i < pattern.Length; ++i)
+      var escaped = false;
+      foreach (var rune in pattern.EnumerateRunes())
       {
-        int c = pattern[i];
-        if (char.IsHighSurrogate(pattern[i]) && i + 1 < pattern.Length)
+        var c = rune.Value;
+        if (escaped)
         {
-          c = char.ConvertToUtf32(pattern[i], pattern[i + 1]);
-          ++i;
-        }
-        if (c == escape && i + 1 < pattern.Length)
-        {
-          ++i;
-          c = pattern[i];
           list.Add(caseSensitive ? c : FoldCode(c));
-          continue;
+          escaped = false;
         }
-        if (c == '_')
+        else if (c == escape)
+          escaped = true;
+        else if (c == '_')
           list.Add(-1);
         else if (c == '%')
         {
@@ -141,49 +137,39 @@ internal abstract class LikeMatcher
         else
           list.Add(caseSensitive ? c : FoldCode(c));
       }
-      items = [.. list];
+      // A dangling ESCAPE never matches, even after a wildcard.
+      items = escaped ? null : [.. list];
     }
 
     static int FoldCode(int c) => c is >= 'A' and <= 'Z' ? c | 0x20 : c;
 
+    // Retry only the last %, advancing by one complete UTF-8 character.
+    // Keep byte positions rather than allocating a list of code points per row.
     public override bool IsMatch(ReadOnlySpan<byte> text)
     {
-      var codes = new List<int>(text.Length);
-      var s = text;
-      while (!s.IsEmpty)
-      {
-        System.Text.Rune.DecodeFromUtf8(s, out var rune, out var consumed);
-        codes.Add(caseSensitive ? rune.Value : FoldCode(rune.Value));
-        s = s[consumed..];
-      }
-      return Match(codes);
-    }
-
-    /// <summary>
-    /// Matches the items against the text's code points without recursion, which a pattern with many % would
-    /// take as deep as the text is long. On a mismatch the last % takes one more code point and the items after
-    /// it start again: an earlier % taking more never helps once a later one was reached, so the match is
-    /// linear in space and at most quadratic in time.
-    /// </summary>
-    bool Match(List<int> text)
-    {
+      if (items == null)
+        return false;
       int p = 0, t = 0, star = -1, starText = 0;
-      while (t < text.Count)
+      while (t < text.Length)
       {
         if (p < items.Length && items[p] == -2)
         {
           star = p++;
           starText = t;
+          continue;
         }
-        else if (p < items.Length && (items[p] == -1 || items[p] == text[t]))
+        Rune.DecodeFromUtf8(text[t..], out var rune, out var size);
+        if (p < items.Length && (items[p] == -1 || items[p] == (caseSensitive ? rune.Value : FoldCode(rune.Value))))
         {
           ++p;
-          ++t;
+          t += size;
         }
         else if (star >= 0)
         {
           p = star + 1;
-          t = ++starText;
+          Rune.DecodeFromUtf8(text[starText..], out _, out var skip);
+          starText += skip;
+          t = starText;
         }
         else
           return false;
