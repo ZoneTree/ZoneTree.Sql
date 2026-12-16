@@ -2968,7 +2968,9 @@ internal sealed class Binder
       for (var i = 0; i < arguments.Count; ++i)
       {
         var target = i < resolved.ArgumentTypes.Length ? resolved.ArgumentTypes[i] : SqlType.Null;
-        if (target != SqlType.Null)
+        if (i == 0 && resolved is { Registered: false, Name: "iif" })
+          arguments[i] = ToCondition(arguments[i]);
+        else if (target != SqlType.Null)
           arguments[i] = target == SqlType.Text ? ToText(arguments[i]) : Coerce(arguments[i], target);
       }
     }

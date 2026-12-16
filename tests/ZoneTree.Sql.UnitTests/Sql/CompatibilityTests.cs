@@ -164,6 +164,17 @@ public sealed class CompatibilityTests : SqlTestBase
   }
 
   [Test]
+  public void BuiltInIfUsesTheSameTestAsCaseWithoutRelaxingBooleanStorage()
+  {
+    Assert.That(Query("SELECT IF(2,1,0),IIF(-2,1,0),IF(0.5,1,0),IIF(0,1,0),IF(NULL,1,0)"), Is.EqualTo("1|1|1|0|0"));
+    Assert.That(Query("SELECT IF(?1,1,0), IIF(?1,1,0), CASE WHEN ?1 THEN 1 ELSE 0 END", 2L), Is.EqualTo("1|1|1"));
+    Exec("CREATE TABLE flags(x INTEGER, b BOOLEAN); INSERT INTO flags(x) VALUES(2),(0),(-3),(NULL)");
+    Assert.That(Query("SELECT IF(x,1,0),IIF(x,1,0),CASE WHEN x THEN 1 ELSE 0 END FROM flags ORDER BY rowid"),
+        Is.EqualTo("1|1|1\n0|0|0\n1|1|1\n0|0|0"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO flags(b) VALUES(2)"));
+  }
+
+  [Test]
   public void ConditionalFunctionsOnlyEvaluateSelectedRows()
   {
     var calls = 0;

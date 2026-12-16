@@ -126,7 +126,7 @@ when you want automatic row IDs.
 | `CHAR_LENGTH(x)`, `CHARACTER_LENGTH(x)` | Same as `LENGTH(x)`. Counts Unicode code points in text and bytes in blobs. |
 | `LCASE(x)`, `UCASE(x)` | Same ASCII case mapping as `LOWER(x)` and `UPPER(x)`. |
 | `NVL(x,y)` | Same as `IFNULL(x,y)`. Evaluates `y` only for rows where `x` is NULL. |
-| `IF(test,x,y)` | Same three arguments as `IIF(test,x,y)`. TRUE selects `x`. FALSE and NULL select `y`. |
+| `IF(test,x,y)` | Same as `IIF(test,x,y)` and `CASE WHEN test THEN x ELSE y END`. Nonzero numbers select `x`. Zero and NULL select `y`. |
 | `POWER(x,y)` | Existing spelling of `POW(x,y)`. |
 | `LEFT(text,n)`, `RIGHT(text,n)` | Take up to `n` code points from that end. A negative count drops that many from the opposite end. |
 | `REVERSE(text)` | Reverses Unicode code points. A combining mark counts separately from the character it modifies. |
