@@ -13,6 +13,9 @@ internal sealed record OutputColumn(string Name, SqlType Type, string Table = nu
 
   /// <summary>An IN subquery compares its operand with this result expression.</summary>
   public bool ExplicitCollation { get; init; }
+
+  // A column supplies a collation even when its declared ordering is BINARY.
+  public Collation? KeyCollation { get; init; }
 }
 
 internal sealed class SortKey
@@ -133,6 +136,8 @@ internal sealed class LogicalSetOperation : LogicalNode
   public LogicalNode Right { get; set; }
 
   public CompoundOperator Operator { get; set; }
+
+  public Collation[] KeyCollations { get; init; }
 
   public override IEnumerable<LogicalNode> Inputs => [Left, Right];
 }

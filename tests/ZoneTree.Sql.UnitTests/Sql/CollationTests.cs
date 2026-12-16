@@ -231,4 +231,22 @@ public sealed class CollationTests : SqlTestBase
                count(nullif(n,'A') COLLATE BINARY), count(nullif(n COLLATE BINARY,'A')) FROM c
         """), Is.EqualTo("1|0|0|1"));
   }
+
+  [Test]
+  public void CompoundComparisonsTakeTheFirstAvailableCollationAcrossAllTerms()
+  {
+    Exec("CREATE TABLE c(n TEXT COLLATE NOCASE, s TEXT); INSERT INTO c VALUES('a','A')");
+    Assert.That(Query("SELECT count(*) FROM (SELECT 'A' UNION SELECT n FROM c)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT 'A' INTERSECT SELECT n FROM c"), Is.EqualTo("A"));
+    Assert.That(Query("SELECT 'A' EXCEPT SELECT 'a' COLLATE NOCASE"), Is.Empty);
+    Assert.That(Query("SELECT 'A' INTERSECT SELECT 'a' INTERSECT SELECT 'a' COLLATE NOCASE"), Is.EqualTo("A"));
+    Assert.That(Query("SELECT 'A' INTERSECT SELECT 'a' UNION ALL SELECT 'X' COLLATE NOCASE"), Is.EqualTo("X"));
+    Assert.That(Query("SELECT 'Z' AS x UNION ALL SELECT 'a' COLLATE NOCASE ORDER BY x"), Is.EqualTo("a\nZ"));
+    Assert.That(Query("SELECT 'Z' AS x UNION ALL SELECT 'a' COLLATE NOCASE ORDER BY x COLLATE BINARY"), Is.EqualTo("Z\na"));
+    Assert.That(Query("SELECT x='a' FROM (SELECT 'A' AS x UNION ALL SELECT 'a' COLLATE NOCASE) ORDER BY 1"),
+        Is.EqualTo("0\n1"));
+    Assert.That(Query("SELECT count(*) FROM (SELECT s FROM c UNION SELECT 'a' COLLATE NOCASE)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT count(*) FROM (SELECT x FROM (SELECT 'A' x) UNION SELECT 'a' COLLATE NOCASE)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT count(*) FROM (SELECT 'A' COLLATE BINARY UNION SELECT n FROM c)"), Is.EqualTo("2"));
+  }
 }

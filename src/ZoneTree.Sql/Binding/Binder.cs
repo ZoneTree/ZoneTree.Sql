@@ -704,6 +704,7 @@ internal sealed class Binder
           --depth;
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
+          var keyCollations = CompoundCollations(left, right, compound.Operator != CompoundOperator.UnionAll);
           // Unify the column types.
           var columns = new List<OutputColumn>();
           var leftExprs = new List<BoundExpr>();
@@ -717,7 +718,11 @@ internal sealed class Binder
             if (t == SqlType.Null)
               t = lt == SqlType.Null ? rt : lt;
             needCast |= lt != t || rt != t;
-            columns.Add(left.Columns[i] with { Type = t });
+            columns.Add(left.Columns[i] with
+            {
+              Type = t,
+              KeyCollation = left.Columns[i].KeyCollation ?? right.Columns[i].KeyCollation,
+            });
             leftExprs.Add(CastColumn(i, lt, t));
             rightExprs.Add(CastColumn(i, rt, t));
           }
@@ -726,12 +731,33 @@ internal sealed class Binder
             left = new LogicalProject { Input = left, Expressions = leftExprs, Columns = columns };
             right = new LogicalProject { Input = right, Expressions = rightExprs, Columns = columns };
           }
-          return new LogicalSetOperation { Left = left, Right = right, Operator = compound.Operator, Columns = columns };
+          return new LogicalSetOperation
+          {
+            Left = left, Right = right, Operator = compound.Operator, Columns = columns, KeyCollations = keyCollations,
+          };
         }
       default:
         throw ZoneTreeSqlException.Error("unsupported query body");
     }
   }
+
+  // All terms of a compound SELECT compare each key with the first collation
+  // supplied anywhere in the chain. A derived table still exposes the left
+  // result's own collation. Share one array even across inserted type casts.
+  static Collation[] CompoundCollations(LogicalNode left, LogicalNode right, bool compare)
+  {
+    var keys = (left as LogicalSetOperation)?.KeyCollations ?? new Collation[left.Columns.Count];
+    // A trailing UNION ALL appends rows without comparing them. Its right
+    // side can supply an ordering key but cannot change earlier set sizes.
+    if (compare)
+      for (var i = 0; i < keys.Length; ++i)
+        keys[i] = left.Columns[i].KeyCollation ?? right.Columns[i].KeyCollation ?? Collation.Binary;
+    return keys;
+  }
+
+  static Collation? CompoundKey(BoundExpr value) =>
+      value is BoundColumn or BoundOuterColumn || value.ExplicitCollation || value.Collation != Collation.Binary
+          ? value.Collation : null;
 
   /// <summary>A plan whose columns are cast to the types of others, as a set operation's sides are.</summary>
   static LogicalNode CastColumns(LogicalNode plan, List<OutputColumn> columns)
@@ -804,7 +830,11 @@ internal sealed class Binder
           r[c] = Coerce(r[c], t);
       }
       var first = bound[0][c];
-      columns.Add(new OutputColumn("column" + (c + 1), t, Collation: first.Collation) { ExplicitCollation = first.ExplicitCollation });
+      columns.Add(new OutputColumn("column" + (c + 1), t, Collation: first.Collation)
+      {
+        ExplicitCollation = first.ExplicitCollation,
+        KeyCollation = CompoundKey(first),
+      });
     }
     return new LogicalValues { Rows = bound, Columns = columns };
   }
@@ -818,7 +848,8 @@ internal sealed class Binder
       if (index < 0)
         throw ZoneTreeSqlException.Error("ORDER BY term does not match any column in the result set");
       var col = plan.Columns[index];
-      BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = col.Collation };
+      var collation = col.KeyCollation ?? col.Collation;
+      BoundExpr e = new BoundColumn { Index = index, Type = col.Type, Name = col.Name, Collation = collation };
       if (term.Expression is CollateExpr ce)
         e.Collation = ParseCollation(ce.Collation);
       keys.Add(new SortKey { Expression = e, Descending = term.Descending, Nulls = term.Nulls });
@@ -892,6 +923,7 @@ internal sealed class Binder
   {
     public BoundExpr Expr;
     public bool Aliased;
+    public Collation? KeyCollation;
     public string Name;
     public string Table;
     public ColumnDef Source;
@@ -947,6 +979,7 @@ internal sealed class Binder
             items.Add(new SelectItem
             {
               Expr = value,
+              KeyCollation = value.Collation,
               Name = c.Name,
               Table = c.Table,
               Source = (value as BoundColumn)?.Source,
@@ -966,7 +999,11 @@ internal sealed class Binder
       // A result column gives a parameter no type: it takes a context's, or its value's, as in SQLite.
       var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregatesAndWindows));
       var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
-      items.Add(new SelectItem { Expr = e, Name = name, Aliased = rc.Alias != null, Source = (e as BoundColumn)?.Source });
+      items.Add(new SelectItem
+      {
+        Expr = e, Name = name, Aliased = rc.Alias != null, Source = (e as BoundColumn)?.Source,
+        KeyCollation = CompoundKey(e),
+      });
     }
 
     // ORDER BY terms: positions and aliases refer to the select list; anything else is an expression over FROM.
@@ -1114,6 +1151,7 @@ internal sealed class Binder
       projection.Columns.Add(new OutputColumn(item.Name, item.Expr.Type, item.Table, item.Source, item.Expr.Collation)
       {
         ExplicitCollation = item.Expr.ExplicitCollation,
+        KeyCollation = item.KeyCollation,
       });
     }
     var visibleCount = items.Count;

@@ -556,7 +556,7 @@ internal sealed partial class Planner
       case LogicalValues v:
         return new ValuesOp(v.Rows.Select(r => r.Select(Compile).ToArray()).ToArray(), v.Types);
       case LogicalSetOperation s:
-        return new SetOperationOp(BuildOperator(s.Left), BuildOperator(s.Right), s.Operator, s.Columns.Select(c => c.Collation).ToArray());
+        return new SetOperationOp(BuildOperator(s.Left), BuildOperator(s.Right), s.Operator, s.KeyCollations);
       case LogicalTrim t:
         return new TrimOp(BuildOperator(t.Input), t.Count);
       case LogicalCteRef c:
