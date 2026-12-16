@@ -110,4 +110,20 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN y " + definition));
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
   }
+
+  [TestCase("CREATE TABLE bad(x INTEGER DEFAULT(?1))")]
+  [TestCase("CREATE TABLE bad(x INTEGER CHECK(x>@limit))")]
+  [TestCase("CREATE TABLE bad(x INTEGER, y INTEGER AS(x+?))")]
+  [TestCase("ALTER TABLE src ADD COLUMN y INTEGER CHECK(y>?)")]
+  [TestCase("CREATE INDEX bad ON src(x) WHERE x>?")]
+  [TestCase("CREATE VIEW bad AS SELECT ? AS x")]
+  [TestCase("CREATE TRIGGER bad AFTER INSERT ON src BEGIN UPDATE src SET x=?1; END")]
+  public void PersistentDefinitionsCannotCaptureStatementParameters(string ddl)
+  {
+    Exec("CREATE TABLE src(x INTEGER)");
+    Assert.That(() => Exec(ddl), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("parameters prohibited"));
+    Assert.That(Query("SELECT name FROM sqlite_schema"), Is.EqualTo("src"));
+    Exec("INSERT INTO src VALUES(1)");
+    Assert.That(Query("SELECT * FROM src"), Is.EqualTo("1"));
+  }
 }

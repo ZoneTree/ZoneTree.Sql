@@ -197,10 +197,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     // A statement of a script numbers its parameters after the earlier statements': keep slots up to the largest.
     ParameterCount = count;
+    // Stored expressions run in future statements, outside this statement's parameter slots.
+    // CREATE TABLE AS stores only the output columns and rows of its source query.
+    if (count != 0 && kind == ZoneTreeSqlStatementKind.Ddl && syntax is not CreateTableStatement { AsSelect: not null })
+      throw ZoneTreeSqlException.Error(syntax is CreateIndexStatement
+          ? "parameters prohibited in index expressions"
+          : "parameters prohibited in stored schema definitions");
     if (hasLists)
     {
-      if (kind == ZoneTreeSqlStatementKind.Ddl)
-        throw ZoneTreeSqlException.Error("Collection parameters cannot be stored in schema definitions.");
       lists = new SqlList?[count];
       foreach (var p in syntax.ParameterSpan)
         if (p.IsList)
