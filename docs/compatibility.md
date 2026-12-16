@@ -20,6 +20,11 @@ value still fails. For a column declared as bare `NUMBER`, choose a
 Use a fresh destination and stop on the first error. Review the SQL first,
 since a dump can contain executable statements and shell commands.
 
+With foreign keys enabled, `DROP TABLE` on a parent applies the referencing
+tables' delete actions. **`ON DELETE CASCADE` can delete rows in tables
+outside the dump.** If the dump changes `PRAGMA foreign_keys`, place that
+change before `BEGIN` or after `COMMIT`.
+
 ```sh
 sqlite3 -readonly source.db .dump > source.sql
 ztsql --bail ./destination -f source.sql

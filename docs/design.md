@@ -124,7 +124,7 @@ Every key starts with a **storage id**, an integer element:
   out-of-row values (§3.1), and `TRUNCATE` gives a table new ones.
 
 Ids are never reused, so keys a dropped object leaves behind can never reach a new object. That is what makes
-a constant-time `DROP` safe (§5.8). DDL is serialized by metadata locks (§5.6), so the id counters in the
+a deferred purge after `DROP` safe (§5.8). DDL is serialized by metadata locks (§5.6), so the id counters in the
 database record never become hot keys.
 
 ### 2.3 Key codec
@@ -563,12 +563,16 @@ Deferred foreign keys keep a violation counter, checked at commit, as SQLite doe
 
 ### 5.8 Dropping and truncating
 
+- **Dropping a referenced parent** applies foreign key actions before removing the table when enforcement
+  is enabled. This requires a scan. `ON DELETE CASCADE` deletes matching child rows and can fire their
+  triggers. The parent's own `DELETE` triggers do not run. Rolling back the transaction restores both
+  the parent table and the affected child rows.
 - **`DROP TABLE` and `DROP INDEX`** delete the catalog record and add a pending-drop record for each storage
   id (a table's overflow storage id too, §3.1), all inside the DDL transaction. After the commit, nothing can reach those ids.
 - **The reaper** is a background task. It deletes a dropped id's keys in transactions of 16K keys, under
   `Snapshot` isolation: nobody else can reach those keys, so no conflict occurs. Then it removes the
-  pending-drop record. After a restart it resumes from the catalog. `DROP` therefore returns in constant time
-  (L4).
+  pending-drop record. After a restart it resumes from the catalog. Without a foreign key scan, the time
+  to return from `DROP` is independent of the number of stored rows (L4).
 - **`TRUNCATE` optimization:** an autocommit `DELETE FROM t` with no `WHERE`, `RETURNING`, `ORDER BY` or
   `LIMIT`, on a stored table without `DELETE` triggers and not named by an enforced foreign key, gives the
   table, its indexes and its out-of-row values new storage ids, and drops the old ones as above.
