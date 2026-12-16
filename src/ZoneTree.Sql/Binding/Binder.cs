@@ -387,9 +387,9 @@ internal sealed class Binder
     scope.Tables.Add((alias, start, scope.Columns.Count - start));
   }
 
-  BoundExpr ResolveColumn(Scope scope, string table, string name, bool? temporary = null, int depth = 0)
+  static ScopeColumn FindLocalColumn(Scope scope, string table, string name, bool? temporary, out bool ambiguous)
   {
-    SqlDepth.EnsureStack();
+    ambiguous = false;
     ScopeColumn found = null;
     foreach (var c in scope.Columns)
     {
@@ -407,10 +407,20 @@ internal sealed class Binder
             found = c;
           continue;
         }
-        throw ZoneTreeSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
+        ambiguous = true;
+        return null;
       }
       found ??= c;
     }
+    return found;
+  }
+
+  BoundExpr ResolveColumn(Scope scope, string table, string name, bool? temporary = null, int depth = 0)
+  {
+    SqlDepth.EnsureStack();
+    var found = FindLocalColumn(scope, table, name, temporary, out var ambiguous);
+    if (ambiguous)
+      throw ZoneTreeSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
     if (found != null)
     {
       if (OnColumn != null && resolving != null && found.Source != null && !found.Hidden && !found.Derived && currentView == null)
@@ -864,7 +874,7 @@ internal sealed class Binder
   {
     for (var k = 0; k < order.Terms.Count; ++k)
     {
-      if (order.Positions[k] != 0)
+      if (order.Positions[k] > 0)
         continue;
       var expr = order.Terms[k].Expression;
       if (expr is CollateExpr collate)
@@ -875,31 +885,31 @@ internal sealed class Binder
       {
         var name = expr is ColumnExpr c ? c.Column : Text(expr);
         for (var i = 0; i < items.Count; ++i)
-          if (string.Equals(name, items[i].Name, StringComparison.OrdinalIgnoreCase))
+          if ((expr is not ColumnExpr || items[i].Aliased) &&
+              string.Equals(name, items[i].Name, StringComparison.OrdinalIgnoreCase))
           {
             order.Positions[k] = i + 1;
             break;
           }
       }
-      if (order.Positions[k] != 0 || expr is not ColumnExpr column)
+      if (order.Positions[k] > 0 || expr is not ColumnExpr column)
         continue;
-      // A qualified name must refer to the projected source column, even
-      // when the result has an alias. Do not bind it in an enclosing query.
-      foreach (var source in scope.Columns)
-      {
-        if (!string.Equals(source.Name, column.Column, StringComparison.OrdinalIgnoreCase) ||
-            (column.Table == null ? source.MergedAway : !string.Equals(source.Table, column.Table, StringComparison.OrdinalIgnoreCase)) ||
-            (column.Schema != null && source.Temporary != CatalogSnapshot.IsTemporarySchema(column.Schema)))
-          continue;
-        var value = source.Read(column.Table != null);
-        for (var i = 0; i < items.Count; ++i)
-          if (ExprEquals(value, items[i].Expr))
-          {
-            order.Positions[k] = i + 1;
-            break;
-          }
-        break;
-      }
+      var source = FindLocalColumn(scope, column.Table, column.Column,
+          column.Schema == null ? null : CatalogSnapshot.IsTemporarySchema(column.Schema), out var ambiguous);
+      // A later SELECT may resolve an ambiguous name. Never fall back to
+      // the first output label when two inputs could have supplied it.
+      if (ambiguous)
+        order.Positions[k] = -1;
+      if (source == null)
+        continue;
+      var merged = column.Table == null ? source.Merged : null;
+      for (var i = 0; i < items.Count; ++i)
+        if (merged != null ? ExprEquals(merged, items[i].Expr)
+            : items[i].Expr is BoundColumn projected && projected.Index == source.Index && projected.Collation == source.Collation)
+        {
+          order.Positions[k] = i + 1;
+          break;
+        }
     }
   }
 
@@ -910,7 +920,7 @@ internal sealed class Binder
     {
       var term = order.Terms[i];
       var index = order.Positions[i] - 1;
-      if (index < 0)
+      if (order.Positions[i] == 0)
         index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
       if (index < 0)
         throw ZoneTreeSqlException.Error($"{OrdinalWord(i + 1)} ORDER BY term does not match any column in the result set");

@@ -611,4 +611,17 @@ public sealed class QuerySemanticsTests : SqlTestBase
   {
     Assert.That(() => Query($"SELECT 1 {middle} SELECT 2"), Throws.InstanceOf<ZoneTreeSqlException>().With.Message.Contains(message));
   }
+
+  [TestCase("a.x, b.x")]
+  [TestCase("a.x AS ax, b.x AS bx")]
+  public void CompoundOrderSkipsAmbiguousSourcesAndFindsALaterAlias(string projection)
+  {
+    Exec("CREATE TABLE a(x INTEGER); CREATE TABLE b(x INTEGER); INSERT INTO a VALUES(1); INSERT INTO b VALUES(3)");
+    var sql = $"SELECT {projection} FROM a,b UNION ALL SELECT 2,1";
+    Assert.That(Query(sql + " AS x ORDER BY x LIMIT 1"), Is.EqualTo("2|1"));
+    Assert.That(Query(sql + " AS x ORDER BY a.x LIMIT 1"), Is.EqualTo("1|3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query(sql + " ORDER BY x"));
+    Assert.That(Query("SELECT a.x AS x, b.x FROM a,b UNION ALL SELECT 2,1 AS x ORDER BY x LIMIT 1"),
+        Is.EqualTo("1|3"));
+  }
 }
