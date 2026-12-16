@@ -19,6 +19,8 @@ namespace ZoneTree.Sql.Execution;
 /// </remarks>
 internal sealed class ForeignKeyEnforcer
 {
+  const string CascadeUpdate = "cascade-update";
+
   readonly ZoneTreeSqlDatabase database;
 
   readonly CatalogSnapshot catalog;
@@ -177,12 +179,13 @@ internal sealed class ForeignKeyEnforcer
       }));
 
   /// <summary>Checks that a child row's parents exist.</summary>
-  public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null)
+  public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null, ForeignKeyDef cascadeKey = null)
   {
     foreach (var fk in child.ForeignKeys)
     {
-      // Generated child keys may change without appearing in SET.
-      var changed = previous == null;
+      // The parent changed in a cascade even when conversion or rounding
+      // leaves the stored child value unchanged. Always check that key.
+      var changed = previous == null || fk == cascadeKey;
       var hasNull = false;
       foreach (var c in fk.Columns)
       {
@@ -382,7 +385,7 @@ internal sealed class ForeignKeyEnforcer
           {
             var n = fk.Columns.Length;
             var sets = string.Join(", ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{n + i + 1}"));
-            RunDml(child, fk, "cascade-update", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}",
+            RunDml(child, fk, CascadeUpdate, () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}",
                 [.. oldKey, .. columns.Select(c => newRow[c])], context);
             break;
           }
@@ -482,7 +485,7 @@ internal sealed class ForeignKeyEnforcer
     {
       var result = plan switch
       {
-        UpdatePlan u => nested.Update(u, context),
+        UpdatePlan u => nested.Update(u, context, cascadeKey: kind == CascadeUpdate ? fk : null),
         DeletePlan d => nested.Delete(d, context),
         _ => throw new InvalidOperationException(),
       };

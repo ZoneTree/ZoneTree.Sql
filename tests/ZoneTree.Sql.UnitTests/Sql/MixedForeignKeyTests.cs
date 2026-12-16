@@ -49,4 +49,19 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Exec(Setup + "ON UPDATE CASCADE); INSERT INTO c VALUES('01'); UPDATE p SET id=2");
     Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("2"));
   }
+
+  [TestCase("TEXT", "INTEGER", "'1'", "'01'")]
+  [TestCase("DECIMAL(10,3)", "DECIMAL(10,2)", "1", "1.001")]
+  public void CascadeCannotLeaveTheOldKeyAfterChildConversion(string parent, string child, string original, string next)
+  {
+    Exec($"CREATE TABLE p(k {parent} PRIMARY KEY); CREATE TABLE c(k {child} REFERENCES p(k) ON UPDATE CASCADE); " +
+         $"INSERT INTO p VALUES({original}); INSERT INTO c VALUES(1)");
+    var update = $"UPDATE p SET k={next}";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(update)).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+    Exec("BEGIN; PRAGMA defer_foreign_keys=ON; " + update);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec($"INSERT INTO p VALUES({original}); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 }

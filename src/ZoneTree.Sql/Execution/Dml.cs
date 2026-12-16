@@ -892,7 +892,7 @@ internal sealed class DmlExecutor
       new(Triggers(context, plan.Table, TriggerTime.Before, TriggerEvent.Update, plan.Action, plan.Assignments),
           Triggers(context, plan.Table, TriggerTime.After, TriggerEvent.Update, plan.Action, plan.Assignments));
 
-  public DmlResult Update(UpdatePlan plan, ExecContext context, DmlResult result = null)
+  public DmlResult Update(UpdatePlan plan, ExecContext context, DmlResult result = null, ForeignKeyDef cascadeKey = null)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -953,12 +953,12 @@ internal sealed class DmlExecutor
           if (targets != null)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit: false);
+            ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit: false, cascadeKey: cascadeKey);
         }
         if (revisit && !materialize)
         {
           foreach (var target in targets)
-            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, triggers, revisit, replaced);
+            ApplyUpdate(plan, context, target.Key, target.Value, target.Old, target.New, result, triggers, revisit, replaced, cascadeKey);
           targets.Clear();
         }
       }
@@ -969,7 +969,7 @@ internal sealed class DmlExecutor
     }
     if (materialize)
       foreach (var (key, value, old, updated) in targets)
-        ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced);
+        ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced, cascadeKey);
     return result;
   }
 
@@ -1068,7 +1068,7 @@ internal sealed class DmlExecutor
   }
 
   void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result,
-      RowTriggers triggers, bool revisit, Action<SqlValue[], SqlValue[]> replaced = null)
+      RowTriggers triggers, bool revisit, Action<SqlValue[], SqlValue[]> replaced = null, ForeignKeyDef cascadeKey = null)
   {
     var table = plan.Table;
     if (revisit)
@@ -1139,7 +1139,7 @@ internal sealed class DmlExecutor
     }
     ++result.Changes;
     if (keys != null && table.ForeignKeys.Count > 0)
-      keys.CheckParents(table, updated, context, old);
+      keys.CheckParents(table, updated, context, old, cascadeKey);
     if (keys != null && keys.Referencing(table).Count > 0)
       keys.ParentChanged(table, old, updated, context);
     ReturnRow(plan.Returning, result, updated, context);
