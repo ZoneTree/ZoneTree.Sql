@@ -354,7 +354,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     set => Connection = (ZoneTreeSqlConnection)value;
   }
 
-  /// <summary>The parameters, bound by name or, without one, by position.</summary>
+  /// <summary>The parameters, bound by name or, without one, by position. Omitted scalar parameters are NULL.</summary>
   public new ZoneTreeSqlParameterCollection Parameters => parameters;
 
   /// <inheritdoc/>
@@ -450,8 +450,10 @@ public sealed class ZoneTreeSqlCommand : DbCommand
     var items = parameters.Items;
     if (statement.ParameterCount == 0)
       return;
+    // Reset preserves native bindings. A command's collection can change
+    // between executions, and each statement can use a different subset.
+    statement.ClearBindings();
     var positional = 0;
-    var bound = 0;
     foreach (var p in items)
     {
       var name = p.ParameterName;
@@ -469,9 +471,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
       if (index > statement.ParameterCount)
         continue;
       p.Bind(statement, index);
-      ++bound;
     }
-    _ = bound;
   }
 
   /// <summary>
