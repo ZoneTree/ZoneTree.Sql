@@ -30,6 +30,29 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
   const string Parent = "CREATE TABLE p(id INTEGER PRIMARY KEY); " +
       "CREATE TABLE c(pid INTEGER REFERENCES p(id)); INSERT INTO p VALUES(1); BEGIN ISOLATION LEVEL SNAPSHOT";
 
+  [TestCase("DELETE FROM p")]
+  [TestCase("UPDATE p SET id=2")]
+  [TestCase("CREATE TEMP TABLE copy AS SELECT pid FROM c WHERE pid=1")]
+  [TestCase("INSERT INTO source VALUES(1)")]
+  [TestCase("INSERT INTO guarded VALUES(1)")]
+  public void NestedReadsCannotUseAnIndexNewerThanTheSnapshot(string statement)
+  {
+    Exec("CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid INTEGER REFERENCES p); " +
+         "INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); " +
+         "CREATE TABLE source(k INTEGER); CREATE TABLE guarded(k INTEGER); CREATE TABLE log(k INTEGER); " +
+         "CREATE TRIGGER record AFTER INSERT ON source BEGIN INSERT INTO log SELECT pid FROM c WHERE pid=1; END; " +
+         "CREATE TRIGGER check_row AFTER INSERT ON guarded WHEN EXISTS(SELECT 1 FROM c WHERE pid=1) " +
+         "BEGIN INSERT INTO log VALUES(1); END; BEGIN ISOLATION LEVEL SNAPSHOT");
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    using var other = Database.OpenSession();
+    other.Execute("CREATE INDEX ix ON c(pid)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(statement)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Exec("COMMIT");
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM source UNION ALL SELECT * FROM guarded"), Is.Empty);
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("INSERT INTO c VALUES(1)", "DELETE FROM p")]
   [TestCase("DELETE FROM p", "INSERT INTO c VALUES(1)")]
   [TestCase("DROP TABLE p", "INSERT INTO c VALUES(1)")]

@@ -860,11 +860,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   // Bind once before the destination can shadow the source. Only the resulting schema
   // and rows survive the statement, so these values and lists stay local to execution.
-  internal QueryPlan PlanCreateSource(SelectQuery query, out SqlValue[] values, out SqlList?[] collections)
+  internal QueryPlan PlanCreateSource(SelectQuery query, Transaction tx, out SqlValue[] values, out SqlList?[] collections)
   {
     var catalog = session.Catalog;
     var binder = new Binder(catalog, Sql, ParameterHints(), session.CaseSensitiveLike);
     var source = binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
+    binder.RequireVisibleTables(tx.SnapshotTimestamp);
     values = ConvertParameters(source.ParameterTypes);
     collections = lists;
     return (QueryPlan)new Planner(session.Database, catalog).Build(source, lists);

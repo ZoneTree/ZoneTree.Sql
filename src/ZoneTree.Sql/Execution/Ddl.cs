@@ -190,7 +190,7 @@ internal sealed class DdlExecutor
     SqlList?[] lists = null;
     if (s.AsSelect != null)
     {
-      source = command.PlanCreateSource(s.AsSelect, out parameters, out lists);
+      source = command.PlanCreateSource(s.AsSelect, tx, out parameters, out lists);
       table = CreateTableAs(s, source);
     }
     else

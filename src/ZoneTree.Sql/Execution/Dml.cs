@@ -238,6 +238,7 @@ internal sealed class DmlExecutor
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table, trigger.Event);
       var predicate = binder.BindStandaloneOuter(trigger.When);
+      binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
       program.WhenHasSubquery = Binding.BoundExprs.Any(predicate, static e => e is Binding.BoundSubquery);
       program.When = planner.Compile(predicate);
     }
@@ -247,6 +248,7 @@ internal sealed class DmlExecutor
       binder.UseTriggerScope(table, trigger.Event);
       // Only unqualified steps inherit the caller's policy. Never mutate the shared trigger syntax.
       var bound = binder.Bind(step);
+      binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
       if (action != ConflictAction.Default)
       {
         if (bound is Binding.BoundInsert { Action: ConflictAction.Default } insert)

@@ -145,6 +145,15 @@ internal sealed class Binder
   readonly HashSet<TableDef> tables = [];
   TableDef returningTarget;
 
+  // Nested plans bypass the outer statement's schema check. A newer index
+  // can appear empty when read through the enclosing transaction's snapshot.
+  public void RequireVisibleTables(long snapshotTimestamp)
+  {
+    foreach (var table in tables)
+      if (table.Version > snapshotTimestamp)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {table.Name} changed after the transaction began");
+  }
+
   sealed class CteScope(WithClause with, Scope outer)
       : Dictionary<string, (CommonTableExpression Source, CteDefinition Definition)>(with.Tables.Count, StringComparer.OrdinalIgnoreCase)
   {
