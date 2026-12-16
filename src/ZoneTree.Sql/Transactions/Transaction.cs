@@ -121,10 +121,14 @@ internal sealed class Transaction : IDisposable
 
   public void MarkWritten(Catalog.TableDef table) => (WrittenTables ??= []).Add(table);
 
-  // Snapshot reads normally allow phantoms. A schema validation scan must
-  // still cover every row that will be visible when the new schema commits.
+  HashSet<int> protectedTables;
+
+  // Schema validation and referential actions cannot allow phantoms even
+  // under snapshot isolation. Record a scanned table only once per transaction.
   public void ProtectTable(Catalog.TableDef table)
   {
+    if (!(protectedTables ??= []).Add(table.StorageId))
+      return;
     var prefix = new KeyBuilder();
     prefix.WriteInt64(table.StorageId);
     var lower = prefix.ToKey();

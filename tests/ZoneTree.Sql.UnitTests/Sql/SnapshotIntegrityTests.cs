@@ -26,4 +26,43 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
     Assert.That(Query("SELECT * FROM t WHERE k=20"), Is.EqualTo("2|20"));
     Assert.That(Query("PRAGMA index_list(t)"), Is.Empty);
   }
+
+  const string Parent = "CREATE TABLE p(id INTEGER PRIMARY KEY); " +
+      "CREATE TABLE c(pid INTEGER REFERENCES p(id)); INSERT INTO p VALUES(1); BEGIN ISOLATION LEVEL SNAPSHOT";
+
+  [TestCase("INSERT INTO c VALUES(1)", "DELETE FROM p")]
+  [TestCase("DELETE FROM p", "INSERT INTO c VALUES(1)")]
+  [TestCase("DROP TABLE p", "INSERT INTO c VALUES(1)")]
+  public void SnapshotCannotCommitAnOrphan(string first, string concurrent)
+  {
+    Exec(Parent);
+    using var other = Database.OpenSession();
+    Exec(first);
+    other.Execute(concurrent);
+    var ex = Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
+    Assert.That(ex.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void UnrelatedParentRowDoesNotConflictWithRowidCheck()
+  {
+    Exec(Parent);
+    using var other = Database.OpenSession();
+    Exec("INSERT INTO c VALUES(1)");
+    other.Execute("INSERT INTO p VALUES(2)");
+    Exec("COMMIT");
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void SnapshotAlsoProtectsUniqueParentKeys()
+  {
+    Exec("CREATE TABLE p(x TEXT UNIQUE); CREATE TABLE c(x TEXT REFERENCES p(x)); " +
+         "INSERT INTO p VALUES('x'); BEGIN ISOLATION LEVEL SNAPSHOT; INSERT INTO c VALUES('x')");
+    using var other = Database.OpenSession();
+    other.Execute("DELETE FROM p");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 }

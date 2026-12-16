@@ -2,6 +2,7 @@ using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -92,6 +93,8 @@ internal sealed class ForeignKeyEnforcer
         return $"{name} = ?{i + 1}";
       }));
 
+  KeyBuilder parentKey;
+
   /// <summary>Checks that a child row's parents exist.</summary>
   public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null)
   {
@@ -114,17 +117,30 @@ internal sealed class ForeignKeyEnforcer
       var (parent, columns) = ParentKey(child, fk);
       if (parent == child && ReferencesSelf(row, fk, parent, columns))
         continue;
-      var (plan, count) = Plan(child, fk, "parent", () =>
-          $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
-          string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
-      var args = new SqlValue[count];
+      var tx = context.Transaction;
+      var args = new SqlValue[columns.Length];
       for (var i = 0; i < fk.Columns.Length; ++i)
         args[i] = row[fk.Columns[i]];
-      if (Exists((QueryPlan)plan, args, context))
-        continue;
+      if (tx.SnapshotIsolation && columns.Length == 1 && columns[0] == parent.RowidColumn && args[0].Type == SqlType.Integer)
+      {
+        // Protect just the referenced row, including against a concurrent DELETE.
+        var key = TableCodec.RowidKey(parentKey ??= new(), parent.StorageId, args[0].Int64);
+        if (tx.TryGetForUpdate(in key, out _))
+          continue;
+      }
+      else
+      {
+        if (tx.SnapshotIsolation)
+          tx.ProtectTable(parent);
+        var (plan, _) = Plan(child, fk, "parent", () =>
+            $"SELECT 1 FROM {Quote(parent.Name)} WHERE " +
+            string.Join(" AND ", columns.Select((c, i) => $"{Quote(parent.Columns[c].Name)} = ?{i + 1}")) + " LIMIT 1", context);
+        if (Exists((QueryPlan)plan, args, context))
+          continue;
+      }
       if (IsDeferred(fk, context))
       {
-        context.Session.DeferKey(child, fk, fk.Columns.Select(c => row[c]).ToArray());
+        context.Session.DeferKey(child, fk, args);
         continue;
       }
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
@@ -292,6 +308,8 @@ internal sealed class ForeignKeyEnforcer
       var compare = newRow ?? (action == ForeignKeyAction.NoAction ? replacement : null);
       if (!LosesKey(parent, columns, oldRow, compare))
         continue;
+      if (context.Transaction.SnapshotIsolation)
+        context.Transaction.ProtectTable(child);
       var oldKey = new SqlValue[columns.Length];
       for (var i = 0; i < columns.Length; ++i)
         oldKey[i] = oldRow[columns[i]];
