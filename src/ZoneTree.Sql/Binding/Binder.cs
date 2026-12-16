@@ -2177,7 +2177,7 @@ internal sealed class Binder
     return e;
   }
 
-  /// <summary>Binds a comparison: both operands take a common type, and the result is BOOLEAN.</summary>
+  /// <summary>Binds a comparison without rounding an integer to the precision of a REAL.</summary>
   BoundExpr Compare(BinaryOp op, BoundExpr left, BoundExpr right)
   {
     left = Settle(left, context: true);
@@ -2188,8 +2188,36 @@ internal sealed class Binder
       return MismatchedComparison(op, right, left, -flipped);
     var type = ComparisonType(left, right);
     var collation = PickCollation(left, right);
-    left = Coerce(left, type);
-    right = Coerce(right, type);
+    var leftType = type;
+    var rightType = type;
+    if ((left.Type, right.Type) is (SqlType.Integer, SqlType.Real) or (SqlType.Real, SqlType.Integer))
+    {
+      var real = left.Type == SqlType.Real ? left : right;
+      var integer = left.Type == SqlType.Integer ? left : right;
+      // A REAL context still types an untyped parameter. For typed operands,
+      // use same-type seeks and kernels only when conversion is exact.
+      if (integer is not BoundParameter || real is BoundParameter)
+      {
+        if (real is BoundConstant { Value.IsNull: false } r &&
+            r.Value.Double is >= long.MinValue and < 9223372036854775808.0 &&
+            Math.Truncate(r.Value.Double) == r.Value.Double)
+        {
+          var bound = BoundExprs.Constant(SqlValue.Integer((long)r.Value.Double));
+          if (left.Type == SqlType.Real)
+            left = bound;
+          else
+            right = bound;
+          leftType = rightType = SqlType.Integer;
+        }
+        else if (integer is not BoundConstant i || !i.Value.IsNull && Comparison.IntegerReal(i.Value.Int64, i.Value.Int64) != 0)
+        {
+          leftType = left.Type;
+          rightType = right.Type;
+        }
+      }
+    }
+    left = Coerce(left, leftType);
+    right = Coerce(right, rightType);
     return Fold(new BoundBinary { Op = op, Left = left, Right = right, Type = SqlType.Boolean, Collation = collation });
   }
 

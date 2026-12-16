@@ -17,6 +17,10 @@ internal static class Comparison
     var tb = b.Type;
     if (ta != tb)
     {
+      if (ta == SqlType.Integer && tb == SqlType.Real)
+        return IntegerReal(a.Int64, b.Double);
+      if (ta == SqlType.Real && tb == SqlType.Integer)
+        return -IntegerReal(b.Int64, a.Double);
       var common = Conversions.CommonNumericType(ta, tb);
       if (common == SqlType.Integer)
         return a.Int64.CompareTo(b.Int64);
@@ -40,6 +44,18 @@ internal static class Comparison
       default:
         return ta == SqlType.Text ? CompareText(a.Span, b.Span, collation) : a.Span.SequenceCompareTo(b.Span);
     }
+  }
+
+  // Compare whole parts before converting the integer. Above 2^53 a REAL
+  // has no fractional bits, but rounding the integer can erase a difference.
+  public static int IntegerReal(long integer, double real)
+  {
+    if (real >= 9223372036854775808.0)
+      return -1;
+    if (real < long.MinValue || double.IsNaN(real))
+      return 1;
+    var order = integer.CompareTo((long)real);
+    return order != 0 ? order : ((double)integer).CompareTo(real);
   }
 
   static int Rank(SqlType t) => t switch

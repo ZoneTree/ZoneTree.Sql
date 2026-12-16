@@ -60,4 +60,26 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("1|1|1"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT 'a' LIKE 'a' ESCAPE '😀b'"));
   }
+
+  [Test]
+  public void MixedNumericComparisonsKeepEveryIntegerBit()
+  {
+    Exec("CREATE TABLE t(i INTEGER PRIMARY KEY,r REAL); INSERT INTO t VALUES(9007199254740993,9007199254740992.0),(9223372036854775807,9223372036854775808.0),(-9007199254740993,-9007199254740992.0),(0,0.5),(1,NULL)");
+    Assert.That(Query("SELECT i=r,i<r,r<i,r IS i FROM t ORDER BY i"),
+        Is.EqualTo("0|1|0|0\n0|1|0|0\nNULL|NULL|NULL|0\n0|0|1|0\n0|1|0|0"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE i<9223372036854775807.0"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE i=?1", 9007199254740992.0), Is.EqualTo("0"));
+    Assert.That(Query("SELECT 9007199254740993=9007199254740992.0,?1<?2,?2>?1", long.MaxValue, (double)long.MaxValue),
+        Is.EqualTo("0|1|1"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE r=9007199254740993"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void RealJoinKeysMatchOnlyExactlyRepresentableIntegers()
+  {
+    Exec("CREATE TABLE a(i INTEGER); CREATE TABLE b(r REAL); INSERT INTO a VALUES(9007199254740993),(9007199254740992),(NULL); INSERT INTO b VALUES(9007199254740992.0),(NULL)");
+    Assert.That(Query("SELECT i FROM a JOIN b ON i=r"), Is.EqualTo("9007199254740992"));
+    Assert.That(Query("SELECT count(*) FROM b JOIN a ON r=i"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT COUNT(*),COUNT(r) FROM a LEFT JOIN b ON i=r"), Is.EqualTo("3|1"));
+  }
 }

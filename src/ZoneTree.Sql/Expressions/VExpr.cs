@@ -608,7 +608,28 @@ internal sealed class VInt64Compare<TOp> : VExpr where TOp : struct, ICompareOp
   }
 }
 
-/// <summary>Compares any two vectors of one type, with a collation for text.</summary>
+/// <summary>Only exactly representable integers can match a REAL hash key.</summary>
+internal sealed class VExactRealKey(VExpr operand) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    var values = operand.Evaluate(input, context);
+    var output = values.IsConstant ? ConstantResult() : Result(input.Count);
+    var count = values.IsConstant ? 1 : input.Count;
+    for (var i = 0; i < count; ++i)
+    {
+      var n = values.I64[i];
+      var d = (double)n;
+      if (values.IsNull(i) || d >= 9223372036854775808.0 || (long)d != n)
+        output.SetNull(i);
+      else
+        output.F64[i] = d;
+    }
+    return output;
+  }
+}
+
+/// <summary>Compares compatible vectors, with a collation for text.</summary>
 internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareOp
 {
   readonly VExpr left;
@@ -657,10 +678,10 @@ internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareO
       switch (physical)
       {
         case PhysicalType.Int64:
-          c = l.I64[li].CompareTo(r.I64[ri]);
+          c = r.Type == SqlType.Real ? Comparison.IntegerReal(l.I64[li], r.F64[ri]) : l.I64[li].CompareTo(r.I64[ri]);
           break;
         case PhysicalType.Double:
-          c = l.F64[li].CompareTo(r.F64[ri]);
+          c = r.Type == SqlType.Integer ? -Comparison.IntegerReal(r.I64[ri], l.F64[li]) : l.F64[li].CompareTo(r.F64[ri]);
           break;
         case PhysicalType.Decimal:
           c = l.Dec[li].CompareTo(r.Dec[ri]);

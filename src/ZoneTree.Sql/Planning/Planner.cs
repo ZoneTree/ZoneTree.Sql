@@ -1102,6 +1102,8 @@ internal sealed partial class Planner
       {
         case BoundBinary b when b.Op is BinaryOp.Equal or BinaryOp.Less or BinaryOp.LessOrEqual or BinaryOp.Greater or BinaryOp.GreaterOrEqual or BinaryOp.Is:
           {
+            if (b.Left.Type != b.Right.Type)
+              break;
             if (IsSeekValue(b.Right) && KeyTerm(scan, b.Left, keys) is { } left)
               result.Add(new Sargable { Conjunct = c, Column = left, Op = b.Op, Value = b.Right, Collation = b.Collation, IsNull = b.Op == BinaryOp.Is && IsNullConstant(b.Right) });
             else if (IsSeekValue(b.Left) && KeyTerm(scan, b.Right, keys) is { } right)
@@ -1608,11 +1610,11 @@ internal sealed partial class Planner
       }
       var residualExpr = residual.Count == 0 ? null : residual.Aggregate(BoundExprs.And);
       if (swap)
-        current = new HashJoinOp(right, current, rightKeys.Select(Compile).ToArray(), leftKeys.Select(Compile).ToArray(), [.. collations],
+        current = new HashJoinOp(right, current, CompileJoinKeys(rightKeys, leftKeys), CompileJoinKeys(leftKeys, rightKeys), [.. collations],
             residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
       else
         current = leftKeys.Count > 0
-            ? new HashJoinOp(current, right, leftKeys.Select(Compile).ToArray(), rightKeys.Select(Compile).ToArray(), [.. collations],
+            ? new HashJoinOp(current, right, CompileJoinKeys(leftKeys, rightKeys), CompileJoinKeys(rightKeys, leftKeys), [.. collations],
                 residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
             {
               // Re-opened for each outer row of a correlated subquery, it builds once.
@@ -1790,6 +1792,18 @@ internal sealed partial class Planner
     return true;
   }
 
+  VExpr[] CompileJoinKeys(List<BoundExpr> keys, List<BoundExpr> opposite)
+  {
+    var result = new VExpr[keys.Count];
+    for (var i = 0; i < result.Length; ++i)
+    {
+      var key = Compile(keys[i]);
+      result[i] = key.Type == SqlType.Integer && opposite[i].Type == SqlType.Real
+          ? new VExactRealKey(key) { Type = SqlType.Real } : key;
+    }
+    return result;
+  }
+
   /// <summary>An equality between the joined relations and rel: a hash key, not a residual.</summary>
   static bool IsKeyPair(BoundExpr e, Relation rel) =>
       e is BoundBinary { Op: BinaryOp.Equal } b && SideOf(b.Left, rel) + SideOf(b.Right, rel) == 3;
@@ -1906,8 +1920,8 @@ internal sealed partial class Planner
     if (leftKeys.Count > 0)
     {
       op = new HashJoinOp(left, right,
-          leftKeys.Select(Compile).ToArray(),
-          rightKeys.Select(Compile).ToArray(),
+          CompileJoinKeys(leftKeys, rightKeys),
+          CompileJoinKeys(rightKeys, leftKeys),
           [.. collations],
           residualExpr == null ? null : Compile(residualExpr),
           kind, projection);

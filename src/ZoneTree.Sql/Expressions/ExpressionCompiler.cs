@@ -170,7 +170,7 @@ internal sealed class ExpressionCompiler
     // Comparisons.
     var operandType = b.Left.Type == SqlType.Null ? b.Right.Type : b.Left.Type;
     var nullSafe = b.Op is BinaryOp.Is or BinaryOp.IsNot;
-    if (!nullSafe && operandType.Physical() == PhysicalType.Int64)
+    if (!nullSafe && operandType.Physical() == PhysicalType.Int64 && b.Right.Type != SqlType.Real)
     {
       return b.Op switch
       {
