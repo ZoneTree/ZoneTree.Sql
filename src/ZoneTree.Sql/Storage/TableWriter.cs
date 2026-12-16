@@ -335,7 +335,8 @@ internal sealed class TableWriter
           case ConflictAction.Replace:
             if (action == ConflictAction.Default && !CheckBeforeReplace(tx, row, 0))
               return false;
-            DeleteExisting(tx, in rowKey, current, row, replaced);
+            if (DeleteExisting(tx, in rowKey, current, row, replaced))
+              CheckAfterReplace(tx, in rowKey, row, -1, action);
             // The deletion reused the key builder: rebuild the row key's bytes.
             Codec.WriteRowKey(keys, row);
             suffix = keys.Span[prefix..];
@@ -378,8 +379,8 @@ internal sealed class TableWriter
             if (action == ConflictAction.Default && !CheckBeforeReplace(tx, row, i + 1))
               return false;
             var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
-            if (tx.TryGet(in otherKey, out var otherValue))
-              DeleteExisting(tx, in otherKey, otherValue, row, replaced);
+            if (tx.TryGet(in otherKey, out var otherValue) && DeleteExisting(tx, in otherKey, otherValue, row, replaced))
+              CheckAfterReplace(tx, in rowKey, row, i, action);
             Codec.WriteRowKey(keys, row);
             suffix = keys.Span[prefix..];
             break;
@@ -454,13 +455,33 @@ internal sealed class TableWriter
     return true;
   }
 
-  void DeleteExisting(Transaction tx, in StoreKey key, byte[] value, SqlValue[] incoming, Action<SqlValue[], SqlValue[]> replaced)
+  // A cascade can fire a trigger that takes a key already checked by the
+  // outer statement. Abort that statement rather than overwriting the new row.
+  void CheckAfterReplace(Transaction tx, in StoreKey rowKey, SqlValue[] row, int through, ConflictAction action)
+  {
+    if (tx.TryGetForInsert(in rowKey, out _))
+      throw PrimaryKeyViolation(ConflictAction.Abort);
+    for (var i = 0; i < Table.Indexes.Count; ++i)
+    {
+      var index = Table.Indexes[i];
+      if (i > through && (action == ConflictAction.Replace || index.UniqueAction == ConflictAction.Replace))
+        continue;
+      if (ChecksUnique(index, row) && tx.TryGetForInsert(Codec.UniqueLookupKey(index, row), out _))
+        throw UniqueViolation(index, ConflictAction.Abort);
+    }
+  }
+
+  bool DeleteExisting(Transaction tx, in StoreKey key, byte[] value, SqlValue[] incoming, Action<SqlValue[], SqlValue[]> replaced)
   {
     Array.Clear(existing);
     // A referencing table can use a value outside the indexes.
     Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: replaced == null);
     Delete(tx, in key, value, existing);
-    replaced?.Invoke(existing, incoming);
+    if (replaced == null)
+      return false;
+    var version = tx.WriteVersion;
+    replaced(existing, incoming);
+    return tx.WriteVersion != version;
   }
 
   /// <summary>
