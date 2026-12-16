@@ -283,6 +283,7 @@ internal sealed class DmlExecutor
       active.Add(trigger);
       context.PushOuter(row, 0);
       var execution = context.ExecutionId;
+      var lastRowid = context.Session.LastInsertRowid;
       try
       {
         if (program.When != null)
@@ -306,6 +307,7 @@ internal sealed class DmlExecutor
         --context.TriggerDepth;
         context.PopOuter();
         context.ExecutionId = execution;
+        context.Session.LastInsertRowid = lastRowid;
         active.Remove(trigger);
       }
     }
@@ -740,10 +742,11 @@ internal sealed class DmlExecutor
     if (table.ForeignKeys.Count > 0)
       Keys(context, table)?.CheckParents(table, values, context);
     ++result.Changes;
+    if (table.IsRowidTable)
+      context.Session.LastInsertRowid = values[w.Codec.RowidSlot].Int64;
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
       Fire(context, table, after, null, values, null, plan.Action);
-    context.Session.LastInsertRowid = table.IsRowidTable ? values[w.Codec.RowidSlot].Int64 : context.Session.LastInsertRowid;
     if (plan.Returning != null)
     {
       ResetChunk(tableChunk);
