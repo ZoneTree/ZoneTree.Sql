@@ -96,21 +96,18 @@ internal static class DateTimeFunctions
           return SqlValue.NullOf(SqlType.Text);
         var positive = x.Milliseconds >= y.Milliseconds;
         var sign = positive ? "+" : "-";
-        var (later, earlier) = positive ? (x.Value, y.Value) : (y.Value, x.Value);
-        var years = later.Year - earlier.Year;
-        var months = later.Month - earlier.Month;
-        var shifted = earlier.AddYears(years).AddMonths(months);
-        if (shifted > later)
+        // timediff(A,B) describes the shift from B to A. Month-end overflow
+        // makes that operation directional, so work from B for either sign.
+        var delta = (x.Year - y.Year) * 12 + x.Value.Month - y.Value.Month;
+        var shifted = ShiftMonths(y, delta, out _);
+        while (positive ? shifted.Milliseconds > x.Milliseconds : shifted.Milliseconds < x.Milliseconds)
         {
-          months -= 1;
-          shifted = earlier.AddYears(years).AddMonths(months);
+          delta += positive ? -1 : 1;
+          shifted = ShiftMonths(y, delta, out _);
         }
-        if (months < 0)
-        {
-          months += 12;
-          years -= 1;
-        }
-        var rest = later - shifted;
+        var years = Math.Abs(delta) / 12;
+        var months = Math.Abs(delta) % 12;
+        var rest = TimeSpan.FromTicks(Math.Abs(x.Milliseconds - shifted.Milliseconds) * TimeSpan.TicksPerMillisecond);
         return SqlValue.Text(string.Create(Invariant, $"{sign}{years:0000}-{months:00}-{rest.Days:00} {rest.Hours:00}:{rest.Minutes:00}:{rest.Seconds:00}.{rest.Milliseconds:000}"));
       },
     });
@@ -210,6 +207,7 @@ internal static class DateTimeFunctions
     }
     if (!double.IsNaN(numeric) && !TryNumeric(numeric, unix, out result, out yearOffset))
       return false;
+    var overflow = 0;
     foreach (var m in modifiers)
     {
       if (m.IsNull)
@@ -217,7 +215,10 @@ internal static class DateTimeFunctions
       var s = m.ToString().TrimEnd().ToLowerInvariant();
       if (s.Length == 0 || char.IsWhiteSpace(s[0]))
         return false;
-      if (s is "localtime" or "utc")
+      if (s == "floor" && !AddMilliseconds(ref result, -overflow * (long)MillisecondsPerDay))
+        return false;
+      overflow = 0;
+      if (s is "localtime" or "utc" or "floor" or "ceiling")
         continue;
       if (s is "subsec" or "subsecond")
       {
@@ -249,60 +250,79 @@ internal static class DateTimeFunctions
         result = result.AddDays(days);
         continue;
       }
-      if (!ApplyShift(s, ref result))
+      if (!ApplyShift(s, ref result, ref yearOffset, out overflow))
         return false;
     }
     instant = new Instant(result, yearOffset);
     return instant.Milliseconds is >= 0 and < EndMilliseconds;
   }
 
-  static bool ApplyShift(string s, ref DateTime value)
+  // The target month must be in range. Normalize an overflowing day forward
+  // by default, keeping the excess for an immediately following floor modifier.
+  static Instant ShiftMonths(Instant source, int months, out int overflow)
   {
+    var index = (source.Year + CycleYears) * 12 + source.Value.Month - 1 + months;
+    var year = index / 12 - CycleYears;
+    var month = index % 12 + 1;
+    var offset = year <= 0 ? CycleYears : 0;
+    var start = new DateTime(year + offset, month, 1);
+    var day = source.Value.Day;
+    overflow = Math.Max(0, day - DateTime.DaysInMonth(start.Year, month));
+    return new Instant(start.AddDays(day - 1).AddTicks(source.Value.TimeOfDay.Ticks), offset);
+  }
+
+  static bool ApplyShift(ReadOnlySpan<char> s, ref DateTime value, ref int yearOffset, out int overflow)
+  {
+    overflow = 0;
     var space = s.IndexOf(' ');
     if (space < 0)
     {
-      // A duration, unlike a time of day, can advance by a whole day.
-      var clock = s.AsSpan();
+      var clock = s;
       var negative = clock[0] == '-';
       if (negative || clock[0] == '+')
         clock = clock[1..];
       return TryClock(ref clock, out var ms) && clock.IsEmpty && AddMilliseconds(ref value, negative ? -ms : ms);
     }
-    if (!double.TryParse(s.AsSpan(0, space), NumberStyles.Float, Invariant, out var n))
+    if (!double.TryParse(s[..space], NumberStyles.Float, Invariant, out var n) || !double.IsFinite(n))
       return false;
     var unit = s[(space + 1)..].Trim();
-    if (unit.EndsWith('s'))
+    if (unit.EndsWith("s", StringComparison.Ordinal))
       unit = unit[..^1];
-    try
+    double amount;
+    switch (unit)
     {
-      switch (unit)
-      {
-        case "day":
-          value = value.AddDays(n);
-          return true;
-        case "hour":
-          value = value.AddHours(n);
-          return true;
-        case "minute":
-          value = value.AddMinutes(n);
-          return true;
-        case "second":
-          value = value.AddSeconds(n);
-          return true;
-        case "month":
-          value = value.AddMonths((int)n);
-          return true;
-        case "year":
-          value = value.AddYears((int)n);
-          return true;
-        default:
+      case "day":
+        amount = n * MillisecondsPerDay;
+        break;
+      case "hour":
+        amount = n * 3_600_000;
+        break;
+      case "minute":
+        amount = n * 60_000;
+        break;
+      case "second":
+        amount = n * 1000;
+        break;
+      case "month":
+      case "year":
+        if (Math.Abs(n) > 180_000)
           return false;
-      }
+        var years = unit[0] == 'y';
+        var whole = (int)n;
+        var months = years ? whole * 12 : whole;
+        var index = (value.Year - yearOffset) * 12 + value.Month - 1 + months;
+        if (index < -4713 * 12 || index >= 10000 * 12)
+          return false;
+        var shifted = ShiftMonths(new Instant(value, yearOffset), months, out overflow);
+        value = shifted.Value;
+        yearOffset = shifted.YearOffset;
+        amount = (n - whole) * (years ? 365 : 30) * MillisecondsPerDay;
+        break;
+      default:
+        return false;
     }
-    catch (ArgumentOutOfRangeException)
-    {
-      return false;
-    }
+    return Math.Abs(amount) < EndMilliseconds &&
+        AddMilliseconds(ref value, (long)Math.Round(amount, MidpointRounding.AwayFromZero));
   }
 
   static bool AddMilliseconds(ref DateTime value, long ms)

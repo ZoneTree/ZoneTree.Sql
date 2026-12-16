@@ -53,4 +53,16 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
     Exec("CREATE TABLE t(x TIMESTAMP)");
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('2024-02-31 12:00:00')"));
   }
+
+  [TestCase("date('2000-01-31','+1 month')", "2000-03-02")]
+  [TestCase("date('2000-01-31','+1 month','floor')", "2000-02-29")]
+  [TestCase("date('2000-02-29','+1 year')", "2001-03-01")]
+  [TestCase("date('2000-01-01','+1.5 years')", "2001-07-02")]
+  [TestCase("date('2003-10-22','+1.5 months')", "2003-12-07")]
+  [TestCase("date('9999-12-31','+1 month')", "NULL")]
+  [TestCase("date('2000-01-01','1e99 days')", "NULL")]
+  [TestCase("timediff('2000-03-02','2000-01-31')", "+0000-01-00 00:00:00.000")]
+  [TestCase("timediff('2000-01-31','2000-03-02')", "-0000-01-02 00:00:00.000")]
+  public void CalendarShiftsPreserveOverflowAndFractionalUnits(string expression, string expected) =>
+      Assert.That(Query("SELECT " + expression), Is.EqualTo(expected));
 }
