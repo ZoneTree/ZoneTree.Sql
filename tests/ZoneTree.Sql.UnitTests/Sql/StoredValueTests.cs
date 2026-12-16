@@ -43,4 +43,38 @@ public sealed class StoredValueTests(string storage) : SqlTestBase(storage)
     Exec("CREATE TABLE c(x INTEGER NOT NULL DEFAULT 99 REFERENCES p(id)); CREATE TABLE p(id INTEGER PRIMARY KEY)");
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR REPLACE INTO c VALUES(NULL)"));
   }
+
+  [Test]
+  public void UpsertCandidateMustSatisfyChecksAndNotNull()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER NOT NULL CHECK(x>0)); INSERT INTO t VALUES(1,2)");
+    foreach (var value in new[] { "NULL", "-1" })
+      Assert.Throws<ZoneTreeSqlException>(() => Exec($"INSERT INTO t VALUES(1,{value}) ON CONFLICT(id) DO UPDATE SET x=8"));
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void IgnoreSkipsBeforeCheckingTheForeignKey()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES(1);
+        CREATE TABLE c(id INTEGER PRIMARY KEY,pid INTEGER REFERENCES p(id));
+        INSERT INTO c VALUES(10,1);
+        INSERT OR IGNORE INTO c VALUES(10,99),(11,1);
+        """);
+    Assert.That(Query("SELECT id FROM c ORDER BY id"), Is.EqualTo("10\n11"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR IGNORE INTO c VALUES(12,99)"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void BeforeTriggerCanIgnoreACheckViolation()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER CHECK(x>0));
+        CREATE TRIGGER bi BEFORE INSERT ON t WHEN NEW.x < 0 BEGIN SELECT RAISE(IGNORE); END;
+        INSERT INTO t VALUES(-1),(1);
+        """);
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("1"));
+  }
 }

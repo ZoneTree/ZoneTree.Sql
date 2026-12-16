@@ -243,7 +243,7 @@ internal sealed class TableWriter
           : $"UNIQUE constraint failed: {ColumnList(index.Columns.Select(c => c.Ordinal))}");
 
   /// <summary>Checks NOT NULL; returns false to skip the row under IGNORE.</summary>
-  bool CheckNotNull(SqlValue[] row, ConflictAction action)
+  public bool CheckNotNull(SqlValue[] row, ConflictAction action)
   {
     foreach (var c in Table.Columns)
     {
@@ -298,8 +298,6 @@ internal sealed class TableWriter
     // A REPLACE deletes stored rows, whose keys an ingest cannot take.
     if (action != ConflictAction.Replace)
       tx.RequestIngest();
-    if (!CheckNotNull(row, action))
-      return false;
     var prefix = Codec.WriteRowKey(keys, row);
     var rowKey = keys.ToKey();
     var suffix = keys.Span[prefix..];
@@ -614,8 +612,6 @@ internal sealed class TableWriter
       if (newRow[Codec.RowidSlot].Int64 != oldRow[Codec.RowidSlot].Int64)
         runtime.Observe(database, Table, newRow[Codec.RowidSlot].Int64);
     }
-    if (!CheckNotNull(newRow, action))
-      return false;
     var prefix = Codec.WriteRowKey(keys, newRow);
     var newKey = keys.ToKey();
     var newSuffix = keys.Span[prefix..].ToArray();

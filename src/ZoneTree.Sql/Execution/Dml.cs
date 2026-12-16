@@ -275,20 +275,27 @@ internal sealed class DmlExecutor
     }
   }
 
-  void CheckConstraints(VExpr[] checks, string[] names, TableDef table, ExecContext context)
+  bool ValidateRow(SqlValue[] values, VExpr[] checks, string[] names, ConflictAction action, ExecContext context)
   {
+    if (!writer.CheckNotNull(values, action))
+      return false;
     if (checks.Length == 0)
-      return;
+      return true;
+    ResetChunk(tableChunk);
+    PutRow(values, 0);
+    tableChunk.Count = 1;
     for (var i = 0; i < checks.Length; ++i)
     {
       var v = checks[i].Evaluate(tableChunk, context);
-      for (var r = 0; r < tableChunk.Count; ++r)
+      // A CHECK fails only when false. NULL passes.
+      if (!v.IsNull(0) && v.I64[0] == 0)
       {
-        // A CHECK fails only when false: NULL passes, as in SQL.
-        if (!v.IsNull(r) && v.I64[v.IsConstant ? 0 : r] == 0)
-          throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Check, $"CHECK constraint failed: {names[i]}");
+        if (action == ConflictAction.Ignore)
+          return false;
+        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.Check, $"CHECK constraint failed: {names[i]}");
       }
     }
+    return true;
   }
 
   ColumnStore NewReturning(ReturningPlan returning) =>
@@ -550,26 +557,14 @@ internal sealed class DmlExecutor
     }
     var fresh = w.PrepareInsert(tx, values, action);
     ComputeGenerated(plan.Generated, values, context);
+    if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
+      return;
     if (plan.Upsert != null && TryUpsert(plan, context, values, result))
       return;
-    if (plan.Checks.Length > 0)
-    {
-      ResetChunk(tableChunk);
-      PutRow(values, 0);
-      tableChunk.Count = 1;
-      try
-      {
-        CheckConstraints(plan.Checks, plan.CheckNames, table, context);
-      }
-      catch (ZoneTreeSqlException e) when (e.Constraint == ZoneTreeSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
-      {
-        return;
-      }
-    }
-    if (table.ForeignKeys.Count > 0)
-      Keys(context)?.CheckParents(table, values, context);
     if (!w.Insert(tx, values, action, fresh))
       return;
+    if (table.ForeignKeys.Count > 0)
+      Keys(context)?.CheckParents(table, values, context);
     ++result.Changes;
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Insert);
     if (after.Length > 0)
@@ -663,13 +658,7 @@ internal sealed class DmlExecutor
     foreach (var (ordinal, value) in upsert.Sets)
       newRow[ordinal] = value.Evaluate(scope, context).Get(0);
     w.PrepareValues(newRow, ConflictAction.Abort);
-    if (plan.Checks.Length > 0)
-    {
-      ResetChunk(tableChunk);
-      PutRow(newRow, 0);
-      tableChunk.Count = 1;
-      CheckConstraints(plan.Checks, plan.CheckNames, table, context);
-    }
+    ValidateRow(newRow, plan.Checks, plan.CheckNames, ConflictAction.Abort, context);
     if (w.Update(tx, in existingKey, existingValue, oldRow, newRow, ConflictAction.Abort))
     {
       ++result.Changes;
@@ -875,20 +864,6 @@ internal sealed class DmlExecutor
     }
     writer.PrepareValues(updated, plan.Action);
     ComputeGenerated(plan.Generated, updated, context);
-    if (plan.Checks.Length > 0)
-    {
-      ResetChunk(tableChunk);
-      PutRow(updated, 0);
-      tableChunk.Count = 1;
-      try
-      {
-        CheckConstraints(plan.Checks, plan.CheckNames, table, context);
-      }
-      catch (ZoneTreeSqlException e) when (e.Constraint == ZoneTreeSqlConstraint.Check && plan.Action == ConflictAction.Ignore)
-      {
-        return;
-      }
-    }
     var action = plan.Action == ConflictAction.Default ? ConflictAction.Abort : plan.Action;
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Update);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Update);
@@ -910,14 +885,16 @@ internal sealed class DmlExecutor
         ComputeGenerated(plan.Generated, updated, context);
       }
     }
+    if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context))
+      return;
     var keys = Keys(context);
-    if (keys != null && table.ForeignKeys.Count > 0)
-      keys.CheckParents(table, updated, context, old);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
       return;
     ++result.Changes;
+    if (keys != null && table.ForeignKeys.Count > 0)
+      keys.CheckParents(table, updated, context, old);
     if (keys != null && keys.Referencing(table).Count > 0)
       keys.ParentChanged(table, old, updated, context);
     if (after.Length > 0)
