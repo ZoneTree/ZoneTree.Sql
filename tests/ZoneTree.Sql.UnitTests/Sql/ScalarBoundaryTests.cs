@@ -91,4 +91,17 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         "CASE r WHEN i THEN 1 ELSE 0 END FROM c ORDER BY rowid"), Is.EqualTo("2|0\n1|1\n3|0"));
     Assert.That(Query("SELECT CASE 9223372036854775807 WHEN 9223372036854775808.0 THEN 1 ELSE 0 END"), Is.EqualTo("0"));
   }
+
+  [Test]
+  public void MixedNumericInListsKeepExactKeysInFiltersAndProjections()
+  {
+    Exec("CREATE TABLE c(i INTEGER PRIMARY KEY,r REAL); INSERT INTO c VALUES(9007199254740993,9007199254740992.0),(1,1.0),(2,NULL)");
+    Assert.That(Query("SELECT i IN (r,0.0),r IN (i),i IN (9007199254740992.0,NULL),r NOT IN (9007199254740993,1) FROM c ORDER BY i"),
+        Is.EqualTo("1|1|NULL|0\nNULL|NULL|NULL|NULL\n0|0|NULL|1"));
+    Assert.That(Query("SELECT i FROM c WHERE i IN (9007199254740992.0,1.0)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT i FROM c WHERE i IN (1.5,2)"), Is.EqualTo("2"));
+    Assert.That(Query("SELECT i IN (0.25), i IN (9223372036854775808.0) FROM c ORDER BY i"),
+        Is.EqualTo("0|0\n0|0\n0|0"));
+    Assert.That(Query("SELECT r FROM c WHERE r IN (9007199254740993,0)"), Is.Empty);
+  }
 }

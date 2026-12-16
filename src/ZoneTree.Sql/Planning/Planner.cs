@@ -1116,7 +1116,7 @@ internal sealed partial class Planner
         case BoundInList { Not: false, ListIndex: > 0 } i when KeyTerm(scan, i.Operand, keys) is { } term:
           result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Equal, ListIndex = i.ListIndex, Collation = i.Collation });
           break;
-        case BoundInList { Not: false } i when i.Values.All(IsSeekValue) && KeyTerm(scan, i.Operand, keys) is { } term:
+        case BoundInList { Not: false } i when SeekList(i) && KeyTerm(scan, i.Operand, keys) is { } term:
           result.Add(new Sargable { Conjunct = c, Column = term, Op = BinaryOp.Equal, Values = i.Values, Collation = i.Collation });
           break;
         case BoundIsNull { Not: false } n when KeyTerm(scan, n.Operand, keys) is { } term:
@@ -1129,6 +1129,14 @@ internal sealed partial class Planner
       }
     }
     return result;
+  }
+
+  static bool SeekList(BoundInList list)
+  {
+    foreach (var value in list.Values)
+      if (value.Type != list.Operand.Type || !IsSeekValue(value))
+        return false;
+    return true;
   }
 
   static bool IsNullConstant(BoundExpr e) => e is BoundConstant { Value.IsNull: true };

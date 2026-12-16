@@ -1292,8 +1292,10 @@ internal sealed class VInList : VExpr
       var ev = e.Evaluate(input, context);
       if (ev.IsNull(0))
         setHasNull = true;
-      else
+      else if (ev.Type.Physical() == PhysicalType.Int64)
         longSet.Add(ev.I64[0]);
+      else if (Comparison.TryNumericKey(ev.Get(0), SqlType.Integer, out var key))
+        longSet.Add(key.Int64);
     }
     longValues = [.. longSet];
   }
@@ -1326,8 +1328,9 @@ internal sealed class VInList : VExpr
     setUsable = false;
     setHasNull = false;
     collated = type == SqlType.Text && collation != Collation.Binary;
-    var bytes = new List<byte[]>();
-    var doubles = new HashSet<double>();
+    var bytes = type == SqlType.Real ? null : new List<byte[]>();
+    if (type == SqlType.Real)
+      (doubleSet ??= []).Clear();
     foreach (var e in values)
     {
       var ev = e.Evaluate(input, context);
@@ -1336,22 +1339,26 @@ internal sealed class VInList : VExpr
         setHasNull = true;
         continue;
       }
-      if (ev.Type != type)
-        return false;
-      if (type.Physical() == PhysicalType.Double)
+      if (type == SqlType.Real)
       {
-        var d = ev.F64[0];
-        doubles.Add(d == 0 ? 0 : d);
+        if (ev.Type == type)
+          doubleSet.Add(ev.F64[0]);
+        else if (Comparison.TryNumericKey(ev.Get(0), type, out var key))
+          doubleSet.Add(key.Double);
         continue;
       }
+      if (ev.Type != type)
+        return false;
       var span = ev.Bytes[0].Span;
       if (collated)
         span = Comparison.Collate(span, collation, ref collateScratch);
       bytes.Add(span.ToArray());
     }
-    doubleSet = doubles;
-    byteValues = [.. bytes];
-    byteSet = byteValues.Length > 8 ? new HashSet<ByteKey>(byteValues.Select(b => new ByteKey(b)), ByteKeyComparer.Instance) : null;
+    if (bytes != null)
+    {
+      byteValues = [.. bytes];
+      byteSet = byteValues.Length > 8 ? new HashSet<ByteKey>(byteValues.Select(b => new ByteKey(b)), ByteKeyComparer.Instance) : null;
+    }
     setUsable = true;
     return true;
   }

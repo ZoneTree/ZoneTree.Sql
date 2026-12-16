@@ -2471,8 +2471,16 @@ internal sealed class Binder
     }
     if (common == SqlType.Null)
       common = SqlType.Integer;
-    operand = Coerce(operand, common);
-    values = values.Select(v => Coerce(v, common)).ToList();
+    operand = EqualityOperand(operand, common);
+    for (var index = 0; index < values.Count; ++index)
+    {
+      var element = EqualityOperand(values[index], common);
+      // Exact numeric literals can still use the column's multi-point seek.
+      if (element.Type != operand.Type && element is BoundConstant literal &&
+          Comparison.TryNumericKey(literal.Value, operand.Type, out var key))
+        element = BoundExprs.Constant(key);
+      values[index] = element;
+    }
     var matches = new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = listCollation };
     return Fold(nullableMiss == null ? matches :
         new BoundBinary { Op = combine, Left = matches, Right = nullableMiss, Type = SqlType.Boolean });

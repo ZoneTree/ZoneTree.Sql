@@ -58,6 +58,15 @@ internal static class Comparison
     return order != 0 ? order : ((double)integer).CompareTo(real);
   }
 
+  // A membership lookup can use the other side's key representation only
+  // if it describes the same number. NULL handling belongs to the caller.
+  public static bool TryNumericKey(in SqlValue value, SqlType target, out SqlValue key)
+  {
+    if (!Conversions.TryConvertImplicit(value, target, out key))
+      return false;
+    return value.IsNull || target != SqlType.Real || value.Type != SqlType.Integer || IntegerReal(value.Int64, key.Double) == 0;
+  }
+
   static int Rank(SqlType t) => t switch
   {
     SqlType.Integer or SqlType.Real or SqlType.Decimal or SqlType.Boolean => 1,
