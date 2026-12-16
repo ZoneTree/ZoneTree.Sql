@@ -184,11 +184,12 @@ internal sealed class DdlExecutor
       table = CreateTableAs(s, out source);
     else
       table = BuildTable(s);
+    table.Temporary = temp;
     table.ObjectId = NextObjectId();
     table.StorageId = NextStorageId();
     table.CreatedSinceOpen = true;
     table.OverflowStorageId = NextStorageId();
-    table.Sql = DefinitionSql(s);
+    table.Sql = source == null ? DefinitionSql(s) : MaterializedDefinition(table);
     foreach (var index in table.Indexes)
     {
       index.ObjectId = NextObjectId();
@@ -452,6 +453,15 @@ internal sealed class DdlExecutor
       binder.BindStandalone(column.Default, type);
     }
     return column;
+  }
+
+  // A dump must be able to create the resulting table without the original
+  // sources or their rows. ALTER also needs real column declarations.
+  static string MaterializedDefinition(TableDef table)
+  {
+    var columns = table.Columns.Select(c => ColumnRenamer.Quote(c.Name) + " " + c.DeclaredType +
+        (c.Type == SqlType.Text && c.Collation != Collation.Binary ? " COLLATE " + ColumnRenamer.Quote(c.Collation.Name()) : ""));
+    return $"CREATE {(table.Temporary ? "TEMP " : "")}TABLE {ColumnRenamer.QuoteTable(table.Name)}({string.Join(", ", columns)})";
   }
 
   TableDef CreateTableAs(CreateTableStatement s, out QueryPlan source)

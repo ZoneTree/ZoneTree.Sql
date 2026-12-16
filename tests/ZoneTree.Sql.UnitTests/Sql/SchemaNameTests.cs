@@ -107,4 +107,18 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM v"), Is.EqualTo("5"));
     Assert.That(Query("SELECT * FROM joined"), Is.EqualTo("3|5"));
   }
+
+  [Test]
+  public void MaterializedDefinitionSurvivesAlterAndCanBeReplayedWithoutSource()
+  {
+    Exec("CREATE TEMP TABLE src(k INTEGER, v TEXT COLLATE NOCASE); INSERT INTO src VALUES(1,'A'); " +
+         "CREATE TABLE copy AS SELECT k AS \"select\", v FROM src; DROP TABLE src; " +
+         "ALTER TABLE copy ADD COLUMN n INTEGER DEFAULT 10; ALTER TABLE copy RENAME COLUMN v TO label");
+    var sql = Query("SELECT sql FROM sqlite_schema WHERE name='copy'");
+    Exec("DROP TABLE copy");
+    Exec(sql);
+    Assert.That(Query("SELECT * FROM copy"), Is.Empty);
+    Exec("INSERT INTO copy(\"select\",label) VALUES(2,'A')");
+    Assert.That(Query("SELECT * FROM copy WHERE label='a'"), Is.EqualTo("2|A|10"));
+  }
 }
