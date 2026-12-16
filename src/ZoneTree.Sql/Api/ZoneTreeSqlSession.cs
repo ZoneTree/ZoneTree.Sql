@@ -89,6 +89,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   bool disposed;
 
+  internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(disposed, this);
+
   internal ZoneTreeSqlSession(ZoneTreeSqlDatabase database)
   {
     Database = database;
@@ -968,6 +970,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>Runs a query and returns the first column of the first row, or null.</summary>
   public object ExecuteScalar(string sql, params object[] parameters)
   {
+    ThrowIfDisposed();
     object result = null;
     var statements = Database.Parse(sql);
     for (var i = 0; i < statements.Count; ++i)
@@ -1120,6 +1123,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   internal void Begin(BeginStatement statement)
   {
+    ThrowIfDisposed();
     if (explicitActive)
       throw ZoneTreeSqlException.Error("cannot start a transaction within a transaction");
     explicitActive = true;
@@ -2209,6 +2213,24 @@ public sealed class ZoneTreeSqlSession : IDisposable
     statement.NextRunning = null;
   }
 
+  void EndSessionWork()
+  {
+    // Close iterators before rolling back their transaction.
+    while (running is { } statement)
+      statement.Reset();
+    if (explicitActive)
+    {
+      explicitTx?.Rollback();
+      RestoreTemporary();
+      EndExplicit();
+    }
+    else
+      ++TransactionVersion; // Discard pending reader statements even in autocommit.
+    ReleaseCachedSnapshot();
+    DropTemporary();
+    deferredKeys = null;
+  }
+
   /// <summary>
   /// Returns the session to the state of one the database just opened, for a pool that hands it
   /// to its next user. It rolls back the open transaction, savepoints included; resets every
@@ -2231,25 +2253,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </remarks>
   public void Reset()
   {
-    ObjectDisposedException.ThrowIf(disposed, this);
-    // The statements first: their iterators may read in the transaction rolled back next.
-    while (running is { } statement)
-    {
-      statement.Reset();
-      Untrack(statement);
-    }
-    if (explicitActive)
-    {
-      explicitTx?.Rollback();
-      RestoreTemporary();
-      EndExplicit();
-    }
-    else
-      ++TransactionVersion; // Discard pending reader statements left by the previous user, even in autocommit.
-    // The statements gave their read transactions back to this cache.
-    ReleaseCachedSnapshot();
-    DropTemporary();
-    deferredKeys = null;
+    ThrowIfDisposed();
+    EndSessionWork();
     Synchronous = Database.Options.Synchronous;
     CaseSensitiveLike = false;
     NumberType = SqlType.Null;
@@ -2276,24 +2281,17 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>
-  /// Closes the session: rolls back its open transaction, drops its TEMP objects and disposes
-  /// its cached statements.
+  /// Ends active statements, rolls back the open transaction, drops TEMP objects and disposes
+  /// cached statements. Prepared statements can no longer execute.
   /// </summary>
   public void Dispose()
   {
     if (disposed)
       return;
     disposed = true;
-    if (explicitActive)
-    {
-      explicitTx?.Rollback();
-      RestoreTemporary();
-      EndExplicit();
-    }
-    DropTemporary();
+    EndSessionWork();
     statementCache.Clear(static statement => statement.Dispose());
     planCache.Clear();
     lastInsert = null;
-    ReleaseCachedSnapshot();
   }
 }

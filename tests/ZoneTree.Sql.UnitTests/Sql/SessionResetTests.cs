@@ -297,10 +297,48 @@ public sealed class SessionResetTests : SqlTestBase
   }
 
   [Test]
+  public void DisposingASessionEndsActiveReaders([Values] bool explicitTransaction)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1),(2)");
+    using var s = Database.OpenSession();
+    if (explicitTransaction)
+      s.Execute("BEGIN; INSERT INTO t VALUES(3)");
+    using var first = s.Prepare("SELECT id FROM t");
+    using var second = s.Prepare("SELECT id FROM t ORDER BY id DESC");
+    Assert.That(first.Step() && second.Step(), Is.True);
+    s.Dispose();
+    Assert.That(s.PinsSnapshot, Is.False);
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("2"));
+    Assert.Throws<ObjectDisposedException>(() => first.Step());
+    Assert.ThrowsAsync<ObjectDisposedException>(async () => await second.StepAsync());
+  }
+
+  [TestCase("scalar")]
+  [TestCase("prepared")]
+  [TestCase("async")]
+  public void DisposedSessionCannotCommitAWritingStatement(string path)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY)");
+    using var s = Database.OpenSession();
+    const string sql = "INSERT INTO t VALUES(1) RETURNING id";
+    using var insert = s.Prepare(sql);
+    s.BeginTransaction();
+    s.Dispose();
+    if (path == "scalar")
+      Assert.Throws<ObjectDisposedException>(() => s.ExecuteScalar(sql));
+    else if (path == "async")
+      Assert.ThrowsAsync<ObjectDisposedException>(async () => await insert.ExecuteAsync());
+    else
+      Assert.Throws<ObjectDisposedException>(() => insert.Execute());
+    Assert.That(Query("SELECT count(*) FROM t"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void FailsOnADisposedSession()
   {
     var s = Database.OpenSession();
     s.Dispose();
     Assert.That(() => s.Reset(), Throws.TypeOf<ObjectDisposedException>());
+    Assert.Throws<ObjectDisposedException>(s.BeginTransaction);
   }
 }
