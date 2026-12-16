@@ -101,7 +101,7 @@ internal sealed class UpsertPlan
 
   public bool DoNothing { get; init; }
 
-  public (int Ordinal, VExpr Value)[] Sets { get; init; }
+  public UpdatePlan Update { get; init; }
 
   public VExpr Where { get; init; }
 }
@@ -2084,6 +2084,8 @@ internal sealed partial class Planner
   {
     Require(i.Source, AllColumns(i.Source));
     var (checks, names) = CompileChecks(i.Table);
+    var generated = CompileGenerated(i.Table);
+    var returning = BuildReturning(i.Returning);
     UpsertPlan upsert = null;
     if (i.Upsert != null)
     {
@@ -2092,7 +2094,16 @@ internal sealed partial class Planner
         TargetIndex = i.Upsert.TargetIndex,
         TargetIsPrimaryKey = i.Upsert.TargetIsPrimaryKey,
         DoNothing = i.Upsert.DoNothing,
-        Sets = i.Upsert.Sets?.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+        Update = i.Upsert.DoNothing ? null : new UpdatePlan
+        {
+          Table = i.Table,
+          Sets = i.Upsert.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+          Action = ConflictAction.Abort,
+          Checks = checks,
+          CheckNames = names,
+          Generated = generated,
+          Returning = returning,
+        },
         Where = i.Upsert.Where == null ? null : Compile(i.Upsert.Where),
       };
     }
@@ -2112,9 +2123,9 @@ internal sealed partial class Planner
       Action = i.Action,
       Checks = checks,
       CheckNames = names,
-      Returning = BuildReturning(i.Returning),
+      Returning = returning,
       Upsert = upsert,
-      Generated = CompileGenerated(i.Table),
+      Generated = generated,
     };
   }
 

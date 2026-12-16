@@ -40,6 +40,8 @@ internal sealed class DmlExecutor
 
   SqlValue[] oldRow;
 
+  SqlValue[] upsertRow;
+
   public DmlExecutor(ZoneTreeSqlDatabase database)
   {
     this.database = database;
@@ -241,6 +243,7 @@ internal sealed class DmlExecutor
       writer = new TableWriter(database, table);
       row = new SqlValue[writer.Codec.RowWidth];
       oldRow = new SqlValue[writer.Codec.RowWidth];
+      upsertRow = null;
       var types = table.Columns.Select(c => c.Type).ToList();
       types.Add(SqlType.Integer);
       // Generated values, checks and RETURNING evaluate one row at a time.
@@ -596,23 +599,10 @@ internal sealed class DmlExecutor
     if (upsert.TargetIndex == null)
     {
       // The primary key, or any constraint when there is no target: check the primary key first.
-      if (table.IsRowidTable && values[table.RowidColumn >= 0 ? table.RowidColumn : codec.RowidSlot].IsNull)
-      {
-        if (upsert.TargetIsPrimaryKey || !FindUniqueConflict(table, values, tx, keys, out existingKey, out existingValue))
-          return false;
-      }
-      else
-      {
-        var probe = (SqlValue[])values.Clone();
-        if (table.IsRowidTable)
-          probe[codec.RowidSlot] = probe[table.RowidColumn >= 0 ? table.RowidColumn : codec.RowidSlot];
-        existingKey = codec.RowKey(probe);
-        if (!tx.TryGetForUpdate(in existingKey, out existingValue))
-        {
-          if (upsert.TargetIsPrimaryKey || !FindUniqueConflict(table, values, tx, keys, out existingKey, out existingValue))
-            return false;
-        }
-      }
+      existingKey = codec.RowKey(values);
+      if (!tx.TryGetForUpdate(in existingKey, out existingValue) &&
+          (upsert.TargetIsPrimaryKey || !FindUniqueConflict(table, values, tx, keys, out existingKey, out existingValue)))
+        return false;
     }
     else
     {
@@ -654,23 +644,11 @@ internal sealed class DmlExecutor
       if (mask.IsNull(0) || mask.I64[0] == 0)
         return true;
     }
-    var newRow = (SqlValue[])oldRow.Clone();
-    foreach (var (ordinal, value) in upsert.Sets)
-      newRow[ordinal] = value.Evaluate(scope, context).Get(0);
-    w.PrepareValues(newRow, ConflictAction.Abort);
-    ValidateRow(newRow, plan.Checks, plan.CheckNames, ConflictAction.Abort, context);
-    if (w.Update(tx, in existingKey, existingValue, oldRow, newRow, ConflictAction.Abort))
-    {
-      ++result.Changes;
-      if (plan.Returning != null)
-      {
-        ResetChunk(tableChunk);
-        PutRow(newRow, 0);
-        tableChunk.Count = 1;
-        AddReturning(plan.Returning, result.Returning, context);
-      }
-    }
-    _ = width;
+    var newRow = upsertRow ??= new SqlValue[width];
+    oldRow.CopyTo(newRow, 0);
+    foreach (var (ordinal, value) in upsert.Update.Sets)
+      newRow[ordinal] = value.EvaluateRow(scope, 0, context);
+    ApplyUpdate(upsert.Update, context, existingKey, existingValue, oldRow, newRow, result, revisit: false);
     return true;
   }
 
