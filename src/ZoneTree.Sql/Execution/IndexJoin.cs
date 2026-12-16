@@ -48,7 +48,9 @@ internal sealed class IndexJoinOp : Operator
 
   readonly bool covering;
 
-  readonly VirtualColumns virtuals;
+  readonly VirtualColumns beforeFilter;
+
+  readonly VirtualColumns afterFilter;
 
   readonly SqlType[] innerTypes;
 
@@ -84,8 +86,10 @@ internal sealed class IndexJoinOp : Operator
   /// <param name="filter">The inner table's own conditions, over its rows, or null.</param>
   /// <param name="needed">Inner columns read by the plan, including filters and join keys.</param>
   /// <param name="covering">The index entry supplies all needed columns.</param>
-  /// <param name="virtuals">Virtual outputs needed from the inner row, if any.</param>
-  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter, bool[] needed, bool covering, VirtualColumns virtuals)
+  /// <param name="beforeFilter">Virtual inputs to the inner predicate.</param>
+  /// <param name="afterFilter">Additional virtual values needed on matching rows.</param>
+  public IndexJoinOp(Operator outer, TableDef table, IndexDef index, VExpr[] keys, bool unique, VExpr filter,
+      bool[] needed, bool covering, VirtualColumns beforeFilter, VirtualColumns afterFilter)
   {
     this.outer = outer;
     this.table = table;
@@ -101,8 +105,9 @@ internal sealed class IndexJoinOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     innerTypes = [.. types];
-    this.virtuals = virtuals;
-    innerNeeded = virtuals?.Inputs ?? needed;
+    this.beforeFilter = beforeFilter;
+    this.afterFilter = afterFilter;
+    innerNeeded = afterFilter?.Inputs ?? beforeFilter?.Inputs ?? needed;
     this.covering = covering;
     Types = [.. outer.Types, .. innerTypes];
     // Chained joins keep their input ordinals. Copy only populated slots,
@@ -311,8 +316,19 @@ internal sealed class IndexJoinOp : Operator
     if (m == 0)
       return;
     inner.Count = m;
-    virtuals?.Evaluate(inner, context);
+    beforeFilter?.Evaluate(inner, context);
     Vector mask = filter?.Evaluate(inner, context);
+    if (afterFilter != null)
+    {
+      if (mask != null)
+      {
+        m = SelectInner(mask, m);
+        if (m == 0)
+          return;
+        mask = null;
+      }
+      afterFilter.Evaluate(inner, context);
+    }
     var output = RentJoinOutput(free, m);
     var n = 0;
     for (var i = 0; i < m; ++i)
@@ -331,6 +347,23 @@ internal sealed class IndexJoinOp : Operator
       pending.Enqueue(output);
     else
       free.Push(output);
+  }
+
+  // The lookup owns these flat vectors. Selected ordinals are increasing,
+  // so gathering in place never overwrites a row we still need to read.
+  int SelectInner(Vector mask, int count)
+  {
+    if (mask.IsConstant)
+      return mask.IsNull(0) || mask.I64[0] == 0 ? 0 : count;
+    Span<int> rows = stackalloc int[count];
+    var n = Kernels.SelectTrue(mask.I64.AsSpan(0, count), VectorKernels.Nulls(mask, count), rows);
+    if (n != 0 && n != count)
+    {
+      inner.Gather(inner, rows[..n]);
+      for (var i = 0; i < n; ++i)
+        outerRowOf[i] = outerRowOf[rows[i]];
+    }
+    return n;
   }
 
   public override void Close()

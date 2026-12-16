@@ -1452,6 +1452,18 @@ internal sealed partial class Planner
   static bool CollationFits(Sargable s, KeyColumn column, SqlType type) =>
       type != SqlType.Text || s.IsNull || s.Collation == column.Collation;
 
+  (VirtualColumns Before, VirtualColumns After) ScanVirtuals(TableDef table, bool[] flags, bool covering, BoundExpr predicate)
+  {
+    if (covering || !table.HasVirtualColumns)
+      return default;
+    if (predicate == null)
+      return (null, VirtualColumns.ForRead(table, catalog, flags));
+    var read = new HashSet<int>();
+    ColumnsWithOuter(predicate, read);
+    var after = VirtualColumns.ForFilteredScan(table, catalog, flags, read, out var before);
+    return (before, after);
+  }
+
   /// <summary>
   /// Chooses how to read a table under a predicate. Returns the operator; the residual
   /// is what the access path does not apply. An OrderedAccess wrapper means the rows come
@@ -1491,18 +1503,7 @@ internal sealed partial class Planner
     // A covering entry already holds the indexed value. Other paths must
     // fetch the actual inputs, including any out-of-row text or blobs.
     var covering = best.Index != null && !best.IsPoint && !emitRowRefs && Covers(table, best.Index, flags);
-    VirtualColumns before = null, after = null;
-    if (!covering && table.HasVirtualColumns)
-    {
-      if (residual == null)
-        after = VirtualColumns.ForRead(table, catalog, flags);
-      else
-      {
-        var read = new HashSet<int>();
-        ColumnsWithOuter(residual, read);
-        after = VirtualColumns.ForFilteredScan(table, catalog, flags, read, out before);
-      }
-    }
+    var (before, after) = ScanVirtuals(table, flags, covering, residual);
     var inputs = after?.Inputs ?? before?.Inputs ?? flags;
     if (after != null || before != null)
       references = null;
@@ -1919,11 +1920,12 @@ internal sealed partial class Planner
         Collation = collations[i],
       });
     }
-    var filter = rel.Local.Count == 0 ? null : Compile(rel.Local.Aggregate(BoundExprs.And));
+    var predicate = rel.Local.Count == 0 ? null : rel.Local.Aggregate(BoundExprs.And);
+    var filter = predicate == null ? null : Compile(predicate);
     var flags = NeededOf(scan);
     var covering = lookup.Index != null && Covers(table, lookup.Index, flags);
-    var virtuals = covering ? null : VirtualColumns.ForRead(table, catalog, flags);
-    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter, flags, covering, virtuals);
+    var (before, after) = ScanVirtuals(table, flags, covering, predicate);
+    result = new IndexJoinOp(current, table, lookup.Index, keys, lookup.Unique, filter, flags, covering, before, after);
     return true;
   }
 

@@ -125,6 +125,31 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void IndexJoinComputesVirtualOutputsOnlyForRowsPassingTheInnerFilter()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; });
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,raw INTEGER AS(observe(x)),
+                       valid BOOLEAN AS(raw>-10),v INTEGER AS(abs(raw)));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL),(4,7);
+        INSERT INTO t SELECT value,value FROM generate_series(5,256);
+        CREATE TABLE a(id INTEGER PRIMARY KEY);
+        INSERT INTO a VALUES(1),(2),(3),(4);
+        """);
+    const string sql = "SELECT a.id,b.v FROM a JOIN t b ON b.id=a.id WHERE ";
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql + "b.valid"), Does.Contain("INDEX JOIN t"));
+    Assert.That(Query(sql + "b.x>-10 ORDER BY a.id"), Is.EqualTo("2|5\n4|7"));
+    Assert.That(calls, Is.EqualTo(2));
+    calls = 0;
+    Assert.That(Query(sql + "b.valid ORDER BY a.id"), Is.EqualTo("2|5\n4|7"));
+    Assert.That(calls, Is.EqualTo(4));
+    Assert.That(Query(sql + "b.x IS NULL"), Is.EqualTo("3|NULL"));
+    Assert.That(Query(sql + "b.x>20"), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Query(sql + "b.x<0"));
+  }
+
+  [Test]
   public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
   {
     Exec("""
