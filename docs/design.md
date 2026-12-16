@@ -124,7 +124,7 @@ Every key starts with a **storage id**, an integer element:
   out-of-row values (§3.1), and `TRUNCATE` gives a table new ones.
 
 Ids are never reused, so keys a dropped object leaves behind can never reach a new object. That is what makes
-a deferred purge after `DROP` safe (§5.8). DDL is serialized by metadata locks (§5.6), so the id counters in the
+a deferred purge after `DROP` safe (§5.8). The DDL gate serializes schema changes (§5.6), so the id counters in the
 database record never become hot keys.
 
 ### 2.3 Key codec
@@ -389,7 +389,7 @@ would hold it, and every update of the row would write it again. A value longer 
   statements should take well under a millisecond; budget L1 checks it.
 - **Inside a transaction:** DDL lives in the session's catalog overlay. The binder looks there first, so a
   transaction sees its own uncommitted objects. At commit, the database publishes a new snapshot with one
-  volatile write, before the metadata locks are released (§5.6).
+  volatile write before releasing the schema lock (§5.6).
 - **Descriptor versions:** each descriptor records the commit timestamp of its last DDL and has an `IsCurrent`
   flag, cleared when it is replaced. A cached plan holds the descriptors it was built from, and stays valid
   while each is current: one volatile read per descriptor.
@@ -480,7 +480,8 @@ and `SET DEFAULT` still run during the modifying statement.
   (default 5 seconds), with jittered backoff from the third attempt. The retry is invisible: DML with
   `RETURNING` buffers its rows until the commit succeeds, and `SELECT` never conflicts. The async methods
   (§10.1) await the backoff's waits instead of blocking a thread: the retries stop at a wait, and the method
-  runs the statement again after it, with their count and deadline, in the same execution (§9.7). So does
+  runs the statement again after it, keeping the attempt count and deadline. Each attempt has a fresh
+  execution ID so subqueries and materialized CTEs read the new snapshot. The same applies to
   `EXPLAIN ANALYZE` of an autocommit statement.
 - **Explicit transactions** do not retry by themselves, because the application owns their side effects. The
   native API offers `session.Execute(tx => ..., maxAttempts)`, shaped like ZoneTree's `Execute`.
@@ -547,28 +548,25 @@ and `SET DEFAULT` still run during the modifying statement.
     commits until it reopens, as after a blocking commit's failed sync.
 - **Benchmark pairs:** SQLite WAL with `NORMAL` against `NORMAL`, and SQLite WAL with `FULL` against `FULL`.
 
-### 5.6 Metadata locks and schema changes
+### 5.6 Schema changes and commit validation
 
-- **Metadata locks:** each table has one. Queries and DML hold it shared until their transaction ends (for
-  autocommit, until the statement ends). DDL holds it exclusive.
-- **Shared acquisition is cheap:** one interlocked operation when uncontended, taken once per table per
-  transaction.
-- **Waiting:** writers have preference, and waits honor `busy_timeout`. Multi-table DDL takes its locks in
-  object-id order. A wait that would deadlock ends at the timeout with `Locked`.
-- **The schema-change rule:** a transaction that touches a table whose descriptor changed after its snapshot
-  fails the statement with the retryable `SchemaChanged`, and autocommit statements retry it. Without the
-  rule, such a transaction could read through an index whose entries its snapshot cannot see. With it, every
-  transaction runs entirely before or entirely after each DDL on the tables it uses.
+- The database serializes DDL transactions. Waiting for the DDL gate past `busy_timeout` raises `Locked`.
+  DML commits share the schema lock. A DDL commit holds it exclusively through catalog publication.
+- A transaction cannot use a table definition newer than its snapshot. A writer also checks at commit
+  that the definitions it used for writes and foreign key checks are still current. A concurrent change
+  to one of these definitions can abort an explicit transaction with `Schema`. Autocommit DML can replan
+  and retry.
+- A foreign key check can probe a parent key or check for children through a secondary index.
+  `REINDEX` moves the index to a new storage range. Validating both definitions prevents a writer
+  from relying on a check of the retired range after another session has modified the replacement.
 - **DDL runs in a ZoneTree transaction:** the session's explicit transaction, or one of its own. DDL is
   transactional: `CREATE TABLE` inside a rolled-back transaction leaves nothing behind.
-- **`CREATE INDEX`** fills the index inside the DDL transaction, under the exclusive lock. It uses `Snapshot`
-  isolation: the lock keeps writers out, so no read set is needed. The index becomes usable at commit.
+- **`CREATE INDEX`** fills the index inside the DDL transaction. Other sessions can use it after commit.
 - **`ADD COLUMN`** creates a layout version. An unconstrained virtual column needs no backfill.
   New constraints can require checking existing rows. Adding a stored generated column writes its
   computed value to those rows.
 - **`DROP COLUMN`** fails while an index, constraint, view or trigger uses the column, as in SQLite.
   Otherwise it changes only the catalog.
-- **Online index builds,** which do not block writers, are tier 3.
 
 ### 5.7 Rowids and `AUTOINCREMENT`
 
@@ -1506,7 +1504,7 @@ src/ZoneTree.Sql/
   Expressions/    kernels (scalar, vectorized), the function library
   Types/          SQL types, values, conversions, collations
   Catalog/        descriptors, snapshots, persistence
-  Transactions/   session transactions, undo log, metadata locks, writer gate, retry
+  Transactions/   transactions, undo log, write dependencies
   Storage/        key codec, row codec, table and index access, the seam over ZoneTree
   Statistics/     counters, ANALYZE, sketches
 tools/ZoneTree.Sql.Cli/                ztsql, the shell (§10.4), a native .NET tool

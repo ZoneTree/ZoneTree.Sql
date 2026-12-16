@@ -69,4 +69,98 @@ public sealed class SerializabilityRegressionTests
     Assert.That(observer.ExecuteScalar("SELECT paid FROM reservations WHERE id=1"), Is.EqualTo(1));
     Assert.That(deleted, Is.Zero);
   }
+
+  [TestCase("BEGIN", false)]
+  [TestCase("BEGIN", true)]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", false)]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", true)]
+  public void ParentDeleteCannotOrphanAnUncommittedChild(string begin, bool rebuild)
+  {
+    // Keep retired entries around so cleanup cannot cause an incidental conflict.
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY, k TEXT);
+        CREATE UNIQUE INDEX uk ON p(k);
+        CREATE TABLE c(k TEXT REFERENCES p(k));
+        INSERT INTO p VALUES(1,'x');
+        """);
+    // Reuse the same parent lookup across transactions.
+    using var insert = a.Prepare("INSERT INTO c VALUES('x')");
+    a.Execute("BEGIN");
+    insert.Execute();
+    a.Execute("ROLLBACK");
+    insert.Reset();
+    a.Execute(begin);
+    insert.Execute();
+    if (rebuild)
+      b.Execute("REINDEX uk");
+    Assert.That(b.Execute("DELETE FROM p WHERE id=1"), Is.EqualTo(1));
+    AssertConflict(db, a);
+    using var observer = db.OpenSession();
+    Assert.That(observer.ExecuteScalar("SELECT count(*) FROM c"), Is.Zero);
+  }
+
+  [TestCase("BEGIN")]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT")]
+  public void ChildInsertThroughRebuiltIndexConflictsWithPendingParentDelete(string begin)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER REFERENCES p(id));
+        CREATE INDEX ix ON c(pid);
+        INSERT INTO p VALUES(1);
+        """);
+    a.Execute(begin);
+    Assert.That(a.Execute("DELETE FROM p WHERE id=1"), Is.EqualTo(1));
+    b.Execute("REINDEX ix; INSERT INTO c VALUES(1)");
+    AssertConflict(db, a);
+    using var observer = db.OpenSession();
+    Assert.That(observer.ExecuteScalar("SELECT id FROM p"), Is.EqualTo(1));
+  }
+
+  [TestCase(true)]
+  [TestCase(false)]
+  public void OwnOrUnrelatedRebuildDoesNotInvalidateAParentLookup(bool own)
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE p(k INTEGER);
+        CREATE UNIQUE INDEX uk ON p(k);
+        CREATE TABLE c(k INTEGER REFERENCES p(k));
+        CREATE TABLE unrelated(k INTEGER);
+        CREATE INDEX ix ON unrelated(k);
+        INSERT INTO p VALUES(1);
+        BEGIN;
+        INSERT INTO c VALUES(1);
+        """);
+    if (own)
+      a.Execute("REINDEX uk");
+    else
+      b.Execute("REINDEX ix");
+    a.Execute("COMMIT");
+    Assert.That(b.ExecuteScalar("SELECT count(*) FROM c JOIN p ON c.k=p.k"), Is.EqualTo(1));
+  }
+
+  static void AssertConflict(ZoneTreeSqlDatabase db, ZoneTreeSqlSession writer)
+  {
+    ZoneTreeSqlException error = null;
+    try
+    {
+      writer.Execute("COMMIT");
+    }
+    catch (ZoneTreeSqlException e)
+    {
+      error = e;
+    }
+    using var observer = db.OpenSession();
+    Assert.That(observer.ExecuteScalar("PRAGMA foreign_key_check"), Is.Null);
+    Assert.That(error?.Code, Is.AnyOf(ZoneTreeSqlErrorCode.Busy, ZoneTreeSqlErrorCode.Schema));
+  }
 }

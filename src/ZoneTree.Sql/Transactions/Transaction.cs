@@ -116,15 +116,15 @@ internal sealed class Transaction : IDisposable
   /// <summary>The commit timestamp after a successful commit.</summary>
   public long CommitTimestamp => writer?.CommitTimestamp ?? 0;
 
-  /// <summary>The tables this transaction wrote, checked against schema changes at commit.</summary>
-  public HashSet<Catalog.TableDef> WrittenTables { get; private set; }
+  /// <summary>Table definitions used by writes and their foreign key checks, validated at commit.</summary>
+  public HashSet<Catalog.TableDef> WriteDependencies { get; private set; }
 
-  public void MarkWritten(Catalog.TableDef table)
+  public void TrackWriteDependency(Catalog.TableDef table)
   {
     // Only shared tables can be replaced by another session. TEMP schema
     // changes are this transaction's own work, including savepoint rollback.
     if (!table.Temporary)
-      (WrittenTables ??= []).Add(table);
+      (WriteDependencies ??= []).Add(table);
   }
 
   HashSet<int> protectedTables;

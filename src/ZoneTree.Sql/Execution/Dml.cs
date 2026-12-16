@@ -671,7 +671,7 @@ internal sealed class DmlExecutor
       return InsertIntoView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
-    tx.MarkWritten(table);
+    tx.TrackWriteDependency(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
     var replaced = w.MayReplace(plan.Action) ? ReplacementActions(context, table) : null;
@@ -928,7 +928,7 @@ internal sealed class DmlExecutor
       return UpdateView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
-    tx.MarkWritten(table);
+    tx.TrackWriteDependency(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
     var mayReplace = w.MayReplace(plan.Action);
@@ -1192,7 +1192,7 @@ internal sealed class DmlExecutor
       return DeleteFromView(plan, context);
     var w = Writer(table);
     var tx = context.Transaction;
-    tx.MarkWritten(table);
+    tx.TrackWriteDependency(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
     var dropping = context.DroppingTableId == table.ObjectId;

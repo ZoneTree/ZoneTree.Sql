@@ -732,7 +732,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         CheckDeferredKeys(tx, tempSchema: next);
         // TEMP cascades can fire triggers that write shared tables.
-        var committed = tx.WrittenTables == null ? tx.TryCommit(Durable) : CommitWrite(tx, allowDeferredSync: false);
+        var committed = tx.WriteDependencies == null ? tx.TryCommit(Durable) : CommitWrite(tx, allowDeferredSync: false);
         if (!committed)
           throw ZoneTreeSqlException.Conflict();
       }
@@ -1468,7 +1468,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       try
       {
         // Writes before this transaction's first DDL predate its DDL gate.
-        ValidateWrittenTables(tx);
+        ValidateWriteDependencies(tx);
         if (tx.Sequences != null)
           ApplySequences(tx);
         committed = tx.TryCommit(Durable);
@@ -1487,11 +1487,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   // Called under the schema lock, before applying sequences or publishing any writes.
-  static void ValidateWrittenTables(Transaction tx)
+  static void ValidateWriteDependencies(Transaction tx)
   {
-    if (tx.WrittenTables == null)
+    if (tx.WriteDependencies == null)
       return;
-    foreach (var t in tx.WrittenTables)
+    foreach (var t in tx.WriteDependencies)
     {
       if (t.IsCurrent)
         continue;
@@ -1500,7 +1500,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
-  /// <summary>Commits a writing transaction, unless a DDL replaced a table it wrote.</summary>
+  /// <summary>Commits a writing transaction if its schema dependencies are still current.</summary>
   internal bool CommitWrite(Transaction tx, bool allowDeferredSync = true)
   {
     if (tx.IsReadOnly || (!tx.HasWrites && tx.Sequences == null))
@@ -1508,7 +1508,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     Database.SchemaLock.EnterReadLock();
     try
     {
-      ValidateWrittenTables(tx);
+      ValidateWriteDependencies(tx);
       if (tx.Sequences != null)
         ApplySequences(tx);
       if (!allowDeferredSync || !deferSync || pendingSync != null)

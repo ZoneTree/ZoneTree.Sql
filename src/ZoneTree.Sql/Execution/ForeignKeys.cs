@@ -60,6 +60,7 @@ internal sealed class ForeignKeyEnforcer
     readonly IndexDef index;
     TableCodec codec;
     SqlValue[] keyRow;
+    long? trackedExecution;
 
     public ParentLookup(TableDef child, ForeignKeyDef fk, TableDef parent, CatalogSnapshot catalog)
     {
@@ -69,17 +70,20 @@ internal sealed class ForeignKeyEnforcer
         VirtualColumns.RequireCurrentIndex(index, catalog);
     }
 
-    public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, bool checking = false)
+    public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, long? writeExecution)
     {
-      // Resolving a constraint alone needs no row buffers or key builders.
-      if (keyRow == null)
+      // REINDEX can move a protected key to a new storage range. Register
+      // the definition once per write attempt, including on plan reuse.
+      if (keyRow == null || trackedExecution != writeExecution)
       {
-        // This direct probe bypasses the binder's snapshot check. In
-        // particular a replacement unique index may still appear empty.
         Parent.RequireVisible(tx.SnapshotTimestamp);
-        codec = new TableCodec(Parent);
-        keyRow = new SqlValue[codec.RowWidth];
+        if (writeExecution.HasValue)
+          tx.TrackWriteDependency(Parent);
+        trackedExecution = writeExecution;
+        codec ??= new TableCodec(Parent);
+        keyRow ??= new SqlValue[codec.RowWidth];
       }
+      var checking = !writeExecution.HasValue;
       for (var i = 0; i < Columns.Length; ++i)
       {
         ref readonly var value = ref values[ordinals == null ? i : ordinals[i]];
@@ -142,7 +146,7 @@ internal sealed class ForeignKeyEnforcer
         var missing = false;
         foreach (var c in fk.Columns)
           missing |= row[c].IsNull;
-        if (missing || lookups[i]?.Exists(tx, row, fk.Columns, checking: true) == true)
+        if (missing || lookups[i]?.Exists(tx, row, fk.Columns, writeExecution: null) == true)
           continue;
         yield return (table.IsRowidTable ? row[codec.RowidSlot] : SqlValue.NullOf(SqlType.Integer),
             fk.ParentTable, lookups.Length - 1 - i);
@@ -269,7 +273,7 @@ internal sealed class ForeignKeyEnforcer
       if (hasNull || (lookup.Parent == child && ReferencesSelf(row, fk, child, lookup.Columns)))
         continue;
       // Rows restored by cascade triggers disappear with the dropped table.
-      if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, row, fk.Columns))
+      if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, row, fk.Columns, context.ExecutionId))
         continue;
       var args = new SqlValue[fk.Columns.Length];
       for (var i = 0; i < args.Length; ++i)
@@ -337,7 +341,7 @@ internal sealed class ForeignKeyEnforcer
     }
     // A later row may have supplied the parent. Probe its unique key before
     // looking for children, which can require a scan for every missing key.
-    if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, values, null))
+    if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, values, null, context.ExecutionId))
       return false;
     // A queued child key may have no exact parent representation. Look
     // for the original value, even if an adjacent valid child remains.
@@ -349,6 +353,8 @@ internal sealed class ForeignKeyEnforcer
 
   bool HasChild(TableDef child, ForeignKeyDef fk, ParentLookup lookup, SqlValue[] values, ExecContext context, bool originalChild = false)
   {
+    // A negative lookup can depend on the child's secondary index too.
+    context.Transaction.TrackWriteDependency(child);
     var (childPlan, _) = Plan(child, fk, originalChild ? "original-child" : "child", () =>
         $"SELECT 1 FROM {Quote(child.Name)} WHERE {ChildPredicate(child, fk, lookup.Parent, lookup.Columns, originalChild)} LIMIT 1", context);
     return Exists((QueryPlan)childPlan, values, context);
