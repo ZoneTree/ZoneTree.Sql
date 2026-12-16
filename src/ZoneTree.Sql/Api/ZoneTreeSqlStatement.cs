@@ -995,12 +995,19 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       context.Memory = null;
   }
 
+  // Check once at execution start, before any async gate wait or host call.
+  void CheckLifetime()
+  {
+    ObjectDisposedException.ThrowIf(disposed, this);
+    session.ThrowIfDisposed();
+  }
+
   /// <summary>Advances to the next row. Returns false when there are no more rows.</summary>
   public bool Step()
   {
     if (!started)
     {
-      session.ThrowIfDisposed();
+      CheckLifetime();
       started = true;
       // An async method's attempt after a wait to retry goes on with the execution it retries: an interrupt
       // that came in the wait stops it, and its timeout runs on. The statement EXPLAIN ANALYZE runs goes on
@@ -1216,7 +1223,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// </summary>
   ValueTask BeforeStartAsync(CancellationToken cancellationToken)
   {
-    session.ThrowIfDisposed();
+    CheckLifetime();
     if (cancellationToken.IsCancellationRequested)
     {
       FailStart();

@@ -6,6 +6,26 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class ParseCacheTests
 {
   [Test]
+  public void DisposedStatementCannotReplayAWrite([Values] bool useAsync)
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER); INSERT INTO t VALUES(1,0)");
+    const string sql = "UPDATE t SET n=n+1 WHERE id=1 RETURNING n";
+    var old = session.Prepare(sql);
+    Assert.That(old.Step() && old.GetInt64(0) == 1, Is.True);
+    old.Dispose();
+    using var next = session.Prepare(sql);
+    Assert.That(next.Step() && next.GetInt64(0) == 2, Is.True);
+    if (useAsync)
+      Assert.ThrowsAsync<ObjectDisposedException>(async () => await old.ExecuteAsync());
+    else
+      Assert.Throws<ObjectDisposedException>(() => old.Step());
+    Assert.That(session.ExecuteScalar("SELECT n FROM t"), Is.EqualTo(2));
+    Assert.That(next.GetInt64(0), Is.EqualTo(2));
+  }
+
+  [Test]
   public void LeaseReturnsOnceWithCleanBindingsAndTimeout()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();
