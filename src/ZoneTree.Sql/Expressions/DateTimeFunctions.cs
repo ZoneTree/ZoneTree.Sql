@@ -182,7 +182,7 @@ internal static class DateTimeFunctions
                 return false;
               numeric = n;
             }
-            else if (!TryParseText(s, out result))
+            else if (!TryParseText(s, out result, out yearOffset))
               return false;
             break;
           }
@@ -261,15 +261,12 @@ internal static class DateTimeFunctions
     var space = s.IndexOf(' ');
     if (space < 0)
     {
-      // ±HH:MM[:SS]
-      if (TimeSpan.TryParse(s.TrimStart('+'), Invariant, out var span))
-      {
-        if (span.Ticks > DateTime.MaxValue.Ticks - value.Ticks || span.Ticks < -value.Ticks)
-          return false;
-        value = value.Add(span);
-        return true;
-      }
-      return false;
+      // A duration, unlike a time of day, can advance by a whole day.
+      var clock = s.AsSpan();
+      var negative = clock[0] == '-';
+      if (negative || clock[0] == '+')
+        clock = clock[1..];
+      return TryClock(ref clock, out var ms) && clock.IsEmpty && AddMilliseconds(ref value, negative ? -ms : ms);
     }
     if (!double.TryParse(s.AsSpan(0, space), NumberStyles.Float, Invariant, out var n))
       return false;
@@ -308,16 +305,100 @@ internal static class DateTimeFunctions
     }
   }
 
-  static bool TryParseText(string s, out DateTime value)
+  static bool AddMilliseconds(ref DateTime value, long ms)
   {
-    if (Conversions.TryParseTimestamp(s, out value))
+    if (ms > (DateTime.MaxValue.Ticks - value.Ticks) / TimeSpan.TicksPerMillisecond ||
+        ms < -value.Ticks / TimeSpan.TicksPerMillisecond)
+      return false;
+    value = value.AddTicks(ms * TimeSpan.TicksPerMillisecond);
+    return true;
+  }
+
+  static int Pair(ReadOnlySpan<char> text) =>
+      char.IsAsciiDigit(text[0]) && char.IsAsciiDigit(text[1]) ? (text[0] - '0') * 10 + text[1] - '0' : -1;
+
+  static bool TryClock(ref ReadOnlySpan<char> text, out int milliseconds)
+  {
+    milliseconds = 0;
+    if (text.Length < 5 || text[2] != ':')
+      return false;
+    var hour = Pair(text);
+    var minute = Pair(text[3..]);
+    if (hour is < 0 or > 24 || minute is < 0 or > 59)
+      return false;
+    milliseconds = (hour * 60 + minute) * 60_000;
+    text = text[5..];
+    if (text.IsEmpty || text[0] != ':')
       return true;
-    if (TimeOnly.TryParseExact(s, ["HH:mm", "HH:mm:ss", "HH:mm:ss.FFFFFFF"], Invariant, DateTimeStyles.None, out var time))
+    if (text.Length < 3 || Pair(text[1..]) is not (>= 0 and <= 59))
+      return false;
+    milliseconds += Pair(text[1..]) * 1000;
+    text = text[3..];
+    if (text.IsEmpty || text[0] != '.')
+      return true;
+    if (text.Length < 2 || !char.IsAsciiDigit(text[1]))
+      return false;
+    var fraction = 0;
+    var i = 1;
+    for (; i < text.Length && char.IsAsciiDigit(text[i]); ++i)
     {
-      value = new DateTime(2000, 1, 1).Add(time.ToTimeSpan());
-      return true;
+      if (i <= 3)
+        fraction = fraction * 10 + text[i] - '0';
+      else if (i == 4 && text[i] >= '5' && fraction < 999)
+        ++fraction;
     }
-    return false;
+    milliseconds += i == 2 ? fraction * 100 : i == 3 ? fraction * 10 : fraction;
+    text = text[i..];
+    return true;
+  }
+
+  // SQLite date functions normalize a calendar day up to 31 and accept a
+  // sequence of spaces and T separators. Stored TIMESTAMPs use the strict parser.
+  static bool TryParseText(ReadOnlySpan<char> text, out DateTime value, out int yearOffset)
+  {
+    value = default;
+    yearOffset = 0;
+    var negative = text.StartsWith("-");
+    if (negative)
+      text = text[1..];
+    if (text.Length >= 10 && text[4] == '-' && text[7] == '-')
+    {
+      if (!int.TryParse(text[..4], NumberStyles.None, Invariant, out var year))
+        return false;
+      if (negative)
+        year = -year;
+      var month = Pair(text[5..]);
+      var day = Pair(text[8..]);
+      if (year < -4713 || month is < 1 or > 12 || day is < 1 or > 31)
+        return false;
+      yearOffset = year <= 0 ? CycleYears : 0;
+      value = new DateTime(year + yearOffset, month, 1).AddDays(day - 1);
+      text = text[10..];
+      if (!text.IsEmpty && text[0] != 'T' && !char.IsWhiteSpace(text[0]))
+        return false;
+      while (!text.IsEmpty && (text[0] == 'T' || char.IsWhiteSpace(text[0])))
+        text = text[1..];
+      if (text.IsEmpty)
+        return true;
+    }
+    else if (!negative)
+      value = new DateTime(2000, 1, 1);
+    else
+      return false;
+    if (!TryClock(ref text, out var ms))
+      return false;
+    text = text.TrimStart();
+    if (!text.IsEmpty && !text.Equals("Z", StringComparison.OrdinalIgnoreCase))
+    {
+      if (text.Length != 6 || text[0] is not ('+' or '-') || text[3] != ':')
+        return false;
+      var hours = Pair(text[1..]);
+      var minutes = Pair(text[4..]);
+      if (hours is < 0 or > 14 || minutes is < 0 or > 59)
+        return false;
+      ms -= (text[0] == '-' ? -1 : 1) * (hours * 60 + minutes) * 60_000;
+    }
+    return AddMilliseconds(ref value, ms);
   }
 
   static string StrFTime(string format, Instant instant)

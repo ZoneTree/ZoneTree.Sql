@@ -30,4 +30,27 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   public void AutomaticInterpretationAcceptsTextDatesAndNumericEpochs() =>
       Assert.That(Query("SELECT date('2001-02-03','auto'),datetime(0,'UNIXEPOCH'),date(2451545,'julianday')"),
           Is.EqualTo("2001-02-03|1970-01-01 00:00:00|2000-01-01"));
+
+  [TestCase("2000-01-01 T 12:00:00", "2000-01-01 12:00:00")]
+  [TestCase("1994-04-16 05:00:00 +08:30", "1994-04-15 20:30:00")]
+  [TestCase("1994-04-16 05:00:00 -05:15", "1994-04-16 10:15:00")]
+  [TestCase("1994-04-16 05:00:00     z", "1994-04-16 05:00:00")]
+  [TestCase("2024-12-31 23:59:59.9999999999999", "2024-12-31 23:59:59")]
+  [TestCase("2024-02-31", "2024-03-02 00:00:00")]
+  [TestCase("2000-01-01 12:00:00.", "NULL")]
+  [TestCase("2000-01-01 12:00:00+15:30", "NULL")]
+  [TestCase("24:00:00", "2000-01-02 00:00:00")]
+  [TestCase("25:00:00", "NULL")]
+  [TestCase("0000-02-29", "0000-02-29 00:00:00")]
+  public void DateFunctionsParseCalendarAndClockText(string input, string expected) =>
+      Assert.That(Query("SELECT datetime(?1)", input), Is.EqualTo(expected));
+
+  [Test]
+  public void ClockModifiersCanSpanAFullDay()
+  {
+    Assert.That(Query("SELECT date('2000-01-01','-24:00'),date('2000-01-01','+24:00:00.000')"),
+        Is.EqualTo("1999-12-31|2000-01-02"));
+    Exec("CREATE TABLE t(x TIMESTAMP)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('2024-02-31 12:00:00')"));
+  }
 }
