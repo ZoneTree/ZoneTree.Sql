@@ -666,6 +666,8 @@ internal static class Utf8
 
   public static BytesRef Trim(BytesRef value, ReadOnlySpan<byte> characters, bool left, bool right)
   {
+    if (characters.IsEmpty || value.Length == 0)
+      return value;
     var s = value.Span;
     var start = 0;
     var end = s.Length;
@@ -681,10 +683,22 @@ internal static class Utf8
     }
     else
     {
-      var set = Encoding.UTF8.GetString(characters);
-      var text = Encoding.UTF8.GetString(s);
-      var t = left && right ? text.Trim(set.ToCharArray()) : left ? text.TrimStart(set.ToCharArray()) : text.TrimEnd(set.ToCharArray());
-      return BytesRef.FromString(t);
+      // Match complete code points. A set of UTF-16 chars can remove only
+      // half of a supplementary character that shares a surrogate.
+      while (left && start < end)
+      {
+        Rune.DecodeFromUtf8(s[start..end], out _, out var size);
+        if (characters.IndexOf(s.Slice(start, size)) < 0)
+          break;
+        start += size;
+      }
+      while (right && start < end)
+      {
+        Rune.DecodeLastFromUtf8(s[start..end], out _, out var size);
+        if (characters.IndexOf(s.Slice(end - size, size)) < 0)
+          break;
+        end -= size;
+      }
     }
     return new BytesRef(value.Array, value.Offset + start, end - start);
   }

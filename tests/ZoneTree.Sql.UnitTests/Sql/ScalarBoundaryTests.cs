@@ -33,4 +33,13 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("1|0|0|1\n1|0|0|1\n0|1|1|0\n0|1|0|1"));
     Assert.That(Query("SELECT 0.5 IS TRUE COLLATE NOCASE,2 IS (1=1),?1 IS TRUE", -0.5), Is.EqualTo("1|0|1"));
   }
+
+  [TestCase("trim", "😃", "😃")]
+  [TestCase("ltrim", "😃😀", "😀😃")]
+  [TestCase("rtrim", "😀😃", "😃😀")]
+  public void TrimUsesOnlyWholeCharactersFromTheExplicitSet(string function, string first, string second)
+  {
+    Assert.That(Query($"SELECT {function}(' hi ',''),{function}('😀😃😀','😀'),{function}('😃😀😃','😃')"),
+        Is.EqualTo($" hi |{first}|{(function == "trim" ? "😀" : second)}"));
+  }
 }
