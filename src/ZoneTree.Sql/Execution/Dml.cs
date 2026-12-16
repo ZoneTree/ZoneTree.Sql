@@ -713,6 +713,7 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
+    var revisit = plan.Action == ConflictAction.Replace || MayChangeTargets(context, table, TriggerEvent.Update);
     var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
     try
@@ -754,7 +755,7 @@ internal sealed class DmlExecutor
           if (plan.Materialize)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result);
+            ApplyUpdate(plan, context, key, value, old, updated, result, revisit);
         }
       }
     }
@@ -763,7 +764,7 @@ internal sealed class DmlExecutor
       plan.Source.Close();
     }
     foreach (var (key, value, old, updated) in targets)
-      ApplyUpdate(plan, context, key, value, old, updated, result);
+      ApplyUpdate(plan, context, key, value, old, updated, result, revisit);
     return result;
   }
 
@@ -810,9 +811,65 @@ internal sealed class DmlExecutor
     return false;
   }
 
-  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result)
+  // Ordinary writes cannot displace another target. Only REPLACE, triggers
+  // and referential actions need to check rows already buffered by the scan.
+  bool MayChangeTargets(ExecContext context, TableDef table, TriggerEvent action) =>
+      context.Session?.Catalog.TriggersOf(table.Name).Length > 0 ||
+      Keys(context)?.Referencing(table).Any(r =>
+          (action == TriggerEvent.Update ? r.Key.OnUpdate : r.Key.OnDelete)
+          is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull or ForeignKeyAction.SetDefault) == true;
+
+  bool Refresh(ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
+  {
+    var tx = context.Transaction;
+    changed = false;
+    if (!tx.TryGet(in key, out var current))
+      return false;
+    if (!ReferenceEquals(current, value) || TableCodec.HasOutOfRow(value))
+    {
+      writer.Codec.DecodeRow(in key, current, old, tx);
+      value = current;
+      changed = true;
+    }
+    return true;
+  }
+
+  static void CopyUnassigned(UpdatePlan plan, SqlValue[] old, SqlValue[] updated)
+  {
+    for (var c = 0; c < old.Length; ++c)
+    {
+      var assigned = false;
+      foreach (var set in plan.Sets)
+        if (set.Ordinal == c)
+        {
+          assigned = true;
+          break;
+        }
+      if (!assigned)
+        updated[c] = old[c];
+    }
+  }
+
+  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result, bool revisit)
   {
     var table = plan.Table;
+    if (revisit)
+    {
+      if (!Refresh(context, in key, ref value, old, out var changed))
+        return;
+      if (changed)
+      {
+        if (plan.RefreshSets)
+        {
+          ResetChunk(tableChunk);
+          PutRow(old, 0);
+          tableChunk.Count = 1;
+          foreach (var (ordinal, expression) in plan.Sets)
+            updated[ordinal] = expression.EvaluateRow(tableChunk, 0, context);
+        }
+        CopyUnassigned(plan, old, updated);
+      }
+    }
     ComputeGenerated(plan.Generated, updated, context);
     if (plan.Checks.Length > 0)
     {
@@ -838,8 +895,17 @@ internal sealed class DmlExecutor
       if (HasReferences(old) || HasReferences(updated))
         ResolveReferences(context.Transaction, old, updated, null);
     }
-    if (before.Length > 0 && !Fire(context, table, before, old, updated, setOrdinals))
-      return;
+    if (before.Length > 0)
+    {
+      if (!Fire(context, table, before, old, updated, setOrdinals) ||
+          !Refresh(context, in key, ref value, old, out var changed))
+        return;
+      if (changed)
+      {
+        CopyUnassigned(plan, old, updated);
+        ComputeGenerated(plan.Generated, updated, context);
+      }
+    }
     var keys = Keys(context);
     if (keys != null && table.ForeignKeys.Count > 0)
       keys.CheckParents(table, updated, context, setOrdinals ?? plan.Sets.Select(x => x.Ordinal).ToHashSet());

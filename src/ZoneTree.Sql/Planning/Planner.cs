@@ -129,6 +129,8 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   /// <summary>UPDATE ... FROM: rows arrive joined; each target row is updated once.</summary>
   public bool UpdateOnce { get; init; }
+
+  public bool RefreshSets { get; init; }
 }
 
 internal sealed class DeletePlan : ExecutablePlan
@@ -2368,7 +2370,8 @@ internal sealed partial class Planner
     }
     // A subquery may read the table being updated: every row reads it as the statement
     // found it, so the new rows are all computed before the first is written.
-    var materialize = updated.Overlaps(keyOrdinals) || u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value)) || HasSubquery(u.Source);
+    var snapshotSets = u.HasFrom || u.Sets.Any(s => HasSubquery(s.Value));
+    var materialize = updated.Overlaps(keyOrdinals) || snapshotSets || HasSubquery(u.Source);
     // Collected rows meet the writes of the rows before them, which may move chunks: they read every value.
     if (scan != null && !materialize)
       LeaveUnreadValues(scan, table, u.Source, u.Sets.Select(s => s.Value), u.Returning, TriggerEvent.Update);
@@ -2383,6 +2386,7 @@ internal sealed partial class Planner
       Action = u.Action,
       Materialize = materialize,
       UpdateOnce = u.HasFrom,
+      RefreshSets = !snapshotSets,
       Checks = checks,
       CheckNames = names,
       Returning = BuildReturning(u.Returning),
