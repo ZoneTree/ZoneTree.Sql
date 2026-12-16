@@ -48,7 +48,7 @@ internal sealed class BoundInsert : BoundStatement
 
   public BoundReturning Returning { get; set; }
 
-  public BoundUpsert Upsert { get; set; }
+  public BoundUpsert[] Upserts { get; set; }
 }
 
 internal sealed class BoundUpsert
@@ -3247,7 +3247,15 @@ internal sealed class Binder
       Returning = BindReturning(s.Returning, table),
     };
     if (s.Upserts.Count > 0)
-      insert.Upsert = BindUpsert(s.Upserts[0], table);
+    {
+      insert.Upserts = new BoundUpsert[s.Upserts.Count];
+      for (var n = 0; n < s.Upserts.Count; ++n)
+      {
+        if (s.Upserts[n].Target == null && n != s.Upserts.Count - 1)
+          throw ZoneTreeSqlException.Error("only the final ON CONFLICT clause may omit its target");
+        insert.Upserts[n] = BindUpsert(s.Upserts[n], table);
+      }
+    }
     return insert;
   }
 

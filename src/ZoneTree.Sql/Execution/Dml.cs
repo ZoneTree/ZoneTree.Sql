@@ -565,8 +565,10 @@ internal sealed class DmlExecutor
     ComputeGenerated(plan.Generated, values, context);
     if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
       return;
-    if (plan.Upsert != null && TryUpsert(plan, context, values, result))
-      return;
+    if (plan.Upserts != null)
+      foreach (var clause in plan.Upserts)
+        if (TryUpsert(clause, context, values, result))
+          return;
     if (!w.Insert(tx, values, action, fresh))
       return;
     if (table.ForeignKeys.Count > 0)
@@ -589,10 +591,9 @@ internal sealed class DmlExecutor
   /// INSERT ... ON CONFLICT: when the row conflicts on the target, does nothing or
   /// updates the existing row. Returns true when the upsert handled the row.
   /// </summary>
-  bool TryUpsert(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result)
+  bool TryUpsert(UpsertPlan upsert, ExecContext context, SqlValue[] values, DmlResult result)
   {
-    var upsert = plan.Upsert;
-    var table = plan.Table;
+    var table = writer.Table;
     var w = writer;
     var tx = context.Transaction;
     StoreKey existingKey;

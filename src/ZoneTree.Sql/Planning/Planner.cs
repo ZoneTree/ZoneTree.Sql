@@ -69,7 +69,7 @@ internal sealed class InsertPlan : ExecutablePlan
 
   public ReturningPlan Returning { get; init; }
 
-  public UpsertPlan Upsert { get; init; }
+  public UpsertPlan[] Upserts { get; init; }
 
   /// <summary>For INSERT ... VALUES: the value expressions of each row, evaluated without chunks.</summary>
   public VExpr[][] ValuesRows { get; init; }
@@ -2086,25 +2086,26 @@ internal sealed partial class Planner
     var (checks, names) = CompileChecks(i.Table);
     var generated = CompileGenerated(i.Table);
     var returning = BuildReturning(i.Returning);
-    UpsertPlan upsert = null;
-    if (i.Upsert != null)
+    var upserts = i.Upserts == null ? null : new UpsertPlan[i.Upserts.Length];
+    for (var n = 0; n < (upserts?.Length ?? 0); ++n)
     {
-      upsert = new UpsertPlan
+      var clause = i.Upserts[n];
+      upserts[n] = new UpsertPlan
       {
-        TargetIndex = i.Upsert.TargetIndex,
-        TargetIsPrimaryKey = i.Upsert.TargetIsPrimaryKey,
-        DoNothing = i.Upsert.DoNothing,
-        Update = i.Upsert.DoNothing ? null : new UpdatePlan
+        TargetIndex = clause.TargetIndex,
+        TargetIsPrimaryKey = clause.TargetIsPrimaryKey,
+        DoNothing = clause.DoNothing,
+        Update = clause.DoNothing ? null : new UpdatePlan
         {
           Table = i.Table,
-          Sets = i.Upsert.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+          Sets = clause.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
           Action = ConflictAction.Abort,
           Checks = checks,
           CheckNames = names,
           Generated = generated,
           Returning = returning,
         },
-        Where = i.Upsert.Where == null ? null : Compile(i.Upsert.Where),
+        Where = clause.Where == null ? null : Compile(clause.Where),
       };
     }
     var targeted = new bool[i.Table.Columns.Length + 1];
@@ -2124,7 +2125,7 @@ internal sealed partial class Planner
       Checks = checks,
       CheckNames = names,
       Returning = returning,
-      Upsert = upsert,
+      Upserts = upserts,
       Generated = generated,
     };
   }

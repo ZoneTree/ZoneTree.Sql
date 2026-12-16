@@ -91,4 +91,19 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('a') ON CONFLICT(k COLLATE BINARY) DO UPDATE SET k='X'"));
     Assert.That(Query("SELECT k FROM t"), Is.EqualTo("A"));
   }
+
+  [Test]
+  public void FirstMatchingClauseWinsForEachRow()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,k TEXT UNIQUE,n INTEGER UNIQUE);
+        INSERT INTO t VALUES(1,'x',9);
+        INSERT INTO t VALUES(2,'x',7),(1,'y',8),(3,'z',9),(4,'a',1)
+        ON CONFLICT(id) DO NOTHING
+        ON CONFLICT(k) DO UPDATE SET k='y'
+        ON CONFLICT DO UPDATE SET n=10;
+        """);
+    Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo("1|y|10\n4|a|1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(5,'a',1) ON CONFLICT DO NOTHING ON CONFLICT(k) DO NOTHING"));
+  }
 }
