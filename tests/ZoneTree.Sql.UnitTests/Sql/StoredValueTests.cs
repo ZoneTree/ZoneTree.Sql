@@ -138,6 +138,9 @@ public sealed class StoredValueTests(string storage) : SqlTestBase(storage)
   }
 
   [TestCase("AS(random())")]
+  [TestCase("AS(missing+1) CHECK (x>0)")]
+  [TestCase("AS(g+1) CHECK (x>0)")]
+  [TestCase("AS(random()) CHECK (x>0)")]
   [TestCase("AS((SELECT 7))")]
   [TestCase("DEFAULT 1 AS(x+1)")]
   public void InvalidGeneratedColumnDoesNotChangeExistingRows(string definition)

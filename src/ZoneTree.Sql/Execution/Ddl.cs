@@ -1421,13 +1421,13 @@ internal sealed class DdlExecutor
             }
           }
           table.Sql = AppendColumnSql(table.Sql, DefinitionSql(cd));
-          if (column.IsVirtual && !column.NotNull && !cd.Constraints.Any(c =>
-              c.Kind is ColumnConstraintKind.Check or ColumnConstraintKind.References))
-          {
-            // Validate the expression and dependencies without visiting existing rows.
+          // Validate the definition even when the new CHECK only reads other
+          // columns. The row check below binds just the expressions it needs.
+          if (column.IsVirtual)
             Planner.BindGenerated(catalog.Build(), table);
-          }
-          else if (column.Generated != null || cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
+          if (column.GeneratedStored || column.IsVirtual && (column.NotNull ||
+              cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.References)) ||
+              cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
           {
             using var memory = Session.NewQueryMemory();
             var context = new ExecContext
