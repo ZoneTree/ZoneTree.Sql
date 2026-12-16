@@ -1,6 +1,19 @@
 using SQLitePCL;
 using ZoneTree.Sql.Benchmarks;
 
+if (BenchStorage.Report && (args.Length == 0 || !args[0].StartsWith("w-")))
+  Console.WriteLine($"CPUs={Environment.ProcessorCount} DOP={Environment.ProcessorCount} " +
+      $"serverGC={System.Runtime.GCSettings.IsServerGC} dynamicCode={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported} " +
+      $"singleFile={BenchStorage.SingleFile}");
+
+string[] Engines()
+{
+  var names = (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(',');
+  if (names.Any(name => name.StartsWith("sqlite-")))
+    Batteries_V2.Init();
+  return names;
+}
+
 // Benchmark data goes under ZTSQL_BENCH_DATA when it is set (a path on disk: /tmp may be
 // RAM), else next to the binary.
 var dataRoot = Environment.GetEnvironmentVariable("ZTSQL_BENCH_DATA") is { Length: > 0 } benchData
@@ -33,11 +46,10 @@ if (args.Length > 0 && args[0] == "tpch-explain")
 if (args.Length > 0 && args[0] == "tpch")
 {
   // tpch [scale] [engines] [repeats] [queries, as 1,5,9]
-  Batteries_V2.Init();
   ZoneTree.Sql.Benchmarks.Tpch.Run(
       dataRoot,
       args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 0.1,
-      (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
+      Engines(),
       args.Length > 3 ? int.Parse(args[3]) : 1,
       args.Length > 4 ? args[4].Split(',').Select(int.Parse).ToArray() : []);
   return;
@@ -45,11 +57,10 @@ if (args.Length > 0 && args[0] == "tpch")
 if (args.Length > 0 && args[0] == "analytics")
 {
   // analytics [rows] [engines] [repeats]
-  Batteries_V2.Init();
   ZoneTree.Sql.Benchmarks.Analytics.Run(
       dataRoot,
       args.Length > 1 ? int.Parse(args[1]) : 2_000_000,
-      (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(','),
+      Engines(),
       args.Length > 3 ? int.Parse(args[3]) : 3);
   return;
 }
@@ -86,8 +97,7 @@ if (args.Length > 0 && args[0] == "points")
 }
 var rows = args.Length > 0 ? int.Parse(args[0]) : 200_000;
 var ops = args.Length > 1 ? int.Parse(args[1]) : 100_000;
-var engines = (args.Length > 2 ? args[2] : "zonetree-sql-native,sqlite-raw").Split(',');
-Batteries_V2.Init();
+var engines = Engines();
 var root = dataRoot;
 var all = new Dictionary<string, Dictionary<string, (long Ops, TimeSpan Time, long Checksum)>>();
 foreach (var name in engines)
@@ -107,8 +117,10 @@ foreach (var name in engines)
   };
   using (engine)
     all[name] = OltpBenchmark.Run(engine, rows, ops);
-  ZoneTree.Sql.ZoneTreeSqlConnection.ClearAllPools();
-  Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+  if (name.StartsWith("sqlite-"))
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+  else
+    ZoneTree.Sql.ZoneTreeSqlConnection.ClearAllPools();
   GC.Collect();
 }
 Console.WriteLine($"rows={rows:N0} ops={ops:N0}");
@@ -140,6 +152,8 @@ foreach (var phase in phases)
 foreach (var phase in phases)
 {
   var sums = engines.Select(e => all[e][phase].Checksum).Distinct().Count();
+  if (BenchStorage.Report)
+    Console.WriteLine($"PROFILE|{phase}|{all[engines[0]][phase].Checksum}");
   if (sums > 1)
     Console.WriteLine($"CHECKSUM MISMATCH in {phase}: " + string.Join(", ", engines.Select(e => all[e][phase].Checksum)));
 }

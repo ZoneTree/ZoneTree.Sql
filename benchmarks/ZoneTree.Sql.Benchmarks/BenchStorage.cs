@@ -7,11 +7,16 @@ namespace ZoneTree.Sql.Benchmarks;
 /// </summary>
 static class BenchStorage
 {
+  // The published suite records full precision and includes the host's full client count.
+  public static readonly bool Report = Environment.GetEnvironmentVariable("ZTSQL_REPORT") == "1";
+
   public static readonly bool SingleFile = Environment.GetEnvironmentVariable("ZTSQL_SINGLE_FILE") == "1";
 
   /// <summary>Points the options at the single-file database in the directory, when the run uses one.</summary>
   public static ZoneTreeSqlOptions Apply(ZoneTreeSqlOptions options)
   {
+    if (Report)
+      options.MaxDegreeOfParallelism = Environment.ProcessorCount;
     if (!SingleFile)
       return options;
     Directory.CreateDirectory(options.DataDirectory);

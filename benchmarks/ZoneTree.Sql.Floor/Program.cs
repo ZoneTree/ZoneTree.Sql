@@ -9,11 +9,16 @@ using ZoneTree.Transactional;
 // The engine floor: what ZoneTree's MVCC tree and SQLite cost per operation on this
 // machine, before any SQL layer exists. Run with DOTNET_TieredCompilation=0.
 var rows = args.Length > 0 ? int.Parse(args[0]) : 1_000_000;
+var zoneOnly = args.Contains("--zonetree-only");
+var sqliteOnly = args.Contains("--sqlite-only");
+if (sqliteOnly && (zoneOnly || args.Contains("keys")))
+  throw new ArgumentException("SQLite cannot run the ZoneTree key benchmarks.");
 var root = Path.Combine(AppContext.BaseDirectory, "floor-data");
 if (Directory.Exists(root))
   Directory.Delete(root, true);
 Directory.CreateDirectory(root);
-Batteries_V2.Init();
+if (!zoneOnly)
+  Batteries_V2.Init();
 if (args.Length > 1 && args[1] == "keys")
 {
   KeyExperiment.Run(root, rows);
@@ -76,8 +81,9 @@ ITransactionalZoneTree<byte[], byte[]> OpenZoneTree(string name)
 static byte[] Key(long storageId, long id) => CompositeKey.Create(storageId, id);
 
 // ---------------- ZoneTree MVCC ----------------
-Console.WriteLine($"--- ZoneTree MVCC, {rows:N0} rows, 100-byte values, Shared WAL ---");
+if (!sqliteOnly)
 {
+  Console.WriteLine($"--- ZoneTree MVCC, {rows:N0} rows, 100-byte values, Shared WAL ---");
   using var tree = OpenZoneTree("zt-autocommit");
   using var maintainer = tree.CreateMaintainer();
   var n = Math.Min(rows, 300_000);
@@ -125,6 +131,7 @@ Console.WriteLine($"--- ZoneTree MVCC, {rows:N0} rows, 100-byte values, Shared W
   Report("zt autocommit insert, get-for-update + write", n, sw.Elapsed);
 }
 
+if (!sqliteOnly)
 {
   using var tree = OpenZoneTree("zt-bulk");
   using var maintainer = tree.CreateMaintainer();
@@ -218,6 +225,12 @@ Console.WriteLine($"--- ZoneTree MVCC, {rows:N0} rows, 100-byte values, Shared W
   maintainer.WaitForBackgroundThreadsAsync().GetAwaiter().GetResult();
   PointReads("zt point read, read-only txn, disk");
   Scans("zt scan, disk");
+}
+
+if (zoneOnly)
+{
+  Directory.Delete(root, true);
+  return;
 }
 
 // ---------------- SQLite raw ----------------

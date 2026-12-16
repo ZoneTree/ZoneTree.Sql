@@ -717,7 +717,10 @@ public static class Tpch
             {
               sw.Restart();
               checksum = engine.Run(sql, out count);
-              best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+              var ms = sw.Elapsed.TotalMilliseconds;
+              best = Math.Min(best, ms);
+              if (BenchStorage.Report)
+                Console.WriteLine($"TRIAL,{q},{i + 1},{ms:R},{checksum:R},{count}");
             }
             r[q] = (best, checksum, count, null);
             Console.WriteLine($"  Q{q}: {best:N1} ms, {count} rows");

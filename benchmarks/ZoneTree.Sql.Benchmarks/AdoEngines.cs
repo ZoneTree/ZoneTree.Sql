@@ -26,6 +26,8 @@ public abstract class AdoEngine : IOltpEngine
   {
     Connection = connection;
     connection.Open();
+    if (BenchStorage.Report && connection is ZoneTreeSqlConnection zt)
+      zt.NativeSession.MaxDegreeOfParallelism = Environment.ProcessorCount;
     if (pragmas != null)
       Exec(pragmas);
     if (CreateSchema)
@@ -226,6 +228,8 @@ public abstract class DapperEngine : IOltpEngine
   {
     Connection = connection;
     connection.Open();
+    if (BenchStorage.Report && connection is ZoneTreeSqlConnection zt)
+      zt.NativeSession.MaxDegreeOfParallelism = Environment.ProcessorCount;
     if (pragmas != null)
       connection.Execute(pragmas);
     if (!CreateSchema)

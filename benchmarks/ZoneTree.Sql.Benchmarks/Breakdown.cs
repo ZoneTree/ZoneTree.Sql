@@ -36,6 +36,8 @@ internal static class Breakdown
       },
     };
     Console.WriteLine($"defaults: part max {new ZoneTree.Options.DiskSegmentOptions().MaximumRecordCount:N0} min {new ZoneTree.Options.DiskSegmentOptions().MinimumRecordCount:N0} hints {new ZoneTree.Options.DiskSegmentOptions().SearchHintPrefetchSize} materialized {new ZoneTree.Options.DiskSegmentOptions().MaterializedEntryCacheSize}");
+    if (BenchStorage.Report)
+      options.MaxDegreeOfParallelism = Environment.ProcessorCount;
     using var db = ZoneTreeSqlDatabase.Open(options);
     using var session = db.OpenSession();
     session.Execute(Schema.Create);

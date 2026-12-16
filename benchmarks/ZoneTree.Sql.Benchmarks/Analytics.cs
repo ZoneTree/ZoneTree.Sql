@@ -389,6 +389,8 @@ public static class Analytics
             best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
           }
           r[id] = (best, checksum, count);
+          if (BenchStorage.Report)
+            Console.WriteLine($"ANALYTICS|{id}|{best:R}|{checksum:R}|{count}");
         }
       }
       GC.Collect();

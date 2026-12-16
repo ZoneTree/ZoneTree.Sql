@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1060" height="342" viewBox="0 0 1060 342" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
   <title id="title">Throughput versus SQLite</title>
-  <desc id="desc">Primary key lookups, 20 readers. ZoneTree.Sql 18_715_727 versus SQLite 2_371_641, 7.89×. Individual inserts, 1 writer · 3 indexes. ZoneTree.Sql 253_318 versus SQLite 15_194, 16.67×. 95% reads, 5% writes, 16 clients. ZoneTree.Sql 2_508_139 versus SQLite 364_467, 6.88×.</desc>
+  <desc id="desc">Primary key lookups, 20 readers. ZoneTree.Sql 15_220_700 versus SQLite 2_371_641, 6.42×. Individual inserts, 1 writer · 3 indexes. ZoneTree.Sql 281_423 versus SQLite 15_194, 18.52×. 95% reads, 5% writes, 16 clients. ZoneTree.Sql 3_705_776 versus SQLite 364_467, 10.17×.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1">
       <stop offset="0" stop-color="#132741" />
@@ -21,31 +21,31 @@
   <text x="943" y="61" fill="#ffba76" font-size="20" font-weight="600" text-anchor="start">SQLite</text>
   <text x="36" y="146" fill="#f4f8ff" font-size="24" font-weight="700" text-anchor="start">Primary key lookups</text>
   <text x="36" y="175" fill="#adc1d9" font-size="19" font-weight="400" text-anchor="start">20 readers</text>
-  <text x="34" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">7.89×</text>
+  <text x="34" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">6.42×</text>
   <rect x="36" y="261" width="152.00" height="14" rx="6" fill="#2a4059" />
   <rect x="36" y="261" width="152.00" height="14" rx="5" fill="url(#teal)" />
-  <text x="336" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">18_715_727</text>
+  <text x="336" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">15_220_700</text>
   <rect x="36" y="295" width="152.00" height="14" rx="6" fill="#2a4059" />
-  <rect x="36" y="295" width="19.26" height="14" rx="5" fill="#ffba76" />
+  <rect x="36" y="295" width="23.68" height="14" rx="5" fill="#ffba76" />
   <text x="336" y="309" fill="#ffba76" font-size="21" font-weight="600" text-anchor="end">2_371_641</text>
   <line x1="358" x2="358" y1="126" y2="312" stroke="#2a4059" />
   <text x="380" y="146" fill="#f4f8ff" font-size="24" font-weight="700" text-anchor="start">Individual inserts</text>
   <text x="380" y="175" fill="#adc1d9" font-size="19" font-weight="400" text-anchor="start">1 writer · 3 indexes</text>
-  <text x="378" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">16.67×</text>
+  <text x="378" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">18.52×</text>
   <rect x="380" y="261" width="152.00" height="14" rx="6" fill="#2a4059" />
   <rect x="380" y="261" width="152.00" height="14" rx="5" fill="url(#teal)" />
-  <text x="680" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">253_318</text>
+  <text x="680" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">281_423</text>
   <rect x="380" y="295" width="152.00" height="14" rx="6" fill="#2a4059" />
-  <rect x="380" y="295" width="9.12" height="14" rx="5" fill="#ffba76" />
+  <rect x="380" y="295" width="8.21" height="14" rx="5" fill="#ffba76" />
   <text x="680" y="309" fill="#ffba76" font-size="21" font-weight="600" text-anchor="end">15_194</text>
   <line x1="702" x2="702" y1="126" y2="312" stroke="#2a4059" />
   <text x="724" y="146" fill="#f4f8ff" font-size="24" font-weight="700" text-anchor="start">95% reads, 5% writes</text>
   <text x="724" y="175" fill="#adc1d9" font-size="19" font-weight="400" text-anchor="start">16 clients</text>
-  <text x="722" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">6.88×</text>
+  <text x="722" y="235" fill="#53e5c1" font-size="54" font-weight="700" text-anchor="start">10.17×</text>
   <rect x="724" y="261" width="152.00" height="14" rx="6" fill="#2a4059" />
   <rect x="724" y="261" width="152.00" height="14" rx="5" fill="url(#teal)" />
-  <text x="1024" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">2_508_139</text>
+  <text x="1024" y="275" fill="#53e5c1" font-size="21" font-weight="600" text-anchor="end">3_705_776</text>
   <rect x="724" y="295" width="152.00" height="14" rx="6" fill="#2a4059" />
-  <rect x="724" y="295" width="22.09" height="14" rx="5" fill="#ffba76" />
+  <rect x="724" y="295" width="14.95" height="14" rx="5" fill="#ffba76" />
   <text x="1024" y="309" fill="#ffba76" font-size="21" font-weight="600" text-anchor="end">364_467</text>
 </svg>

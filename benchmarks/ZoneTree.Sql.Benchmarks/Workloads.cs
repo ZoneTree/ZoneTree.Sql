@@ -301,7 +301,8 @@ public static class Workloads
 
   public static void Run(string dataRoot, string[] args)
   {
-    Batteries_V2.Init();
+    if (args[0] != "workloads" && args[1] == "sqlite")
+      Batteries_V2.Init();
     switch (args[0])
     {
       case CrashLoad:
@@ -318,6 +319,8 @@ public static class Workloads
     var ops = args.Length > 2 ? int.Parse(args[2]) : 100_000;
     var which = (args.Length > 3 ? args[3] : "o8,o9,o10,o11,l1,l2,l3,l4").Split(',').ToHashSet();
     var engines = (args.Length > 4 ? args[4] : "zonetree-sql,sqlite").Split(',');
+    if (engines.Contains("sqlite"))
+      Batteries_V2.Init();
     var root = Path.Combine(dataRoot, "workloads");
     if (Directory.Exists(root))
       Directory.Delete(root, true);
@@ -340,7 +343,8 @@ public static class Workloads
         IndexAndDrop(engine, Path.Combine(dir, "ddl"), rows);
       if (Directory.Exists(dir))
         Directory.Delete(dir, true);
-      ZoneTreeSqlConnection.ClearAllPools();
+      if (engine == "zonetree-sql")
+        ZoneTreeSqlConnection.ClearAllPools();
       GC.Collect();
     }
     Print(engines);
@@ -379,6 +383,9 @@ public static class Workloads
       }
       Console.WriteLine();
     }
+    if (BenchStorage.Report)
+      foreach (var hit in results)
+        Console.WriteLine($"DETAIL|{hit.Workload}|{hit.Value:R}");
     foreach (var note in notes)
       Console.WriteLine(note);
   }

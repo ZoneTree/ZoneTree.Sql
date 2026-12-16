@@ -1,0 +1,11 @@
+workload,ns
+"sqlite autocommit insert, no index",11621.2
+"sqlite autocommit insert, 4 indexes",63559.5
+"sqlite bulk insert, one transaction",442.8
+"sqlite point read, 1 thread",1012.9
+"sqlite point read, 16 threads",454.1
+"sqlite scan, step + column",67.1
+"sqlite count(*), sum(length(v))",26.0
+"ado sqlite point read, prepared, 1 thread",1586.6
+"ado sqlite point read, new command (Dapper-like)",2802.4
+"ado sqlite autocommit insert, no index",14392.0

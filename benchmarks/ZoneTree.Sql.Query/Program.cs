@@ -24,14 +24,23 @@ try
     Console.WriteLine(string.Join(" ", queries.Select(q => q.Id)));
     return 0;
   }
-  if (phase == "memory")
-    SqliteAllocations.Install();
-  Batteries_V2.Init();
+  var zoneOnly = args.Contains("--zonetree-only");
+  var sqliteOnly = args.Contains("--sqlite-only");
+  if (zoneOnly && sqliteOnly)
+    throw new ArgumentException("Choose only one engine.");
+  bool[] engines = zoneOnly ? [true] : sqliteOnly ? [false] : [true, false];
+  if (!zoneOnly)
+  {
+    if (phase == "memory")
+      SqliteAllocations.Install();
+    Batteries_V2.Init();
+  }
   Directory.CreateDirectory("results");
   using var report = new StreamWriter($"results/{phase}.csv") { AutoFlush = true };
   using var plans = phase == "check" ? new StreamWriter("results/plans.txt") : null;
-  Console.WriteLine($"{phase} / SQLite {raw.sqlite3_libversion().utf8_to_string()} / server GC {System.Runtime.GCSettings.IsServerGC}" +
-    $" / ZoneTree.Sql default parallelism {new ZoneTreeSqlOptions().MaxDegreeOfParallelism}");
+  var comparison = zoneOnly ? "ZoneTree.Sql only" : $"SQLite {raw.sqlite3_libversion().utf8_to_string()}";
+  var settings = sqliteOnly ? "" : $" / ZoneTree.Sql default parallelism {new ZoneTreeSqlOptions().MaxDegreeOfParallelism}";
+  Console.WriteLine($"{phase} / {comparison} / server GC {System.Runtime.GCSettings.IsServerGC}{settings}");
   void Write(string line)
   {
     Console.WriteLine(line);
@@ -54,7 +63,7 @@ try
     if (phase == "first")
     {
       foreach (var q in group.Where(q => q.Representative))
-        foreach (var zone in new[] { true, false })
+        foreach (var zone in engines)
         {
           var times = new long[21];
           long sum = 0;
@@ -73,19 +82,19 @@ try
       continue;
     }
 
-    using var database = Open();
+    using var database = sqliteOnly ? null : Open();
     Connection Connect(bool zone) => zone ? new Connection(database) : new Connection(sqlite);
     if (phase == "readers")
     {
       foreach (var q in group.Where(q => q.Representative))
         foreach (var count in new[] { 1, 2, 4, 8, 16, 20 })
-          foreach (var zone in new[] { true, false })
+          foreach (var zone in engines)
             Write(Readers(q, zone, count, () => Connect(zone)));
       continue;
     }
 
-    using var zt = Connect(true);
-    using var lite = Connect(false);
+    using var zt = sqliteOnly ? null : Connect(true);
+    using var lite = zoneOnly ? null : Connect(false);
     foreach (var q in group)
     {
       try
@@ -96,7 +105,7 @@ try
           continue;
         }
         foreach (var prepared in new[] { true, false })
-          foreach (var zone in new[] { prepared, !prepared })
+          foreach (var zone in engines.Length == 1 ? engines : new[] { prepared, !prepared })
           {
             using var execution = new Execution(zone ? zt : lite, q, prepared);
             // Warm every distinct input for both prepared statements and literal SQL.
@@ -125,6 +134,8 @@ static string Validate(Query q, Connection zone, Connection sqlite, StreamWriter
   plans.WriteLine($"\n{q.Id}\n{q.Literals[0]}");
   foreach (var db in new[] { zone, sqlite })
   {
+    if (db == null)
+      continue;
     plans.WriteLine(db == zone ? "ZoneTree.Sql" : "SQLite");
     using var plan = db.Prepare("EXPLAIN QUERY PLAN " + q.Literals[0]);
     var lines = new List<string>();
@@ -135,10 +146,11 @@ static string Validate(Query q, Connection zone, Connection sqlite, StreamWriter
 
   var min = int.MaxValue;
   var max = 0;
-  using var zp = new Execution(zone, q, true);
-  using var sp = new Execution(sqlite, q, true);
-  using var za = new Execution(zone, q, false);
-  using var sa = new Execution(sqlite, q, false);
+  using var zp = zone == null ? null : new Execution(zone, q, true);
+  using var sp = sqlite == null ? null : new Execution(sqlite, q, true);
+  using var za = zone == null ? null : new Execution(zone, q, false);
+  using var sa = sqlite == null ? null : new Execution(sqlite, q, false);
+  var reference = sp ?? zp;
   for (var i = 0; i < q.Inputs.Length; ++i)
   {
     List<string> Rows(Execution run)
@@ -149,13 +161,15 @@ static string Validate(Query q, Connection zone, Connection sqlite, StreamWriter
         rows.Sort(StringComparer.Ordinal);
       return rows;
     }
-    var expected = Rows(sp);
+    var expected = Rows(reference);
     if (q.Id == "S2" ? expected.Count != 0 : expected.Count == 0)
       throw new InvalidOperationException($"Unexpected row count for {q.Literals[i]}");
     min = Math.Min(min, expected.Count);
     max = Math.Max(max, expected.Count);
     foreach (var (run, name) in new[] { (zp, "ZoneTree prepared"), (za, "ZoneTree ad hoc"), (sa, "SQLite ad hoc") })
     {
+      if (run == null || run == reference)
+        continue;
       var actual = Rows(run);
       if (expected.Count != actual.Count)
         throw new InvalidOperationException($"{name}: expected {expected.Count} rows, got {actual.Count} for {q.Literals[i]}");

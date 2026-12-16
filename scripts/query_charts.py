@@ -111,15 +111,18 @@ def throughput(data):
     return chart.render()
 
 
-def write_charts(results):
-    warm = measurements(results / "warm.csv", "median_us", LOOKUPS | ANALYTICS, (1,))
-    readers = measurements(results / "readers.csv", "queries_per_second", CONCURRENT, READERS)
-    charts = {
+def render(warm, readers):
+    return {
         "lookups": latency(warm, LOOKUPS, "Primary key lookups", "microseconds", 1, 3),
         "analytics": latency(warm, ANALYTICS, "Reporting and analytics", "milliseconds", 1000, 2),
         "readers": throughput(readers),
     }
-    for name, svg in charts.items():
+
+
+def write_charts(results):
+    warm = measurements(results / "warm.csv", "median_us", LOOKUPS | ANALYTICS, (1,))
+    readers = measurements(results / "readers.csv", "queries_per_second", CONCURRENT, READERS)
+    for name, svg in render(warm, readers).items():
         path = results / f"query-{name}.svg"
         path.write_text(svg, encoding="utf-8")
         print(f"Chart: {path}")

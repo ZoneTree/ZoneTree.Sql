@@ -1,0 +1,34 @@
+id,workload,sqlite
+aggregate,"A1 count, sum, avg, min, max",102.6
+groups,"A2 GROUP BY, 10 groups",629.9
+many,"A2 GROUP BY, rows/10 groups",947.7
+top,A3 top 100 by a column,51.2
+sort,A3 full sort of 1M rows,522.4
+join,"A4 fact join dimension, GROUP BY",564.7
+distinct,A6 count(DISTINCT),384.6
+window,A6 row_number() OVER (PARTITION BY),1538.4
+prefix,A7 LIKE 'prefix%',57.7
+infix,A7 LIKE '%infix%',73.5
+transfer,"O8 bank transfer (read 2, update 2), 1 thread",36504
+transfer16,"O8 bank transfer (read 2, update 2), 16 threads",59211
+mix95,"O10 mixed 95/5 reads/writes, 16 threads",364467
+mix50,"O10 mixed 50/50 reads/writes, 16 threads",162279
+order,"O8 TPC-C-like new-order/payment, 1 thread",6124
+order16,"O8 TPC-C-like new-order/payment, 16 threads",11033
+durable,"O9 durable autocommit insert (synchronous=FULL), 1 thread",417
+durable16,"O9 durable autocommit insert (synchronous=FULL), 16 threads",402
+hot,"O11 hot-row counters (10 rows), 1 thread",85826
+hot16,"O11 hot-row counters (10 rows), 16 threads",137863
+optimistic,"O11 hot-row counters (10 rows), 1 thread, optimistic",85826
+optimistic16,"O11 hot-row counters (10 rows), 16 threads, optimistic",137863
+index,"L4 CREATE INDEX on 1,000,000 rows",455.6
+erase,"L4 DELETE of all 1,000,000 rows, 3 indexes",31.0
+drop,"L4 DROP TABLE of 1,000,000 rows, 4 indexes",28.9
+empty,"L1 open and first point query, empty",0.1
+open,"L1 open and first point query, 1,000,000 rows",0.1
+jit,"L2 new process: open, one point query, exit (JIT)",27.7
+aot,"L2 new process: open, one point query, exit (NativeAOT)",4.2
+recovery,"L1 open and first point query after a kill, 1,000,000 rows",0.5
+rss,"L3 peak memory, load of 1,000,000 profiles",271.1
+files,"L3 disk after load of 1,000,000 profiles",194.2
+settled,L3 disk after settling,177.9

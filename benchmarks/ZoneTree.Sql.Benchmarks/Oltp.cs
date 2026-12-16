@@ -441,7 +441,8 @@ public static class OltpBenchmark
       checksum += engine.QueryCountryStatus(Countries[i % Countries.Length], i % 5, 50);
     results["O3 index range, LIMIT 50"] = (queries, sw.Elapsed, checksum);
 
-    foreach (var threads in new[] { 16 })
+    int[] clients = BenchStorage.Report && Environment.ProcessorCount != 16 ? [16, Environment.ProcessorCount] : [16];
+    foreach (var threads in clients)
     {
       var workers = Enumerable.Range(0, threads).Select(_ => engine.OpenWorker()).ToArray();
       var per = ops / threads;
