@@ -146,6 +146,26 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ARealAlternativeKeepsDecimalParameterPairsExact()
+  {
+    Exec("""
+        CREATE TABLE t(i INTEGER PRIMARY KEY,d DECIMAL);
+        INSERT INTO t VALUES(9007199254740992,9007199254740992),
+                            (9007199254740993,9007199254740993);
+        """);
+    const string sql = """
+        SELECT d IN (?1,0.0), ?1 IN (d,0.0), i IN (?2,0.0), ?2 IN (i,0.0),
+               CASE d WHEN ?1 THEN 1 WHEN 0.0 THEN 2 ELSE 0 END,
+               CASE ?2 WHEN i THEN 1 WHEN 0.0 THEN 2 ELSE 0 END
+        FROM t ORDER BY i
+        """;
+    Assert.That(Query(sql, 9007199254740992L, 9007199254740992m),
+        Is.EqualTo("1|1|1|1|1|1\n0|0|0|0|0|0"));
+    Assert.That(Query(sql, 9007199254740993L, 9007199254740993m),
+        Is.EqualTo("0|0|0|0|0|0\n1|1|1|1|1|1"));
+  }
+
+  [Test]
   public void MixedNumericInSubqueriesKeepNullAndEmptySetSemantics()
   {
     Exec("CREATE TABLE c(i INTEGER PRIMARY KEY,r REAL); INSERT INTO c VALUES(9007199254740993,9007199254740992.0),(1,1.0),(2,NULL)");

@@ -2858,17 +2858,20 @@ internal sealed class Binder
   // pairs exact even when another arm is REAL. An all-REAL list can still
   // widen a decimal operand once and use the REAL set lookup.
   static bool NeedsExactDecimals(BoundExpr operand, List<BoundExpr> alternatives, SqlType common) =>
-      common == SqlType.Real && operand is not BoundParameter &&
-      (operand.Type == SqlType.Integer || operand.Type == SqlType.Decimal &&
-          alternatives.Exists(static e => e.Type is SqlType.Integer or SqlType.Decimal));
+      common == SqlType.Real &&
+      (operand.Type == SqlType.Integer && alternatives.Exists(static e => e.Type == SqlType.Decimal) ||
+       operand.Type == SqlType.Decimal && alternatives.Exists(static e => e.Type is SqlType.Integer or SqlType.Decimal));
 
   BoundExpr EqualityOperand(BoundExpr value, SqlType common, bool keepDecimals = false)
   {
+    // Both sides of an exact pair must keep their type, even if an
+    // INTEGER parameter alone would fit in a REAL without rounding.
+    if (keepDecimals && value.Type is SqlType.Integer or SqlType.Decimal)
+      return Coerce(value, value.Type);
     if (common == SqlType.Real && value.Type == SqlType.Integer &&
         (value is not BoundParameter p || parameterHints[p.Index].KeepInteger()))
       return Coerce(value, SqlType.Integer);
-    return keepDecimals && value.Type == SqlType.Decimal && value is not BoundParameter
-        ? value : Coerce(value, common);
+    return Coerce(value, common);
   }
 
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
