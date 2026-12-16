@@ -29,4 +29,17 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
     Exec("ROLLBACK");
   }
+
+  [TestCase("STORED")]
+  [TestCase("VIRTUAL")]
+  public void DerivedChildKeyIsCheckedOnUpdate(string mode)
+  {
+    Exec($"""
+        CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES(1);
+        CREATE TABLE c(k INTEGER,pid INTEGER GENERATED ALWAYS AS (k+1) {mode} REFERENCES p(id));
+        INSERT INTO c(k) VALUES(0);
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE c SET k=9"));
+    Assert.That(Query("SELECT k,pid FROM c"), Is.EqualTo("0|1"));
+  }
 }

@@ -79,13 +79,23 @@ internal sealed class ForeignKeyEnforcer
       }));
 
   /// <summary>Checks that a child row's parents exist.</summary>
-  public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, HashSet<int> onlyIfChanged = null)
+  public void CheckParents(TableDef child, SqlValue[] row, ExecContext context, SqlValue[] previous = null)
   {
     foreach (var fk in child.ForeignKeys)
     {
-      if (onlyIfChanged != null && !fk.Columns.Any(onlyIfChanged.Contains))
-        continue;
-      if (fk.Columns.Any(c => row[c].IsNull))
+      // Generated child keys may change without appearing in SET.
+      var changed = previous == null;
+      foreach (var c in fk.Columns)
+      {
+        if (row[c].IsNull)
+        {
+          changed = false;
+          break;
+        }
+        if (!changed && Expressions.Comparison.Compare(previous[c], row[c], Collation.Binary) != 0)
+          changed = true;
+      }
+      if (!changed)
         continue;
       var (parent, columns) = ParentKey(child, fk);
       var (plan, count) = Plan(child, fk, "parent", () =>

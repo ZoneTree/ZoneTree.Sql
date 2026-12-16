@@ -908,7 +908,7 @@ internal sealed class DmlExecutor
     }
     var keys = Keys(context);
     if (keys != null && table.ForeignKeys.Count > 0)
-      keys.CheckParents(table, updated, context, setOrdinals ?? plan.Sets.Select(x => x.Ordinal).ToHashSet());
+      keys.CheckParents(table, updated, context, old);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
     if (!writer.Update(context.Transaction, in key, value, old, updated, action))
