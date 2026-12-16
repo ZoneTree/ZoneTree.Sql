@@ -39,4 +39,15 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Exec("INSERT INTO t VALUES(2)");
     Assert.That(Query("SELECT * FROM t ORDER BY x"), Is.EqualTo("1\n2"));
   }
+
+  [Test]
+  public void FailedOuterReleaseKeepsSavepointForRollback()
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); " +
+         "CREATE TABLE c(pid INTEGER REFERENCES p(k) DEFERRABLE INITIALLY DEFERRED); " +
+         "SAVEPOINT s; INSERT INTO c VALUES(1); SAVEPOINT child");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("RELEASE s"));
+    Exec("RELEASE child; ROLLBACK TO s; RELEASE s");
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+  }
 }

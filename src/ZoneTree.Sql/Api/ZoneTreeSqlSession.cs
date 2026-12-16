@@ -1470,10 +1470,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var i = savepoints.FindLastIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
     if (i < 0)
       throw ZoneTreeSqlException.Error($"no such savepoint: {name}");
-    var started = savepoints[i].Started;
-    savepoints.RemoveRange(i, savepoints.Count - i);
-    if (started)
-      Commit();
+    if (savepoints[i].Started)
+      Commit(); // A failed deferred constraint check leaves the transaction and its savepoints open.
+    else
+      savepoints.RemoveRange(i, savepoints.Count - i);
   }
 
   internal void RollbackTo(string name)
