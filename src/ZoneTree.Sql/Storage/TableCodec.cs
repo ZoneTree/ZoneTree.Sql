@@ -263,7 +263,7 @@ internal sealed class TableCodec
   /// </summary>
   public bool[] IndexedOrdinals => indexed ??= IndexedOrdinalsOf(Table);
 
-  public static bool[] IndexedOrdinalsOf(TableDef table)
+  public static bool[] IndexedOrdinalsOf(TableDef table, IndexDef only = null)
   {
     var result = new bool[table.Columns.Length + 1];
     foreach (var k in table.Key)
@@ -273,6 +273,8 @@ internal sealed class TableCodec
     }
     foreach (var index in table.Indexes)
     {
+      if (only != null && index != only)
+        continue;
       foreach (var c in index.Columns)
       {
         if (!c.IsExpression)

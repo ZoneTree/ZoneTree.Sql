@@ -207,7 +207,11 @@ internal sealed class TableWriter
     runtime = database.Runtime(table);
     replacesKeys = table.PrimaryKeyAction == ConflictAction.Replace;
     foreach (var index in table.Indexes)
+    {
+      if (table.HasVirtualColumns)
+        VirtualColumns.RequireCurrentIndex(index, database.Catalog);
       replacesKeys |= index.UniqueAction == ConflictAction.Replace;
+    }
     scaledDecimals = table.Columns.Where(c => c.Generated == null && DecimalScale.Of(c) >= 0).ToArray();
     threshold = database.Options.OutOfRowThreshold;
   }

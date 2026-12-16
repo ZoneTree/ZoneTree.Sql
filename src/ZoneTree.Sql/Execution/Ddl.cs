@@ -224,6 +224,7 @@ internal sealed class DdlExecutor
       index.ObjectId = NextObjectId();
       index.StorageId = NextStorageId();
       index.Table = table;
+      index.VirtualVersion = database.Catalog.Functions.Version;
     }
     catalog.Tables[table.Name] = table;
     foreach (var index in table.Indexes)
@@ -866,6 +867,7 @@ internal sealed class DdlExecutor
   /// </remarks>
   void Backfill(TableDef table, IndexDef index, bool ownWrites)
   {
+    index.VirtualVersion = database.Catalog.Functions.Version;
     var prefix = new KeyBuilder();
     prefix.WriteInt64(table.StorageId);
     var lower = prefix.ToKey();
@@ -1036,7 +1038,7 @@ internal sealed class DdlExecutor
         needed[ordinal] = true;
     }
     if (needed == null && index.Table.HasVirtualColumns)
-      needed = codec.IndexedOrdinals;
+      needed = TableCodec.IndexedOrdinalsOf(index.Table, index);
     var virtuals = VirtualColumns.ForRead(index.Table, database.Catalog, needed);
     var count = 0;
     it.Seek(from);

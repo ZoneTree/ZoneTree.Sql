@@ -47,7 +47,7 @@ internal sealed class ForeignKeyEnforcer
       return cached;
     var parent = catalog.FindTable(fk.ParentTable)
         ?? throw ZoneTreeSqlException.Error($"no such table: {(child.Temporary ? "temp" : "main")}.{fk.ParentTable}");
-    return parentKeys[fk] = new ParentLookup(child, fk, parent);
+    return parentKeys[fk] = new ParentLookup(child, fk, parent, catalog);
   }
 
   // Shared by write checks and foreign_key_check. The referenced columns can
@@ -61,10 +61,12 @@ internal sealed class ForeignKeyEnforcer
     TableCodec codec;
     SqlValue[] keyRow;
 
-    public ParentLookup(TableDef child, ForeignKeyDef fk, TableDef parent)
+    public ParentLookup(TableDef child, ForeignKeyDef fk, TableDef parent, CatalogSnapshot catalog)
     {
       Parent = parent;
       Columns = ResolveColumns(child, fk, parent, out index);
+      if (index != null && parent.HasVirtualColumns)
+        VirtualColumns.RequireCurrentIndex(index, catalog);
     }
 
     public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, bool checking = false)
@@ -116,7 +118,7 @@ internal sealed class ForeignKeyEnforcer
       foreach (var c in fk.Columns)
         needed[c] = true;
       if (catalog.FindTable(fk.ParentTable) is { } parent)
-        lookups[i] = new(table, fk, parent);
+        lookups[i] = new(table, fk, parent, catalog);
     }
     var virtuals = VirtualColumns.ForRead(table, catalog, needed);
     // Scan once in rowid order. Even rowid, oid and _rowid_ can all be

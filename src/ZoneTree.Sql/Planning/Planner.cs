@@ -1438,7 +1438,7 @@ internal sealed partial class Planner
       else if (index.Unique)
         m.IsPoint = false;
       m.Score = (m.IsPoint ? 1000 : 0) + m.Equalities * 10 + (m.HasRange ? 5 : 0) + (m.ProvidesOrder ? 3 : 0);
-      if (m.Score > best.Score)
+      if (m.Score > best.Score && (!table.HasVirtualColumns || VirtualColumns.IndexCurrent(index, catalog)))
         best = m;
     }
     var remaining = conjuncts.Where(c => !best.Used.Contains(c)).ToList();
@@ -1831,6 +1831,8 @@ internal sealed partial class Planner
     unused = [];
     var scan = (LogicalScan)rel.Node;
     var table = scan.Table;
+    if (lookup.Index != null && table.HasVirtualColumns && !VirtualColumns.IndexCurrent(lookup.Index, catalog))
+      return false;
     var keyColumns = lookup.Index?.Columns ?? (table.IsRowidTable ? null : table.Key);
     var used = new bool[leftKeys.Count];
     var keys = new VExpr[lookup.Ordinals.Length];

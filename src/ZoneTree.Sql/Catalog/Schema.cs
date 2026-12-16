@@ -217,6 +217,10 @@ internal sealed class IndexDef
   // has had a chance to register its deterministic functions again.
   public long PredicateVersion = -1;
 
+  // A virtual key, included value or predicate input can depend on functions
+  // indirectly. A rebuilt index starts at the registry version of its backfill.
+  public long VirtualVersion = -1;
+
   /// <summary>The INCLUDE columns, stored in the entry's value.</summary>
   public int[] Include { get; set; } = [];
 

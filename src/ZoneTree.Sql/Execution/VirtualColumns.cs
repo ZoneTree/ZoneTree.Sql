@@ -1,6 +1,8 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
+using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -11,6 +13,40 @@ internal sealed class VirtualColumns
   readonly (ColumnDef Column, VExpr Value)[] expressions;
 
   public bool[] Inputs { get; }
+
+  // Rebinding a virtual expression changes the value in a scan, but cannot
+  // change existing keys. Check only when binding a plan or opening a writer.
+  public static bool IndexCurrent(IndexDef index, CatalogSnapshot catalog)
+  {
+    const long stale = -2;
+    var version = Volatile.Read(ref index.VirtualVersion);
+    var current = catalog.Functions.Version;
+    if (version == current)
+      return true;
+    if (version == stale)
+      return false;
+    var table = index.Table;
+    var needed = TableCodec.IndexedOrdinalsOf(table, index);
+    // Follow virtual dependencies, stopping at stored inputs. On reopen
+    // establish the baseline only after the referenced expressions bind.
+    var inputs = Planner.BindGenerated(catalog, table, required: needed, reading: true);
+    if (version >= 0)
+      foreach (var (ordinal, _) in inputs)
+        foreach (var node in SqlNodes.Descendants(table.Columns[ordinal].Generated))
+          if (node is FunctionExpr call && catalog.Functions.ScalarChangedSince(call.Name, version))
+          {
+            Interlocked.Exchange(ref index.VirtualVersion, stale);
+            return false;
+          }
+    Interlocked.CompareExchange(ref index.VirtualVersion, current, version);
+    return true;
+  }
+
+  public static void RequireCurrentIndex(IndexDef index, CatalogSnapshot catalog)
+  {
+    if (!IndexCurrent(index, catalog))
+      throw ZoneTreeSqlException.Error($"A function used by a virtual column changed. Run REINDEX on {index.Name}");
+  }
 
   // A row to be rewritten must keep all base values, including fields that
   // no expression needs. Only virtual values can be omitted from this row.

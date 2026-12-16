@@ -111,6 +111,64 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReplacingAFunctionCannotLeaveLookupsUsingTheOldVirtualKeys()
+  {
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(adjust(x)),w INTEGER AS(v+1) UNIQUE);
+        INSERT INTO t VALUES(1,10),(2,20);
+        CREATE TABLE child(k INTEGER REFERENCES t(w));
+        """);
+    const string seek = "SELECT id,w FROM t WHERE w=11";
+    Assert.That(Query(seek), Is.EqualTo("1|11"));
+    Database.CreateFunction("ADJUST", 1, SqlType.Integer, a => SqlValue.Integer(a[0].Int64+100));
+    try
+    {
+      Assert.That(Query("SELECT w FROM t WHERE id=1"), Is.EqualTo("111"));
+      Assert.That(Query(seek), Is.Empty);
+      Assert.That(Query("SELECT id,w FROM t WHERE w=111"), Is.EqualTo("1|111"));
+      Assert.That(() => Exec("INSERT INTO child VALUES(11)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("REINDEX"));
+      Assert.That(() => Exec("UPDATE t SET x=30 WHERE id=2"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("REINDEX"));
+    }
+    finally
+    {
+      Exec("REINDEX t");
+    }
+    Exec("UPDATE t SET x=30 WHERE id=2; INSERT INTO child VALUES(111)");
+    Assert.That(Query("SELECT id FROM t WHERE w=131"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void ReindexTracksEachIndexDependencyAndIgnoresUnrelatedRegistrations()
+  {
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+    Exec("""
+        CREATE TABLE t(k INTEGER,x INTEGER,v INTEGER AS(adjust(x)));
+        INSERT INTO t VALUES(1,2);
+        CREATE INDEX ex ON t(v+1);
+        CREATE INDEX inc ON t(k) INCLUDE (v);
+        CREATE INDEX part ON t(k) WHERE v>0;
+        CREATE INDEX plain ON t(x);
+        """);
+    Database.CreateFunction("unrelated", 1, SqlType.Integer, a => a[0]);
+    Exec("INSERT INTO t VALUES(2,3)");
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => SqlValue.Integer(-a[0].Int64));
+    try
+    {
+      Assert.That(Query("SELECT v FROM t WHERE k=1"), Is.EqualTo("-2"));
+      Assert.That(Query("SELECT k FROM t WHERE v+1=-2"), Is.EqualTo("2"));
+      Exec("REINDEX inc; REINDEX ex");
+      Assert.That(() => Exec("DELETE FROM t WHERE k=1"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("part"));
+    }
+    finally
+    {
+      Exec("REINDEX part");
+    }
+    Exec("DELETE FROM t WHERE k=1");
+    Assert.That(Query("SELECT k FROM t WHERE x=3"), Is.EqualTo("2"));
+  }
+
+  [Test]
   public void UnrelatedIndexesAndWritesDoNotDemandEveryVirtualValue()
   {
     Exec("""
