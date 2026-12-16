@@ -1496,6 +1496,27 @@ internal sealed class Binder
     return AddDerived(node, node.Columns, f.Alias ?? "generate_series", scope);
   }
 
+  static void AppendJoinScope(Scope scope, Scope rightScope, int leftWidth)
+  {
+    // Shift the right side's column indexes after the left side's columns.
+    var rightStart = scope.Columns.Count;
+    foreach (var c in rightScope.Columns)
+    {
+      c.Index += leftWidth;
+      if (c.Merged != null)
+        c.Merged = Shift(c.Merged, leftWidth);
+      scope.Columns.Add(c);
+    }
+    foreach (var (alias, start, count) in rightScope.Tables)
+      scope.Tables.Add((alias, rightStart + start, count));
+    scope.ReadsOuter |= rightScope.ReadsOuter;
+
+    static BoundExpr Shift(BoundExpr merged, int width) => BoundExprs.MapColumns(merged, x => new BoundColumn
+        {
+          Index = x.Index + width, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation,
+        });
+  }
+
   LogicalNode BindJoin(JoinSource j, Scope scope)
   {
     // Each join nests the tables before it one level deeper.
@@ -1506,21 +1527,7 @@ internal sealed class Binder
     var rightScope = new Scope(scope.Parent);
     // A table function on the right may read the left side's columns (lateral).
     var right = j.Right is TableFunctionReference tf ? BindTableFunction(tf, rightScope, scope) : BindFrom(j.Right, rightScope);
-    // Shift the right side's column indexes after the left side's columns.
-    var rightStart = scope.Columns.Count;
-    foreach (var c in rightScope.Columns)
-    {
-      c.Index += leftWidth;
-      if (c.Merged != null)
-        c.Merged = BoundExprs.MapColumns(c.Merged, x => new BoundColumn
-        {
-          Index = x.Index + leftWidth, Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation,
-        });
-      scope.Columns.Add(c);
-    }
-    foreach (var (alias, start, count) in rightScope.Tables)
-      scope.Tables.Add((alias, rightStart + start, count));
-    scope.ReadsOuter |= rightScope.ReadsOuter;
+    AppendJoinScope(scope, rightScope, leftWidth);
 
     var kind = j.Kind;
     BoundExpr condition = null;
@@ -1541,7 +1548,7 @@ internal sealed class Binder
       {
         var l = scope.Columns.Take(leftCount).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
-        var r = scope.Columns.Skip(rightStart).FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+        var r = rightScope.Columns.FirstOrDefault(c => !c.Hidden && !c.MergedAway && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw ZoneTreeSqlException.Error($"cannot join using column {name} - column not present in both tables");
         var lhs = l.Read(false);
         var rhs = r.Read(false);
@@ -3469,15 +3476,7 @@ internal sealed class Binder
     var scan = TargetRows(table, alias);
     var rightScope = new Scope(rootScope);
     var from = BindFrom(s.From, rightScope);
-    var width = scan.Columns.Count;
-    var rightStart = scope.Columns.Count;
-    foreach (var c in rightScope.Columns)
-    {
-      c.Index += width;
-      scope.Columns.Add(c);
-    }
-    foreach (var (a, start, count) in rightScope.Tables)
-      scope.Tables.Add((a, rightStart + start, count));
+    AppendJoinScope(scope, rightScope, scan.Columns.Count);
     var condition = s.Where == null ? null : ToCondition(BindExpr(s.Where, scope, ExprMode.Plain));
     LogicalNode source = new LogicalJoin
     {
