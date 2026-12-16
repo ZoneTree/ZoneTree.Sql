@@ -82,6 +82,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void UnionAllForwardsOnlyNeededColumnsButSetComparisonsKeepTheWholeRow()
+  {
+    Exec(Readings);
+    Exec("ALTER TABLE readings ADD COLUMN v INTEGER AS(abs(CAST(raw AS INTEGER)))");
+    const string left = "SELECT id,abs(CAST(raw AS INTEGER)) AS magnitude FROM readings";
+    const string right = "SELECT id,v FROM readings";
+    Assert.That(Query($"SELECT sum(id) FROM (SELECT * FROM ({left} UNION ALL {right}) q) r"), Is.EqualTo("6"));
+    Assert.That(Query($"SELECT sum(id) FROM (SELECT id,0.0 FROM readings UNION ALL {right})"), Is.EqualTo("6"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT count(magnitude) FROM ({left} UNION ALL {right})"));
+    foreach (var op in new[] { "UNION", "INTERSECT", "EXCEPT" })
+      Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT sum(id) FROM ({left} {op} {right})"), op);
+    Assert.That(Query("SELECT count(*) FROM (SELECT id,1 FROM readings UNION SELECT id,2 FROM readings)"), Is.EqualTo("4"));
+  }
+
+  [Test]
   public void SharedCteComputesTheUnionOfReaderInputsOnlyOnce()
   {
     var calls = 0;

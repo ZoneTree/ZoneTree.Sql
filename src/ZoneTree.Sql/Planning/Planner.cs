@@ -311,7 +311,7 @@ internal sealed partial class Planner
             {
               // A projection or CTE keeps its column slots even when unused.
               // Forwarding a slot through SELECT * does not require its value.
-              if (e is BoundColumn && p.Input is LogicalProject or LogicalCteRef)
+              if (e is BoundColumn && p.Input is LogicalProject or LogicalCteRef or LogicalSetOperation)
                 continue;
               // A virtual slot is computed by the scan. Requesting the slot
               // here could fail a query that never reads the expression.
@@ -391,8 +391,11 @@ internal sealed partial class Planner
         Require(d.Input, AllColumns(d.Input));
         break;
       case LogicalSetOperation s:
-        Require(s.Left, AllColumns(s.Left));
-        Require(s.Right, AllColumns(s.Right));
+        // UNION ALL appends rows. Every other set operation compares the
+        // entire row, including columns the consumer does not project.
+        var keys = s.Operator == CompoundOperator.UnionAll ? required : AllColumns(s);
+        Require(s.Left, keys);
+        Require(s.Right, keys);
         break;
       case LogicalValues v:
         foreach (var row in v.Rows)
