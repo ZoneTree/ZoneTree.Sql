@@ -407,7 +407,7 @@ public sealed class ParameterTypingTests : SqlTestBase
     };
     var queries = new (string Sql, Func<string, string> Expected)[]
     {
-      // CAST(?1 AS BOOLEAN) would give the parameter the type BOOLEAN: a column of the value's type is cast.
+      ("SELECT CAST(?1 AS BOOLEAN)", t => t),
       ("SELECT CAST(x AS BOOLEAN) FROM (SELECT ?1 AS x)", t => t),
       ("SELECT count(*) FROM (SELECT 1) WHERE ?1", t => t == "1" ? "1" : "0"),
       ("SELECT CASE WHEN ?1 THEN 'y' WHEN NOT ?1 THEN 'n' END", t => t switch { "1" => "y", "0" => "n", _ => "NULL" }),
@@ -461,5 +461,20 @@ public sealed class ParameterTypingTests : SqlTestBase
     Assert.That(command.ExecuteScalar(), Is.EqualTo(DBNull.Value));
     Assert.That(c.QuerySingle<long>("SELECT @n", new { n = 42L }), Is.EqualTo(42));
     Assert.That(c.QuerySingle<string>("SELECT @s", new { s = "x" }), Is.EqualTo("x"));
+  }
+
+  [Test]
+  public void ExplicitCastUsesTheBoundValueBeforeOtherOccurrencesConvertIt()
+  {
+    using var s = Session.Prepare("SELECT CAST(?1 AS INTEGER), CAST(?1 AS TEXT)");
+    Assert.That(Describe(s), Is.EqualTo("Integer Integer NULL, Text Text NULL"));
+    s.Bind(1, "15kg");
+    Assert.That(Describe(s), Is.EqualTo("Integer Integer 15, Text Text 15kg"));
+    s.Bind(1, -2.7);
+    Assert.That(Describe(s), Is.EqualTo("Integer Integer -2, Text Text -2.7"));
+    s.Bind(1, SqlValue.Null);
+    Assert.That(Describe(s), Is.EqualTo("Integer Integer NULL, Text Text NULL"));
+    Assert.That(Query("SELECT CAST(?1 AS INTEGER), ?1", "5x"), Is.EqualTo("5|5x"));
+    Assert.That(Query("SELECT CAST(?1 AS INTEGER)", "5x"), Is.EqualTo("5"));
   }
 }

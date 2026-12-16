@@ -1931,14 +1931,11 @@ internal sealed class Binder
           if (target == SqlType.Decimal && operand is BoundConstant { NumericText: { } digits }
               && TryDecimalLiteral(digits, out var exact))
             operand = BoundExprs.Constant(SqlValue.Decimal(exact));
+          // CAST applies its own conversion to the bound value. Typing a parameter as
+          // the target here would first force it through lossless storage conversion.
+          operand = Settle(operand);
           if (operand.Type == target && !sized)
             return operand;
-          if (operand is BoundParameter p && p.Type == SqlType.Null)
-          {
-            operand = Coerce(operand, target);
-            if (!sized)
-              return operand;
-          }
           if (operand.Type == SqlType.Null && operand is BoundConstant)
             return BoundExprs.Constant(SqlValue.NullOf(target));
           var cast = new BoundCast { Operand = operand, Type = target, DecimalPrecision = sized ? precision : -1, DecimalScale = sized ? scale : -1 };
