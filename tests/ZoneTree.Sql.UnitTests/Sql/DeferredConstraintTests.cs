@@ -4,6 +4,44 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storage)
 {
+  const string RestrictedParent = "CREATE TABLE p(k INT PRIMARY KEY, name TEXT); " +
+      "CREATE TABLE c(pid INT REFERENCES p ON DELETE RESTRICT ON UPDATE RESTRICT); ";
+
+  [Test]
+  public void PragmaDefersRestrictUntilAnotherRowRestoresTheKey()
+  {
+    Exec(RestrictedParent + "INSERT INTO p VALUES(1,'one'),(2,'two'); INSERT INTO c VALUES(1); " +
+         "BEGIN; PRAGMA defer_foreign_keys=ON; UPDATE p SET k=k-1; COMMIT");
+    Assert.That(Query("SELECT * FROM p ORDER BY k"), Is.EqualTo("0|one\n1|two"));
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void PragmaDefersRestrictUntilAnAfterDeleteTriggerRestoresTheKey()
+  {
+    Exec(RestrictedParent + "INSERT INTO p VALUES(0,'one'),(1,'two'); INSERT INTO c VALUES(1); " +
+         "CREATE TRIGGER restore AFTER DELETE ON p BEGIN INSERT INTO p VALUES(OLD.k,'deleted!'); END; " +
+         "BEGIN; PRAGMA defer_foreign_keys=ON; DELETE FROM p WHERE k=1; COMMIT");
+    Assert.That(Query("SELECT * FROM p ORDER BY k"), Is.EqualTo("0|one\n1|deleted!"));
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [TestCase("UPDATE p SET k=2")]
+  [TestCase("DELETE FROM p")]
+  public void RestrictRequiresTransactionWideDeferralAndStillChecksAtCommit(string change)
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); " +
+         "CREATE TABLE c(pid INTEGER REFERENCES p ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED); " +
+         "INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); BEGIN");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(change)).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("PRAGMA defer_foreign_keys=ON; " + change);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Session.InTransaction, Is.True);
+    Exec("INSERT INTO p VALUES(1); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 
   [Test]
   public void AdjacentRealKeysDoNotShareACommitCheck()

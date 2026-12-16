@@ -208,10 +208,10 @@ internal sealed class ForeignKeyEnforcer
 
   /// <summary>
   /// A deferred key is checked when the transaction commits, or when an autocommit
-  /// statement ends: DEFERRABLE INITIALLY DEFERRED, or PRAGMA defer_foreign_keys.
+  /// statement ends. Only PRAGMA defer_foreign_keys can defer a RESTRICT action.
   /// </summary>
-  static bool IsDeferred(ForeignKeyDef fk, ExecContext context) =>
-      context.Session != null && (fk.Deferred || context.Session.DeferForeignKeys);
+  static bool IsDeferred(ForeignKeyDef fk, ExecContext context, ForeignKeyAction action = ForeignKeyAction.NoAction) =>
+      context.Session is { } session && (session.DeferForeignKeys || (fk.Deferred && action != ForeignKeyAction.Restrict));
 
   /// <summary>
   /// Whether a deferred key is violated now: rows of the child hold the values and no
@@ -382,8 +382,7 @@ internal sealed class ForeignKeyEnforcer
             Array.Copy(oldKey, args, oldKey.Length);
             if (!Exists((QueryPlan)plan, args, context))
               break;
-            // RESTRICT is checked at once even when the key is deferred, as in SQLite.
-            if (action != ForeignKeyAction.Restrict && IsDeferred(fk, context))
+            if (IsDeferred(fk, context, action))
             {
               context.Session.DeferKey(child, fk, oldKey);
               break;

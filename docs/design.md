@@ -446,7 +446,10 @@ These are SQLite's semantics.
 | `ROLLBACK` | Roll back the transaction |
 
 Each row is checked in this order: `NOT NULL`, `CHECK`, `PRIMARY KEY` and `UNIQUE`, then foreign keys.
-Deferred foreign keys keep a violation counter, checked at commit, as SQLite does.
+Deferred checks record the affected keys and recheck them against the final rows at commit.
+`RESTRICT` acts immediately even on a `DEFERRABLE INITIALLY DEFERRED` constraint.
+`PRAGMA defer_foreign_keys = ON` also defers `RESTRICT` until commit. Cascades, `SET NULL`
+and `SET DEFAULT` still run during the modifying statement.
 
 ### 5.4 Conflicts, retry and serialized-writer mode
 
