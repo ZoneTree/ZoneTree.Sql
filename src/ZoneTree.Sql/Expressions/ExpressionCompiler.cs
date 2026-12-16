@@ -46,6 +46,8 @@ internal sealed class ExpressionCompiler
     {
       case BoundColumn c:
         return new VColumn(c.Index) { Type = c.Type };
+      case BoundVirtual v:
+        return new VirtualColumns.Conditional(v, v.Inputs.Select(Compile).ToArray());
       case BoundConstant c:
         return new VConstant(c.Value, c.Type);
       case BoundParameter p:

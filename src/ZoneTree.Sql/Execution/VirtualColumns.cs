@@ -1,3 +1,4 @@
+using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
@@ -96,17 +97,26 @@ internal sealed class VirtualColumns
     else
       Array.Copy(needed, Inputs, Math.Min(needed.Length, Inputs.Length));
     var bound = Planner.BindGenerated(catalog, table, required: Inputs, reading: true);
+    foreach (var (ordinal, _) in bound)
+      Inputs[ordinal] = false;
+    expressions = Compile(table, bound);
+  }
+
+  static (ColumnDef Column, VExpr Value)[] Compile(TableDef table, (int Ordinal, BoundExpr Value)[] bound)
+  {
     var compiler = new ExpressionCompiler(null);
-    expressions = new (ColumnDef, VExpr)[bound.Length];
+    var expressions = new (ColumnDef, VExpr)[bound.Length];
     for (var i = 0; i < bound.Length; ++i)
     {
       var (ordinal, expression) = bound[i];
       expressions[i] = (table.Columns[ordinal], compiler.Compile(expression));
-      Inputs[ordinal] = false;
     }
+    return expressions;
   }
 
-  public void Evaluate(DataChunk chunk, ExecContext context)
+  public void Evaluate(DataChunk chunk, ExecContext context) => Evaluate(expressions, chunk, context);
+
+  static void Evaluate((ColumnDef Column, VExpr Value)[] expressions, DataChunk chunk, ExecContext context)
   {
     foreach (var (column, expression) in expressions)
     {
@@ -122,6 +132,44 @@ internal sealed class VirtualColumns
       else
         for (var r = 0; r < chunk.Count; ++r)
           target.CopyRow(values, r, r);
+    }
+  }
+
+  // The enclosing conditional supplies just the selected rows. Share stored
+  // vectors with it and keep one reusable slot per generated dependency.
+  internal sealed class Conditional : VExpr
+  {
+    readonly (ColumnDef Column, VExpr Value)[] expressions;
+    readonly int[] ordinals;
+    readonly VExpr[] inputs;
+    readonly DataChunk frame;
+
+    public Conditional(BoundVirtual value, VExpr[] inputs)
+    {
+      Type = value.Type;
+      this.inputs = inputs;
+      ordinals = value.Ordinals;
+      expressions = Compile(value.Table, value.Definitions);
+      frame = new DataChunk(new Vector[value.Table.ColumnCount + 1], 0);
+    }
+
+    public override Vector Evaluate(DataChunk input, ExecContext context)
+    {
+      frame.Count = input.Count;
+      foreach (var (column, _) in expressions)
+        (frame.Columns[column.Ordinal] ??= new Vector(column.Type, input.Count)).EnsureCapacity(input.Count);
+      try
+      {
+        for (var i = 0; i < inputs.Length; ++i)
+          frame.Columns[ordinals[i]] = inputs[i].Evaluate(input, context);
+        VirtualColumns.Evaluate(expressions, frame, context);
+        return frame.Columns[expressions[^1].Column.Ordinal];
+      }
+      finally
+      {
+        foreach (var i in ordinals)
+          frame.Columns[i] = null;
+      }
     }
   }
 

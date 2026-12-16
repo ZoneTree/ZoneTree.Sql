@@ -290,7 +290,7 @@ internal sealed class Binder
   public BoundExpr BindOverTable(Expr expr, TableDef table, string alias = null)
   {
     var scope = new Scope(null);
-    AddTableToScope(scope, table, alias, 0);
+    AddTableToScope(scope, table, alias, 0, schemaExpression: true);
     return BindExpr(expr, scope, ExprMode.Plain);
   }
 
@@ -316,7 +316,7 @@ internal sealed class Binder
 
   // ───────────────────────────── Scopes ─────────────────────────────
 
-  sealed class ScopeColumn
+  class ScopeColumn
   {
     public string Table;
     public string Name;
@@ -348,6 +348,11 @@ internal sealed class Binder
     }
   }
 
+  sealed class VirtualScopeColumn(TableDef owner) : ScopeColumn
+  {
+    public readonly TableDef Owner = owner;
+  }
+
   class Scope(Scope parent)
   {
     public readonly Scope Parent = parent;
@@ -369,23 +374,23 @@ internal sealed class Binder
     AllowAggregatesAndWindows,
   }
 
-  void AddTableToScope(Scope scope, TableDef table, string alias, int offset)
+  void AddTableToScope(Scope scope, TableDef table, string alias, int offset, bool schemaExpression = false)
   {
     var start = scope.Columns.Count;
     var unaliased = alias == null;
     alias ??= table.Name;
     foreach (var c in table.Columns)
     {
-      scope.Columns.Add(new ScopeColumn
-      {
-        Table = alias,
-        Temporary = table.Temporary,
-        Name = c.Name,
-        Index = offset + c.Ordinal,
-        Type = c.Type,
-        Source = c,
-        Collation = c.Collation,
-      });
+      // Schema expressions are already evaluated in dependency order by BindGenerated.
+      ScopeColumn slot = c.IsVirtual && !schemaExpression ? new VirtualScopeColumn(table) : new ScopeColumn();
+      slot.Table = alias;
+      slot.Temporary = table.Temporary;
+      slot.Name = c.Name;
+      slot.Index = offset + c.Ordinal;
+      slot.Type = c.Type;
+      slot.Source = c;
+      slot.Collation = c.Collation;
+      scope.Columns.Add(slot);
     }
     if (table.IsRowidTable)
     {
@@ -435,6 +440,44 @@ internal sealed class Binder
     return found;
   }
 
+  // Keep the generated expression inside the branch. Reading its normal scan
+  // slot would evaluate it even on rows excluded by CASE or COALESCE.
+  BoundExpr ConditionalVirtual(VirtualScopeColumn slot, int depth)
+  {
+    var table = slot.Owner;
+    var offset = slot.Index - slot.Source.Ordinal;
+    var needed = new bool[table.ColumnCount + (table.IsRowidTable ? 1 : 0)];
+    needed[slot.Source.Ordinal] = true;
+    var definitions = Planner.BindGenerated(catalog, table, required: needed, reading: true);
+    foreach (var (ordinal, _) in definitions)
+      needed[ordinal] = false;
+    var ordinals = Enumerable.Range(0, needed.Length).Where(i => needed[i]).ToArray();
+    var value = new BoundVirtual
+    {
+      Table = table, Definitions = definitions, Ordinals = ordinals, Inputs = ordinals.Select(Input).ToList(),
+      Type = slot.Type, Collation = slot.Collation,
+    };
+    // Outer joins and empty aggregates can supply a missing row. Its virtual
+    // values must also be NULL, even if the expression is a constant.
+    var key = table.IsRowidTable && table.RowidColumn < 0 ? table.ColumnCount : table.Key[0].Ordinal;
+    return new BoundCase
+    {
+      Whens = [new BoundIsNull { Operand = Input(key), Not = true, Type = SqlType.Boolean }],
+      Thens = [value], Type = slot.Type, Collation = slot.Collation,
+    };
+
+    BoundExpr Input(int ordinal)
+    {
+      var source = ordinal < table.ColumnCount ? table.Columns[ordinal] : null;
+      var type = source?.Type ?? SqlType.Integer;
+      var name = source?.Name ?? "rowid";
+      var collation = source?.Collation ?? Collation.Binary;
+      return depth > 0
+          ? new BoundOuterColumn { Depth = depth, Index = offset + ordinal, Type = type, Name = name, Collation = collation }
+          : new BoundColumn { Index = offset + ordinal, Type = type, Name = name, Collation = collation, Source = source };
+    }
+  }
+
   BoundExpr ResolveColumn(Scope scope, string table, string name, bool? temporary = null, int depth = 0)
   {
     SqlDepth.EnsureStack();
@@ -448,8 +491,11 @@ internal sealed class Binder
       if (found.RenameQualifier && resolving?.Table != null)
         Renaming.Nodes.Add(resolving);
       if (depth > 0)
-      {
         ++scope.OuterHits;
+      if (deferFolding && found is VirtualScopeColumn slot && (table != null || found.Merged == null))
+        return ConditionalVirtual(slot, depth);
+      if (depth > 0)
+      {
         if (scope == rootScope && found.Source?.IsVirtual == true)
           rootScope.VirtualReads?.Add(found.Index);
         if (table == null && found.Merged != null)
@@ -1424,6 +1470,8 @@ internal sealed class Binder
     SqlDepth.EnsureStack();
     switch (e)
     {
+      case BoundVirtual v:
+        return v.Map(map);
       case BoundUnary u:
         return new BoundUnary { Op = u.Op, Operand = map(u.Operand), Type = u.Type, Collation = u.Collation, ExplicitCollation = u.ExplicitCollation };
       case BoundBinary b:
@@ -1469,6 +1517,11 @@ internal sealed class Binder
     {
       case BoundColumn x:
         return x.Index == ((BoundColumn)b).Index;
+      case BoundVirtual x:
+        {
+          var y = (BoundVirtual)b;
+          return x.Table == y.Table && x.Definitions[^1].Ordinal == y.Definitions[^1].Ordinal && ListEquals(x.Inputs, y.Inputs);
+        }
       case BoundOuterColumn x:
         return x.Index == ((BoundOuterColumn)b).Index && x.Depth == ((BoundOuterColumn)b).Depth;
       case BoundConstant x:

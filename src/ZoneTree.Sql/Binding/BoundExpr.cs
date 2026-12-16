@@ -65,6 +65,24 @@ internal sealed class BoundColumn : BoundExpr
   public override string ToString() => Name ?? "#" + Index;
 }
 
+/// <summary>A conditional read. Only the stored inputs belong to the surrounding query's scope.</summary>
+internal sealed class BoundVirtual : BoundExpr
+{
+  public TableDef Table { get; init; }
+  public (int Ordinal, BoundExpr Value)[] Definitions { get; init; }
+  public int[] Ordinals { get; init; }
+  public List<BoundExpr> Inputs { get; set; }
+
+  public override IEnumerable<BoundExpr> Children => Inputs;
+
+  public BoundVirtual Map(Func<BoundExpr, BoundExpr> map)
+  {
+    var copy = (BoundVirtual)MemberwiseClone();
+    copy.Inputs = Inputs.Select(map).ToList();
+    return copy;
+  }
+}
+
 /// <summary>A column of an enclosing query's row, in a correlated subquery.</summary>
 internal sealed class BoundOuterColumn : BoundExpr
 {
@@ -646,6 +664,8 @@ internal static class BoundExprs
         return null;
       case BoundColumn c:
         return map(c);
+      case BoundVirtual v:
+        return v.Map(x => MapColumns(x, map));
       case BoundUnary u:
         return new BoundUnary { Op = u.Op, Operand = MapColumns(u.Operand, map), Type = u.Type, Collation = u.Collation, ExplicitCollation = u.ExplicitCollation };
       case BoundBinary b:

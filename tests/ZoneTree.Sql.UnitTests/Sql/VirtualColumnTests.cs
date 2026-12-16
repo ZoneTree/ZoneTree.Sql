@@ -44,6 +44,41 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),w INTEGER AS(v+1));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL);
+        """);
+    Assert.That(Query("""
+        SELECT CASE WHEN x<-10 THEN 0 ELSE v END, iif(x<-10,0,w), coalesce(x,w),
+               CASE id WHEN 1 THEN 0 ELSE (SELECT w) END FROM t ORDER BY id
+        """), Is.EqualTo("0|0|-9223372036854775808|0\n5|6|-5|6\nNULL|NULL|NULL|NULL"));
+    Assert.That(Query("SELECT id FROM t WHERE CASE WHEN id=1 THEN 0 WHEN v>0 THEN 1 ELSE 0 END"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CASE WHEN id=1 THEN w ELSE 0 END FROM t"));
+    Assert.That(Query("""
+        UPDATE t SET x=CASE WHEN id=1 THEN x ELSE v END RETURNING if(id=1,0,w)
+        """), Is.EqualTo("0\n6\nNULL"));
+    Assert.That(Query("INSERT INTO t VALUES(4,-9223372036854775808) RETURNING ifnull(42,v)"), Is.EqualTo("42"));
+  }
+
+  [Test]
+  public void ConditionalVirtualReadsKeepOuterJoinNullsAndColumnConversions()
+  {
+    Exec("""
+        CREATE TABLE a(id INTEGER PRIMARY KEY);
+        CREATE TABLE b(id INTEGER PRIMARY KEY, x REAL, d DECIMAL(5,2) AS(coalesce(x,7)), label TEXT AS('present'));
+        INSERT INTO a VALUES(1),(2),(3);
+        INSERT INTO b VALUES(1,1.236),(2,NULL);
+        """);
+    Assert.That(Query("""
+        SELECT a.id,CASE WHEN a.id>0 THEN b.d END,coalesce(b.label,'missing')
+        FROM a LEFT JOIN b ON a.id=b.id ORDER BY a.id
+        """), Is.EqualTo("1|1.24|present\n2|7.00|present\n3|NULL|missing"));
+    Assert.That(Query("SELECT count(*),coalesce(label,'missing') FROM b WHERE id<0"), Is.EqualTo("0|missing"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""
