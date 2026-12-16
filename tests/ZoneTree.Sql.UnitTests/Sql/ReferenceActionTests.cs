@@ -4,6 +4,38 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("x TEXT REFERENCES p", "NULL")]
+  [TestCase("x TEXT, y TEXT, z TEXT, FOREIGN KEY(x,y,z) REFERENCES p", "NULL,NULL,NULL")]
+  public void NullChildCannotHideAnInvalidParentKeyWidth(string columns, string values)
+  {
+    Exec($"CREATE TABLE p(a TEXT, b TEXT, PRIMARY KEY(a,b)); CREATE TABLE c({columns})");
+    Assert.That(() => Exec($"INSERT INTO c VALUES({values})"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("foreign key mismatch"));
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void UpdatingANullableKeyValidatesItsDefinitionEvenAfterALeadingNull()
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); " +
+         "CREATE TABLE c(x INTEGER, y INTEGER, FOREIGN KEY(x,y) REFERENCES p); " +
+         "PRAGMA foreign_keys=OFF; INSERT INTO c VALUES(NULL,1); PRAGMA foreign_keys=ON");
+    Assert.That(() => Exec("UPDATE c SET y=NULL"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("foreign key mismatch"));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("NULL|1"));
+  }
+
+  [Test]
+  public void ValidCompositeKeyExemptsRowsWithAnyNullComponent()
+  {
+    Exec("CREATE TABLE p(a TEXT, b TEXT, PRIMARY KEY(a,b)); " +
+         "CREATE TABLE c(x TEXT, y TEXT, FOREIGN KEY(x,y) REFERENCES p); " +
+         "INSERT INTO c VALUES(NULL,'b'),('a',NULL),(NULL,NULL)");
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE c SET y='b' WHERE x='a'"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("BINARY", "NOCASE", "A")]
   [TestCase("NOCASE", "BINARY", "")]
   public void CascadeUsesParentComparison(string parent, string child, string expected)

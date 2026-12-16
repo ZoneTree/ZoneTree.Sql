@@ -55,19 +55,23 @@ internal sealed class ForeignKeyEnforcer
     public readonly TableDef Parent;
     public readonly int[] Columns;
     readonly IndexDef index;
-    readonly TableCodec codec;
-    readonly SqlValue[] keyRow;
+    TableCodec codec;
+    SqlValue[] keyRow;
 
     public ParentLookup(TableDef child, ForeignKeyDef fk, TableDef parent)
     {
       Parent = parent;
       Columns = ResolveColumns(child, fk, parent, out index);
-      codec = new TableCodec(parent);
-      keyRow = new SqlValue[codec.RowWidth];
     }
 
     public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, bool checking = false)
     {
+      // Resolving a constraint alone needs no row buffers or key builders.
+      if (keyRow == null)
+      {
+        codec = new TableCodec(Parent);
+        keyRow = new SqlValue[codec.RowWidth];
+      }
       for (var i = 0; i < Columns.Length; ++i)
       {
         ref readonly var value = ref values[ordinals == null ? i : ordinals[i]];
@@ -163,20 +167,20 @@ internal sealed class ForeignKeyEnforcer
     {
       // Generated child keys may change without appearing in SET.
       var changed = previous == null;
+      var hasNull = false;
       foreach (var c in fk.Columns)
       {
-        if (row[c].IsNull)
-        {
-          changed = false;
-          break;
-        }
         if (!changed && Expressions.Comparison.Compare(previous[c], row[c], Collation.Binary) != 0)
           changed = true;
+        hasNull |= row[c].IsNull;
+        if (changed && hasNull)
+          break;
       }
       if (!changed)
         continue;
+      // A NULL component exempts the row from the lookup only after the key definition is valid.
       var lookup = ParentKey(child, fk);
-      if (lookup.Parent == child && ReferencesSelf(row, fk, child, lookup.Columns))
+      if (hasNull || (lookup.Parent == child && ReferencesSelf(row, fk, child, lookup.Columns)))
         continue;
       if (lookup.Exists(context.Transaction, row, fk.Columns))
         continue;
