@@ -12,18 +12,58 @@ namespace ZoneTree.Sql.Expressions;
 /// </summary>
 internal static class DateTimeFunctions
 {
-  const double JulianDayOfUnixEpoch = 2440587.5;
+  const long UnixEpochMilliseconds = 210_866_760_000_000;
+  const long EndMilliseconds = 464_269_060_800_000; // First millisecond of year 10000.
+  const int MillisecondsPerDay = 86_400_000;
+
+  // SQLite's Julian epoch predates DateTime. Twelve Gregorian 400-year cycles preserve
+  // weekdays and leap years while putting the early dates inside DateTime's range.
+  const int CycleYears = 4_800;
+  const long CycleMilliseconds = 12L * 146_097 * MillisecondsPerDay;
+  const long FirstDateTime = UnixEpochMilliseconds - 62_135_596_800_000;
+
+  readonly record struct Instant(DateTime Value, int YearOffset)
+  {
+    public int Year => Value.Year - YearOffset;
+    public long Milliseconds => FirstDateTime + Value.Ticks / TimeSpan.TicksPerMillisecond -
+        (YearOffset == 0 ? 0 : CycleMilliseconds);
+    public double Julian => (double)Milliseconds / MillisecondsPerDay;
+    public double UnixSeconds => (Milliseconds - UnixEpochMilliseconds) / 1000.0;
+
+    public string Format(string pattern) => YearOffset == 0
+        ? Value.ToString(pattern, Invariant)
+        : Year.ToString("0000", Invariant) + Value.ToString(pattern[4..], Invariant);
+  }
+
+  static bool TryNumeric(double value, bool unix, out DateTime result, out int yearOffset)
+  {
+    // Round once at SQLite's millisecond precision, before converting to ticks.
+    var ms = unix ? Math.Floor(value * 1000 + 0.5) + UnixEpochMilliseconds
+                  : Math.Floor(value * MillisecondsPerDay + 0.5);
+    result = default;
+    yearOffset = 0;
+    if (!(ms >= 0 && ms < EndMilliseconds))
+      return false;
+    var elapsed = (long)ms - FirstDateTime;
+    if (elapsed < 0)
+    {
+      elapsed += CycleMilliseconds;
+      yearOffset = CycleYears;
+    }
+    result = new DateTime(elapsed * TimeSpan.TicksPerMillisecond);
+    return true;
+  }
 
   static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
   public static void Register()
   {
-    Functions.Register("date", 0, int.MaxValue, t => Make("date", t, static (d, _) => SqlValue.Text(d.ToString("yyyy-MM-dd", Invariant)), spells: SqlType.Date));
-    Functions.Register("time", 0, int.MaxValue, t => Make("time", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "HH:mm:ss.fff" : "HH:mm:ss", Invariant)), spells: SqlType.Time));
-    Functions.Register("datetime", 0, int.MaxValue, t => Make("datetime", t, static (d, subsec) => SqlValue.Text(d.ToString(subsec ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss", Invariant)), spells: SqlType.Timestamp));
-    Functions.Register("julianday", 0, int.MaxValue, t => Make("julianday", t, static (d, _) => SqlValue.Real(ToJulian(d)), SqlType.Real));
+    Functions.Register("date", 0, int.MaxValue, t => Make("date", t, static (d, _) => SqlValue.Text(d.Format("yyyy-MM-dd")), spells: SqlType.Date));
+    Functions.Register("time", 0, int.MaxValue, t => Make("time", t, static (d, subsec) => SqlValue.Text(d.Value.ToString(subsec ? "HH:mm:ss.fff" : "HH:mm:ss", Invariant)), spells: SqlType.Time));
+    Functions.Register("datetime", 0, int.MaxValue, t => Make("datetime", t, static (d, subsec) => SqlValue.Text(d.Format(subsec ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss")), spells: SqlType.Timestamp));
+    Functions.Register("julianday", 0, int.MaxValue, t => Make("julianday", t, static (d, _) => SqlValue.Real(d.Julian), SqlType.Real));
     Functions.Register("unixepoch", 0, int.MaxValue, t => Make("unixepoch", t, static (d, subsec) =>
-        subsec ? SqlValue.Real((d - DateTime.UnixEpoch).TotalSeconds) : SqlValue.Integer((long)Math.Floor((d - DateTime.UnixEpoch).TotalSeconds)),
+        subsec ? SqlValue.Real(d.UnixSeconds) : SqlValue.Integer((long)Math.Floor(d.UnixSeconds)),
         SqlType.Integer));
     Functions.Register("strftime", 1, int.MaxValue, t => new ScalarFunction
     {
@@ -54,8 +94,9 @@ internal static class DateTimeFunctions
       {
         if (!TryCompute(a[..1], c, out var x, out _) || !TryCompute(a[1..2], c, out var y, out _))
           return SqlValue.NullOf(SqlType.Text);
-        var sign = x >= y ? "+" : "-";
-        var (later, earlier) = x >= y ? (x, y) : (y, x);
+        var positive = x.Milliseconds >= y.Milliseconds;
+        var sign = positive ? "+" : "-";
+        var (later, earlier) = positive ? (x.Value, y.Value) : (y.Value, x.Value);
         var years = later.Year - earlier.Year;
         var months = later.Month - earlier.Month;
         var shifted = earlier.AddYears(years).AddMonths(months);
@@ -75,7 +116,7 @@ internal static class DateTimeFunctions
     });
   }
 
-  static ScalarFunction Make(string name, SqlType[] types, Func<DateTime, bool, SqlValue> format, SqlType returnType = SqlType.Text,
+  static ScalarFunction Make(string name, SqlType[] types, Func<Instant, bool, SqlValue> format, SqlType returnType = SqlType.Text,
       SqlType spells = SqlType.Null) => new()
   {
     Name = name,
@@ -94,15 +135,13 @@ internal static class DateTimeFunctions
     },
   };
 
-  static double ToJulian(DateTime d) => (d - DateTime.UnixEpoch).TotalDays + JulianDayOfUnixEpoch;
-
-  static DateTime FromJulian(double jd) => DateTime.UnixEpoch.AddDays(jd - JulianDayOfUnixEpoch);
-
   /// <summary>Applies a time value and its modifiers, as SQLite does.</summary>
-  static bool TryCompute(ReadOnlySpan<SqlValue> args, ExecContext context, out DateTime result, out bool subsec)
+  static bool TryCompute(ReadOnlySpan<SqlValue> args, ExecContext context, out Instant instant, out bool subsec)
   {
     subsec = false;
-    result = default;
+    instant = default;
+    var result = default(DateTime);
+    var yearOffset = 0;
     var numeric = double.NaN;
     if (args.Length == 0)
       result = context?.StatementTime ?? DateTime.UtcNow;
@@ -157,14 +196,8 @@ internal static class DateTimeFunctions
         else if (s == "auto")
           unix = numeric < 0 || numeric > 5373484.5;
       }
-      if (unix)
-        result = DateTime.UnixEpoch.AddSeconds(numeric);
-      else
-      {
-        if (numeric < 0 || numeric > 5373484.5)
-          return false;
-        result = FromJulian(numeric);
-      }
+      if (!TryNumeric(numeric, unix, out result, out yearOffset))
+        return false;
     }
     foreach (var m in modifiers)
     {
@@ -198,13 +231,16 @@ internal static class DateTimeFunctions
         if (!int.TryParse(s.AsSpan(8), NumberStyles.Integer, Invariant, out var weekday) || weekday is < 0 or > 6)
           return false;
         var days = (weekday - (int)result.DayOfWeek + 7) % 7;
+        if (result > DateTime.MaxValue.AddDays(-days))
+          return false;
         result = result.AddDays(days);
         continue;
       }
       if (!ApplyShift(s, ref result))
         return false;
     }
-    return true;
+    instant = new Instant(result, yearOffset);
+    return instant.Milliseconds is >= 0 and < EndMilliseconds;
   }
 
   static bool ApplyShift(string s, ref DateTime value)
@@ -215,6 +251,8 @@ internal static class DateTimeFunctions
       // ±HH:MM[:SS]
       if (TimeSpan.TryParse(s.TrimStart('+'), Invariant, out var span))
       {
+        if (span.Ticks > DateTime.MaxValue.Ticks - value.Ticks || span.Ticks < -value.Ticks)
+          return false;
         value = value.Add(span);
         return true;
       }
@@ -269,8 +307,9 @@ internal static class DateTimeFunctions
     return false;
   }
 
-  static string StrFTime(string format, DateTime d)
+  static string StrFTime(string format, Instant instant)
   {
+    var d = instant.Value;
     var sb = new StringBuilder();
     for (var i = 0; i < format.Length; ++i)
     {
@@ -293,7 +332,7 @@ internal static class DateTimeFunctions
           sb.Append((d.Second + d.Millisecond / 1000.0).ToString("00.000", Invariant));
           break;
         case 'F':
-          sb.Append(d.ToString("yyyy-MM-dd", Invariant));
+          sb.Append(instant.Format("yyyy-MM-dd"));
           break;
         case 'H':
           sb.Append(d.Hour.ToString("00", Invariant));
@@ -305,7 +344,7 @@ internal static class DateTimeFunctions
           sb.Append(d.DayOfYear.ToString("000", Invariant));
           break;
         case 'J':
-          sb.Append(ToJulian(d).ToString("0.0#########", Invariant));
+          sb.Append(instant.Julian.ToString("0.0#########", Invariant));
           break;
         case 'k':
           sb.Append(d.Hour.ToString(Invariant).PadLeft(2));
@@ -329,7 +368,7 @@ internal static class DateTimeFunctions
           sb.Append(d.ToString("HH:mm", Invariant));
           break;
         case 's':
-          sb.Append(((long)Math.Floor((d - DateTime.UnixEpoch).TotalSeconds)).ToString(Invariant));
+          sb.Append(((long)Math.Floor(instant.UnixSeconds)).ToString(Invariant));
           break;
         case 'S':
           sb.Append(d.Second.ToString("00", Invariant));
@@ -350,10 +389,10 @@ internal static class DateTimeFunctions
           sb.Append(((d.DayOfYear + 6 - (int)d.DayOfWeek) / 7).ToString("00", Invariant));
           break;
         case 'Y':
-          sb.Append(d.Year.ToString("0000", Invariant));
+          sb.Append(instant.Year.ToString("0000", Invariant));
           break;
         case 'G':
-          sb.Append(ISOWeek.GetYear(d).ToString("0000", Invariant));
+          sb.Append((ISOWeek.GetYear(d) - instant.YearOffset).ToString("0000", Invariant));
           break;
         case 'g':
           sb.Append((ISOWeek.GetYear(d) % 100).ToString("00", Invariant));
