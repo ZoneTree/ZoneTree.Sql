@@ -147,4 +147,24 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("INSERT INTO t(oid,rowid) VALUES(2,10) ON CONFLICT(rowid) DO UPDATE SET rowid=11 " +
         "RETURNING oid,rowid"), Is.EqualTo("1|11"));
   }
+
+  [Test]
+  public void TriggerUpsertSeesOldAndNewAlongsideExcludedAndTheCurrentRow()
+  {
+    Exec("""
+        CREATE TABLE src(id INTEGER PRIMARY KEY,x INTEGER);
+        CREATE TABLE dst(id INTEGER PRIMARY KEY,x INTEGER);
+        INSERT INTO src VALUES(1,2),(2,8);
+        INSERT INTO dst VALUES(1,10),(2,20);
+        CREATE TRIGGER tu AFTER UPDATE ON src BEGIN
+          INSERT INTO dst VALUES(new.id,new.x*2)
+            ON CONFLICT(id) DO UPDATE SET x=dst.x+excluded.x+old.x
+            WHERE new.x>old.x;
+        END;
+        UPDATE src SET x=4;
+        """);
+    Assert.That(Query("SELECT * FROM dst ORDER BY id"), Is.EqualTo("1|20\n2|20"));
+    Exec("ALTER TABLE src RENAME COLUMN x TO y; UPDATE src SET y=5 WHERE id=2");
+    Assert.That(Query("SELECT x FROM dst WHERE id=2"), Is.EqualTo("34"));
+  }
 }

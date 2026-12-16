@@ -3616,8 +3616,9 @@ internal sealed class Binder
     }
     if (!clause.DoNothing)
     {
-      // The scope: the existing row, then excluded.*.
-      var scope = new Scope(null);
+      // The existing row and excluded.* are local. Trigger OLD and NEW
+      // still resolve in the enclosing frame, as they do in the VALUES clause.
+      var scope = new Scope(rootScope);
       AddTableToScope(scope, table, alias, 0);
       var excludedOffset = table.Columns.Length + 1;
       var firstExcluded = scope.Columns.Count;
