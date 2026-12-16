@@ -68,4 +68,33 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM temp.logs"), Is.Empty);
     Assert.That(Query("SELECT * FROM main.logs"), Is.EqualTo("1"));
   }
+
+  [TestCase("")]
+  [TestCase("TEMP")]
+  public void TriggerRemainsAttachedToOriginalTarget(string temp)
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE TABLE logs(k INTEGER); " +
+         $"CREATE {temp} TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO logs VALUES(NEW.k); END; " +
+         "CREATE TEMP TABLE t(k INTEGER); INSERT INTO t VALUES(1); DROP TABLE temp.t; INSERT INTO t VALUES(2)");
+    Assert.That(Query("SELECT * FROM logs"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void SameNamedTriggersInDifferentSchemasBothFire()
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE TABLE logs(k INTEGER); " +
+         "CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO logs VALUES(NEW.k); END; " +
+         "CREATE TEMP TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO logs VALUES(NEW.k+10); END; " +
+         "INSERT INTO t VALUES(1),(2)");
+    Assert.That(Query("SELECT * FROM logs ORDER BY k"), Is.EqualTo("1\n2\n11\n12"));
+  }
+
+  [Test]
+  public void DroppedTargetCannotTransferItsTemporaryTrigger()
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE TABLE logs(k INTEGER); " +
+         "CREATE TEMP TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO logs VALUES(NEW.k); END; " +
+         "DROP TABLE t; CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1)");
+    Assert.That(Query("SELECT * FROM logs"), Is.Empty);
+  }
 }

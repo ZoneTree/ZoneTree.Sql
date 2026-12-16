@@ -3093,7 +3093,7 @@ internal sealed class Binder
       var view = source.FindView(name.Name);
       if (view != null)
       {
-        var triggers = catalog.TriggersOf(view.Name).Where(t => t.Time == TriggerTime.InsteadOf && t.Event == ev);
+        var triggers = catalog.TriggersOf(view.ObjectId).Where(t => t.Time == TriggerTime.InsteadOf && t.Event == ev);
         if (setColumns != null)
           triggers = triggers.Where(t => t.UpdateColumns == null || t.UpdateColumns.Any(c => setColumns.Contains(c, StringComparer.OrdinalIgnoreCase)));
         if (!triggers.Any())

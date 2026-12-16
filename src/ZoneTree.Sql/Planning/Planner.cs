@@ -2200,7 +2200,7 @@ internal sealed partial class Planner
   /// </remarks>
   void LeaveUnreadValues(LogicalScan scan, TableDef table, LogicalNode source, IEnumerable<BoundExpr> setValues, BoundReturning returning, TriggerEvent ev)
   {
-    if (catalog.TriggersOf(table.Name).Any(t => t.Event == ev))
+    if (catalog.TriggersOf(table.ObjectId).Any(t => t.Event == ev))
       return;
     // A sort holds its rows, and may hold them outside memory: it gets values, not references.
     if (HasSort(source))

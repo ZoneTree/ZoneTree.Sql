@@ -24,9 +24,9 @@ internal sealed class CatalogSnapshot
   public long Version { get; }
 
   // A session overlay retains both source maps for qualified references.
-  public CatalogSnapshot Main { get; init; }
+  public CatalogSnapshot Main { get; }
 
-  public CatalogSnapshot Temp { get; init; }
+  public CatalogSnapshot Temp { get; }
 
   public CatalogSnapshot ForSchema(string schema)
   {
@@ -42,14 +42,16 @@ internal sealed class CatalogSnapshot
   /// <summary>The functions the application registered on the database; every snapshot of it shares them.</summary>
   public Expressions.FunctionRegistry Functions { get; init; }
 
-  readonly Dictionary<string, TriggerDef[]> triggersByTable;
+  readonly Dictionary<int, TriggerDef[]> triggersByTable;
 
   public CatalogSnapshot(
       Dictionary<string, TableDef> tables,
       Dictionary<string, IndexDef> indexes,
       Dictionary<string, ViewDef> views,
       long version,
-      Dictionary<string, TriggerDef> triggers = null)
+      Dictionary<string, TriggerDef> triggers = null,
+      CatalogSnapshot main = null,
+      CatalogSnapshot temp = null)
   {
     Tables = tables;
     Indexes = indexes;
@@ -57,12 +59,18 @@ internal sealed class CatalogSnapshot
     Version = version;
     triggers ??= new Dictionary<string, TriggerDef>(StringComparer.OrdinalIgnoreCase);
     Triggers = triggers;
-    triggersByTable = triggers.Values
-        .GroupBy(t => t.Table, StringComparer.OrdinalIgnoreCase)
-        .ToDictionary(g => g.Key, g => g.OrderBy(t => t.ObjectId).ToArray(), StringComparer.OrdinalIgnoreCase);
+    Main = main;
+    Temp = temp;
+    // A TEMP trigger can target a main table. Name shadowing must neither
+    // redirect that trigger nor suppress another trigger with the same name.
+    var all = main == null ? triggers.Values.AsEnumerable() : main.Triggers.Values.Concat(temp.Triggers.Values);
+    var stored = main ?? this;
+    triggersByTable = all.GroupBy(t => t.Temporary ? t.TargetId :
+            stored.FindTable(t.Table)?.ObjectId ?? stored.FindView(t.Table)?.ObjectId ?? -1)
+        .ToDictionary(g => g.Key, g => g.OrderBy(t => t.ObjectId).ToArray());
   }
 
-  public TriggerDef[] TriggersOf(string table) => triggersByTable.TryGetValue(table, out var t) ? t : [];
+  public TriggerDef[] TriggersOf(int objectId) => triggersByTable.TryGetValue(objectId, out var t) ? t : [];
 
   public TableDef FindTable(string name) => Tables.TryGetValue(name, out var t) ? t : null;
 
@@ -99,5 +107,5 @@ internal sealed class CatalogBuilder
   }
 
   public CatalogSnapshot Build(CatalogSnapshot main = null, CatalogSnapshot temp = null) =>
-      new(Tables, Indexes, Views, version + 1, Triggers) { Functions = functions, Main = main, Temp = temp };
+      new(Tables, Indexes, Views, version + 1, Triggers, main, temp) { Functions = functions };
 }

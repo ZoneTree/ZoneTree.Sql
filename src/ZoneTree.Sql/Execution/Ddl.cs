@@ -1035,6 +1035,8 @@ internal sealed class DdlExecutor
     if (isTable && s.Time == TriggerTime.InsteadOf)
       throw ZoneTreeSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
     var trigger = CatalogStore.TriggerFromSql(name, NextObjectId(), Text(s));
+    if (temp)
+      trigger.TargetId = visible.FindTable(s.Table)?.ObjectId ?? visible.FindView(s.Table).ObjectId;
     catalog.Triggers[name] = trigger;
     WriteTrigger(trigger);
     if (catalog.Tables.TryGetValue(s.Table, out var table))
@@ -1085,7 +1087,7 @@ internal sealed class DdlExecutor
             tx.ProtectTable(table);
           ApplyDropActions(table);
           catalog.Tables.Remove(name);
-          foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
+          foreach (var trigger in catalog.Triggers.Values.Where(t => temp ? t.TargetId == table.ObjectId : string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
           {
             catalog.Triggers.Remove(trigger.Name);
             DeleteObject(trigger.ObjectId);
@@ -1130,7 +1132,7 @@ internal sealed class DdlExecutor
           catalog.Views.Remove(name);
           DeleteObject(view.ObjectId);
           // Its INSTEAD OF triggers go with it.
-          foreach (var trigger in catalog.Triggers.Values.Where(t => string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
+          foreach (var trigger in catalog.Triggers.Values.Where(t => temp ? t.TargetId == view.ObjectId : string.Equals(t.Table, name, StringComparison.OrdinalIgnoreCase)).ToList())
           {
             catalog.Triggers.Remove(trigger.Name);
             DeleteObject(trigger.ObjectId);
@@ -1479,6 +1481,7 @@ internal sealed class DdlExecutor
     {
       var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
       renamed.Temporary = trigger.Temporary;
+      renamed.TargetId = trigger.TargetId;
       catalog.Triggers[trigger.Name] = renamed;
       WriteTrigger(renamed);
     }
@@ -1662,6 +1665,7 @@ internal sealed class DdlExecutor
     {
       var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
       renamed.Temporary = trigger.Temporary;
+      renamed.TargetId = trigger.TargetId;
       catalog.Triggers[trigger.Name] = renamed;
       WriteTrigger(renamed);
     }

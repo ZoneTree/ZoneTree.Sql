@@ -96,7 +96,7 @@ internal sealed class DmlExecutor
   /// <summary>Returns the triggers of a table for an event and time, or an empty array.</summary>
   static TriggerDef[] Triggers(ExecContext context, TableDef table, TriggerTime time, TriggerEvent ev)
   {
-    var all = context.Session?.Catalog.TriggersOf(table.Name) ?? [];
+    var all = context.Session?.Catalog.TriggersOf(table.ObjectId) ?? [];
     return all.Length == 0 ? all : Filter(all, time, ev);
 
     // Keep the predicate's closure off the common path with no triggers.
@@ -108,18 +108,19 @@ internal sealed class DmlExecutor
   {
     // A stored trigger writes in main even if the caller has shadowing
     // TEMP objects. Only a temporary trigger has session-wide name lookup.
-    var catalog = trigger.Temporary ? context.Session.Catalog : context.Session.ConstraintCatalog(false);
+    var visible = context.Session.Catalog;
     var caseSensitiveLike = context.Session.CaseSensitiveLike;
-    if (!ReferenceEquals(programCatalog, catalog) || programCaseSensitiveLike != caseSensitiveLike)
+    if (!ReferenceEquals(programCatalog, visible) || programCaseSensitiveLike != caseSensitiveLike)
     {
       programs.Clear();
-      programCatalog = catalog;
+      programCatalog = visible;
       programCaseSensitiveLike = caseSensitiveLike;
     }
     if (action == ConflictAction.Default)
       action = inheritedAction;
     if (programs.TryGetValue((trigger, action), out var program))
       return program;
+    var catalog = trigger.Temporary ? visible : visible.Main ?? visible;
     program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) { inheritedAction = action } };
     var planner = new Planner(database, catalog);
     if (trigger.When != null)
@@ -885,7 +886,7 @@ internal sealed class DmlExecutor
   // and referential actions need to check rows already buffered by the scan.
   bool MayChangeTargets(ExecContext context, TableDef table, TriggerEvent action)
   {
-    foreach (var trigger in context.Session?.Catalog.TriggersOf(table.Name) ?? [])
+    foreach (var trigger in context.Session?.Catalog.TriggersOf(table.ObjectId) ?? [])
       if (trigger.Event == action)
         return true;
     if (Keys(context, table) is { } keys)

@@ -482,6 +482,9 @@ internal sealed class ViewDef
 
 internal sealed class TriggerDef
 {
+  /// <summary>A TEMP trigger's target at creation, independent of later name resolution.</summary>
+  public int TargetId { get; set; }
+
   /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
   public bool Temporary { get; set; }
 

@@ -1592,7 +1592,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
         || plan.Returning != null || table.View != null || table.Temporary || !table.IsCurrent || pendingSync != null)
       return false;
     var catalog = Catalog;
-    if (catalog.TriggersOf(table.Name).Any(t => t.Event == TriggerEvent.Delete))
+    if (catalog.TriggersOf(table.ObjectId).Any(t => t.Event == TriggerEvent.Delete))
       return false;
     if (ForeignKeys && ConstraintCatalog(false).Tables.Values.Any(t => t.ForeignKeys.Any(fk => string.Equals(fk.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase))))
       return false;

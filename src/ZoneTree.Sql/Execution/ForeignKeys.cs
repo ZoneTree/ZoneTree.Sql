@@ -394,7 +394,7 @@ internal sealed class ForeignKeyEnforcer
       // A BEFORE trigger can suppress a cascade. SET DEFAULT can also
       // leave the original child key unchanged, skipping its normal check.
       if ((action == ForeignKeyAction.SetDefault ||
-           action is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull && context.Session.Catalog.TriggersOf(child.Name).Length != 0) &&
+           action is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull && context.Session.Catalog.TriggersOf(child.ObjectId).Length != 0) &&
           (replacement == null || LosesKey(parent, columns, oldRow, replacement)) &&
           Violated(child, fk, oldKey, context))
       {
