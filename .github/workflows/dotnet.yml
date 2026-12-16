@@ -20,10 +20,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows and macOS run the single-file container's other code paths. macOS runs on ARM64, whose
-        # weaker memory model than x64's can show ordering bugs that x64 hides, in the row cache and in
-        # ZoneTree's lock-free reads.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Keep macOS ARM64 coverage on pull requests without repeating it on pushes to main.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+              && '["ubuntu-latest", "windows-latest", "macos-latest"]'
+              || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:

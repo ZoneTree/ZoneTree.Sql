@@ -16,7 +16,7 @@
     <RepositoryUrl>https://github.com/ZoneTree/ZoneTree.Sql</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <!-- SQL, the client, the server and the command-line tools release together. -->
-    <Version>1.0.7.0</Version>
+    <Version>1.0.8.0</Version>
     <!-- The mapper and the generator bundled in its package release independently. -->
     <MapperVersion>1.0.0</MapperVersion>
     <Version Condition="'$(MSBuildProjectName)' == 'ZoneTree.Sql.Mapper' Or '$(MSBuildProjectName)' == 'ZoneTree.Sql.Mapper.Generator'">$(MapperVersion)</Version>
