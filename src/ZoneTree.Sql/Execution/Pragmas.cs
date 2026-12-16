@@ -337,6 +337,9 @@ internal static class Pragmas
           return (r.Columns, r.Rows);
         }
       case "foreign_keys":
+        // Enforcement is fixed for the duration of a SQL transaction.
+        if (argument != null && session.InTransaction)
+          return ([], null);
         return Boolean(session, argument, v => session.ForeignKeys = v, () => session.ForeignKeys, "foreign_keys");
       case "defer_foreign_keys":
         return Boolean(session, argument, v => session.DeferForeignKeys = v, () => session.DeferForeignKeys, "defer_foreign_keys");
