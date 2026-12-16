@@ -27,10 +27,10 @@ internal sealed class VirtualColumns
     if (version == stale)
       return false;
     var table = index.Table;
-    var needed = TableCodec.IndexedOrdinalsOf(table, index);
+    var needed = TableCodec.IndexedOrdinalsOf(table, index, includeGuarded: true);
     // Follow virtual dependencies, stopping at stored inputs. On reopen
     // establish the baseline only after the referenced expressions bind.
-    var inputs = Planner.BindGenerated(catalog, table, required: needed, reading: true);
+    var inputs = Planner.BindGenerated(catalog.Functions, table, required: needed, reading: true);
     if (version >= 0)
       foreach (var (ordinal, _) in inputs)
         foreach (var node in SqlNodes.Descendants(table.Columns[ordinal].Generated))
@@ -131,7 +131,7 @@ internal sealed class VirtualColumns
       for (var i = 0; i < Inputs.Length; ++i)
         if (available[i])
           Inputs[i] = false;
-    var bound = Planner.BindGenerated(catalog, table, required: Inputs, reading: true, available: available);
+    var bound = Planner.BindGenerated(catalog.Functions, table, required: Inputs, reading: true, available: available);
     foreach (var (ordinal, _) in bound)
       Inputs[ordinal] = false;
     expressions = ExpressionCompiler.CompileGenerated(table, bound);

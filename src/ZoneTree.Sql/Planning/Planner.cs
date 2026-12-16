@@ -2162,7 +2162,7 @@ internal sealed partial class Planner
   {
     if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
-    var ordered = BindGenerated(catalog, table, updated, required);
+    var ordered = BindGenerated(catalog.Functions, table, updated, required);
     return ExpressionCompiler.CompileGenerated(table, ordered);
   }
 
@@ -2172,17 +2172,17 @@ internal sealed partial class Planner
   {
     var required = new bool[table.ColumnCount];
     required[^1] = true;
-    var bound = BindGenerated(catalog, table, required: required, added: table.Columns[^1]);
+    var bound = BindGenerated(catalog.Functions, table, required: required, added: table.Columns[^1]);
     return ExpressionCompiler.CompileGenerated(table, bound);
   }
 
   // Bind in dependency order. A read stops at stored columns. A write also
   // follows dependencies of stored expressions and tracks moving index keys.
-  internal static BoundGenerated[] BindGenerated(CatalogSnapshot catalog, TableDef table,
+  internal static BoundGenerated[] BindGenerated(FunctionRegistry functions, TableDef table,
       HashSet<int> updated = null, bool[] required = null, bool reading = false, ColumnDef added = null,
       bool[] available = null)
   {
-    var binder = new Binder(catalog, table.Sql, null, false);
+    var binder = new Binder(functions);
     var ordered = new List<BoundGenerated>();
     const byte visiting = 1, bound = 2, eager = 3;
     var state = new byte[table.ColumnCount];
@@ -2224,7 +2224,7 @@ internal sealed partial class Planner
       if (state[i] == visiting)
         throw ZoneTreeSqlException.Error($"generated column loop on \"{column.Name}\"");
       state[i] = visiting;
-      var value = binder.BindOverTable(column.Generated, table);
+      var value = binder.BindOverTable(column.Generated, table, generated: true);
       if (BoundExprs.Any(value, static e => e is BoundFunction { Function.Deterministic: false }))
         throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in generated columns");
       var reads = new HashSet<int>();

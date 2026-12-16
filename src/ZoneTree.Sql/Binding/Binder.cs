@@ -110,6 +110,9 @@ internal sealed class Binder
 
   readonly bool caseSensitiveLike;
 
+  readonly FunctionRegistry rowFunctions;
+  readonly bool indexKey;
+
   /// <summary>
   /// By parameter slot: the type the parameter has so far in this binding, the last a context gave it, or its
   /// value's that a result column took before any context gave it one; NULL while it has none.
@@ -230,6 +233,14 @@ internal sealed class Binder
     this.caseSensitiveLike = caseSensitiveLike;
   }
 
+  // Row expressions need no schema lookup. An index key binds built-ins
+  // only, but the virtual columns it reads use the database's functions.
+  internal Binder(FunctionRegistry functions, bool indexKey = false) : this(null, null, null, false)
+  {
+    rowFunctions = functions;
+    this.indexKey = indexKey;
+  }
+
   /// <summary>
   /// Binds a statement. A parameter has one type in it, which its value is converted to before execution. Each
   /// occurrence binds as it would alone: its context types it, or its value does (<see cref="Settle"/>). When the
@@ -286,20 +297,15 @@ internal sealed class Binder
   /// <summary>Binds an expression whose names resolve to the root scope: a trigger's WHEN.</summary>
   public BoundExpr BindStandaloneOuter(Expr expr) => ToCondition(BindExpr(expr, new Scope(rootScope), ExprMode.Plain));
 
-  /// <summary>Binds an expression over the columns of a table for an index or generated column.</summary>
-  public BoundExpr BindOverTable(Expr expr, TableDef table, string alias = null)
+  /// <summary>Binds a row-local expression for an index, constraint or generated column.</summary>
+  public BoundExpr BindOverTable(Expr expr, TableDef table, string alias = null, bool generated = false)
   {
     var scope = new Scope(null);
-    AddTableToScope(scope, table, alias, 0, schemaExpression: true);
+    AddTableToScope(scope, table, alias, 0, generated);
     return BindExpr(expr, scope, ExprMode.Plain);
   }
 
-  public BoundExpr BindCheck(Expr expression, TableDef table)
-  {
-    var scope = new Scope(null);
-    AddTableToScope(scope, table, null, 0);
-    return ToCondition(BindExpr(expression, scope, ExprMode.Plain));
-  }
+  public BoundExpr BindCheck(Expr expression, TableDef table) => ToCondition(BindOverTable(expression, table));
 
   public BoundExpr BindPartialIndex(IndexDef index)
   {
@@ -379,15 +385,15 @@ internal sealed class Binder
     AllowAggregatesAndWindows,
   }
 
-  void AddTableToScope(Scope scope, TableDef table, string alias, int offset, bool schemaExpression = false)
+  void AddTableToScope(Scope scope, TableDef table, string alias, int offset, bool generated = false)
   {
     var start = scope.Columns.Count;
     var unaliased = alias == null;
     alias ??= table.Name;
     foreach (var c in table.Columns)
     {
-      // Schema expressions are already evaluated in dependency order by BindGenerated.
-      ScopeColumn slot = c.IsVirtual && !schemaExpression ? new VirtualScopeColumn(table) : new ScopeColumn();
+      // Dependencies inside generated columns are scheduled by BindGenerated.
+      ScopeColumn slot = c.IsVirtual && !generated ? new VirtualScopeColumn(table) : new ScopeColumn();
       slot.Table = alias;
       slot.Temporary = table.Temporary;
       slot.Name = c.Name;
@@ -453,7 +459,7 @@ internal sealed class Binder
     var offset = slot.Index - slot.Source.Ordinal;
     var needed = new bool[table.ColumnCount + (table.IsRowidTable ? 1 : 0)];
     needed[slot.Source.Ordinal] = true;
-    var definitions = Planner.BindGenerated(catalog, table, required: needed, reading: true);
+    var definitions = Planner.BindGenerated(catalog?.Functions ?? rowFunctions, table, required: needed, reading: true);
     foreach (var (ordinal, _) in definitions)
       needed[ordinal] = false;
     var ordinals = Enumerable.Range(0, needed.Length).Where(i => needed[i]).ToArray();
@@ -2880,7 +2886,7 @@ internal sealed class Binder
   }
 
   /// <summary>The functions the application registered, or null when there are none.</summary>
-  FunctionRegistry UserFunctions => catalog?.Functions is { IsEmpty: false } r ? r : null;
+  FunctionRegistry UserFunctions => !indexKey && (catalog?.Functions ?? rowFunctions) is { IsEmpty: false } r ? r : null;
 
   /// <summary>Whether a call is an aggregate's: a registered function's kind wins over a built-in's.</summary>
   bool IsAggregateCall(string name, int count)

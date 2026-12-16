@@ -174,6 +174,50 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ConditionalIndexInputsStayLazyDuringBackfillAndMaintenance()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL);
+        CREATE UNIQUE INDEX ex ON t(CASE WHEN x<-10 THEN id ELSE v END);
+        CREATE UNIQUE INDEX part ON t(x) WHERE iif(x<-10,0,v>0);
+        INSERT INTO t VALUES(4,-9223372036854775808);
+        UPDATE t SET x=-7 WHERE id=2;
+        REINDEX t;
+        """);
+    Assert.That(Query("SELECT id FROM t WHERE CASE WHEN x<-10 THEN id ELSE v END=7"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(5,7)"));
+    Exec("DELETE FROM t WHERE id=1; INSERT INTO t VALUES(5,1)");
+    Assert.That(Query("SELECT id FROM t WHERE CASE WHEN x<-10 THEN id ELSE v END=1"), Is.EqualTo("5"));
+  }
+
+  [Test]
+  public void GuardedIndexDependenciesStillRequireReindexAfterAFunctionChanges()
+  {
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(adjust(abs(x))));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5);
+        CREATE INDEX ex ON t(if(x<-10,0,v));
+        CREATE INDEX part ON t(x) WHERE CASE WHEN x<-10 THEN 0 ELSE v>0 END;
+        """);
+    Database.CreateFunction("adjust", 1, SqlType.Integer, a => SqlValue.Integer(-a[0].Int64));
+    try
+    {
+      Assert.That(Query("SELECT id FROM t WHERE if(x<-10,0,v)=-5"), Is.EqualTo("2"));
+      Assert.That(() => Exec("UPDATE t SET x=6 WHERE id=2"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("REINDEX"));
+      Exec("REINDEX ex");
+      Assert.That(() => Exec("DELETE FROM t WHERE id=1"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("part"));
+    }
+    finally
+    {
+      Exec("REINDEX t");
+    }
+    Exec("UPDATE t SET x=6 WHERE id=2");
+    Assert.That(Query("SELECT id FROM t WHERE if(x<-10,0,v)=-6"), Is.EqualTo("2"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""
@@ -357,6 +401,40 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
 
 public sealed class VirtualColumnStorageTests
 {
+  [Test]
+  public void ReopenedConditionalIndexesUseTheReregisteredVirtualFunction()
+  {
+    var path = Path.Combine(Path.GetTempPath(), "ztsql-virtual-index-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using (var db = ZoneTreeSqlDatabase.Open(path))
+      using (var s = db.OpenSession())
+      {
+        db.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+        s.Execute("""
+            CREATE TABLE t(x INTEGER,v INTEGER AS(adjust(abs(x))));
+            INSERT INTO t VALUES(-9223372036854775808),(-5);
+            CREATE INDEX ex ON t(if(x<-10,0,v));
+            CREATE UNIQUE INDEX part ON t(x) WHERE if(x<-10,0,v>0);
+            """);
+      }
+      using (var db = ZoneTreeSqlDatabase.Open(path))
+      using (var s = db.OpenSession())
+      {
+        db.CreateFunction("adjust", 1, SqlType.Integer, a => a[0]);
+        Assert.That(s.ExecuteScalar("SELECT x FROM t WHERE if(x<-10,0,v)=5"), Is.EqualTo(-5L));
+        s.Execute("INSERT INTO t VALUES(-9223372036854775808); REINDEX t");
+        Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t VALUES(-5)"));
+        Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+      }
+    }
+    finally
+    {
+      if (Directory.Exists(path))
+        Directory.Delete(path, true);
+    }
+  }
+
   [TestCase(false)]
   [TestCase(true)]
   public void ReopenReadsExistingRowsAndUsesTheCompactLayoutForNewRows(bool legacyLayout)

@@ -263,7 +263,7 @@ internal sealed class TableCodec
   /// </summary>
   public bool[] IndexedOrdinals => indexed ??= IndexedOrdinalsOf(Table);
 
-  public static bool[] IndexedOrdinalsOf(TableDef table, IndexDef only = null)
+  public static bool[] IndexedOrdinalsOf(TableDef table, IndexDef only = null, bool includeGuarded = false)
   {
     var result = new bool[table.Columns.Length + 1];
     foreach (var k in table.Key)
@@ -282,6 +282,18 @@ internal sealed class TableCodec
       }
       foreach (var o in index.Include)
         result[o] = true;
+      // Function invalidation must see even guarded references. For evaluation,
+      // use the bound inputs so a skipped branch never forces a virtual value.
+      if (includeGuarded)
+      {
+        if (index.HasExpressions)
+          foreach (var expression in index.Expressions)
+            if (expression != null)
+              IncludeNames(expression);
+        if (index.Where != null)
+          IncludeNames(index.Where);
+        continue;
+      }
       if (index.HasExpressions)
       {
         var columns = new HashSet<int>();
@@ -296,17 +308,22 @@ internal sealed class TableCodec
             result[o] = true;
         }
       }
-      if (index.Where != null)
+      if (index.Where != null && table.HasVirtualColumns)
       {
-        // Unbound: every column the condition names, which covers the ones it reads.
-        foreach (var node in Parsing.SqlNodes.Descendants(index.Where))
-        {
-          if (node is Parsing.ColumnExpr ce && table.FindColumn(ce.Column) is { } column)
-            result[column.Ordinal] = true;
-        }
+        foreach (var ordinal in index.PredicateInputs)
+          result[ordinal] = true;
       }
+      else if (index.Where != null)
+        IncludeNames(index.Where);
     }
     return result;
+
+    void IncludeNames(Parsing.Expr expression)
+    {
+      foreach (var node in Parsing.SqlNodes.Descendants(expression))
+        if (node is Parsing.ColumnExpr ce && table.FindColumn(ce.Column) is { } column)
+          result[column.Ordinal] = true;
+    }
   }
 
   /// <summary>Writes the key prefix of the chunks of a row's value in a column into the builder; returns its length.</summary>

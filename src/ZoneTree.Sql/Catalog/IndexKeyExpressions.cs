@@ -46,7 +46,7 @@ internal sealed class IndexKeyExpressions
         Types[i] = c.Ordinal == table.Columns.Length ? SqlType.Integer : table.Columns[c.Ordinal].Type;
         continue;
       }
-      var bound = Bind(index.Expressions[i], table, null);
+      var bound = new Binder(index.Functions, indexKey: true).BindOverTable(index.Expressions[i], table);
       Bound[i] = bound;
       Types[i] = bound.Type;
       compiled[i] = new ExpressionCompiler(null).Compile(bound);
@@ -54,24 +54,18 @@ internal sealed class IndexKeyExpressions
   }
 
   /// <summary>
-  /// Binds an index expression over its table. With a catalog, checks it as CREATE INDEX
-  /// does: only the table's columns, deterministic functions, no subqueries or parameters.
+  /// Validates a CREATE INDEX expression against the functions available on this database.
   /// </summary>
   public static BoundExpr Bind(Expr expr, TableDef table, CatalogSnapshot catalog)
   {
-    if (catalog != null)
-    {
-      SqlNodes.RequireRowLocal(expr, "index expressions");
-      // Entries bind without application functions. Reject the call before
-      // constant folding can execute it and hide it from the bound tree.
-      if (catalog.Functions is { IsEmpty: false } functions)
-        foreach (var node in SqlNodes.Descendants(expr))
-          if (node is FunctionExpr call && functions.HasScalar(call.Name))
-            throw ZoneTreeSqlException.Error("application-defined functions prohibited in index expressions");
-    }
-    var bound = new Binder(catalog, null, null, false).BindOverTable(expr, table);
-    if (catalog == null)
-      return bound;
+    SqlNodes.RequireRowLocal(expr, "index expressions");
+    // Entries bind without application functions. Reject the call before
+    // constant folding can execute it and hide it from the bound tree.
+    if (catalog.Functions is { IsEmpty: false } functions)
+      foreach (var node in SqlNodes.Descendants(expr))
+        if (node is FunctionExpr call && functions.HasScalar(call.Name))
+          throw ZoneTreeSqlException.Error("application-defined functions prohibited in index expressions");
+    var bound = new Binder(catalog.Functions, indexKey: true).BindOverTable(expr, table);
     if (BoundExprs.Any(bound, x => x is BoundFunction { Function.Deterministic: false }))
       throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in index expressions");
     if (BoundExprs.Any(bound, x => x is BoundAggregate or BoundWindow))

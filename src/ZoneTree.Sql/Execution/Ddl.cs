@@ -202,7 +202,7 @@ internal sealed class DdlExecutor
     if (Array.Exists(table.Columns, static c => c.Generated != null))
     {
       RequireWritableColumn(table.Columns);
-      Planner.BindGenerated(visible ?? catalog.Build(), table);
+      Planner.BindGenerated(database.Catalog.Functions, table);
     }
     if (table.Checks.Count != 0)
     {
@@ -697,6 +697,7 @@ internal sealed class DdlExecutor
       Unique = s.Unique,
       Sql = Text(s),
       Where = s.Where,
+      Functions = database.Catalog.Functions,
       WhereSql = s.Where == null ? null : Text(s.Where),
       Include = s.Include?.Select(c => table.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"no such column: {c}")).ToArray() ?? [],
       Expressions = expressions,
@@ -1426,7 +1427,7 @@ internal sealed class DdlExecutor
           // Validate the definition even when the new CHECK only reads other
           // columns. The row check below binds just the expressions it needs.
           if (column.IsVirtual)
-            Planner.BindGenerated(catalog.Build(), table);
+            Planner.BindGenerated(database.Catalog.Functions, table);
           if (column.GeneratedStored || column.IsVirtual && (column.NotNull ||
               cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.References)) ||
               cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))

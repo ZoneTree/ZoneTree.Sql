@@ -393,6 +393,7 @@ internal static class CatalogStore
           {
             var index = new IndexDef
             {
+              Functions = functions,
               Name = r.ReadString(),
               ObjectId = r.ReadInt32(),
               StorageId = r.ReadInt32(),

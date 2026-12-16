@@ -199,6 +199,9 @@ internal sealed class IndexDef
 
   public TableDef Table { get; set; }
 
+  // Shared by all schema versions, without retaining an old catalog.
+  public Expressions.FunctionRegistry Functions { get; init; }
+
   public KeyColumn[] Columns { get; set; }
 
   public bool Unique { get; set; }
@@ -233,6 +236,19 @@ internal sealed class IndexDef
   public bool HasExpressions => Expressions != null;
 
   IndexKeyExpressions keyExpressions;
+  int[] predicateInputs;
+
+  public int[] PredicateInputs
+  {
+    get
+    {
+      if (predicateInputs != null)
+        return predicateInputs;
+      var read = new HashSet<int>();
+      Binding.BoundExprs.Columns(new Binding.Binder(Functions).BindPartialIndex(this), read);
+      return Interlocked.CompareExchange(ref predicateInputs, [.. read], null) ?? predicateInputs;
+    }
+  }
 
   /// <summary>The expression columns bound over the table and compiled, made when first needed.</summary>
   public IndexKeyExpressions KeyExpressions =>
@@ -251,13 +267,17 @@ internal sealed class IndexDef
   public string Sql { get; set; }
 
   /// <summary>Binds the expression columns again when next needed: the table's columns changed.</summary>
-  public void Rebind() => keyExpressions = null;
+  public void Rebind()
+  {
+    keyExpressions = null;
+    predicateInputs = null;
+  }
 
   /// <summary>A copy that binds its expressions again: the table's columns may change.</summary>
   public IndexDef CopyMembers()
   {
     var copy = (IndexDef)MemberwiseClone();
-    copy.keyExpressions = null;
+    copy.Rebind();
     return copy;
   }
 }
