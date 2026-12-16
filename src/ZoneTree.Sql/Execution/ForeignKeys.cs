@@ -334,6 +334,11 @@ internal sealed class ForeignKeyEnforcer
     for (var i = 0; i < values.Length; ++i)
       if (values[i].Type == SqlType.Integer && lookup.Parent.Columns[lookup.Columns[i]].Type == SqlType.Real)
         integerChild = true;
+    return HasChild(child, fk, lookup, values, context, integerChild);
+  }
+
+  bool HasChild(TableDef child, ForeignKeyDef fk, ParentLookup lookup, SqlValue[] values, ExecContext context, bool integerChild = false)
+  {
     var (childPlan, _) = Plan(child, fk, integerChild ? "integer-child" : "child", () =>
         $"SELECT 1 FROM {Quote(child.Name)} WHERE {ChildPredicate(child, fk, lookup.Parent, lookup.Columns, integerChild)} LIMIT 1", context);
     return Exists((QueryPlan)childPlan, values, context);
@@ -430,7 +435,8 @@ internal sealed class ForeignKeyEnforcer
   {
     foreach (var (child, fk) in Referencing(parent))
     {
-      var columns = ParentKey(child, fk).Columns;
+      var lookup = ParentKey(child, fk);
+      var columns = lookup.Columns;
       var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
       // A NULL parent key cannot be referenced. A replacement restoring the
       // same key satisfies NO ACTION, but still runs RESTRICT and cascades.
@@ -442,38 +448,30 @@ internal sealed class ForeignKeyEnforcer
       var oldKey = new SqlValue[columns.Length];
       for (var i = 0; i < columns.Length; ++i)
         oldKey[i] = oldRow[columns[i]];
-      var where = ChildPredicate(child, fk, parent, columns);
+      string Where() => ChildPredicate(child, fk, parent, columns);
       switch (action)
       {
         case ForeignKeyAction.Cascade when newRow == null:
-          RunDml(child, fk, "cascade-delete", () => $"DELETE FROM {Quote(child.Name)} WHERE {where}", oldKey, context);
+          RunDml(child, fk, "cascade-delete", () => $"DELETE FROM {Quote(child.Name)} WHERE {Where()}", oldKey, context);
           break;
         case ForeignKeyAction.Cascade:
-          {
-            var n = fk.Columns.Length;
-            var sets = string.Join(", ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{n + i + 1}"));
-            RunDml(child, fk, CascadeUpdate, () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}",
-                [.. oldKey, .. columns.Select(c => newRow[c])], context);
-            break;
-          }
+          CascadeChildKey(child, fk, lookup, oldKey, newRow, context);
+          break;
         case ForeignKeyAction.SetNull:
           {
             var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = NULL"));
-            RunDml(child, fk, "set-null", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            RunDml(child, fk, "set-null", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {Where()}", oldKey, context);
             break;
           }
         case ForeignKeyAction.SetDefault:
           {
             var sets = string.Join(", ", fk.Columns.Select(c => $"{Quote(child.Columns[c].Name)} = {child.Columns[c].DefaultSql ?? "NULL"}"));
-            RunDml(child, fk, "set-default", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}", oldKey, context);
+            RunDml(child, fk, "set-default", () => $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {Where()}", oldKey, context);
             break;
           }
         default:
           {
-            var (plan, count) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
-            var args = new SqlValue[count];
-            Array.Copy(oldKey, args, oldKey.Length);
-            if (!Exists((QueryPlan)plan, args, context))
+            if (!HasChild(child, fk, lookup, oldKey, context))
               break;
             context.Session.QueueKey(context, child, fk, oldKey, parent.ObjectId, action);
             break;
@@ -486,6 +484,35 @@ internal sealed class ForeignKeyEnforcer
           (replacement == null || LosesKey(parent, fk, columns, oldRow, replacement)))
         CheckRemaining(child, fk, oldKey, context);
     }
+  }
+
+  void CascadeChildKey(TableDef child, ForeignKeyDef fk, ParentLookup lookup, SqlValue[] oldKey, SqlValue[] newRow, ExecContext context)
+  {
+    var n = oldKey.Length;
+    var args = new SqlValue[2 * n];
+    oldKey.CopyTo(args, 0);
+    for (var i = 0; i < n; ++i)
+    {
+      ref readonly var value = ref newRow[lookup.Columns[i]];
+      var column = child.Columns[fk.Columns[i]];
+      if (value.Type == column.Type)
+        args[n + i] = value;
+      else if (!Expressions.Conversions.TryConvertImplicit(value, column.Type, out args[n + i]))
+      {
+        // Only a matching child needs the assignment. Avoid an extra
+        // lookup when the new key can be stored.
+        if (!HasChild(child, fk, lookup, oldKey, context))
+          return;
+        throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType,
+            $"cannot cascade {value.Type.DeclaredName()} key to {column.Type.DeclaredName()} column {child.Name}.{column.Name}");
+      }
+    }
+    RunDml(child, fk, CascadeUpdate, () =>
+    {
+      var sets = string.Join(", ", fk.Columns.Select((c, i) => $"{Quote(child.Columns[c].Name)} = ?{n + i + 1}"));
+      var where = ChildPredicate(child, fk, lookup.Parent, lookup.Columns);
+      return $"UPDATE OR ABORT {Quote(child.Name)} SET {sets} WHERE {where}";
+    }, args, context);
   }
 
   // REPLACE may have relied on the incoming key to satisfy a displaced row's
@@ -535,11 +562,11 @@ internal sealed class ForeignKeyEnforcer
   void RunAction(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)
   {
     var (plan, count) = Plan(child, fk, kind, sql, context);
-    var all = new SqlValue[count];
-    Array.Copy(args, all, Math.Min(args.Length, count));
+    if (args.Length != count)
+      Array.Resize(ref args, count);
     var saved = context.Parameters;
     var execution = context.ExecutionId;
-    context.Parameters = Convert(all, plan.Bound.ParameterTypes);
+    context.Parameters = kind == CascadeUpdate ? args : Convert(args, plan.Bound.ParameterTypes);
     // Cascades are part of the same statement, including its 'now' value.
     context.ExecutionId = database.NextExecutionId();
     try

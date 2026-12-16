@@ -104,6 +104,24 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("2"));
   }
 
+  [TestCase("TEXT", "'X'")]
+  [TestCase("REAL", "2.5")]
+  public void CascadeRequiresAStorableNewKeyOnlyForMatchingChildren(string parentType, string next)
+  {
+    Exec($"""
+        CREATE TABLE p(k {parentType}, tag INTEGER, PRIMARY KEY(k, tag));
+        CREATE TABLE c(k INTEGER, tag INTEGER, FOREIGN KEY(k, tag) REFERENCES p(k, tag) ON UPDATE CASCADE);
+        INSERT INTO p VALUES(1,1),(1,2);
+        INSERT INTO c VALUES(1,2);
+        """);
+    Exec($"UPDATE p SET k={next} WHERE tag=1");
+    Assert.That(Query($"SELECT tag FROM p WHERE k={next}"), Is.EqualTo("1"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec($"UPDATE p SET k={next} WHERE tag=2")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT k,tag FROM c"), Is.EqualTo("1|2"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("TEXT", "INTEGER", "'1'", "'01'")]
   [TestCase("DECIMAL(10,3)", "DECIMAL(10,2)", "1", "1.001")]
   public void CascadeCannotLeaveTheOldKeyAfterChildConversion(string parent, string child, string original, string next)
