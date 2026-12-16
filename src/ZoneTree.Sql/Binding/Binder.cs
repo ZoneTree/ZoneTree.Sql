@@ -316,11 +316,15 @@ internal sealed class Binder
     /// <summary>A column of a derived table or view, not of a table itself.</summary>
     public bool Derived;
 
+    // Hidden rowid aliases share a slot but use the INTEGER PRIMARY KEY's
+    // declared label, or rowid when the key is implicit.
+    public string Label => Hidden ? Source?.Name ?? "rowid" : Name;
+
     public BoundExpr Read(bool qualified)
     {
       if (!qualified && Merged != null)
         return Merged;
-      return new BoundColumn { Index = Index, Type = Type, Name = Name, Source = Source, Collation = Collation };
+      return new BoundColumn { Index = Index, Type = Type, Name = Label, Source = Hidden ? null : Source, Collation = Collation };
     }
   }
 
@@ -370,7 +374,11 @@ internal sealed class Binder
       {
         if (table.FindColumn(name) != null)
           continue;
-        scope.Columns.Add(new ScopeColumn { Table = alias, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true });
+        scope.Columns.Add(new ScopeColumn
+        {
+          Table = alias, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true,
+          Source = table.RowidColumn >= 0 ? table.Columns[table.RowidColumn] : null,
+        });
       }
     }
     if (Renaming?.Target == table && unaliased && insideView == 0)
@@ -405,7 +413,7 @@ internal sealed class Binder
     }
     if (found != null)
     {
-      if (OnColumn != null && resolving != null && found.Source != null && !found.Derived && insideView == 0)
+      if (OnColumn != null && resolving != null && found.Source != null && !found.Hidden && !found.Derived && insideView == 0)
         OnColumn(resolving, found.Source);
       if (found.RenameQualifier && resolving?.Table != null)
         Renaming.Nodes.Add(resolving);
@@ -417,7 +425,7 @@ internal sealed class Binder
           {
             Depth = depth, Index = c.Index, Type = c.Type, Name = c.Name, Collation = c.Collation,
           });
-        return new BoundOuterColumn { Depth = depth, Index = found.Index, Type = found.Type, Name = found.Name, Collation = found.Collation };
+        return new BoundOuterColumn { Depth = depth, Index = found.Index, Type = found.Type, Name = found.Label, Collation = found.Collation };
       }
       return found.Read(table != null);
     }
@@ -935,6 +943,20 @@ internal sealed class Binder
     return sql[node.Start..node.End];
   }
 
+  string ResultName(ResultColumn column, BoundExpr value)
+  {
+    if (column.Alias != null)
+      return column.Alias;
+    if (column.Expression is not ColumnExpr name)
+      return Text(column.Expression);
+    return value switch
+    {
+      BoundColumn c => c.Name ?? name.Column,
+      BoundOuterColumn c => c.Name ?? name.Column,
+      _ => name.Column,
+    };
+  }
+
   sealed class SelectItem
   {
     public BoundExpr Expr;
@@ -1014,7 +1036,7 @@ internal sealed class Binder
       }
       // A result column gives a parameter no type: it takes a context's, or its value's, as in SQLite.
       var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregatesAndWindows));
-      var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
+      var name = ResultName(rc, e);
       items.Add(new SelectItem
       {
         Expr = e, Name = name, Aliased = rc.Alias != null, Source = (e as BoundColumn)?.Source,
@@ -3851,7 +3873,7 @@ internal sealed class Binder
       }
       var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.Plain));
       result.Expressions.Add(e);
-      result.Columns.Add(new OutputColumn(rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression)), e.Type, Collation: e.Collation));
+      result.Columns.Add(new OutputColumn(ResultName(rc, e), e.Type, Collation: e.Collation));
     }
     result.ReadsTarget = returningTarget == null;
     returningTarget = null;
