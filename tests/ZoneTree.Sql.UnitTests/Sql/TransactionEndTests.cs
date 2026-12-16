@@ -10,6 +10,20 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class TransactionEndTests : SqlTestBase
 {
+  [TestCase("ANALYZE t")]
+  [TestCase("CREATE INDEX ix ON t(id)")]
+  public void ReadOnlyTransactionRejectsPersistentChangesBeforeTakingLocks(string sql)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); BEGIN READ ONLY");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.ReadOnly));
+    Assert.That(Session.InTransaction, Is.True);
+    using var other = Database.OpenSession();
+    other.BusyTimeout = TimeSpan.Zero;
+    other.Execute("CREATE TABLE unrelated(n INTEGER)");
+    Exec("ROLLBACK");
+  }
+
   [Test]
   public async Task ReadOnlyTransactionCanUseSavepointsWhileAWriterIsActive([Values] bool readFirst)
   {

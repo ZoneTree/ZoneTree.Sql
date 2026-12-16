@@ -383,6 +383,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
   {
     if (ReadOnly)
       throw ZoneTreeSqlException.ReadOnlyDatabase();
+    // Check before DDL takes the schema gate and before ANALYZE writes
+    // statistics outside the transaction's row store.
+    if (ReadOnlyTransaction)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
   }
 
   // ───────────────────────────── Interrupts ─────────────────────────────
