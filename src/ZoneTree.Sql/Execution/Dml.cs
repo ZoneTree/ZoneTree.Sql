@@ -284,6 +284,7 @@ internal sealed class DmlExecutor
       context.PushOuter(row, 0);
       var execution = context.ExecutionId;
       var lastRowid = context.Session.LastInsertRowid;
+      var changes = context.Session.Changes;
       try
       {
         if (program.When != null)
@@ -308,6 +309,7 @@ internal sealed class DmlExecutor
         context.PopOuter();
         context.ExecutionId = execution;
         context.Session.LastInsertRowid = lastRowid;
+        context.Session.Changes = changes;
         active.Remove(trigger);
       }
     }
@@ -332,13 +334,13 @@ internal sealed class DmlExecutor
         }
         break;
       case InsertPlan i:
-        nested.Insert(i, context);
+        context.Session.Changes = nested.Insert(i, context).Changes;
         break;
       case UpdatePlan u:
-        nested.Update(u, context);
+        context.Session.Changes = nested.Update(u, context).Changes;
         break;
       case DeletePlan d:
-        nested.Delete(d, context);
+        context.Session.Changes = nested.Delete(d, context).Changes;
         break;
     }
   }
