@@ -21,4 +21,18 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT printf('%*d',-9223372036854775808,1)"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT format('%99999999999999d',1)"));
   }
+
+  [Test]
+  public void RealFormatsRoundBeforeChoosingNotationAndPreserveSignificantZeros()
+  {
+    Assert.That(Query("SELECT printf('%1.1e:%g:%.2E',0.001,1.0e-20,1.0e123)"),
+        Is.EqualTo("1.0e-03:1e-20:1.00E+123"));
+    Assert.That(Query("SELECT printf('%#g:%#g:%#g:%#g',0.001,0,-99.99999,3140000000.0)"),
+        Is.EqualTo("0.00100000:0.00000:-100.000:3.14000e+09"));
+    Assert.That(Query("SELECT printf('% *.*f:%+5.0g:%010g',3,2,3e-110,1.234,1e-20)"),
+        Is.EqualTo(" 0.00:   +1:000001e-20"));
+    Assert.That(Query("SELECT format('%!.0f:%.1f:%,.2f:%#.0e',1.0,1.25,1234.5,2.0)"),
+        Is.EqualTo("1.0:1.3:1,234.50:2.e+00"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT printf('%.1000000000f',1.0)"));
+  }
 }

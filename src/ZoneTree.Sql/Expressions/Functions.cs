@@ -752,6 +752,7 @@ internal static class Printf
       if (i >= format.Length)
         break;
       var alternate = false;
+      var bang = false;
       var group = false;
       var leftAlign = false;
       var plus = false;
@@ -761,6 +762,9 @@ internal static class Printf
       {
         switch (format[i])
         {
+          case '!':
+            bang = true;
+            break;
           case '#':
             alternate = true;
             break;
@@ -821,18 +825,13 @@ internal static class Printf
           continue;
         case 'f':
         case 'F':
-          text = (arg.IsNull ? 0 : ToReal(arg)).ToString("F" + (precision < 0 ? 6 : precision), CultureInfo.InvariantCulture);
-          if (plus && !text.StartsWith('-'))
-            text = "+" + text;
-          break;
         case 'e':
         case 'E':
-          text = (arg.IsNull ? 0 : ToReal(arg)).ToString((conversion == 'e' ? "e" : "E") + (precision < 0 ? 6 : precision), CultureInfo.InvariantCulture);
-          break;
         case 'g':
         case 'G':
-          text = (arg.IsNull ? 0 : ToReal(arg)).ToString("G" + (precision < 0 ? 6 : Math.Max(precision, 1)), CultureInfo.InvariantCulture);
-          break;
+          AppendReal(sb, arg.IsNull ? 0 : ToReal(arg), conversion, width, precision,
+              leftAlign, zero, plus, space, alternate, group, bang);
+          continue;
         case 'c':
           {
             var s = arg.IsNull ? "" : arg.ToString();
@@ -856,19 +855,12 @@ internal static class Printf
             text = text[..precision];
           break;
       }
-      if (text.Length < width)
-      {
-        if (leftAlign)
-          text = text.PadRight(width);
-        else if (zero && conversion is 'f' or 'F' or 'e' or 'E' or 'g' or 'G')
-        {
-          var negative = text.StartsWith('-') || text.StartsWith('+');
-          text = negative ? text[0] + text[1..].PadLeft(width - 1, '0') : text.PadLeft(width, '0');
-        }
-        else
-          text = text.PadLeft(width);
-      }
+      var padding = Math.Max(0, width - text.Length);
+      if (!leftAlign)
+        sb.Append(' ', padding);
       sb.Append(text);
+      if (leftAlign)
+        sb.Append(' ', padding);
     }
     return SqlValue.Text(sb.ToString());
   }
@@ -948,6 +940,97 @@ internal static class Printf
       }
     if (left)
       sb.Append(' ', pad);
+  }
+
+  static void AppendReal(StringBuilder sb, double value, char conversion, int width, int precision,
+      bool left, bool zero, bool plus, bool space, bool alternate, bool group, bool bang)
+  {
+    var sign = value < 0 ? "-" : plus ? "+" : space ? " " : "";
+    if (!double.IsFinite(value))
+    {
+      var text = double.IsNaN(value) ? "NaN" : sign + "Inf";
+      var pad = Math.Max(width - text.Length, 0);
+      sb.Append(' ', left ? 0 : pad).Append(text).Append(' ', left ? pad : 0);
+      return;
+    }
+    // A fixed-size scientific representation keeps the scratch space
+    // independent of field width. Round once, before choosing g's notation.
+    Span<char> buffer = stackalloc char[36];
+    Math.Abs(value).TryFormat(buffer, out var length, "E26", CultureInfo.InvariantCulture);
+    var exponent = int.Parse(buffer[(length - 4)..length], CultureInfo.InvariantCulture);
+    buffer[2..(length - 5)].CopyTo(buffer[1..]);
+    var digits = buffer[..27];
+    var general = conversion is 'g' or 'G';
+    var fixedPoint = conversion is 'f' or 'F';
+    if (precision < 0)
+      precision = 6;
+    if (general && precision == 0)
+      precision = 1;
+    var keep = general ? precision : precision + 1 + (fixedPoint ? exponent : 0);
+    keep = Math.Min(keep, bang ? 26 : 16);
+    if (keep >= 0 && digits[keep] >= '5')
+    {
+      var j = keep - 1;
+      while (j >= 0 && digits[j] == '9')
+        digits[j--] = '0';
+      if (j >= 0)
+        ++digits[j];
+      else
+      {
+        digits[0] = '1';
+        ++exponent;
+        keep = 1;
+      }
+    }
+    if (keep <= 0)
+    {
+      digits[0] = '0';
+      keep = 1;
+      exponent = 0;
+    }
+    var scientific = general ? exponent < -4 || exponent >= precision : !fixedPoint;
+    var point = scientific ? 1 : exponent + 1;
+    var fraction = general ? precision - point : precision;
+    if (general && !alternate || bang)
+    {
+      while (keep > 1 && digits[keep - 1] == '0')
+        --keep;
+      fraction = Math.Max(bang ? 1 : 0, Math.Min(fraction, keep - point));
+    }
+    var dot = fraction > 0 || alternate || bang;
+    var commas = group && point > 0 ? (point - 1) / 3 : 0;
+    var size = sign.Length + Math.Max(1, point) + commas + (dot ? 1 : 0) + fraction +
+        (scientific ? Math.Abs(exponent) >= 100 ? 5 : 4 : 0);
+    if (size > Storage.Overflow.MaxLength - sb.Length)
+      throw Storage.Overflow.TooBig();
+    var padding = Math.Max(width - size, 0);
+    if (!left && !zero)
+      sb.Append(' ', padding);
+    sb.Append(sign);
+    if (!left && zero)
+      sb.Append('0', padding);
+    if (point <= 0)
+      sb.Append('0');
+    for (var i = 0; i < point; ++i)
+    {
+      if (group && i > 0 && (point - i) % 3 == 0)
+        sb.Append(',');
+      sb.Append(i < keep ? digits[i] : '0');
+    }
+    if (dot)
+      sb.Append('.');
+    var leading = Math.Min(fraction, Math.Max(0, -point));
+    var offset = Math.Clamp(point, 0, keep);
+    var written = Math.Min(fraction - leading, keep - offset);
+    sb.Append('0', leading).Append(digits.Slice(offset, written)).Append('0', fraction - leading - written);
+    if (scientific)
+    {
+      sb.Append(conversion is 'g' or 'e' ? 'e' : 'E').Append(exponent < 0 ? '-' : '+');
+      Math.Abs(exponent).TryFormat(buffer, out length, "D2", CultureInfo.InvariantCulture);
+      sb.Append(buffer[..length]);
+    }
+    if (left)
+      sb.Append(' ', padding);
   }
 
   static long ToInteger(in SqlValue v) => v.Type switch
