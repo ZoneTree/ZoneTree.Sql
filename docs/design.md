@@ -724,11 +724,16 @@ A host's state reaches queries through table-valued functions it registers on th
 An unknown type name is an error. Lengths in `VARCHAR(n)` are accepted and ignored, as SQLite ignores them.
 `DECIMAL(p,s)` enforces its precision and scale. `DECIMAL` holds .NET's 28 to 29 significant digits.
 
-**Dialect policy.** ZoneTree.Sql uses SQLite syntax to support familiar queries and SQL imports. Preserve
-strict types, data integrity, predictable query results and stable column metadata. Compare shared behavior
-with SQLite to find defects. Adopt a dialect extension when it serves a concrete query or import and has
-clear semantics. Record intentional [differences from SQLite](differences.md) with focused regression tests.
-When a statement is ambiguous, prefer a binding error over silently choosing what to write.
+**Dialect policy.** For equivalent operations on comparable types, follow PostgreSQL, SQL Server and
+SQLite `STRICT` when all three agree on results, writes, constraint enforcement or transaction outcomes.
+Check the relevant settings, including foreign key enforcement. SQLite `STRICT` applies to storage and
+leaves expression semantics unchanged. Add a focused regression test for each violation we fix.
+
+Accept [aliases and compatible syntax](compatibility.md) when they have one clear meaning and preserve
+the same values, validation and guarantees as the equivalent ZoneTree.Sql statement. Never ignore a
+modifier that could change the result or silently choose between ambiguous writes. When the engines
+disagree, prioritize data integrity, strict types, predictable results and stable column metadata.
+Record intentional [differences from SQLite](differences.md). Error wording and execution plans may vary.
 
 - **Untyped literals and parameters adapt** to the type their context needs, so `WHERE id = '5'` works. The
   conversion must be lossless or it fails, as a `STRICT` table raises `SQLITE_CONSTRAINT_DATATYPE`. A
