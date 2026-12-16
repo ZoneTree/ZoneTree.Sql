@@ -245,7 +245,7 @@ internal sealed class ForeignKeyEnforcer
   /// Applies the actions of the foreign keys that reference a parent row that was deleted
   /// (newRow null) or whose key changed.
   /// </summary>
-  public void ParentChanged(TableDef parent, SqlValue[] oldRow, SqlValue[] newRow, ExecContext context)
+  public void ParentChanged(TableDef parent, SqlValue[] oldRow, SqlValue[] newRow, ExecContext context, SqlValue[] replacement = null)
   {
     foreach (var (child, fk) in Referencing(parent))
     {
@@ -256,6 +256,11 @@ internal sealed class ForeignKeyEnforcer
       if (newRow != null && columns.All(c => Expressions.Comparison.Compare(oldRow[c], newRow[c], parent.Columns[c].Collation) == 0 && oldRow[c].IsNull == newRow[c].IsNull))
         continue;
       var action = newRow == null ? fk.OnDelete : fk.OnUpdate;
+      // NO ACTION accepts a replacement that restores the same referenced key.
+      // RESTRICT and cascading actions apply at the point of deletion.
+      if (replacement != null && action == ForeignKeyAction.NoAction &&
+          columns.All(c => Expressions.Comparison.Compare(oldRow[c], replacement[c], parent.Columns[c].Collation) == 0))
+        continue;
       var where = ChildPredicate(child, fk, parent, columns);
       switch (action)
       {

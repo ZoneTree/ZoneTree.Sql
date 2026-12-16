@@ -293,7 +293,7 @@ internal sealed class TableWriter
   /// <summary>
   /// Inserts a row. Returns false when a conflict skipped it under IGNORE.
   /// </summary>
-  public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action, bool fresh)
+  public bool Insert(Transaction tx, SqlValue[] row, ConflictAction action, bool fresh, Action<SqlValue[], SqlValue[]> replaced = null)
   {
     // A REPLACE deletes stored rows, whose keys an ingest cannot take.
     if (action != ConflictAction.Replace)
@@ -326,7 +326,7 @@ internal sealed class TableWriter
           case ConflictAction.Ignore:
             return false;
           case ConflictAction.Replace:
-            DeleteExisting(tx, in rowKey, current);
+            DeleteExisting(tx, in rowKey, current, row, replaced);
             // The deletion reused the key builder: rebuild the row key's bytes.
             Codec.WriteRowKey(keys, row);
             suffix = keys.Span[prefix..];
@@ -363,7 +363,7 @@ internal sealed class TableWriter
           {
             var otherKey = Codec.RowKeyFromIndexEntry(index, in entryKey, entryValue, keys2);
             if (tx.TryGet(in otherKey, out var otherValue))
-              DeleteExisting(tx, in otherKey, otherValue);
+              DeleteExisting(tx, in otherKey, otherValue, row, replaced);
             Codec.WriteRowKey(keys, row);
             suffix = keys.Span[prefix..];
             break;
@@ -413,12 +413,13 @@ internal sealed class TableWriter
   public bool ChecksUnique(IndexDef index, SqlValue[] row) =>
       index.Unique && !Codec.HasNullIn(index, row) && (index.Where == null || database.PartialIndexMatches(index, row));
 
-  void DeleteExisting(Transaction tx, in StoreKey key, byte[] value)
+  void DeleteExisting(Transaction tx, in StoreKey key, byte[] value, SqlValue[] incoming, Action<SqlValue[], SqlValue[]> replaced)
   {
     Array.Clear(existing);
-    // Only index maintenance reads the values: the others' chunks need not be read.
-    Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: true);
+    // A referencing table can use a value outside the indexes.
+    Codec.DecodeRow(in key, value, existing, tx, referenceUnindexed: replaced == null);
     Delete(tx, in key, value, existing);
+    replaced?.Invoke(existing, incoming);
   }
 
   /// <summary>
@@ -597,7 +598,7 @@ internal sealed class TableWriter
   /// <summary>
   /// Updates a row. Returns false when a conflict skipped it under IGNORE.
   /// </summary>
-  public bool Update(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action)
+  public bool Update(Transaction tx, in StoreKey oldKey, byte[] oldValue, SqlValue[] oldRow, SqlValue[] newRow, ConflictAction action, Action<SqlValue[], SqlValue[]> replaced)
   {
     if (Table.IsRowidTable)
     {
@@ -624,7 +625,7 @@ internal sealed class TableWriter
         case ConflictAction.Ignore:
           return false;
         case ConflictAction.Replace:
-          DeleteExisting(tx, in newKey, current);
+          DeleteExisting(tx, in newKey, current, newRow, replaced);
           break;
         default:
           throw PrimaryKeyViolation();
@@ -655,7 +656,7 @@ internal sealed class TableWriter
             return false;
           case ConflictAction.Replace:
             if (tx.TryGet(in otherKey, out var otherValue))
-              DeleteExisting(tx, in otherKey, otherValue);
+              DeleteExisting(tx, in otherKey, otherValue, newRow, replaced);
             break;
           default:
             throw UniqueViolation(index);

@@ -61,4 +61,34 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM p"), Is.EqualTo("2|2"));
     Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE p SET pid=3"));
   }
+
+  [TestCase("INSERT OR REPLACE INTO p VALUES(3,'a')")]
+  [TestCase("UPDATE OR REPLACE p SET k='a' WHERE id=2")]
+  public void DisplacingAParentCannotLeaveOrphans(string sql)
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY,k TEXT UNIQUE);
+        CREATE TABLE c(pid INTEGER REFERENCES p(id));
+        INSERT INTO p VALUES(1,'a'),(2,'b'); INSERT INTO c VALUES(1);
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Query("SELECT * FROM p ORDER BY id"), Is.EqualTo("1|a\n2|b"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [TestCase("NO ACTION", "1")]
+  [TestCase("CASCADE", "")]
+  [TestCase("SET NULL", "NULL")]
+  [TestCase("RESTRICT", "1")]
+  public void ReplacingTheSameKeyRunsDeleteActions(string action, string expected)
+  {
+    Exec($"CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE {action});" +
+        "INSERT INTO p VALUES(1); INSERT INTO c VALUES(1)");
+    const string sql = "REPLACE INTO p VALUES(1)";
+    if (action == "RESTRICT")
+      Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    else
+      Exec(sql);
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo(expected));
+  }
 }

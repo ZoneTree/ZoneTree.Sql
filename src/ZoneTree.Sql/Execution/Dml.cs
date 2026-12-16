@@ -451,6 +451,14 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── INSERT ─────────────────────────────
 
+  Action<SqlValue[], SqlValue[]> ReplacementActions(ExecContext context, TableDef table)
+  {
+    var keys = Keys(context);
+    if (keys == null || keys.Referencing(table).Count == 0)
+      return null;
+    return (old, incoming) => keys.ParentChanged(table, old, null, context, incoming);
+  }
+
   public DmlResult Insert(InsertPlan plan, ExecContext context)
   {
     var table = plan.Table;
@@ -460,6 +468,7 @@ internal sealed class DmlExecutor
     var tx = context.Transaction;
     tx.MarkWritten(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
+    var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
     if (plan.ValuesRows != null)
     {
       // INSERT ... VALUES: each row is evaluated straight into the row buffer.
@@ -468,7 +477,7 @@ internal sealed class DmlExecutor
         for (var i = 0; i < expressions.Length; ++i)
           row[plan.Targets[i]] = expressions[i].EvaluateRow(DataChunk.OneRow, 0, context);
         CompleteRow(plan, context, row);
-        InsertRow(plan, context, row, result);
+        InsertRow(plan, context, row, result, replaced);
       }
       return result;
     }
@@ -499,7 +508,7 @@ internal sealed class DmlExecutor
     foreach (var values in pending)
     {
       CompleteRow(plan, context, values);
-      InsertRow(plan, context, values, result);
+      InsertRow(plan, context, values, result, replaced);
     }
     return result;
   }
@@ -540,7 +549,8 @@ internal sealed class DmlExecutor
     }
   }
 
-  void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result)
+  void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
+      Action<SqlValue[], SqlValue[]> replaced)
   {
     var table = plan.Table;
     var w = writer;
@@ -569,7 +579,7 @@ internal sealed class DmlExecutor
       foreach (var clause in plan.Upserts)
         if (TryUpsert(clause, context, values, result))
           return;
-    if (!w.Insert(tx, values, action, fresh))
+    if (!w.Insert(tx, values, action, fresh, replaced))
       return;
     if (table.ForeignKeys.Count > 0)
       Keys(context)?.CheckParents(table, values, context);
@@ -686,6 +696,7 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old, SqlValue[] New)>();
+    var replaced = plan.Action == ConflictAction.Replace ? ReplacementActions(context, table) : null;
     var revisit = plan.Action == ConflictAction.Replace || MayChangeTargets(context, table, TriggerEvent.Update);
     var seen = plan.UpdateOnce ? new HashSet<StoreKey>(Transactions.StoreKeyEquality.Instance) : null;
     plan.Source.Open(context);
@@ -728,7 +739,7 @@ internal sealed class DmlExecutor
           if (plan.Materialize)
             targets.Add((key, value, old, updated));
           else
-            ApplyUpdate(plan, context, key, value, old, updated, result, revisit);
+            ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
         }
       }
     }
@@ -737,7 +748,7 @@ internal sealed class DmlExecutor
       plan.Source.Close();
     }
     foreach (var (key, value, old, updated) in targets)
-      ApplyUpdate(plan, context, key, value, old, updated, result, revisit);
+      ApplyUpdate(plan, context, key, value, old, updated, result, revisit, replaced);
     return result;
   }
 
@@ -823,7 +834,8 @@ internal sealed class DmlExecutor
     }
   }
 
-  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result, bool revisit)
+  void ApplyUpdate(UpdatePlan plan, ExecContext context, StoreKey key, byte[] value, SqlValue[] old, SqlValue[] updated, DmlResult result, bool revisit,
+      Action<SqlValue[], SqlValue[]> replaced = null)
   {
     var table = plan.Table;
     if (revisit)
@@ -871,7 +883,7 @@ internal sealed class DmlExecutor
     var keys = Keys(context);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, keys.ReferencedColumns(table));
-    if (!writer.Update(context.Transaction, in key, value, old, updated, action))
+    if (!writer.Update(context.Transaction, in key, value, old, updated, action, replaced))
       return;
     ++result.Changes;
     if (keys != null && table.ForeignKeys.Count > 0)
