@@ -1106,9 +1106,9 @@ internal sealed class DdlExecutor
       var context = new ExecContext
       {
         Database = database, Session = Session, Transaction = tx, ExecutionId = database.NextExecutionId(),
-        Interruption = Interruption, Memory = memory,
+        Interruption = Interruption, Memory = memory, DroppingTableId = table.ObjectId,
       };
-      new DmlExecutor(database).Delete(plan, context, dropping: true);
+      new DmlExecutor(database).Delete(plan, context);
       break;
     }
   }

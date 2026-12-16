@@ -38,6 +38,29 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void CascadeTriggerCannotLeaveReferencesToADroppedTable()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER REFERENCES p ON DELETE CASCADE);
+        INSERT INTO p VALUES(1); INSERT INTO c VALUES(1);
+        CREATE TRIGGER restore AFTER DELETE ON c BEGIN
+          INSERT INTO p VALUES(2);
+          INSERT INTO c VALUES(2);
+        END;
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("DROP TABLE p")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("BEGIN; PRAGMA defer_foreign_keys=ON; DROP TABLE p");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT * FROM p"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
   public void DropCascadesAtomicallyWithoutParentDeleteTriggers()
   {
     Exec("""

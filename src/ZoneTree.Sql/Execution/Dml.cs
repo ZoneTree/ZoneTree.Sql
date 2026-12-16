@@ -1142,7 +1142,7 @@ internal sealed class DmlExecutor
 
   // ───────────────────────────── DELETE ─────────────────────────────
 
-  public DmlResult Delete(DeletePlan plan, ExecContext context, DmlResult result = null, bool dropping = false)
+  public DmlResult Delete(DeletePlan plan, ExecContext context, DmlResult result = null)
   {
     var table = plan.Table;
     if (table.View != null)
@@ -1152,6 +1152,7 @@ internal sealed class DmlExecutor
     tx.MarkWritten(table);
     result ??= new DmlResult();
     result.Returning = NewReturning(plan.Returning);
+    var dropping = context.DroppingTableId == table.ObjectId;
     var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
     var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old)>();

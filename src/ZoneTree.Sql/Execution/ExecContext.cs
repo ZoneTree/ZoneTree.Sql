@@ -75,6 +75,9 @@ internal sealed class ExecContext
   /// <summary>How many triggers and foreign key actions run one inside another (DmlExecutor.EnterTrigger).</summary>
   public int TriggerDepth;
 
+  /// <summary>The table being dropped, including during any nested cascade or trigger.</summary>
+  public int DroppingTableId { get; init; }
+
   public KeyBuilder Keys => keys ??= new();
 
   /// <summary>The working tables of the recursive CTEs being evaluated.</summary>

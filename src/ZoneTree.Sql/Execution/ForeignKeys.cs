@@ -187,7 +187,8 @@ internal sealed class ForeignKeyEnforcer
       var lookup = ParentKey(child, fk);
       if (hasNull || (lookup.Parent == child && ReferencesSelf(row, fk, child, lookup.Columns)))
         continue;
-      if (lookup.Exists(context.Transaction, row, fk.Columns))
+      // Rows restored by cascade triggers disappear with the dropped table.
+      if (lookup.Parent.ObjectId != context.DroppingTableId && lookup.Exists(context.Transaction, row, fk.Columns))
         continue;
       if (IsDeferred(fk, context))
       {
@@ -253,7 +254,8 @@ internal sealed class ForeignKeyEnforcer
     var lookup = ParentKey(child, fk);
     var where = ChildPredicate(child, fk, lookup.Parent, lookup.Columns);
     var (childPlan, _) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
-    return Exists((QueryPlan)childPlan, values, context) && !lookup.Exists(context.Transaction, values, null);
+    return Exists((QueryPlan)childPlan, values, context) &&
+        (lookup.Parent.ObjectId == context.DroppingTableId || !lookup.Exists(context.Transaction, values, null));
   }
 
   bool Exists(QueryPlan plan, SqlValue[] args, ExecContext context)
