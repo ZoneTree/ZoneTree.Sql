@@ -30,6 +30,19 @@ internal abstract class BoundExpr
     }
   }
 
+  public void InheritTestCollation(BoundExpr test)
+  {
+    SqlDepth.EnsureStack();
+    InheritCollation(test);
+    if (!ExplicitCollation)
+      foreach (var child in test.Children)
+      {
+        InheritTestCollation(child);
+        if (ExplicitCollation)
+          break;
+      }
+  }
+
   public BoundExpr WithCollation(Collation collation)
   {
     // Applying COLLATE to a boolean result cannot change how the predicate compared its inputs.
@@ -52,6 +65,9 @@ internal abstract class BoundExpr
 internal sealed class BoundColumn : BoundExpr
 {
   public int Index { get; set; }
+
+  /// <summary>The output slot of a JSON aggregate in this SELECT.</summary>
+  public bool IsJson { get; set; }
 
   /// <summary>For diagnostics: the column name.</summary>
   public string Name { get; set; }

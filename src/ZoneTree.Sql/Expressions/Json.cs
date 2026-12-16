@@ -8,6 +8,9 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Expressions;
 
+// Only a conditional with both plain text and JSON arms needs a per-row tag.
+internal enum JsonArgument : byte { Plain, Document, Conditional }
+
 /// <summary>
 /// SQLite's JSON functions over JSON text, with System.Text.Json's document model.
 /// </summary>
@@ -165,11 +168,42 @@ internal static class Json
     }
   }
 
-  /// <summary>An SQL value as a JSON node. isJson: the value is JSON text a JSON function made.</summary>
-  public static JsonNode FromSql(in SqlValue v, bool isJson)
+  // For a mixed CASE or COALESCE directly inside a JSON value argument,
+  // carry the selected arm's kind with its UTF-8 bytes through sorting and
+  // spill. This private representation never becomes a stored column.
+  static readonly ScalarFunction TagDocument = CreateTag(JsonArgument.Document);
+  static readonly ScalarFunction TagText = CreateTag(JsonArgument.Plain);
+
+  public static ScalarFunction Tag(JsonArgument kind) => kind == JsonArgument.Document ? TagDocument : TagText;
+
+  static ScalarFunction CreateTag(JsonArgument kind) => new()
+  {
+    Name = kind == JsonArgument.Document ? "$json_document" : "$json_text",
+    ArgumentTypes = [SqlType.Text],
+    ReturnType = SqlType.Text,
+    Invoke = (args, _) =>
+    {
+      var text = args[0].Span;
+      var tagged = new byte[text.Length + 1];
+      tagged[0] = (byte)kind;
+      text.CopyTo(tagged.AsSpan(1));
+      return SqlValue.Text(tagged);
+    },
+  };
+
+  public static SqlValue Untag(in SqlValue v)
+  {
+    var bytes = v.Bytes;
+    return SqlValue.Text(bytes.Array, bytes.Offset + 1, bytes.Length - 1);
+  }
+
+  /// <summary>An SQL value as a JSON node.</summary>
+  public static JsonNode FromSql(in SqlValue v, JsonArgument kind)
   {
     if (v.IsNull)
       return null;
+    if (kind == JsonArgument.Conditional)
+      return FromSql(Untag(v), v.Span[0] == (byte)JsonArgument.Document ? JsonArgument.Document : JsonArgument.Plain);
     switch (v.Type)
     {
       case SqlType.Integer:
@@ -187,7 +221,7 @@ internal static class Json
         return JsonNode.Parse(Encoding.UTF8.GetBytes(v.ToString()));
       case SqlType.Blob:
         throw ZoneTreeSqlException.Error("JSON cannot hold BLOB values");
-      case SqlType.Text when isJson:
+      case SqlType.Text when kind == JsonArgument.Document:
         return Parse(v).Root;
       default:
         return JsonValue.Create(v.Type == SqlType.Text ? Encoding.UTF8.GetString(v.Span) : v.ToString());
@@ -428,7 +462,7 @@ internal static class JsonFunctions
   static SqlType[] Any(int n) => Enumerable.Repeat(SqlType.Null, n).ToArray();
 
   static ScalarFunction Make(string name, SqlType returns, int arguments, ScalarInvoke invoke, bool propagatesNull = true,
-      bool producesJson = false, Func<bool[], ScalarInvoke> withJsonArguments = null) => new()
+      bool producesJson = false, Func<JsonArgument[], ScalarInvoke> withJsonArguments = null) => new()
       {
         Name = name,
         ReturnType = returns,
@@ -483,14 +517,14 @@ internal static class JsonFunctions
         producesJson: true));
     Functions.Register("->>", 2, 2, t => Make("->>", SqlType.Text, 2, static (a, _) =>
         Json.TryFind(Json.Parse(a[0]).Root, Json.OperatorPath(a[1]), out var node) ? Json.ToSqlText(node) : SqlValue.NullOf(SqlType.Text)));
-    Functions.Register("json_quote", 1, 1, t => Make("json_quote", SqlType.Text, 1, Quote([false]), propagatesNull: false, producesJson: true, withJsonArguments: Quote));
-    Functions.Register("json_array", 0, int.MaxValue, t => Make("json_array", SqlType.Text, t.Length, Array(new bool[t.Length]),
+    Functions.Register("json_quote", 1, 1, t => Make("json_quote", SqlType.Text, 1, Quote([JsonArgument.Plain]), propagatesNull: false, producesJson: true, withJsonArguments: Quote));
+    Functions.Register("json_array", 0, int.MaxValue, t => Make("json_array", SqlType.Text, t.Length, Array(new JsonArgument[t.Length]),
         propagatesNull: false, producesJson: true, withJsonArguments: Array));
     Functions.Register("json_object", 0, int.MaxValue, t =>
     {
       if (t.Length % 2 != 0)
         throw ZoneTreeSqlException.Error("json_object() requires an even number of arguments");
-      return Make("json_object", SqlType.Text, t.Length, Object(new bool[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: Object);
+      return Make("json_object", SqlType.Text, t.Length, Object(new JsonArgument[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: Object);
     });
     foreach (var (name, mode) in new[] { ("json_insert", Json.SetMode.Insert), ("json_replace", Json.SetMode.Replace), ("json_set", Json.SetMode.Set) })
     {
@@ -498,7 +532,7 @@ internal static class JsonFunctions
       {
         if (t.Length % 2 != 1)
           throw ZoneTreeSqlException.Error($"{name}() needs an odd number of arguments");
-        return Make(name, SqlType.Text, t.Length, Set(mode, new bool[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: f => Set(mode, f));
+        return Make(name, SqlType.Text, t.Length, Set(mode, new JsonArgument[t.Length]), propagatesNull: false, producesJson: true, withJsonArguments: f => Set(mode, f));
       });
     }
     Functions.Register("json_remove", 1, int.MaxValue, t => Make("json_remove", SqlType.Text, t.Length, static (a, _) =>
@@ -521,9 +555,9 @@ internal static class JsonFunctions
         static (a, _) => Json.Text(Json.Patch(Json.Parse(a[0]).Root, Json.Parse(a[1]).Root)), producesJson: true));
   }
 
-  static ScalarInvoke Quote(bool[] json) => (a, _) => Json.Text(Json.FromSql(a[0], json[0]));
+  static ScalarInvoke Quote(JsonArgument[] json) => (a, _) => Json.Text(Json.FromSql(a[0], json[0]));
 
-  static ScalarInvoke Array(bool[] json) => (a, _) =>
+  static ScalarInvoke Array(JsonArgument[] json) => (a, _) =>
   {
     var array = new JsonArray();
     for (var i = 0; i < a.Length; ++i)
@@ -531,7 +565,7 @@ internal static class JsonFunctions
     return Json.Text(array);
   };
 
-  static ScalarInvoke Object(bool[] json) => (a, _) =>
+  static ScalarInvoke Object(JsonArgument[] json) => (a, _) =>
   {
     var o = new JsonObject();
     for (var i = 0; i < a.Length; i += 2)
@@ -543,7 +577,7 @@ internal static class JsonFunctions
     return Json.Text(o);
   };
 
-  static ScalarInvoke Set(Json.SetMode mode, bool[] json) => (a, _) =>
+  static ScalarInvoke Set(Json.SetMode mode, JsonArgument[] json) => (a, _) =>
   {
     if (a[0].IsNull)
       return SqlValue.NullOf(SqlType.Text);

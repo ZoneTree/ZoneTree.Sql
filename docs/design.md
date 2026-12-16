@@ -1020,6 +1020,11 @@ The aggregate processes rows in that order within each group. Window functions u
 the `OVER` clause. Aggregate windows accept `FILTER`. The binder rejects `DISTINCT` in
 window calls and `FILTER` on scalar, ranking and other non-aggregate functions.
 
+**EXISTS** discards unused result expressions and ordering after binding.
+`LIMIT` and `OFFSET` still determine whether any rows remain. The engine
+retains the comparison keys for set operations and for `DISTINCT` when
+an offset can skip rows.
+
 **Correlated subqueries** in the select list, `HAVING` and `ORDER BY` of a grouped query
 read the grouped row. A common table expression that reads an outer row shares its
 materialized result across references for that row. The next outer row gets a fresh result.

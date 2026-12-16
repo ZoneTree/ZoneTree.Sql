@@ -7,6 +7,82 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("LIMIT 1")]
+  [TestCase("LIMIT 1 OFFSET 1")]
+  [TestCase("ORDER BY id DESC")]
+  [TestCase("ORDER BY k LIMIT 1")]
+  [TestCase("UNION ALL SELECT 1")]
+  [TestCase("UNION ALL SELECT 1.5")]
+  public void ExistsDoesNotEvaluateUnusedExpressions(string suffix)
+  {
+    Exec(Seed);
+    Assert.That(Query($"SELECT EXISTS(SELECT abs(-9223372036854775808) FROM t {suffix})"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ExistsPreservesCardinalityAndSetKeys()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT EXISTS(SELECT DISTINCT abs(-9223372036854775808) FROM t),
+               EXISTS(SELECT id FROM t ORDER BY abs(-9223372036854775808)),
+               EXISTS(SELECT id FROM t LIMIT 0),
+               EXISTS(SELECT DISTINCT k FROM t ORDER BY k LIMIT 1 OFFSET 2),
+               EXISTS(SELECT k FROM t LIMIT 1 OFFSET 2),
+               EXISTS(SELECT 1 UNION SELECT 1 LIMIT 1 OFFSET 1),
+               EXISTS(SELECT 1 UNION ALL SELECT 1 LIMIT 1 OFFSET 1),
+               EXISTS(SELECT 1 INTERSECT SELECT 2),
+               EXISTS(SELECT 1 EXCEPT SELECT 2),
+               EXISTS(VALUES(abs(-9223372036854775808)))
+        """), Is.EqualTo("1|1|0|0|1|0|1|0|1|1"));
+    Assert.That(Query("SELECT EXISTS(SELECT DISTINCT abs(-9223372036854775808) FROM t LIMIT 1 OFFSET 0)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT EXISTS(SELECT x FROM (SELECT abs(-9223372036854775808) AS x FROM t) LIMIT 1)"), Is.EqualTo("1"));
+    Assert.That(Query("""
+        SELECT id FROM t WHERE EXISTS(
+          SELECT abs(-9223372036854775808) FROM t AS u WHERE u.k=t.k LIMIT 1 OFFSET 1)
+        ORDER BY id
+        """), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
+  public void WindowFilterSeesGroupedAggregates()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT k, sum(count(*)) FILTER(WHERE count(*)>1) OVER (),
+                  count(*) FILTER(WHERE max(id)=3) OVER (ORDER BY k)
+        FROM t GROUP BY k ORDER BY k
+        """), Is.EqualTo("10|2|0\n20|2|1"));
+  }
+
+  [TestCase("SELECT count(*) AS n FROM t GROUP BY n")]
+  [TestCase("SELECT row_number() OVER () AS rn FROM t GROUP BY rn")]
+  [TestCase("SELECT row_number() OVER () FROM t GROUP BY 1")]
+  [TestCase("SELECT sum(row_number() OVER ()) OVER () FROM t")]
+  [TestCase("SELECT row_number() OVER (ORDER BY rank() OVER ()) FROM t")]
+  [TestCase("SELECT row_number() OVER (PARTITION BY rank() OVER ()) FROM t")]
+  [TestCase("SELECT count(*) FROM t HAVING row_number() OVER () > 0")]
+  [TestCase("SELECT count(*) FILTER (WHERE count(*)>1) FROM t")]
+  [TestCase("SELECT count(*) FILTER (WHERE row_number() OVER ()>1) OVER () FROM t")]
+  public void IllegalAggregateOrWindowRaisesSqlError(string query)
+  {
+    Exec(Seed);
+    Assert.That(() => Query(query), Throws.TypeOf<ZoneTreeSqlException>());
+  }
+
+  [Test]
+  public void MixedMembershipRetainsNullsWithoutOverridingMatches()
+  {
+    Exec("CREATE TABLE q(id INTEGER PRIMARY KEY, code INTEGER, label TEXT); INSERT INTO q VALUES (1,NULL,'y'),(2,20,'y'),(3,NULL,'x')");
+    Assert.That(Query("""
+        SELECT 'x' IN (code,label), 'x' NOT IN (code,label),
+               'x' IN (code,code+1,'y'), 'x' NOT IN (code,code+1,'y')
+        FROM q ORDER BY id
+        """), Is.EqualTo("NULL|NULL|NULL|NULL\n0|1|0|1\n1|0|NULL|NULL"));
+    Exec("DELETE FROM q WHERE 'x' NOT IN (code,'y')");
+    Assert.That(Query("SELECT id FROM q ORDER BY id"), Is.EqualTo("1\n3"));
+  }
+
   [TestCase("SELECT k FROM l RIGHT JOIN r USING(k)")]
   [TestCase("SELECT k FROM l NATURAL RIGHT JOIN r")]
   [TestCase("SELECT k FROM l FULL JOIN r USING(k) WHERE l.k IS NULL")]

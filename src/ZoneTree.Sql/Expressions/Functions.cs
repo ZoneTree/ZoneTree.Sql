@@ -48,7 +48,7 @@ internal sealed class ScalarFunction
   public SqlType Spells { get; init; }
 
   /// <summary>For JSON functions: the invoke for arguments of which some are JSON values.</summary>
-  public Func<bool[], ScalarInvoke> WithJsonArguments { get; init; }
+  public Func<JsonArgument[], ScalarInvoke> WithJsonArguments { get; init; }
 }
 
 /// <summary>

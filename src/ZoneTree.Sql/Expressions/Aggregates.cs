@@ -26,7 +26,9 @@ internal sealed class AggregateFunction
   public bool Mergeable { get; init; } = true;
 
   /// <summary>For JSON aggregates: the states for arguments of which some are JSON values.</summary>
-  public Func<bool[], Func<Collation, AggregateState>> WithJsonArguments { get; init; }
+  public Func<JsonArgument[], Func<Collation, AggregateState>> WithJsonArguments { get; init; }
+
+  public int TaggedArgument { get; init; } = -1;
 }
 
 /// <summary>
@@ -167,7 +169,7 @@ internal static class Aggregates
           Name = "json_group_array",
           ReturnType = SqlType.Text,
           ArgumentTypes = [SqlType.Null],
-          CreateState = _ => new JsonGroupState(false, [false]),
+          CreateState = _ => new JsonGroupState(false, [JsonArgument.Plain]),
           WithJsonArguments = flags => _ => new JsonGroupState(false, flags),
         };
       case "json_group_object":
@@ -177,7 +179,7 @@ internal static class Aggregates
           Name = "json_group_object",
           ReturnType = SqlType.Text,
           ArgumentTypes = [SqlType.Text, SqlType.Null],
-          CreateState = _ => new JsonGroupState(true, [false, false]),
+          CreateState = _ => new JsonGroupState(true, [JsonArgument.Plain, JsonArgument.Plain]),
           WithJsonArguments = flags => _ => new JsonGroupState(true, flags),
         };
       case "any_value":
@@ -852,7 +854,7 @@ sealed class AnyValueState(SqlType type) : AggregateState
 /// occurrence of a value to the inner state. Text arguments with a collation are told
 /// apart by their collated form, as in SQLite; the inner state sees the original value.
 /// </summary>
-internal sealed class DistinctState(AggregateState inner, SqlType[] types, Collation[] collations) : AggregateState
+internal sealed class DistinctState(AggregateState inner, SqlType[] types, Collation[] collations, int taggedArgument) : AggregateState
 {
   /// <summary>Each group's values, by their collated encoding, with the encoding of the original value.</summary>
   readonly Dictionary<(int, ByteKey), ByteKey> seen = [];
@@ -884,6 +886,10 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
     for (var a = 0; a < types.Length; ++a)
     {
       var v = arguments[a].Get(row);
+      // DISTINCT compares the original text. The first occurrence supplies
+      // the JSON kind to the aggregate, even if a later arm has the same text.
+      if (a == taggedArgument && !v.IsNull)
+        v = Json.Untag(v);
       if (collate && types[a] == SqlType.Text && collations[a] != Collation.Binary && !v.IsNull)
         builder.WriteText(Comparison.Collate(v.Span, collations[a], ref collateScratch));
       else
@@ -941,7 +947,7 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
 }
 
 /// <summary>json_group_array and json_group_object: each group's values, in input order.</summary>
-sealed class JsonGroupState(bool isObject, bool[] json) : AggregateState
+sealed class JsonGroupState(bool isObject, JsonArgument[] json) : AggregateState
 {
   System.Text.Json.Nodes.JsonNode[] values = [];
 

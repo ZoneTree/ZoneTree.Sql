@@ -2,6 +2,36 @@ namespace ZoneTree.Sql.UnitTests;
 
 public sealed class CollectionParameterTests
 {
+  enum Id : uint { High = uint.MaxValue }
+  enum SmallId : ushort { High = ushort.MaxValue }
+  enum WideId : ulong { High = ulong.MaxValue }
+
+  [Test]
+  public void EnumListsKeepTheirSignednessForDeletesAndObjectBindings()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = db.OpenSession();
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (-1),(65535),(4294967295)");
+    using var delete = session.Prepare("DELETE FROM t WHERE id IN ?1");
+    delete.BindList(1, new[] { Id.High });
+    Assert.That(delete.Execute(), Is.EqualTo(1));
+    delete.Bind(1, (object)new[] { SmallId.High });
+    Assert.That(delete.Execute(), Is.EqualTo(1));
+    using var select = session.Prepare("SELECT id FROM t");
+    Assert.That(select.Step() && select.GetInt64(0) == -1, Is.True);
+    Assert.That(select.Step(), Is.False);
+    Assert.Throws<OverflowException>(() => delete.BindList(1, new[] { WideId.High }));
+    Assert.Throws<OverflowException>(() => delete.Bind(1, (object)new[] { WideId.High }));
+
+    using var q = session.Prepare("SELECT 4294967295 IN ?1, -1 IN ?1");
+    q.BindList(1, new List<Id> { Id.High });
+    Assert.That(q.Step() && q.GetBoolean(0) && !q.GetBoolean(1), Is.True);
+    q.BindList(1, new Id?[] { null, Id.High });
+    Assert.That(q.Step() && q.GetBoolean(0) && q.IsNull(1), Is.True);
+    q.Bind(1, (object)new Id?[] { null, Id.High });
+    Assert.That(q.Step() && q.GetBoolean(0) && q.IsNull(1), Is.True);
+  }
+
   [Test]
   public void MembershipPreservesNullsAndEmptySetsAcrossExecutions()
   {

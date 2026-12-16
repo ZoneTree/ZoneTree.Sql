@@ -424,21 +424,7 @@ internal sealed partial class Planner
     BoundExprs.Any(e, x =>
     {
       if (x is BoundSubquery s)
-      {
-        // EXISTS reads whether a row comes, not its columns: a constant select list
-        // returns the same rows, leaves only the conditions' columns to read (often a
-        // covering index), and is never evaluated, as in SQLite.
-        if (s.Kind == SubqueryKind.Exists && s.Plan is LogicalProject p && !(p.Expressions.Count == 1 && p.Expressions[0] is BoundConstant))
-        {
-          s.Plan = new LogicalProject
-          {
-            Input = p.Input,
-            Expressions = [BoundExprs.Constant(Types.SqlValue.Integer(1))],
-            Columns = [new OutputColumn("1", SqlType.Integer)],
-          };
-        }
         Require(s.Plan, AllColumns(s.Plan));
-      }
       return false;
     });
   }
@@ -594,7 +580,7 @@ internal sealed partial class Planner
           Exclude = x.Frame.Exclude,
           Filter = x.Filter == null ? null : Compile(x.Filter),
           Type = x.Type,
-          Collation = x.Collation,
+          Collation = x.Arguments.Count == 0 ? Collation.Binary : x.Arguments[0].Collation,
         }).ToArray());
       default:
         throw new InvalidOperationException($"cannot plan {node.GetType().Name}");
@@ -664,7 +650,7 @@ internal sealed partial class Planner
           x.OrderBy.Select(k => k.Expression.Collation).ToArray()),
       Filter = x.Filter == null ? null : Compile(x.Filter),
       Distinct = x.Distinct,
-      Collation = x.Collation,
+      Collation = x.Arguments.Count == 0 ? Collation.Binary : x.Arguments[0].Collation,
       ArgumentCollations = x.Arguments.Select(e => e.Collation).ToArray(),
     }).ToArray();
     return new HashAggregateOp(input, a.GroupBy.Select(Compile).ToArray(), specs, a.Types, a.GroupBy.Select(g => g.Collation).ToArray());

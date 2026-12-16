@@ -23,6 +23,34 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void ResultCollationDoesNotChangeMinOrMaxInputs()
+  {
+    Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('a'),('B')");
+    Assert.That(Query("""
+        SELECT min(k), min(k) COLLATE NOCASE, min(k COLLATE NOCASE) COLLATE BINARY,
+               max(k), max(k) COLLATE NOCASE, max(k COLLATE NOCASE) COLLATE BINARY
+        FROM c
+        """), Is.EqualTo("B|B|a|a|a|B"));
+    Assert.That(Query("""
+        SELECT min(k) OVER w COLLATE NOCASE, max(k COLLATE NOCASE) OVER w COLLATE BINARY
+        FROM c WINDOW w AS (ORDER BY rowid) ORDER BY rowid
+        """), Is.EqualTo("a|a\nB|B"));
+    Assert.That(Query("SELECT min(k) COLLATE NOCASE = 'b', min(DISTINCT k) COLLATE NOCASE FROM c"), Is.EqualTo("1|B"));
+  }
+
+  [Test]
+  public void SearchedCaseInheritsTheFirstExplicitCollationInItsTest()
+  {
+    Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('B')");
+    Assert.That(Query("""
+        SELECT (CASE WHEN k COLLATE NOCASE='b' THEN 'Y' ELSE 'N' END)='y',
+               (CASE WHEN k='b' COLLATE NOCASE AND 1 THEN 'Y' ELSE 'N' END)='y',
+               (CASE WHEN k COLLATE NOCASE='b' THEN 'Y' ELSE 'N' END) COLLATE BINARY='y'
+        FROM c
+        """), Is.EqualTo("1|1|0"));
+  }
+
+  [Test]
   public void OrdersAndCompares()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)");

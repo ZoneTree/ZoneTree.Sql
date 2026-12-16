@@ -32,6 +32,16 @@ internal readonly struct SqlList(SqlType type, Array data, byte[] nulls = null)
     };
   }
 
+  public static SqlList From<T>(IReadOnlyList<T> values)
+  {
+    ArgumentNullException.ThrowIfNull(values);
+    if (typeof(T).IsEnum)
+      return Map<T, long>(values, SqlType.Integer, static x => Convert.ToInt64(x));
+    if (typeof(T).IsValueType && default(T) is null && Nullable.GetUnderlyingType(typeof(T))?.IsEnum == true)
+      return NullableMap<T, long>(values, SqlType.Integer, static x => x is null ? null : Convert.ToInt64(x));
+    return From((object)values);
+  }
+
   public static SqlList From(object values)
   {
     ArgumentNullException.ThrowIfNull(values);
@@ -47,6 +57,23 @@ internal readonly struct SqlList(SqlType type, Array data, byte[] nulls = null)
       return Map<ushort, long>(us, SqlType.Integer, static x => x);
     if (values is ulong[] ul && values.GetType() == typeof(ulong[]))
       return Map<ulong, long>(ul, SqlType.Integer, static x => checked((long)x));
+    // Object bindings and wire requests can carry a boxed enum array. The CLR
+    // also presents it as a list of the signed integer type of the same width.
+    if (values is Array array && array.GetType().IsSZArray)
+    {
+      var element = array.GetType().GetElementType();
+      if (element.IsEnum || element.IsGenericType && Nullable.GetUnderlyingType(element)?.IsEnum == true)
+      {
+        var data = new long[array.Length];
+        byte[] nulls = null;
+        for (var i = 0; i < data.Length; ++i)
+          if (array.GetValue(i) is { } item)
+            data[i] = Convert.ToInt64(item);
+          else
+            MarkNull(ref nulls, data.Length, i);
+        return new(SqlType.Integer, data, nulls);
+      }
+    }
     return values switch
     {
       Guid[] a => new(SqlType.Uuid, a),

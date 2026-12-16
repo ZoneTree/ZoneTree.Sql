@@ -1019,7 +1019,7 @@ internal sealed partial class HashAggregateOp : Operator
     if (a.Order != null)
       s = new OrderedAggregateState(s, a.Arguments.Select(x => x.Type).ToArray(), a.Order);
     // DISTINCT keeps the first occurrence of each argument tuple before sorting.
-    return a.Distinct ? new DistinctState(s, a.Arguments.Take(a.ArgumentCollations.Length).Select(x => x.Type).ToArray(), a.ArgumentCollations) : s;
+    return a.Distinct ? new DistinctState(s, a.Arguments.Take(a.ArgumentCollations.Length).Select(x => x.Type).ToArray(), a.ArgumentCollations, a.Function.TaggedArgument) : s;
   }).ToArray();
 
   /// <summary>Aggregates one range into its own partial, optionally cleared after the last execution.</summary>

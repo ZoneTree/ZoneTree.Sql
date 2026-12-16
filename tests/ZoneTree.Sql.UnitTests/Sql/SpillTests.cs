@@ -137,6 +137,7 @@ public sealed class SpillTests
     "SELECT g, sum(d), avg(d), min(d), max(d), min(s), max(s), min(s COLLATE NOCASE), max(b), any_value(g) FROM t GROUP BY g",
     "SELECT g, group_concat(s), group_concat(v, ';'), string_agg(s, '+') FROM t GROUP BY g",
     "SELECT g, group_concat(s ORDER BY v DESC NULLS LAST, id), group_concat(DISTINCT s COLLATE NOCASE ORDER BY id DESC) FILTER (WHERE b) FROM t GROUP BY g",
+    "SELECT g, json_group_array(CASE WHEN b THEN json_array(id) ELSE s END ORDER BY id) FROM t GROUP BY g",
     "SELECT g, json_group_array(v), json_group_object(s, v) FROM t WHERE s IS NOT NULL GROUP BY g",
     "SELECT g, count(DISTINCT s), count(DISTINCT s COLLATE NOCASE), sum(DISTINCT v) FROM t GROUP BY g",
     "SELECT g, count(DISTINCT v), avg(DISTINCT v) FROM t GROUP BY g",
@@ -226,6 +227,7 @@ public sealed class SpillTests
     "SELECT id, count(*) OVER (PARTITION BY g ORDER BY r DESC RANGE BETWEEN 2.5 PRECEDING AND 0.25 FOLLOWING) FROM t",
     "SELECT id, count(*) FILTER (WHERE v > 0) OVER (PARTITION BY g) FROM t",
     "SELECT id, group_concat(s) OVER (PARTITION BY g ORDER BY id) FROM t",
+    "SELECT id, json_group_array(CASE WHEN b THEN json_array(id) ELSE s END) OVER (PARTITION BY g ORDER BY id ROWS 1 PRECEDING) FROM t",
     "SELECT g, count(*), rank() OVER (ORDER BY count(*) DESC) FROM t GROUP BY g",
     "SELECT DISTINCT g, max(v) OVER (PARTITION BY g) FROM t",
   ];

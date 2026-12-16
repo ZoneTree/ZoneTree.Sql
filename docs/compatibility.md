@@ -123,8 +123,30 @@ For `x IN (SELECT y ...)`, both expressions participate in choosing the
 collation. An explicit `COLLATE`, including `BINARY`, takes precedence over
 a column's default. The left operand wins a tie.
 
+`MIN(k COLLATE NOCASE)` uses case-insensitive ordering to choose a value.
+`MIN(k) COLLATE NOCASE` uses the ordering of `k` to choose the value and
+applies `NOCASE` to comparisons of the result. The same rule applies to
+`MAX` and their window forms.
+
+### JSON values
+
+JSON functions embed the output of another JSON function as a JSON value.
+For example, `json_group_array(json('[1]'))` returns `[[1]]` for one input
+row, while `json_group_array('[1]')` returns `["[1]"]`. A `CASE`, `IIF`,
+`IFNULL` or `COALESCE` expression preserves the selected branch's JSON
+status. This also applies to JSON aggregates used as window functions.
+
+A direct scalar subquery such as `json_array((SELECT json_array(1)))`
+preserves the inner JSON value. A scalar subquery with `ORDER BY`,
+`DISTINCT` or a set operation returns ordinary SQL text, as do stored
+text and columns read from a derived table. Use `json(expression)` to
+validate and embed that text as JSON.
+
 ### Window functions
 
+- An aggregate window's `FILTER` can test a grouped aggregate, as in
+  `sum(count(*)) FILTER (WHERE count(*) > 1) OVER ()`. The filter selects
+  which groups contribute to the sum. All groups remain in the output.
 - `LAG` and `LEAD` use the supplied default when the offset is NULL. Without
   a default they return NULL.
 - `NTILE` takes the bucket count from the first ordered row in each partition.

@@ -302,6 +302,7 @@ internal sealed class Binder
   {
     Plain,
     AllowAggregates,
+    AllowAggregatesAndWindows,
   }
 
   void AddTableToScope(Scope scope, TableDef table, string alias, int offset)
@@ -836,7 +837,7 @@ internal sealed class Binder
         continue;
       }
       // A result column gives a parameter no type: it takes a context's, or its value's, as in SQLite.
-      var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregates));
+      var e = SettleResult(BindExpr(rc.Expression, scope, ExprMode.AllowAggregatesAndWindows));
       var name = rc.Alias ?? (rc.Expression is ColumnExpr ce ? ce.Column : Text(rc.Expression));
       items.Add(new SelectItem { Expr = e, Name = name, Aliased = rc.Alias != null, Source = (e as BoundColumn)?.Source });
     }
@@ -874,7 +875,7 @@ internal sealed class Binder
             continue;
           }
         }
-        orderItems.Add((-1, BindExpr(inner, scope, ExprMode.AllowAggregates), term));
+        orderItems.Add((-1, BindExpr(inner, scope, ExprMode.AllowAggregatesAndWindows), term));
       }
     }
 
@@ -896,9 +897,7 @@ internal sealed class Binder
             var k = (int)lit.Integer;
             if (k < 1 || k > items.Count)
               throw ZoneTreeSqlException.Error($"{OrdinalWord(groupExprs.Count + 1)} GROUP BY term out of range - should be between 1 and {items.Count}");
-            if (HasAggregate(items[k - 1].Expr))
-              throw ZoneTreeSqlException.Error("aggregate functions are not allowed in the GROUP BY clause");
-            groupExprs.Add(items[k - 1].Expr);
+            groupExprs.Add(GroupKey(items[k - 1].Expr));
             continue;
           }
           if (g is ColumnExpr { Table: null } aliasRef && ResolveColumn(scope, null, aliasRef.Column) == null)
@@ -906,7 +905,7 @@ internal sealed class Binder
             var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
             if (index >= 0)
             {
-              groupExprs.Add(items[index].Expr);
+              groupExprs.Add(GroupKey(items[index].Expr));
               continue;
             }
           }
@@ -1013,6 +1012,16 @@ internal sealed class Binder
     _ => n + "th",
   };
 
+  // Aliases and positions bypass normal binding in plain expression mode.
+  static BoundExpr GroupKey(BoundExpr expression)
+  {
+    if (HasWindow(expression))
+      throw ZoneTreeSqlException.Error("window functions are not allowed in the GROUP BY clause");
+    if (HasAggregate(expression))
+      throw ZoneTreeSqlException.Error("aggregate functions are not allowed in the GROUP BY clause");
+    return expression;
+  }
+
   static bool HasAggregate(BoundExpr e) => BoundExprs.Any(e, x => x is BoundAggregate);
 
   /// <summary>
@@ -1040,7 +1049,11 @@ internal sealed class Binder
             index = aggregates.Count;
             aggregates.Add(a);
           }
-          return new BoundColumn { Index = groups.Count + index, Type = a.Type, Collation = a.Collation, ExplicitCollation = a.ExplicitCollation };
+          return new BoundColumn
+          {
+            Index = groups.Count + index, Type = a.Type, Collation = a.Collation,
+            ExplicitCollation = a.ExplicitCollation, IsJson = a.Function.WithJsonArguments != null,
+          };
         }
       case BoundColumn c:
         {
@@ -1146,7 +1159,8 @@ internal sealed class Binder
       case BoundConstant x:
         {
           var y = (BoundConstant)b;
-          return x.Value.IsNull == y.Value.IsNull && (x.Value.IsNull || Comparison.Compare(x.Value, y.Value, Collation.Binary) == 0);
+          return x.IsJson == y.IsJson && x.Value.IsNull == y.Value.IsNull &&
+              (x.Value.IsNull || Comparison.Compare(x.Value, y.Value, Collation.Binary) == 0);
         }
       case BoundParameter x:
         return x.Index == ((BoundParameter)b).Index;
@@ -1610,7 +1624,7 @@ internal sealed class Binder
       case ExistsExpr e:
         {
           var sub = BindSubqueryPlan(e.Query, scope, out var correlated);
-          return new BoundSubquery { Kind = SubqueryKind.Exists, Plan = sub, Not = e.Not, Correlated = correlated, Type = SqlType.Boolean };
+          return new BoundSubquery { Kind = SubqueryKind.Exists, Plan = ForExists(sub), Not = e.Not, Correlated = correlated, Type = SqlType.Boolean };
         }
       case SubqueryExpr s:
         {
@@ -1646,6 +1660,47 @@ internal sealed class Binder
       default:
         throw ZoneTreeSqlException.Error($"unsupported expression: {expr.GetType().Name}");
     }
+  }
+
+  // EXISTS observes only whether a row remains after LIMIT and OFFSET.
+  // Keep the keys of operations whose comparisons can affect that answer.
+  static LogicalNode ForExists(LogicalNode node, bool countMatters = false)
+  {
+    SqlDepth.EnsureStack();
+    switch (node)
+    {
+      case LogicalLimit limit:
+        var skips = limit.Offset != null && limit.Offset is not BoundConstant { Value.IsNull: false, Value.Int64: <= 0 };
+        limit.Input = ForExists(limit.Input, countMatters || skips);
+        limit.Columns = limit.Input.Columns;
+        return limit;
+      case LogicalSort sort:
+        return ForExists(sort.Input, countMatters);
+      case LogicalTrim trim:
+        return ForExists(trim.Input, countMatters);
+      case LogicalDistinct distinct when !countMatters:
+        return ForExists(distinct.Input);
+      case LogicalSetOperation { Operator: CompoundOperator.UnionAll } set:
+        set.Left = ForExists(set.Left, countMatters);
+        set.Right = ForExists(set.Right, countMatters);
+        set.Columns = set.Left.Columns;
+        return set;
+      case LogicalValues values:
+        // A VALUES arm of a compound SELECT has no projection of its own.
+        foreach (var row in values.Rows)
+          row.Clear();
+        values.Columns = [];
+        break;
+      case LogicalProject project:
+        // Includes the conversion projection used to unify UNION ALL arms.
+        return ForExists(project.Input, countMatters);
+    }
+    return new LogicalProject
+    {
+      Input = node,
+      Expressions = [BoundExprs.Constant(SqlValue.Integer(1))],
+      Columns = [new OutputColumn("1", SqlType.Integer)],
+    };
   }
 
   LogicalNode BindSubqueryPlan(SelectQuery query, Scope scope, out bool correlated)
@@ -2188,7 +2243,21 @@ internal sealed class Binder
         Type = SqlType.Boolean,
       });
     }
-    values = values.Where(v => Unmatchable(v, operand) == null && Unmatchable(operand, v) == null).ToList();
+    // A non-matching literal is safe to drop. A non-matching expression
+    // may still be NULL, which turns a miss (but never a hit) into NULL.
+    BoundExpr nullableMiss = null;
+    var combine = i.Not ? BinaryOp.And : BinaryOp.Or;
+    values.RemoveAll(v =>
+    {
+      if (Unmatchable(v, operand) != null)
+        return true;
+      if (Unmatchable(operand, v) is not { } sign)
+        return false;
+      var test = MismatchedComparison(i.Not ? BinaryOp.NotEqual : BinaryOp.Equal, operand, v, sign);
+      nullableMiss = nullableMiss == null ? test :
+          new BoundBinary { Op = combine, Left = nullableMiss, Right = test, Type = SqlType.Boolean };
+      return true;
+    });
     var common = operand.Type;
     var typed = operand;
     foreach (var v in values)
@@ -2205,7 +2274,9 @@ internal sealed class Binder
       common = SqlType.Integer;
     operand = Coerce(operand, common);
     values = values.Select(v => Coerce(v, common)).ToList();
-    return Fold(new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation });
+    var matches = new BoundInList { Operand = operand, Values = values, Not = i.Not, Type = SqlType.Boolean, Collation = operand.Collation };
+    return Fold(nullableMiss == null ? matches :
+        new BoundBinary { Op = combine, Left = matches, Right = nullableMiss, Type = SqlType.Boolean });
   }
 
   BoundExpr BindCase(CaseExpr c, Scope scope, ExprMode mode)
@@ -2276,7 +2347,12 @@ internal sealed class Binder
       result.InheritCollation(operand);
       for (var i = 0; i < whens.Count && !result.ExplicitCollation; ++i)
       {
-        result.InheritCollation(whens[i]);
+        // A searched WHEN can contain COLLATE inside a predicate. Keep the
+        // first explicit one without changing the predicate's comparison.
+        if (operand == null)
+          result.InheritTestCollation(whens[i]);
+        else
+          result.InheritCollation(whens[i]);
         result.InheritCollation(thens[i]);
       }
       result.InheritCollation(otherwise);
@@ -2310,7 +2386,7 @@ internal sealed class Binder
     }
     if (IsAggregateCall(f.Name, f.Arguments.Count) || f.Star)
     {
-      if (mode != ExprMode.AllowAggregates)
+      if (mode == ExprMode.Plain)
         throw ZoneTreeSqlException.Error($"misuse of aggregate function {f.Name}()");
       // The arguments of an aggregate cannot contain other aggregates.
       var args = BindArguments(f.Arguments, scope, ExprMode.Plain);
@@ -2322,21 +2398,7 @@ internal sealed class Binder
         if (function.ArgumentTypes[i] != SqlType.Null)
           args[i] = Coerce(args[i], function.ArgumentTypes[i]);
       }
-      if (function.WithJsonArguments != null)
-      {
-        var flags = args.Select(IsJsonValue).ToArray();
-        if (Array.IndexOf(flags, true) >= 0)
-        {
-          function = new AggregateFunction
-          {
-            Name = function.Name,
-            ReturnType = function.ReturnType,
-            ArgumentTypes = function.ArgumentTypes,
-            IsCountStar = function.IsCountStar,
-            CreateState = function.WithJsonArguments(flags),
-          };
-        }
-      }
+      function = WithJsonArguments(function, args);
       var filter = f.Filter == null ? null : ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
       return new BoundAggregate
       {
@@ -2409,8 +2471,8 @@ internal sealed class Binder
   {
     if (f.WithJsonArguments == null)
       return f;
-    var flags = arguments.Select(IsJsonValue).ToArray();
-    if (Array.IndexOf(flags, true) < 0)
+    var flags = JsonArguments(f.Name, arguments);
+    if (flags == null)
       return f;
     return new ScalarFunction
     {
@@ -2424,7 +2486,108 @@ internal sealed class Binder
     };
   }
 
-  static bool IsJsonValue(BoundExpr e) => e is BoundFunction { Function.ProducesJson: true } or BoundConstant { IsJson: true };
+  static AggregateFunction WithJsonArguments(AggregateFunction function, List<BoundExpr> arguments)
+  {
+    if (function.WithJsonArguments == null || JsonArguments(function.Name, arguments) is not { } flags)
+      return function;
+    return new AggregateFunction
+    {
+      Name = function.Name,
+      ReturnType = function.ReturnType,
+      ArgumentTypes = function.ArgumentTypes,
+      Mergeable = function.Mergeable,
+      WithJsonArguments = function.WithJsonArguments,
+      CreateState = function.WithJsonArguments(flags),
+      TaggedArgument = Array.IndexOf(flags, JsonArgument.Conditional),
+    };
+  }
+
+  static JsonArgument[] JsonArguments(string name, List<BoundExpr> arguments)
+  {
+    // Object labels, input documents and paths are never JSON value slots.
+    var first = name switch
+    {
+      "json_object" or "json_group_object" => 1,
+      "json_set" or "json_insert" or "json_replace" => 2,
+      _ => 0,
+    };
+    JsonArgument[] flags = null;
+    for (var i = first; i < arguments.Count; i += first == 0 ? 1 : 2)
+    {
+      var kind = JsonKind(arguments[i]);
+      if (kind == JsonArgument.Plain)
+        continue;
+      (flags ??= new JsonArgument[arguments.Count])[i] = kind;
+      if (kind == JsonArgument.Conditional)
+        arguments[i] = TagJsonArms(arguments[i]);
+    }
+    return flags;
+  }
+
+  // A direct scalar SELECT can carry a JSON result. Stop at relational
+  // boundaries so a private argument tag can never affect sorting or DISTINCT.
+  static LogicalProject ScalarProjection(LogicalNode node) =>
+      (node is LogicalLimit limit ? limit.Input : node) as LogicalProject;
+
+  static JsonArgument JsonKind(BoundExpr e)
+  {
+    SqlDepth.EnsureStack();
+    if (e is BoundFunction { Function.ProducesJson: true } or BoundConstant { IsJson: true } or BoundColumn { IsJson: true } or
+        BoundAggregate { Function.WithJsonArguments: not null } or BoundWindow { Aggregate.WithJsonArguments: not null })
+      return JsonArgument.Document;
+    if (e.Type != SqlType.Text)
+      return JsonArgument.Plain;
+    if (e is BoundSubquery { Kind: SubqueryKind.Scalar } s && ScalarProjection(s.Plan) is { } projection)
+      return JsonKind(projection.Expressions[0]);
+    JsonArgument? kind = null;
+    if (e is BoundCase c)
+    {
+      foreach (var arm in c.Thens)
+        Include(arm);
+      Include(c.Else);
+    }
+    else if (e is BoundFunction { Function: { Registered: false, Name: "iif" or "ifnull" or "coalesce" } } f)
+    {
+      for (var i = f.Function.Name == "iif" ? 1 : 0; i < f.Arguments.Count; ++i)
+        Include(f.Arguments[i]);
+    }
+    return kind ?? JsonArgument.Plain;
+
+    void Include(BoundExpr arm)
+    {
+      if (arm == null || arm is BoundConstant { Value.IsNull: true } || kind == JsonArgument.Conditional)
+        return;
+      var next = JsonKind(arm);
+      kind = kind == null || kind == next ? next : JsonArgument.Conditional;
+    }
+  }
+
+  static BoundExpr TagJsonArms(BoundExpr e)
+  {
+    SqlDepth.EnsureStack();
+    if (e is BoundCase c)
+    {
+      for (var i = 0; i < c.Thens.Count; ++i)
+        c.Thens[i] = TagJsonArms(c.Thens[i]);
+      if (c.Else != null)
+        c.Else = TagJsonArms(c.Else);
+      return c;
+    }
+    if (e is BoundFunction { Function: { Registered: false, Name: "iif" or "ifnull" or "coalesce" } } f)
+    {
+      for (var i = f.Function.Name == "iif" ? 1 : 0; i < f.Arguments.Count; ++i)
+        f.Arguments[i] = TagJsonArms(f.Arguments[i]);
+      return f;
+    }
+    var kind = JsonKind(e);
+    if (kind == JsonArgument.Conditional && e is BoundSubquery s)
+    {
+      var projection = ScalarProjection(s.Plan);
+      projection.Expressions[0] = TagJsonArms(projection.Expressions[0]);
+      return s;
+    }
+    return new BoundFunction { Function = Json.Tag(kind), Arguments = [e], Type = SqlType.Text };
+  }
 
   /// <summary>x -> path and x ->> path: the JSON at a path, or its SQL value as TEXT.</summary>
   BoundExpr JsonOperator(string name, BoundExpr left, BoundExpr right)
@@ -2482,7 +2645,7 @@ internal sealed class Binder
 
   BoundExpr BindWindow(FunctionExpr f, Scope scope, ExprMode mode)
   {
-    if (mode != ExprMode.AllowAggregates)
+    if (mode != ExprMode.AllowAggregatesAndWindows)
       throw ZoneTreeSqlException.Error($"misuse of window function {f.Name}()");
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is not supported for window functions: {f.Name}");
@@ -2501,7 +2664,7 @@ internal sealed class Binder
       Nulls = t.Nulls,
     }).ToList() ?? [];
     if (f.Filter != null)
-      window.Filter = ToCondition(BindExpr(f.Filter, scope, ExprMode.Plain));
+      window.Filter = ToCondition(BindExpr(f.Filter, scope, ExprMode.AllowAggregates));
     var frame = new BoundFrame();
     if (spec.Frame != null)
     {
@@ -2585,7 +2748,7 @@ internal sealed class Binder
     }
     if (aggregate.IsCountStar)
       window.Arguments = [];
-    window.Aggregate = aggregate;
+    window.Aggregate = WithJsonArguments(aggregate, window.Arguments);
     window.Type = aggregate.ReturnType;
     window.Collation = window.Arguments.Count > 0 ? window.Arguments[0].Collation : Collation.Binary;
     return window;
@@ -2613,7 +2776,11 @@ internal sealed class Binder
         index = windows.Count;
         windows.Add(w);
       }
-      return new BoundColumn { Index = offset + index, Type = w.Type, Collation = w.Collation, ExplicitCollation = w.ExplicitCollation };
+      return new BoundColumn
+      {
+        Index = offset + index, Type = w.Type, Collation = w.Collation,
+        ExplicitCollation = w.ExplicitCollation, IsJson = w.Aggregate?.WithJsonArguments != null,
+      };
     }
     if (e is BoundSubquery s)
       return s.Operand == null ? s : s.WithOperand(ExtractWindows(s.Operand, windows, offset));
@@ -2757,6 +2924,9 @@ internal sealed class Binder
       return e;
     try
     {
+      var kind = e.Type == SqlType.Text ? JsonKind(e) : JsonArgument.Plain;
+      if (kind == JsonArgument.Conditional)
+        return e;
       var value = ConstantEvaluator.Evaluate(e);
       return new BoundConstant
       {
@@ -2764,7 +2934,7 @@ internal sealed class Binder
         Type = e.Type,
         Collation = e.Collation,
         ExplicitCollation = e.ExplicitCollation,
-        IsJson = e is BoundFunction { Function.ProducesJson: true },
+        IsJson = kind == JsonArgument.Document,
       };
     }
     catch (ZoneTreeSqlException)

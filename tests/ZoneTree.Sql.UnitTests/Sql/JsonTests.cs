@@ -161,6 +161,80 @@ public sealed class JsonTests : SqlTestBase
   }
 
   [Test]
+  public void FoldedJsonAndOrdinaryTextCannotShareAggregateState()
+  {
+    Assert.That(Query("SELECT json_group_array(json('[1]')), json_group_array('[1]')"),
+        Is.EqualTo("""[[1]]|["[1]"]"""));
+    Assert.That(Query("SELECT json_group_array('[1]'), json_group_array(json('[1]'))"),
+        Is.EqualTo("""["[1]"]|[[1]]"""));
+    Assert.That(Query("""
+        SELECT json_group_array(json_array(value,json('[1]')) ORDER BY value DESC),
+               json_group_array(json_array(value,'[1]') ORDER BY value DESC)
+        FROM generate_series(1,2)
+        """), Is.EqualTo("""[[2,[1]],[1,[1]]]|[[2,"[1]"],[1,"[1]"]]"""));
+  }
+
+  [Test]
+  public void NestedAndWindowAggregatesEmbedJsonValues()
+  {
+    Assert.That(Query("SELECT json_object('a',json_group_array(value)) FROM generate_series(1,2)"),
+        Is.EqualTo("""{"a":[1,2]}"""));
+    Assert.That(Query("""
+        SELECT json_array(json_group_array(json_array(value)) OVER w),
+               json_group_object(value,json_object('n',value)) OVER w
+        FROM generate_series(1,2) WINDOW w AS (ORDER BY value) ORDER BY value
+        """), Is.EqualTo("""
+        [[[1]]]|{"1":{"n":1}}
+        [[[1],[2]]]|{"1":{"n":1},"2":{"n":2}}
+        """));
+    Assert.That(Query("""
+        SELECT json_array((SELECT json_group_array(1))),
+               json_array((SELECT json_array(1) LIMIT 1)),
+               json_array((SELECT CASE WHEN 1 THEN json_array(1) ELSE '[2]' END))
+        """), Is.EqualTo("[[1]]|[[1]]|[[1]]"));
+    Assert.That(Query("SELECT json_array(j) FROM (SELECT json_group_array(1) AS j)"),
+        Is.EqualTo("""["[1]"]"""));
+  }
+
+  [Test]
+  public void ConditionalJsonArgumentsKeepTheSelectedValueKind()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO t VALUES (1,NULL),(2,'[2]'),(3,'')");
+    Assert.That(Query("""
+        SELECT json_group_array(CASE WHEN id=1 THEN json_array(id) ELSE label END ORDER BY id),
+               json_group_array(coalesce(label,json_array(id)) ORDER BY id DESC),
+               json_group_array(iif(id=2,label,json_array(id))) FILTER(WHERE id<3)
+        FROM t
+        """), Is.EqualTo("""[[1],"[2]",""]|["","[2]",[1]]|[[1],"[2]"]"""));
+    Assert.That(Query("""
+        SELECT json_object('k',ifnull(label,json_array(id))),
+               json_set('{}','$.v',CASE WHEN id=1 THEN json('[1]') ELSE label END),
+               json_quote(CASE WHEN id=3 THEN NULL ELSE coalesce(label,json_array(id)) END)
+        FROM t ORDER BY id
+        """), Is.EqualTo("""
+        {"k":[1]}|{"v":[1]}|[1]
+        {"k":"[2]"}|{"v":"[2]"}|"[2]"
+        {"k":""}|{"v":""}|null
+        """));
+    Assert.That(Query("""
+        SELECT json_array(CASE WHEN 1 THEN json_array(1) ELSE '[2]' END),
+               json_array(CASE WHEN 0 THEN json('invalid') ELSE '[2]' END),
+               json_array(coalesce(NULL,json_array(1),json_array(2)))
+        """), Is.EqualTo("""[[1]]|["[2]"]|[[1]]"""));
+  }
+
+  [Test]
+  public void DistinctComparesUnquotedTextAndKeepsTheFirstJsonKind()
+  {
+    Assert.That(Query("""
+        SELECT json_group_array(DISTINCT CASE WHEN value=1 THEN json('[1]') ELSE '[1]' END),
+               json_group_array(DISTINCT CASE WHEN value=2 THEN json('[1]') ELSE '[1]' END),
+               json_group_array(DISTINCT CASE WHEN value=1 THEN json('[1]') ELSE '[1]' END ORDER BY value)
+        FROM generate_series(1,2)
+        """), Is.EqualTo("""[[1]]|["[1]"]|[[1]]"""));
+  }
+
+  [Test]
   public void EachAndTree()
   {
     Assert.That(Query("SELECT key, value, type, atom, fullkey, path FROM json_each('{\"a\":1,\"b\":[2,3],\"c\":\"x\"}')"),
