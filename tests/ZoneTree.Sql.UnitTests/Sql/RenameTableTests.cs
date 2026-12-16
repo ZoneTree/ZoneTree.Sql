@@ -37,6 +37,33 @@ public sealed class RenameTableTests : SqlTestBase
   }
 
   [Test]
+  public void QualifiedRowExpressionsFollowTableAndColumnRenames()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER CHECK(t.x>0), g INTEGER AS(main.t.x+1), CHECK(t.x<20));
+        INSERT INTO t(x) VALUES(3);
+        ALTER TABLE t RENAME TO "new t";
+        ALTER TABLE "new t" RENAME COLUMN x TO y;
+        INSERT INTO "new t"(y) VALUES(5);
+        """);
+    Assert.That(Query("SELECT g FROM \"new t\" ORDER BY y"), Is.EqualTo("4\n6"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE \"new t\" SET y=25")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.Check));
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name='new t'"), Does.Contain("main.\"new t\".y"));
+  }
+
+  [TestCase("CREATE INDEX ix ON t(t.x+1)")]
+  [TestCase("CREATE UNIQUE INDEX ix ON t(x) WHERE t.x>0")]
+  public void QualifiedIndexExpressionsFollowRenames(string index)
+  {
+    Exec($"CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1); {index}; ALTER TABLE t RENAME TO u");
+    Assert.That(Query("SELECT x FROM u WHERE u.x+1=2"), Is.EqualTo("1"));
+    Exec("INSERT INTO u VALUES(2)");
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name='ix'"), Does.Contain("\"u\".x"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void AliasesKeepTheirQualifiers()
   {
     Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)");

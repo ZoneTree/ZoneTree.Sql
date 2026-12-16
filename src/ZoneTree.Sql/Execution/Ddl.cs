@@ -1537,34 +1537,9 @@ internal sealed class DdlExecutor
     column.Name = newName;
     ValidateDependencies(bound, AfterRename());
     table.Sql = ColumnRenamer.Table(table.Sql, true, table.Name, old, newName);
-    foreach (var c in table.Columns)
-    {
-      if (c.GeneratedSql == null)
-        continue;
-      c.GeneratedSql = ColumnRenamer.Expression(c.GeneratedSql, old, newName);
-      c.Generated = CatalogStore.ParseExpression(c.GeneratedSql);
-    }
-    for (var i = 0; i < table.Checks.Count; ++i)
-    {
-      var check = table.Checks[i];
-      var text = ColumnRenamer.Expression(check.Sql, old, newName);
-      table.Checks[i] = new CheckDef { Name = check.Name, Sql = text, Expression = CatalogStore.ParseExpression(text) };
-    }
+    RewriteRowExpressions(table, old, newName, renameTable: false);
     RenameParentColumns(table, table.Name, old, newName);
     WriteTable(table);
-    foreach (var index in table.Indexes)
-    {
-      if (index.IsAutoIndex || index.Sql == null)
-        continue;
-      index.Sql = ColumnRenamer.Index(index.Sql, old, newName);
-      var statement = (CreateIndexStatement)SqlParser.ParseOne(index.Sql);
-      index.Where = statement.Where;
-      index.WhereSql = statement.Where == null ? null : index.Sql[statement.Where.Start..statement.Where.End];
-      if (index.HasExpressions)
-        index.Expressions = statement.Columns.Select((c, i) => index.Columns[i].IsExpression ? c.Expression : null).ToArray();
-      index.Rebind();
-      WriteIndex(index);
-    }
     // Other tables' foreign keys name the parent's columns.
     foreach (var other in catalog.Tables.Values.ToList())
     {
@@ -1574,6 +1549,40 @@ internal sealed class DdlExecutor
       RenameParentColumns(copy, table.Name, old, newName);
       copy.Sql = ColumnRenamer.Table(copy.Sql, false, table.Name, old, newName);
       WriteTable(copy);
+    }
+  }
+
+  void RewriteRowExpressions(TableDef table, string old, string newName, bool renameTable)
+  {
+    foreach (var c in table.Columns)
+    {
+      if (c.GeneratedSql == null)
+        continue;
+      c.GeneratedSql = ColumnRenamer.Expression(c.GeneratedSql, old, newName, renameTable);
+      c.Generated = CatalogStore.ParseExpression(c.GeneratedSql);
+    }
+    for (var i = 0; i < table.Checks.Count; ++i)
+    {
+      var check = table.Checks[i];
+      var text = ColumnRenamer.Expression(check.Sql, old, newName, renameTable);
+      table.Checks[i] = new CheckDef { Name = check.Name, Sql = text, Expression = CatalogStore.ParseExpression(text) };
+    }
+    foreach (var index in table.Indexes)
+    {
+      if (index.IsAutoIndex || index.Sql == null)
+      {
+        if (renameTable)
+          WriteIndex(index);
+        continue;
+      }
+      index.Sql = ColumnRenamer.Index(index.Sql, old, newName, renameTable);
+      var statement = (CreateIndexStatement)SqlParser.ParseOne(index.Sql);
+      index.Where = statement.Where;
+      index.WhereSql = statement.Where == null ? null : index.Sql[statement.Where.Start..statement.Where.End];
+      if (index.HasExpressions)
+        index.Expressions = statement.Columns.Select((c, i) => index.Columns[i].IsExpression ? c.Expression : null).ToArray();
+      index.Rebind();
+      WriteIndex(index);
     }
   }
 
@@ -1610,14 +1619,9 @@ internal sealed class DdlExecutor
     var table = Replace(original);
     catalog.Tables.Remove(old);
     table.Name = newName;
-    table.Sql = RewriteName(table.Sql, newName);
+    table.Sql = ColumnRenamer.RenameTable(table.Sql, old, newName);
     catalog.Tables[table.Name] = table;
-    foreach (var index in table.Indexes)
-    {
-      if (index.Sql != null)
-        index.Sql = ColumnRenamer.Apply(index.Sql, ColumnRenamer.TableAfterOn(index.Sql, old, newName));
-      WriteIndex(index);
-    }
+    RewriteRowExpressions(table, old, newName, renameTable: true);
     // REFERENCES clauses, of this table too.
     foreach (var other in catalog.Tables.Values.ToList())
     {
@@ -1845,21 +1849,6 @@ internal sealed class DdlExecutor
       var copy = fk.CopyMembers();
       copy.ParentColumns = fk.ParentColumns.Select(c => string.Equals(c, old, StringComparison.OrdinalIgnoreCase) ? newName : c).ToList();
       table.ForeignKeys[i] = copy;
-    }
-  }
-
-  static string RewriteName(string createSql, string newName)
-  {
-    if (createSql == null)
-      return null;
-    try
-    {
-      var statement = (CreateTableStatement)SqlParser.ParseOne(createSql);
-      return createSql[..statement.Name.Start] + ColumnRenamer.QuoteTable(newName) + createSql[statement.Name.End..];
-    }
-    catch (SqlSyntaxException)
-    {
-      return createSql;
     }
   }
 

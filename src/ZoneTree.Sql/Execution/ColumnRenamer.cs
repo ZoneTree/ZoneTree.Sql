@@ -18,10 +18,19 @@ internal static class ColumnRenamer
           ? name
           : "\"" + name.Replace("\"", "\"\"") + "\"";
 
-  /// <summary>The references to a column in an expression, as edits of their spans.</summary>
-  static IEnumerable<(int Start, int End, string Text)> References(Expr expr, string column, string newName) =>
-      SqlNodes.Descendants(expr).OfType<ColumnExpr>().Where(c => Is(c.Column, column))
-          .Select(c => (c.Start, c.End, (c.Table != null ? Quote(c.Table) + "." : "") + Quote(newName)));
+  // Row expressions have a single table in scope. Preserve the schema
+  // qualifier and change only the part of the name that was renamed.
+  static IEnumerable<(int Start, int End, string Text)> References(Expr expr, string old, string newName, bool renameTable = false)
+  {
+    foreach (var node in SqlNodes.Descendants(expr))
+    {
+      if (node is not ColumnExpr c || !Is(renameTable ? c.Table : c.Column, old))
+        continue;
+      var schema = c.Schema == null ? "" : Quote(c.Schema) + ".";
+      var table = c.Table == null ? "" : (renameTable ? QuoteTable(newName) : Quote(c.Table)) + ".";
+      yield return (c.Start, c.End, schema + table + Quote(renameTable ? c.Column : newName));
+    }
+  }
 
   /// <summary>The identifiers equal to a column's name between a token and the next ')'.</summary>
   static IEnumerable<(int Start, int End, string Text)> ListNames(string sql, List<Token> tokens, int from, string column, string newName)
@@ -214,8 +223,28 @@ internal static class ColumnRenamer
     return sql[..definition.Start] + sql[next..];
   }
 
-  /// <summary>An expression's text (a CHECK or a generated column) with the column renamed.</summary>
-  public static string Expression(string sql, string column, string newName)
+  /// <summary>The CREATE TABLE name and qualifiers of its row expressions.</summary>
+  public static string RenameTable(string sql, string old, string newName)
+  {
+    if (sql == null)
+      return null;
+    var s = (CreateTableStatement)SqlParser.ParseOne(sql);
+    var schema = s.Name.Schema == null ? "" : Quote(s.Name.Schema) + ".";
+    var edits = new List<(int, int, string)> { (s.Name.Start, s.Name.End, schema + QuoteTable(newName)) };
+    foreach (var column in s.Columns)
+      foreach (var constraint in column.Constraints)
+        edits.AddRange(References(constraint.Expression, old, newName, renameTable: true));
+    foreach (var constraint in s.Constraints)
+    {
+      edits.AddRange(References(constraint.Check, old, newName, renameTable: true));
+      foreach (var key in constraint.Columns ?? [])
+        edits.AddRange(References(key.Expression, old, newName, renameTable: true));
+    }
+    return Apply(sql, edits);
+  }
+
+  /// <summary>A CHECK or generated column expression with its references renamed.</summary>
+  public static string Expression(string sql, string old, string newName, bool renameTable)
   {
     if (sql == null)
       return null;
@@ -223,18 +252,20 @@ internal static class ColumnRenamer
     var text = Prefix + sql;
     var statement = (SelectStatement)SqlParser.ParseOne(text);
     var expr = ((SelectCore)statement.Query.Body).Columns[0].Expression;
-    return Apply(text, References(expr, column, newName))[Prefix.Length..];
+    return Apply(text, References(expr, old, newName, renameTable))[Prefix.Length..];
   }
 
   /// <summary>A CREATE INDEX statement on the renamed column's table, rewritten.</summary>
-  public static string Index(string sql, string column, string newName)
+  public static string Index(string sql, string old, string newName, bool renameTable)
   {
     if (sql == null)
       return null;
     var s = (CreateIndexStatement)SqlParser.ParseOne(sql);
-    var edits = s.Columns.SelectMany(c => References(c.Expression, column, newName))
-        .Concat(References(s.Where, column, newName)).ToList();
-    if (s.Include != null)
+    var edits = s.Columns.SelectMany(c => References(c.Expression, old, newName, renameTable))
+        .Concat(References(s.Where, old, newName, renameTable)).ToList();
+    if (renameTable)
+      edits.AddRange(TableAfterOn(sql, old, newName));
+    else if (s.Include != null)
     {
       var tokens = Lexer.Tokenize(sql);
       var after = TokenAt(tokens, s.Columns[^1].End);
@@ -245,7 +276,7 @@ internal static class ColumnRenamer
         {
           var open = AfterParen(tokens, i, sql.Length);
           if (open > 0)
-            edits.AddRange(ListNames(sql, tokens, open, column, newName));
+            edits.AddRange(ListNames(sql, tokens, open, old, newName));
           break;
         }
       }
