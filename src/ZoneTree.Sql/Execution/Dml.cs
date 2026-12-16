@@ -218,7 +218,7 @@ internal sealed class DmlExecutor
     if (trigger.When != null)
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
-      binder.UseTriggerScope(table);
+      binder.UseTriggerScope(table, trigger.Event);
       var predicate = binder.BindStandaloneOuter(trigger.When);
       program.WhenHasSubquery = Binding.BoundExprs.Any(predicate, static e => e is Binding.BoundSubquery);
       program.When = planner.Compile(predicate);
@@ -226,7 +226,7 @@ internal sealed class DmlExecutor
     program.Steps = trigger.Body.Select(step =>
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
-      binder.UseTriggerScope(table);
+      binder.UseTriggerScope(table, trigger.Event);
       // Override only this bound program. The trigger syntax is shared across sessions.
       var bound = binder.Bind(step);
       if (action != ConflictAction.Default)

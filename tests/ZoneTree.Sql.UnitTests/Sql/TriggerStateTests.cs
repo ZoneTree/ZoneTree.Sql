@@ -134,4 +134,18 @@ public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
         """);
     Assert.That(Query("SELECT n FROM log ORDER BY n"), Is.EqualTo("1\n2"));
   }
+
+  [TestCase("INSERT", "old.x", "INSERT INTO t VALUES(2)")]
+  [TestCase("DELETE", "new.x", "DELETE FROM t")]
+  [TestCase("INSERT", "x", "INSERT INTO t VALUES(2)")]
+  [TestCase("UPDATE", "x", "UPDATE t SET x=2")]
+  public void MissingTriggerRowsAndUnqualifiedNamesCannotSilentlyBind(string action, string reference, string sql)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1); CREATE TABLE log(n INTEGER); " +
+         $"CREATE TRIGGER tr AFTER {action} ON t BEGIN INSERT INTO log VALUES({reference}); END");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(error.Message, Does.Contain("no such column"));
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM log"), Is.Empty);
+  }
 }

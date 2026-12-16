@@ -197,11 +197,16 @@ internal sealed class Binder
   Scope rootScope;
 
   /// <summary>Binds a trigger body: OLD.* and NEW.* name the row that fired it.</summary>
-  public void UseTriggerScope(TableDef table)
+  public void UseTriggerScope(TableDef table, TriggerEvent ev)
   {
     rootScope = new Scope(null);
-    AddTableToScope(rootScope, table, "old", 0);
-    AddTableToScope(rootScope, table, "new", table.Columns.Length + (table.IsRowidTable ? 1 : 0));
+    if (ev != TriggerEvent.Insert)
+      AddTableToScope(rootScope, table, "old", 0);
+    // The trigger frame reserves the OLD slots even for INSERT.
+    if (ev != TriggerEvent.Delete)
+      AddTableToScope(rootScope, table, "new", table.Columns.Length + (table.IsRowidTable ? 1 : 0));
+    foreach (var column in rootScope.Columns)
+      column.QualifiedOnly = true;
   }
 
   public Binder(CatalogSnapshot catalog, string sql, SqlType[] parameterHints, bool caseSensitiveLike)
@@ -465,7 +470,7 @@ internal sealed class Binder
   int insideView;
 
   /// <summary>Binds trigger bodies of a view: OLD and NEW are rows of the view.</summary>
-  public void UseViewTriggerScope(ViewDef view) => UseTriggerScope(ViewTable(view));
+  public void UseViewTriggerScope(ViewDef view, TriggerEvent ev) => UseTriggerScope(ViewTable(view), ev);
 
   BoundExpr Resolve(Scope scope, ColumnExpr c, ExprMode mode)
   {

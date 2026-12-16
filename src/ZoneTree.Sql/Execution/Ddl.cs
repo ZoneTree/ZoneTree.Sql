@@ -1777,9 +1777,9 @@ internal sealed class DdlExecutor
     {
       var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn, Renaming = refs };
       if (target != null)
-        b.UseTriggerScope(target);
+        b.UseTriggerScope(target, trigger.Event);
       else
-        b.UseViewTriggerScope(targetView);
+        b.UseViewTriggerScope(targetView, trigger.Event);
       return b;
     }
     try
