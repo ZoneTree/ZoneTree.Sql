@@ -118,15 +118,26 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
-  public void ExplicitPolicyOverridesTriggerInsertWithoutChangingSharedSyntax()
+  public void ExplicitTriggerIgnoreProtectsExistingRowsFromOuterReplace()
   {
     Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER UNIQUE,v TEXT); INSERT INTO u VALUES(1,'old'); " +
          "CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT OR IGNORE INTO u VALUES(NEW.x,'new'); END");
-    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR ABORT INTO t VALUES(1)"));
-    Exec("INSERT INTO t VALUES(1)");
-    Assert.That(Query("SELECT v FROM u"), Is.EqualTo("old"));
     Exec("INSERT OR REPLACE INTO t VALUES(1)");
-    Assert.That(Query("SELECT v FROM u"), Is.EqualTo("new"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT v FROM u"), Is.EqualTo("old"));
+  }
+
+  [Test]
+  public void DefaultStepsInheritTheNearestPolicyWithoutChangingSharedSyntax()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER); CREATE TABLE v(k INTEGER UNIQUE,n TEXT); " +
+         "INSERT INTO v VALUES(1,'old'); " +
+         "CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT OR IGNORE INTO u VALUES(NEW.x); END; " +
+         "CREATE TRIGGER ui AFTER INSERT ON u BEGIN INSERT INTO v VALUES(NEW.k,'new'); END; " +
+         "INSERT OR REPLACE INTO t VALUES(1)");
+    Assert.That(Query("SELECT n FROM v"), Is.EqualTo("old"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO u VALUES(1)"));
+    Assert.That(Query("SELECT * FROM u"), Is.EqualTo("1"));
   }
 
   [Test]
@@ -142,11 +153,12 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
-  public void OuterUpdateOverridesTriggerUpdatePolicy()
+  public void ExplicitTriggerAbortUndoesOuterUpdateEvenWithIgnore()
   {
     Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(k INTEGER UNIQUE); INSERT INTO t VALUES(0); INSERT INTO u VALUES(1),(2); " +
-         "CREATE TRIGGER tu AFTER UPDATE ON t BEGIN UPDATE OR ABORT u SET k=NEW.x WHERE k=2; END; UPDATE OR IGNORE t SET x=1");
-    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
+         "CREATE TRIGGER tu AFTER UPDATE ON t BEGIN UPDATE OR ABORT u SET k=NEW.x WHERE k=2; END");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE OR IGNORE t SET x=1"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("0"));
     Assert.That(Query("SELECT * FROM u ORDER BY k"), Is.EqualTo("1\n2"));
   }
 

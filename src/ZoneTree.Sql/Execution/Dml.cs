@@ -245,13 +245,13 @@ internal sealed class DmlExecutor
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table, trigger.Event);
-      // Override only this bound program. The trigger syntax is shared across sessions.
+      // Only unqualified steps inherit the caller's policy. Never mutate the shared trigger syntax.
       var bound = binder.Bind(step);
       if (action != ConflictAction.Default)
       {
-        if (bound is Binding.BoundInsert insert)
+        if (bound is Binding.BoundInsert { Action: ConflictAction.Default } insert)
           insert.Action = action;
-        else if (bound is Binding.BoundUpdate update)
+        else if (bound is Binding.BoundUpdate { Action: ConflictAction.Default } update)
           update.Action = action;
       }
       return planner.Build(bound);
