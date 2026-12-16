@@ -449,6 +449,45 @@ internal sealed class DmlExecutor
     return result;
   }
 
+  // The new layout reads old rows with the column's default. Check that
+  // image before publishing the schema. Only generated values need a write.
+  public void ValidateAddedColumn(TableDef table, Planner planner, ExecContext context)
+  {
+    var w = Writer(table);
+    var tx = context.Transaction;
+    var column = table.Columns[^1];
+    var (checks, names) = planner.CompileChecks(table);
+    var generated = column.Generated == null ? null :
+        planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
+    var b = new KeyBuilder();
+    b.WriteInt64(table.StorageId);
+    using var it = tx.CreateIterator(false, 64, false);
+    it.Seek(b.ToKey());
+    b.AppendPrefixEnd();
+    var upper = b.ToKey();
+    while (it.Next())
+    {
+      var key = it.CurrentKey;
+      if (StoreKey.Compare(key, upper) >= 0)
+        break;
+      context.CheckCancellation();
+      var value = it.CurrentValue;
+      w.Codec.DecodeRow(in key, value, row, tx);
+      if (generated != null)
+      {
+        row.CopyTo(oldRow, 0);
+        ComputeGenerated(generated, row, context);
+      }
+      ValidateRow(row, checks, names, ConflictAction.Abort, context);
+      if (generated != null)
+      {
+        if (table.ForeignKeys.Count > 0)
+          Keys(context)?.CheckParents(table, row, context, oldRow);
+        w.Update(tx, in key, value, oldRow, row, ConflictAction.Abort, null);
+      }
+    }
+  }
+
   // ───────────────────────────── INSERT ─────────────────────────────
 
   Action<SqlValue[], SqlValue[]> ReplacementActions(ExecContext context, TableDef table)

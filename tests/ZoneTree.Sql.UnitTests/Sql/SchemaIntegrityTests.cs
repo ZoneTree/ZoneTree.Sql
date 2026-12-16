@@ -55,4 +55,28 @@ public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM c"), Is.Empty);
     Assert.That(Query("SELECT * FROM log"), Is.Empty);
   }
+
+  [TestCase("INTEGER DEFAULT 0 CHECK(y>0)")]
+  [TestCase("INTEGER NOT NULL DEFAULT NULL")]
+  [TestCase("INTEGER AS (x*2) VIRTUAL CHECK(y<6)")]
+  public void AddedConstraintsValidateExistingRowsAndRollBack(string definition)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(2),(3)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t ADD COLUMN y " + definition));
+    Assert.That(Query("SELECT * FROM t ORDER BY x"), Is.EqualTo("2\n3"));
+  }
+
+  [TestCase("VIRTUAL")]
+  [TestCase("STORED")]
+  public void AddedGeneratedColumnCoversOldAndNewRows(string kind)
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER); CREATE INDEX ix ON t(x);
+        INSERT INTO t SELECT value FROM generate_series(1,3000);
+        """);
+    Exec($"ALTER TABLE t ADD COLUMN y INTEGER GENERATED ALWAYS AS (x*2) {kind} NOT NULL");
+    Exec("INSERT INTO t(x) VALUES(3001)");
+    Assert.That(Query("SELECT COUNT(*) FROM t WHERE y=x*2"), Is.EqualTo("3001"));
+    Assert.That(Query("SELECT y FROM t WHERE x=10"), Is.EqualTo("20"));
+  }
 }

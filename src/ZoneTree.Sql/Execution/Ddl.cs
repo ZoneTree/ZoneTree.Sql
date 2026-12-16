@@ -1201,7 +1201,7 @@ internal sealed class DdlExecutor
             throw ZoneTreeSqlException.Error("Cannot add a PRIMARY KEY or UNIQUE column");
           var column = BuildColumn(cd, table.Columns.Length, table.Name);
           column.ColumnId = table.NextColumnId++;
-          if (column.NotNull && column.Default == null)
+          if (column.NotNull && column.Generated == null && column.Default is null or LiteralExpr { Kind: LiteralKind.Null } && HasRows(table))
             throw ZoneTreeSqlException.Error("Cannot add a NOT NULL column with default value NULL");
           if (column.Default != null && column.Default is not LiteralExpr && !(column.Default is UnaryExpr { Operand: LiteralExpr }))
             throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
@@ -1223,6 +1223,17 @@ internal sealed class DdlExecutor
           foreach (var index in table.Indexes)
             index.Rebind();
           table.Sql = AppendColumnSql(table.Sql, DefinitionSql(cd));
+          if (column.Generated != null || cd.Constraints.Any(c => c.Kind == ColumnConstraintKind.Check))
+          {
+            using var memory = Session.NewQueryMemory();
+            var context = new ExecContext
+            {
+              Database = database, Session = Session, Transaction = tx, ExecutionId = database.NextExecutionId(),
+              Interruption = Interruption, Memory = memory,
+            };
+            var planner = new Planner(database, catalog.Build());
+            new DmlExecutor(database).ValidateAddedColumn(table, planner, context);
+          }
           WriteTable(table);
           break;
         }

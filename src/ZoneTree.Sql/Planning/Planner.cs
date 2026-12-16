@@ -2025,7 +2025,7 @@ internal sealed partial class Planner
 
   // ───────────────────────────── DML ─────────────────────────────
 
-  (VExpr[] Checks, string[] Names) CompileChecks(TableDef table)
+  internal (VExpr[] Checks, string[] Names) CompileChecks(TableDef table)
   {
     if (table.Checks.Count == 0)
       return ([], []);
@@ -2039,7 +2039,7 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  (int, VExpr)[] CompileGenerated(TableDef table)
+  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table)
   {
     var generated = table.Columns.Where(c => c.Generated != null).ToList();
     if (generated.Count == 0)
