@@ -2395,8 +2395,9 @@ internal sealed class Binder
       }
       var collation = PickCollation(operand, projected);
       var type = operand.Type == SqlType.Null ? projected.Type : projected.Type == SqlType.Null ? operand.Type : ComparisonType(operand, projected);
-      operand = Coerce(operand, type);
-      if (visible[0].Type != type && visible[0].Type != SqlType.Null)
+      operand = EqualityOperand(operand, type);
+      if (visible[0].Type != type && visible[0].Type != SqlType.Null &&
+          !(type == SqlType.Real && visible[0].Type == SqlType.Integer))
       {
         sub = new LogicalProject
         {

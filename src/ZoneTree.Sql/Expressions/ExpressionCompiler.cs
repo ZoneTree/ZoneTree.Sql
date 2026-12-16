@@ -267,6 +267,8 @@ internal sealed class VSubquery : VExpr
 
   readonly VExpr operand;
 
+  readonly SqlType setType;
+
   Operator plan;
 
   long cachedExecution = -1;
@@ -291,6 +293,8 @@ internal sealed class VSubquery : VExpr
     this.subquery = subquery;
     this.planner = planner;
     this.operand = operand;
+    if (subquery.Kind == SubqueryKind.In)
+      setType = subquery.Plan.Columns[0].Type;
     Type = subquery.Type;
   }
 
@@ -412,11 +416,8 @@ internal sealed class VSubquery : VExpr
                 o.SetNull(i);
               break;
             }
-            builder.Clear();
-            builder.Write(operandVector.Get(i), operandVector.Type, false);
-            var found = subquery.Collation == Collation.Binary
-                ? cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(builder.Span)
-                : ContainsCollated(operandVector.Get(i));
+            var value = operandVector.Get(i);
+            var found = Contains(value);
             if (found)
               o.I64[i] = subquery.Not ? 0 : 1;
             else if (cachedSetHasNull)
@@ -430,8 +431,22 @@ internal sealed class VSubquery : VExpr
     return o;
   }
 
-  bool ContainsCollated(in SqlValue value)
+  bool Contains(SqlValue value)
   {
+    if (subquery.Collation == Collation.Binary)
+    {
+      // The set keeps its projected type. A lossy conversion is a miss,
+      // which still has to observe NULLs on the right of IN or NOT IN.
+      if (value.Type != setType)
+      {
+        if (!Comparison.TryNumericKey(value, setType, out var key))
+          return false;
+        value = key;
+      }
+      builder.Clear();
+      builder.Write(value, value.Type, false);
+      return cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(builder.Span);
+    }
     foreach (var v in cachedValues)
     {
       if (Comparison.Compare(in value, v, subquery.Collation) == 0)

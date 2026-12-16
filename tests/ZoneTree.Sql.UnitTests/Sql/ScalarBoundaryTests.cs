@@ -104,4 +104,16 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("0|0\n0|0\n0|0"));
     Assert.That(Query("SELECT r FROM c WHERE r IN (9007199254740993,0)"), Is.Empty);
   }
+
+  [Test]
+  public void MixedNumericInSubqueriesKeepNullAndEmptySetSemantics()
+  {
+    Exec("CREATE TABLE c(i INTEGER PRIMARY KEY,r REAL); INSERT INTO c VALUES(9007199254740993,9007199254740992.0),(1,1.0),(2,NULL)");
+    Assert.That(Query("SELECT i IN (SELECT r FROM c WHERE r IS NOT NULL),r IN (SELECT i FROM c),i NOT IN (SELECT r FROM c) FROM c ORDER BY i"),
+        Is.EqualTo("1|1|0\n0|NULL|NULL\n0|0|NULL"));
+    Assert.That(Query("SELECT i FROM c WHERE i IN (SELECT r FROM c)"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT i IN (SELECT r FROM c b WHERE b.i=a.i), r NOT IN (SELECT i FROM c WHERE 0) FROM c a ORDER BY i"),
+        Is.EqualTo("1|1\nNULL|1\n0|1"));
+    Assert.That(Query("SELECT 1.5 IN (SELECT i FROM c), 1.5 NOT IN (SELECT i FROM c UNION ALL SELECT NULL)"), Is.EqualTo("0|NULL"));
+  }
 }
