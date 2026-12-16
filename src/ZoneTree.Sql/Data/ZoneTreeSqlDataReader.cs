@@ -96,28 +96,21 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   bool Advance()
   {
     current = null;
+    hasRows = false;
     while (++index < statements.Count)
     {
       var s = statements[index];
       try
       {
-        if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
-        {
-          var changes = s.Execute();
-          if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
-            recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
-          continue;
-        }
-        current = s;
         hasRows = s.Step();
+        if (ReachedResultSet(s))
+          return true;
       }
       catch
       {
         Stop();
         throw;
       }
-      if (ReachedResultSet(s))
-        return true;
     }
     return false;
   }
@@ -127,28 +120,21 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   async ValueTask<bool> AdvanceAsync(CancellationToken cancellationToken)
   {
     current = null;
+    hasRows = false;
     while (++index < statements.Count)
     {
       var s = statements[index];
       try
       {
-        if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
-        {
-          var changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-          if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
-            recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)changes;
-          continue;
-        }
-        current = s;
         hasRows = await s.StepAsync(cancellationToken).ConfigureAwait(false);
+        if (ReachedResultSet(s))
+          return true;
       }
       catch
       {
         Stop();
         throw;
       }
-      if (ReachedResultSet(s))
-        return true;
     }
     return false;
   }
@@ -168,16 +154,16 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// <summary>After the first step of a statement that may return rows: whether it is a result set.</summary>
   bool ReachedResultSet(ZoneTreeSqlStatement s)
   {
-    firstRowPending = true;
     if (s.Syntax is Parsing.InsertStatement or Parsing.UpdateStatement or Parsing.DeleteStatement)
       recordsAffected = (recordsAffected < 0 ? 0 : recordsAffected) + (int)s.Session.Changes;
+    // PRAGMA, EXPLAIN and host commands report their columns only after Step.
     if (s.ColumnCount == 0)
     {
-      // A PRAGMA that sets a value returns no columns: not a result set.
       s.Reset();
-      current = null;
       return false;
     }
+    current = s;
+    firstRowPending = true;
     // The script itself may contain BEGIN or COMMIT. Remember where it
     // paused, after running those statements and before yielding to the caller.
     if (index + 1 < statements.Count)

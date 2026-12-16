@@ -156,6 +156,29 @@ public sealed class AdministrationStatementTests : SqlTestBase
   }
 
   [Test]
+  public async Task ReaderReturnsHostResultsInScriptOrder([Values] bool useAsync)
+  {
+    using var connection = new ZoneTreeSqlConnection("Data Source=:memory:");
+    connection.Open();
+    connection.NativeSession.Administration = host;
+    host.Interrupted = 3;
+    using var command = connection.CreateCommand();
+    command.CommandText = "BACKUP DATABASE shop; SELECT 42; SHUTDOWN";
+    using var reader = useAsync ? await command.ExecuteReaderAsync() : command.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(reader.GetName(0), Is.EqualTo("location"));
+    Assert.That(reader.GetString(0), Is.EqualTo(host.Location));
+    Assert.That(host.Calls, Has.Count.EqualTo(1));
+    Assert.That(useAsync ? await reader.NextResultAsync() : reader.NextResult(), Is.True);
+    Assert.That(reader.Read() && reader.GetInt64(0) == 42, Is.True);
+    Assert.That(useAsync ? await reader.NextResultAsync() : reader.NextResult(), Is.True);
+    Assert.That(reader.Read() && reader.GetInt64(0) == 3, Is.True);
+    Assert.That(host.Calls, Has.Count.EqualTo(2));
+    Assert.That(useAsync ? await reader.NextResultAsync() : reader.NextResult(), Is.False);
+    Assert.That(reader.HasRows, Is.False);
+  }
+
+  [Test]
   public void WithoutAHostEachStatementIsNotSupported()
   {
     string[] statements =
