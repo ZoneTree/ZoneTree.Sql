@@ -1,6 +1,8 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Execution;
+using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
+using ZoneTree.Sql.Planning;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
@@ -81,5 +83,50 @@ public sealed class SetOperationLifetimeTests
     set.Close();
     Assert.That(left.Closed, Is.EqualTo(1));
     Assert.That(right.Closed, Is.EqualTo(1));
+  }
+
+  [Test]
+  public void RecursiveStepsReleaseTheirWorkingRowsAndBudgetWhenMaterializationEnds()
+  {
+    using var memory = new QueryMemory(1_000_000, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var definition = new CteDefinition
+    {
+      Columns = [new OutputColumn("x", SqlType.Integer)],
+      Recursive = true,
+      RecursiveCollations = [Collation.Binary],
+    };
+    var first = new Input(1);
+    var next = new Input(1);
+    var cte = new RecursiveCteOp(definition, first, next);
+    cte.Open(context);
+    Assert.That(cte.Next(context).Count, Is.EqualTo(1));
+    Assert.That(cte.Next(context), Is.Null);
+    cte.Close();
+    Assert.That(memory.Used, Is.Zero);
+    Assert.That(context.WorkingTables, Is.Empty);
+
+    next.Fail = true;
+    cte.Open(context);
+    Assert.That(cte.Next(context).Count, Is.EqualTo(1));
+    Assert.Throws<InvalidOperationException>(() => cte.Next(context));
+    cte.Close();
+    Assert.That(next.Closed, Is.EqualTo(next.Opened));
+    Assert.That(memory.Used, Is.Zero);
+    Assert.That(context.WorkingTables, Is.Empty);
+  }
+
+  [Test]
+  public void RecursiveLimitZeroLeavesTheAnchorUnopened()
+  {
+    var context = new ExecContext();
+    var definition = new CteDefinition { Columns = [new OutputColumn("x", SqlType.Integer)], Recursive = true };
+    var first = new Input(1);
+    var cte = new RecursiveCteOp(definition, first, new Input(2), new VConstant(SqlValue.Integer(0), SqlType.Integer));
+    cte.Open(context);
+    Assert.That(cte.Next(context), Is.Null);
+    cte.Close();
+    Assert.That(first.Opened, Is.Zero);
+    Assert.That(context.WorkingTables, Is.Empty);
   }
 }

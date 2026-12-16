@@ -782,13 +782,13 @@ internal sealed partial class GroupTable
     return singleInt64 ? 9L * Keys.Columns[0].Capacity + sizeof(int) * (long)slots.Length : 0;
   }
 
-  public void Clear()
+  public void Clear(bool clearReferences = false)
   {
     Array.Clear(slots);
     byteGroups.Clear();
     nullGroup = -1;
     Count = 0;
-    Keys.Clear();
+    Keys.Clear(clearReferences);
   }
 
   const ulong HashMultiplier = 0x9E3779B97F4A7C15UL;
@@ -2369,16 +2369,12 @@ internal sealed class RecursiveCteOp : Operator
 
   int position;
 
-  bool initialDone;
-
   int[] groups = [];
 
   DataChunk output;
 
-  /// <summary>What the rows seen and the current step reserved from a memory limit.</summary>
-  MemoryHold held;
-
-  long stepBytes;
+  MemoryHold stepMemory;
+  MemoryHold seenMemory;
 
   public RecursiveCteOp(CteDefinition cte, Operator initial, Operator recursive, VExpr limit = null, VExpr offset = null)
   {
@@ -2395,23 +2391,16 @@ internal sealed class RecursiveCteOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    if (cte.RecursiveCollations != null)
-    {
-      seen ??= new GroupTable(Types, cte.RecursiveCollations);
-      seen.Clear();
-    }
-    produced = new ColumnStore(Types);
-    context.WorkingTables[cte] = new ColumnStore(Types);
+    if (produced != null)
+      Close();
     remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
     if (remaining < 0)
       remaining = long.MaxValue;
     toSkip = Math.Max(0, LimitOp.Evaluate(offset, context, 0));
-    initial.Open(context);
-    initialDone = false;
+    if (remaining > 0 && cte.RecursiveCollations != null)
+      seen ??= new GroupTable(Types, cte.RecursiveCollations);
     position = 0;
     producedEnd = 0;
-    held.Release();
-    stepBytes = 0;
   }
 
   /// <summary>
@@ -2426,8 +2415,10 @@ internal sealed class RecursiveCteOp : Operator
     var bytes = MemoryEstimate.Rows(step.Columns, 0, step.Count, rowBytes, MemoryEstimate.HasBytes(Types));
     var seenBytes = seen == null ? 0 : (seen.Count - seenBefore) * (rowBytes + 56) +
         MemoryEstimate.VariableBytes(seen.Keys.Columns, seenBefore, seen.Count - seenBefore);
-    held.Grow(memory, held.Held - stepBytes + bytes + seenBytes);
-    stepBytes = bytes;
+    stepMemory.Release();
+    stepMemory.Add(memory, bytes);
+    if (seenBytes != 0)
+      seenMemory.Add(memory, seenBytes);
   }
 
   void Add(DataChunk chunk, ColumnStore target)
@@ -2460,10 +2451,12 @@ internal sealed class RecursiveCteOp : Operator
       {
         var n = Math.Min(DataChunk.DefaultCapacity, producedEnd - position);
         output ??= NewChunk(Types);
-        var sel = new int[n];
+        // The group ids are no longer needed once the step is complete.
+        if (groups.Length < n)
+          groups = new int[Math.Max(n, groups.Length * 2)];
         for (var i = 0; i < n; ++i)
-          sel[i] = position + i;
-        produced.Gather(sel, output, Types.Length);
+          groups[i] = position + i;
+        produced.Gather(groups.AsSpan(0, n), output, Types.Length);
         position += n;
         return output;
       }
@@ -2471,37 +2464,32 @@ internal sealed class RecursiveCteOp : Operator
       if (remaining == 0)
         return null;
       context.CheckCancellation();
-      var step = new ColumnStore(Types);
+      var step = new ColumnStore(Types, Math.Clamp(produced?.Count ?? 1, 1, DataChunk.DefaultCapacity));
       var seenBefore = seen?.Count ?? 0;
-      if (!initialDone)
+      var input = produced == null ? initial : recursive;
+      // Only a running recursive step needs the previous step's rows.
+      if (produced != null)
+        context.WorkingTables[cte] = produced;
+      try
       {
+        input.Open(context);
         DataChunk chunk;
-        while ((chunk = initial.Next(context)) != null)
-        {
+        while ((chunk = input.Next(context)) != null)
           if (chunk.Count > 0)
             Add(chunk, step);
-        }
-        initial.Close();
-        initialDone = true;
       }
-      else
+      finally
       {
-        var working = context.WorkingTables[cte];
-        if (working.Count == 0)
-          return null;
-        recursive.Open(context);
-        DataChunk chunk;
-        while ((chunk = recursive.Next(context)) != null)
-        {
-          if (chunk.Count > 0)
-            Add(chunk, step);
-        }
-        recursive.Close();
+        if (produced != null)
+          context.WorkingTables.Remove(cte);
+        input.Close();
       }
       Charge(context, step, seenBefore);
-      context.WorkingTables[cte] = step;
       if (step.Count == 0)
+      {
+        remaining = 0;
         return null;
+      }
       // The step recurs whole; the result takes its rows past those OFFSET still skips, up to LIMIT.
       var skipped = (int)Math.Min(toSkip, step.Count);
       toSkip -= skipped;
@@ -2511,6 +2499,14 @@ internal sealed class RecursiveCteOp : Operator
       position = skipped;
       producedEnd = skipped + taken;
     }
+  }
+
+  public override void Close()
+  {
+    produced = null;
+    seen?.Clear(clearReferences: true);
+    stepMemory.Release();
+    seenMemory.Release();
   }
 
   public override string Describe() => $"RECURSIVE CTE {cte.Name}";
