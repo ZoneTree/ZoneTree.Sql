@@ -65,4 +65,12 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
   [TestCase("timediff('2000-01-31','2000-03-02')", "-0000-01-02 00:00:00.000")]
   public void CalendarShiftsPreserveOverflowAndFractionalUnits(string expression, string expected) =>
       Assert.That(Query("SELECT " + expression), Is.EqualTo(expected));
+
+  [Test]
+  public void StrftimeUsesJulianPrecisionAndRejectsUnknownConversions()
+  {
+    Assert.That(Query("SELECT strftime('%J','2003-10-31 12:34:56.432'),strftime('%J',2451545)"),
+        Is.EqualTo("2452944.024264259|2451545"));
+    Assert.That(Query("SELECT strftime('%_',0),strftime('abc%',0),strftime('%%',0)"), Is.EqualTo("NULL|NULL|%"));
+  }
 }

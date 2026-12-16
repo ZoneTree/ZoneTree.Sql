@@ -79,7 +79,8 @@ internal static class DateTimeFunctions
           return SqlValue.NullOf(SqlType.Text);
         if (!TryCompute(a[1..], c, out var d, out _))
           return SqlValue.NullOf(SqlType.Text);
-        return SqlValue.Text(StrFTime(a[0].TextValue, d));
+        var formatted = StrFTime(a[0].TextValue, d);
+        return formatted == null ? SqlValue.NullOf(SqlType.Text) : SqlValue.Text(formatted);
       },
     });
     Functions.Register("timediff", 2, 2, t => new ScalarFunction
@@ -428,12 +429,14 @@ internal static class DateTimeFunctions
     for (var i = 0; i < format.Length; ++i)
     {
       var c = format[i];
-      if (c != '%' || i + 1 >= format.Length)
+      if (c != '%')
       {
         sb.Append(c);
         continue;
       }
-      var f = format[++i];
+      if (++i == format.Length)
+        return null;
+      var f = format[i];
       switch (f)
       {
         case 'd':
@@ -458,7 +461,7 @@ internal static class DateTimeFunctions
           sb.Append(d.DayOfYear.ToString("000", Invariant));
           break;
         case 'J':
-          sb.Append(instant.Julian.ToString("0.0#########", Invariant));
+          sb.Append(instant.Julian.ToString("G16", Invariant));
           break;
         case 'k':
           sb.Append(d.Hour.ToString(Invariant).PadLeft(2));
@@ -518,8 +521,7 @@ internal static class DateTimeFunctions
           sb.Append('%');
           break;
         default:
-          sb.Append('%').Append(f);
-          break;
+          return null;
       }
     }
     return sb.ToString();
