@@ -42,6 +42,23 @@ public sealed class UserFunctionTests : SqlTestBase
   }
 
   [Test]
+  public void ReplacingAFunctionRebindsPreparedTriggerPrograms()
+  {
+    Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(1));
+    Exec("CREATE TABLE log(n INTEGER); " +
+         "CREATE TRIGGER record AFTER UPDATE ON t WHEN f(NEW.x)>0 BEGIN INSERT INTO log VALUES(f(NEW.x)); END");
+    using var update = Session.Prepare("UPDATE t SET x=x+1 WHERE id=1");
+    Assert.That(update.Step(), Is.False);
+    update.Reset();
+    Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(2));
+    Assert.That(update.Step(), Is.False);
+    update.Reset();
+    Database.CreateFunction("f", 1, SqlType.Integer, _ => SqlValue.Integer(0));
+    Assert.That(update.Step(), Is.False);
+    Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
   public void Aggregates()
   {
     Database.CreateAggregate<long>("product", 1, SqlType.Integer, () => 1, (p, args) => args[0].IsNull ? p : p * args[0].Int64,

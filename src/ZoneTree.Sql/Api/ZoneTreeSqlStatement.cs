@@ -820,11 +820,15 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       root = (plan as QueryPlan)?.Root;
     }
     // A plan is valid for the schema, functions and LIKE case rule it was bound with, and its parameters' types.
-    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == FunctionsVersion(catalog)
+    var functions = FunctionsVersion(catalog);
+    if (plan != null && ReferenceEquals(boundCatalog, catalog) && boundFunctions == functions
         && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch())
       return;
     var hints = ParameterHints();
-    boundFunctions = FunctionsVersion(catalog);
+    // The executor also holds compiled trigger and cascade programs.
+    if (boundFunctions != functions)
+      dml = null;
+    boundFunctions = functions;
     var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
     try
     {
