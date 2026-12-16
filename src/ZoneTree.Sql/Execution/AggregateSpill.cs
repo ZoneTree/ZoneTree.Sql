@@ -911,8 +911,6 @@ internal sealed partial class SetOperationOp
 
   long sequence;
 
-  int[] membership = new int[DataChunk.DefaultCapacity];
-
   DataChunk filteredRows;
 
   GroupTable hasher;
@@ -1021,23 +1019,26 @@ internal sealed partial class SetOperationOp
     }
   }
 
+  void ProbeRight(GroupTable set, Vector[] columns, int n)
+  {
+    if (membership.Length < n)
+      membership = new int[Math.Max(n, DataChunk.DefaultCapacity)];
+    set.Find(columns, n, membership);
+  }
+
   /// <summary>Keeps the rows that pass the membership test, with their sequence numbers; returns their count.</summary>
   int Qualifying(GroupTable set, Vector[] columns, Vector sequences, long firstSequence, int n)
   {
-    if (membership.Length < n)
-      membership = new int[n];
-    set.Find(columns, n, membership);
+    ProbeRight(set, columns, n);
     var keep = op == Parsing.CompoundOperator.Intersect;
-    var selection = new List<int>();
+    var count = 0;
     for (var i = 0; i < n; ++i)
-    {
-      if (membership[i] >= 0 == keep)
-        selection.Add(i);
-    }
-    if (selection.Count == 0)
+      if ((membership[i] >= 0) == keep)
+        membership[count++] = i;
+    if (count == 0)
       return 0;
     filteredRows ??= new DataChunk(LeftSpillTypes);
-    var sel = selection.ToArray();
+    var sel = membership.AsSpan(0, count);
     for (var c = 0; c < Types.Length; ++c)
       filteredRows.Columns[c].Gather(columns[c], sel);
     var target = filteredRows.Columns[Types.Length];
@@ -1072,8 +1073,6 @@ internal sealed partial class SetOperationOp
       var n = chunk.Count;
       if (n == 0)
         continue;
-      if (op == Parsing.CompoundOperator.UnionAll)
-        return chunk;
       // INTERSECT and EXCEPT keep only the rows that pass, before deduplicating: whether a row
       // passes depends on its value alone, so this keeps the first occurrence of each, and the
       // rows that spill pass already.

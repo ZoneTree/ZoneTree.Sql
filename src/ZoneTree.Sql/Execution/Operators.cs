@@ -2108,9 +2108,9 @@ internal sealed partial class SetOperationOp : Operator
 
   DataChunk output;
 
-  int[] groups = new int[DataChunk.DefaultCapacity];
+  int[] groups = [];
 
-  int[] probe = new int[DataChunk.DefaultCapacity];
+  int[] membership = [];
 
   public SetOperationOp(Operator left, Operator right, Parsing.CompoundOperator op, Collation[] collations)
   {
@@ -2125,13 +2125,15 @@ internal sealed partial class SetOperationOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    if (context.Memory is { } memory)
+    if (op != Parsing.CompoundOperator.UnionAll && context.Memory is { } memory)
     {
       OpenBudgeted(context, memory);
       return;
     }
     left.Open(context);
     onRight = false;
+    if (op == Parsing.CompoundOperator.UnionAll)
+      return;
     seen ??= new GroupTable(Types, collations);
     seen.Clear();
     if (op is Parsing.CompoundOperator.Intersect or Parsing.CompoundOperator.Except)
@@ -2145,7 +2147,7 @@ internal sealed partial class SetOperationOp : Operator
         if (chunk.Count == 0)
           continue;
         if (groups.Length < chunk.Count)
-          groups = new int[chunk.Count];
+          groups = new int[Math.Max(chunk.Count, DataChunk.DefaultCapacity)];
         rightRows.Assign(chunk.Columns, chunk.Count, groups);
       }
       right.Close();
@@ -2154,93 +2156,43 @@ internal sealed partial class SetOperationOp : Operator
 
   protected override DataChunk NextCore(ExecContext context)
   {
-    if (context.Memory is { } memory)
+    if (op != Parsing.CompoundOperator.UnionAll && context.Memory is { } memory)
       return NextBudgeted(context, memory);
     while (true)
     {
-      DataChunk chunk;
-      if (!onRight)
-      {
-        chunk = left.Next(context);
-        if (chunk == null)
-        {
-          left.Close();
-          if (op is Parsing.CompoundOperator.Union or Parsing.CompoundOperator.UnionAll)
-          {
-            onRight = true;
-            right.Open(context);
-            continue;
-          }
-          return null;
-        }
-      }
-      else
-      {
-        chunk = right.Next(context);
-        if (chunk == null)
-        {
-          right.Close();
-          return null;
-        }
-      }
+      var chunk = NextInput(context);
+      if (chunk == null)
+        return null;
       var n = chunk.Count;
       if (n == 0)
         continue;
       if (op == Parsing.CompoundOperator.UnionAll)
         return chunk;
       if (groups.Length < n)
+        groups = new int[Math.Max(n, DataChunk.DefaultCapacity)];
+      var nextNew = seen.Count;
+      seen.Assign(chunk.Columns, n, groups);
+      if (seen.Count == nextNew)
+        continue;
+      // The right side can have much larger VALUES batches. Probe it without
+      // adding left keys, sizing the lookup independently of the group ids.
+      var check = Membership;
+      if (check)
+        ProbeRight(rightRows, chunk.Columns, n);
+      var keep = op == Parsing.CompoundOperator.Intersect;
+      var count = 0;
+      for (var i = 0; i < n; ++i)
       {
-        groups = new int[n];
-        probe = new int[n];
+        if (groups[i] != nextNew)
+          continue;
+        ++nextNew;
+        if (!check || (membership[i] >= 0) == keep)
+          groups[count++] = i; // reuse the consumed prefix for the selection
       }
-      var selection = new List<int>();
-      if (op == Parsing.CompoundOperator.Union)
-      {
-        var before = seen.Count;
-        seen.Assign(chunk.Columns, n, groups);
-        var nextNew = before;
-        for (var i = 0; i < n; ++i)
-        {
-          if (groups[i] == nextNew)
-          {
-            selection.Add(i);
-            ++nextNew;
-          }
-        }
-      }
-      else
-      {
-        // INTERSECT keeps distinct left rows found on the right; EXCEPT the others.
-        var rightCount = rightRows.Count;
-        var probeTable = rightRows;
-        for (var i = 0; i < n; ++i)
-        {
-          var single = new DataChunk(chunk.Columns, n);
-          _ = single;
-        }
-        var before = seen.Count;
-        seen.Assign(chunk.Columns, n, groups);
-        var nextNew = before;
-        var beforeRight = probeTable.Count;
-        probeTable.Assign(chunk.Columns, n, probe);
-        for (var i = 0; i < n; ++i)
-        {
-          var isNew = groups[i] == nextNew;
-          if (isNew)
-            ++nextNew;
-          var inRight = probe[i] < rightCount;
-          if (isNew && (op == Parsing.CompoundOperator.Intersect ? inRight : !inRight))
-            selection.Add(i);
-        }
-        _ = beforeRight;
-      }
-      if (selection.Count == 0)
+      if (count == 0)
         continue;
       output ??= NewChunk(Types);
-      var sel = selection.ToArray();
-      for (var c = 0; c < Types.Length; ++c)
-        output.Columns[c].Gather(chunk.Columns[c], sel);
-      output.Count = sel.Length;
+      output.Gather(chunk, groups.AsSpan(0, count));
       return output;
     }
   }

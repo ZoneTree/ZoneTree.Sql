@@ -533,4 +533,14 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query("SELECT 2 AS a,1 AS b UNION ALL SELECT 1 AS b,2 AS a ORDER BY a LIMIT 1"), Is.EqualTo("1|2"));
     Assert.That(() => Query("SELECT 1 a UNION ALL SELECT 2 b ORDER BY missing"), Throws.TypeOf<ZoneTreeSqlException>());
   }
+
+  [TestCase("INTERSECT", 2_048)]
+  [TestCase("EXCEPT", 1)]
+  public void LargeValuesSetsSizeEachMembershipBufferIndependently(string op, int expected)
+  {
+    static string Values(int start, int count) =>
+        "VALUES " + string.Join(",", Enumerable.Range(start, count).Select(i => $"({i})"));
+    var sql = $"SELECT count(*) FROM ({Values(0, 2_049)} {op} {Values(1, 2_050)})";
+    Assert.That(Session.ExecuteScalar(sql), Is.EqualTo(expected));
+  }
 }
