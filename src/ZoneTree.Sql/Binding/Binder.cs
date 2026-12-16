@@ -2005,7 +2005,7 @@ internal sealed class Binder
       Name = "foreign_key_value",
       ArgumentTypes = [operand.Type],
       ReturnType = target,
-      Invoke = (args, _) => Conversions.TryConvertImplicit(args[0], target, out var converted)
+      Invoke = (args, _) => Comparison.TryEqualityKey(args[0], target, out var converted)
           ? converted : SqlValue.NullOf(target),
     },
   };
@@ -2827,7 +2827,7 @@ internal sealed class Binder
       // become a single DECIMAL seek key.
       if (element.Type != operand.Type && element is BoundConstant literal &&
           !(operand.Type == SqlType.Decimal && element.Type == SqlType.Real) &&
-          Comparison.TryNumericKey(literal.Value, operand.Type, out var key))
+          Comparison.TryEqualityKey(literal.Value, operand.Type, out var key))
         element = BoundExprs.Constant(key);
       values[index] = element;
     }

@@ -60,7 +60,7 @@ internal static class Comparison
 
   // A membership lookup can use the other side's key representation only
   // if it describes the same number. NULL handling belongs to the caller.
-  public static bool TryNumericKey(in SqlValue value, SqlType target, out SqlValue key)
+  public static bool TryEqualityKey(in SqlValue value, SqlType target, out SqlValue key)
   {
     if (!Conversions.TryConvertImplicit(value, target, out key))
       return false;

@@ -480,7 +480,7 @@ internal sealed class VSubquery : VExpr
       // which still has to observe NULLs on the right of IN or NOT IN.
       if (value.Type != setType)
       {
-        if (!Comparison.TryNumericKey(value, setType, out var key))
+        if (!Comparison.TryEqualityKey(value, setType, out var key))
           return false;
         value = key;
       }

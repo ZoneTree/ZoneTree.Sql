@@ -1317,7 +1317,7 @@ internal sealed class VInList : VExpr
         setHasNull = true;
       else if (ev.Type.Physical() == PhysicalType.Int64)
         longSet.Add(ev.I64[0]);
-      else if (Comparison.TryNumericKey(ev.Get(0), SqlType.Integer, out var key))
+      else if (Comparison.TryEqualityKey(ev.Get(0), SqlType.Integer, out var key))
         longSet.Add(key.Int64);
     }
     longValues = [.. longSet];
@@ -1366,7 +1366,7 @@ internal sealed class VInList : VExpr
       {
         if (ev.Type == type)
           doubleSet.Add(ev.F64[0]);
-        else if (Comparison.TryNumericKey(ev.Get(0), type, out var key))
+        else if (Comparison.TryEqualityKey(ev.Get(0), type, out var key))
           doubleSet.Add(key.Double);
         continue;
       }

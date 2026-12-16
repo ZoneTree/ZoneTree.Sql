@@ -8,6 +8,60 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
   const string Setup = "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES(1); " +
       "CREATE TABLE c(pid TEXT REFERENCES p(id) ";
 
+  [Test]
+  public void IntegerChildMustEqualTheRealParentWithoutRounding()
+  {
+    Exec("""
+        CREATE TABLE p(k REAL PRIMARY KEY);
+        INSERT INTO p VALUES(9007199254740992.0),(9223372036854775808.0),(-9223372036854775808.0);
+        CREATE TABLE c(k INTEGER REFERENCES p(k));
+        INSERT INTO c VALUES(9007199254740992),(-9223372036854775808);
+        """);
+    foreach (var key in new[] { 9007199254740993L, long.MaxValue })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(?)", key)).Constraint,
+          Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("SELECT count(*) FROM c JOIN p ON c.k=p.k"), Is.EqualTo("2"));
+    Exec("CREATE TABLE self(k REAL PRIMARY KEY, ref INTEGER REFERENCES self(k))");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO self VALUES(9007199254740992.0,9007199254740993)")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+  }
+
+  [Test]
+  public void CascadesAndForeignKeyCheckDistinguishAdjacentLargeIntegers()
+  {
+    Exec("""
+        CREATE TABLE p(k REAL PRIMARY KEY);
+        INSERT INTO p VALUES(9007199254740992.0);
+        CREATE TABLE c(k INTEGER REFERENCES p(k) ON UPDATE CASCADE ON DELETE CASCADE);
+        PRAGMA foreign_keys=OFF;
+        INSERT INTO c VALUES(9007199254740992),(9007199254740993);
+        PRAGMA foreign_keys=ON;
+        """);
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|2|p|0"));
+    Exec("UPDATE p SET k=8");
+    Assert.That(Query("SELECT k FROM c ORDER BY rowid"), Is.EqualTo("8\n9007199254740993"));
+    Exec("UPDATE p SET k=9007199254740992.0; DELETE FROM p");
+    Assert.That(Query("SELECT k FROM c"), Is.EqualTo("9007199254740993"));
+  }
+
+  [Test]
+  public void DeferredCheckLooksForTheOriginalIntegerChildKey()
+  {
+    Exec("""
+        CREATE TABLE p(k REAL, tag TEXT, PRIMARY KEY(k,tag));
+        CREATE TABLE c(k INTEGER, tag TEXT, FOREIGN KEY(k,tag) REFERENCES p(k,tag) DEFERRABLE INITIALLY DEFERRED);
+        INSERT INTO p VALUES(9007199254740992.0,'a');
+        BEGIN;
+        INSERT INTO c VALUES(9007199254740992,'a'),(9007199254740993,'a');
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("DELETE FROM c WHERE k=9007199254740993; COMMIT");
+    Assert.That(Query("SELECT k FROM c"), Is.EqualTo("9007199254740992"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [TestCase("CASCADE", "")]
   [TestCase("SET NULL", "NULL")]
   public void ChildActionsUseParentConversion(string action, string expected)
