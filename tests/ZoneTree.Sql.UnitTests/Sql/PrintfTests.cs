@@ -48,10 +48,25 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
   public void TextPrecisionUsesBytesOrCodePointsBeforeEscaping()
   {
     Assert.That(Query("SELECT printf('🦉%6s:%!6s:%!.1s','😀ä','😀ä','😀ä'), hex(printf('%.2s','😀'))"),
-        Is.EqualTo("🦉😀ä:    😀ä:😀|F09F"));
+        Is.EqualTo("🦉😀ä:    😀ä:😀|"));
     Assert.That(Query("""SELECT format('%!.2Q:%.2w:%w:%q:%.2Q','ä''c','a"b',NULL,NULL,NULL)"""),
         Is.EqualTo("'ä''':a\"\":(NULL):(NULL):NU"));
-    Assert.That(Query("SELECT hex(printf('%s/%z',x'610062', x'6263'))"), Is.EqualTo("612F6263"));
+    Assert.That(Query("SELECT format('%.3s:%.4s:%.5s:%.6s','a😀b','a😀b','a😀b','a😀b')"),
+        Is.EqualTo("a:a:a😀:a😀b"));
+    Assert.That(Query("SELECT format('%3.1s|%.2Q|%.2s', 'ä', '€', 'ä')"), Is.EqualTo("   |''|ä"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT format('%s',X'FF')"));
+  }
+
+  [Test]
+  public void FormattingPreservesEmbeddedZerosAndProducesRoundTrippableSql()
+  {
+    Assert.That(Query("SELECT hex(printf('%s/%z',x'610062', x'6263'))"), Is.EqualTo("6100622F6263"));
+    Assert.That(Query("SELECT hex(format(?1, ?2))", "a\0%s", "b\0c"), Is.EqualTo("6100620063"));
+    const string input = "a\0'\\b";
+    var sql = (string)Session.ExecuteScalar("SELECT printf('%Q', ?)", input);
+    Assert.That(Session.ExecuteScalar("SELECT " + sql), Is.EqualTo(input));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT format('%q', ?)", input));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT format('%w', ?)", input));
   }
 
   [Test]

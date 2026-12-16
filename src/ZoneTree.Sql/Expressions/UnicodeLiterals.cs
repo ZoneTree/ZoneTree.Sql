@@ -63,8 +63,7 @@ internal static class UnicodeLiterals
 
   static ZoneTreeSqlException Invalid() => ZoneTreeSqlException.Error("invalid Unicode escape");
 
-  // The dump function includes NUL. printf applies its own field precision
-  // and NUL termination before asking for the same control escapes.
+  // Dumps and formatted SQL literals share the same control escapes, including NUL.
   public static bool NeedsEscapes(ReadOnlySpan<byte> text) => text.ContainsAnyInRange((byte)0, (byte)31);
 
   public static byte[] Quote(ReadOnlySpan<byte> text)

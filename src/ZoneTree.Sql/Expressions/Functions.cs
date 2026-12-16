@@ -766,7 +766,7 @@ internal static class Utf8
 internal static class Printf
 {
   // Text field widths and precisions are UTF-8 byte counts unless ! is
-  // specified. Write directly to the result, including partial byte fields.
+  // specified. Always end a truncated field at a code point boundary.
   sealed class Output
   {
     byte[] bytes = new byte[32];
@@ -802,9 +802,13 @@ internal static class Printf
 
   static ReadOnlySpan<byte> Text(in SqlValue value)
   {
-    var bytes = value.Type is SqlType.Text or SqlType.Blob ? value.Span : Encoding.UTF8.GetBytes(value.ToString());
-    var end = bytes.IndexOf((byte)0);
-    return end < 0 ? bytes : bytes[..end];
+    if (value.Type == SqlType.Text)
+      return value.Span;
+    if (value.Type != SqlType.Blob)
+      return Encoding.UTF8.GetBytes(value.ToString());
+    if (!System.Text.Unicode.Utf8.IsValid(value.Span))
+      throw ZoneTreeSqlException.Error("format requires UTF-8 text. Use hex() for binary data.");
+    return value.Span;
   }
 
   public static SqlValue Format(ReadOnlySpan<SqlValue> args)
@@ -962,10 +966,23 @@ internal static class Printf
       _ => default,
     } : Text(arg);
     if (precision >= 0 && precision < text.Length)
-      text = text[..(bang ? Utf8.ByteOffset(text, precision) : precision)];
+    {
+      var end = bang ? Utf8.ByteOffset(text, precision) : precision;
+      if (!bang)
+        while (end > 0 && (text[end] & 0xC0) == 0x80)
+          --end;
+      text = text[..end];
+    }
     var quote = conversion == 'Q' && !arg.IsNull;
     var escape = conversion switch { 'q' or 'Q' => (byte)'\'', 'w' => (byte)'"', _ => (byte)0 };
     var unicode = alternate && (conversion == 'q' || quote && UnicodeLiterals.NeedsEscapes(text));
+    if (escape != 0 && !unicode && text.Contains((byte)0))
+    {
+      // Only %Q supplies the whole SQL expression needed to represent a NUL.
+      if (!quote)
+        throw ZoneTreeSqlException.Error("format cannot quote an embedded NUL in a SQL fragment. Use %Q for a text value.");
+      unicode = true;
+    }
     var extra = unicode ? UnicodeLiterals.EscapedLength(text, quote) - text.Length :
         (quote ? 2 : 0) + (escape == 0 ? 0 : text.Count(escape));
     if (extra > Storage.Overflow.MaxLength - sb.Length - text.Length)
