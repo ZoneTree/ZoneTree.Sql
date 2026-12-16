@@ -412,29 +412,43 @@ internal static class Json
         var end = path.IndexOf(']', i);
         if (end < 0)
           throw BadPath(path);
-        var inner = path[(i + 1)..end].Trim();
+        var inner = path.AsSpan(i + 1, end - i - 1).Trim();
         i = end + 1;
-        if (inner == "#")
+        if (inner.SequenceEqual("#"))
         {
           steps.Add(new Step(null, 0, false, true));
           continue;
         }
-        if (inner.StartsWith('#'))
+        if (inner.StartsWith("#", StringComparison.Ordinal))
         {
           var rest = inner[1..].Trim();
-          if (!rest.StartsWith('-') || !int.TryParse(rest[1..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var back))
+          if (rest.IsEmpty || rest[0] != '-')
             throw BadPath(path);
-          steps.Add(new Step(null, back, true, false));
+          steps.Add(new Step(null, ArrayIndex(rest[1..].Trim(), path), true, false));
           continue;
         }
-        if (!int.TryParse(inner, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
-          throw BadPath(path);
-        steps.Add(new Step(null, index, false, false));
+        steps.Add(new Step(null, ArrayIndex(inner, path), false, false));
         continue;
       }
       throw BadPath(path);
     }
     return [.. steps];
+  }
+
+  // A sequence of digits is valid even when it exceeds every possible
+  // array length. Saturate without wrapping, still validating every digit.
+  static int ArrayIndex(ReadOnlySpan<char> digits, string path)
+  {
+    if (digits.IsEmpty)
+      throw BadPath(path);
+    var index = 0;
+    foreach (var c in digits)
+    {
+      if (!char.IsAsciiDigit(c))
+        throw BadPath(path);
+      index = (int)Math.Min(int.MaxValue, index * 10L + (c - '0'));
+    }
+    return index;
   }
 
   static ZoneTreeSqlException BadPath(string path) => ZoneTreeSqlException.Error($"bad JSON path: '{path}'");

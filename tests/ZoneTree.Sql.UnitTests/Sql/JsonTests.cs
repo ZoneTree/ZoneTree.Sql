@@ -367,4 +367,15 @@ public sealed class JsonTests : SqlTestBase
     Assert.That(Query("SELECT t.id, s.value FROM t, generate_series(1, t.id) s WHERE t.id <> 2 ORDER BY 1, 2"), Is.EqualTo("1|1\n3|1\n3|2\n3|3"));
     Assert.That(Query("SELECT (SELECT count(*) FROM json_each(t.d)) FROM t ORDER BY id"), Is.EqualTo("2\n0\n1"));
   }
+
+  [TestCase("4294967296")]
+  [TestCase("#-4294967297")]
+  [TestCase("99999999999999999999999999999")]
+  public void LargeArrayOffsetsAreMissingWithoutWrapping(string index)
+  {
+    var path = "$[" + index + "]";
+    Assert.That(Query("SELECT json_extract('[1,2]',?1),json_remove('[1,2]',?1),json_set('[1,2]',?1,5)", path),
+        Is.EqualTo("NULL|[1,2]|[1,2]"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT json_extract('[1,2]',?1)", "$[" + index + "x]"));
+  }
 }
