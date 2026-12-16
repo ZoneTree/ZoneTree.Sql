@@ -145,7 +145,11 @@ internal sealed class ForeignKeyEnforcer
     return plan;
   }
 
-  // Both directions of an FK lookup use the parent column's comparison.
+  // REFERENCES parent probes the primary key in key order, including any
+  // COLLATE overrides. Named targets must match the column declarations.
+  static Collation ParentCollation(TableDef parent, ForeignKeyDef fk, int[] columns, int i) =>
+      fk.ParentColumns == null ? parent.Key[i].Collation : parent.Columns[columns[i]].KeyCollation;
+
   static string ChildPredicate(TableDef child, ForeignKeyDef fk, TableDef parent, int[] columns) =>
       string.Join(" AND ", fk.Columns.Select((c, i) =>
       {
@@ -154,7 +158,7 @@ internal sealed class ForeignKeyEnforcer
         var convert = target.Type != child.Columns[c].Type;
         if (convert)
           name = $"CAST({name} AS {target.Type.DeclaredName()})";
-        var collation = target.Collation;
+        var collation = ParentCollation(parent, fk, columns, i);
         if (target.Type == SqlType.Text && (convert || collation != child.Columns[c].Collation))
           name += " COLLATE " + Quote(collation.Name());
         return $"{name} = ?{i + 1}";
@@ -204,7 +208,7 @@ internal sealed class ForeignKeyEnforcer
       var v = row[fk.Columns[i]];
       if (v.Type != column.Type)
         v = Expressions.Conversions.ConvertImplicit(v, column.Type);
-      if (Expressions.Comparison.Compare(v, row[column.Ordinal], column.Collation) != 0)
+      if (Expressions.Comparison.Compare(v, row[column.Ordinal], ParentCollation(parent, fk, columns, i)) != 0)
         return false;
     }
     return true;
@@ -319,15 +323,16 @@ internal sealed class ForeignKeyEnforcer
     return result;
   }
 
-  static bool LosesKey(TableDef parent, int[] columns, SqlValue[] oldRow, SqlValue[] next)
+  static bool LosesKey(TableDef parent, ForeignKeyDef fk, int[] columns, SqlValue[] oldRow, SqlValue[] next)
   {
     var changed = next == null;
-    foreach (var column in columns)
+    for (var i = 0; i < columns.Length; ++i)
     {
+      var column = columns[i];
       if (oldRow[column].IsNull)
         return false;
       if (!changed && (next[column].IsNull ||
-          Expressions.Comparison.Compare(oldRow[column], next[column], parent.Columns[column].Collation) != 0))
+          Expressions.Comparison.Compare(oldRow[column], next[column], ParentCollation(parent, fk, columns, i)) != 0))
         changed = true;
     }
     return changed;
@@ -346,7 +351,7 @@ internal sealed class ForeignKeyEnforcer
       // A NULL parent key cannot be referenced. A replacement restoring the
       // same key satisfies NO ACTION, but still runs RESTRICT and cascades.
       var compare = newRow ?? (action == ForeignKeyAction.NoAction ? replacement : null);
-      if (!LosesKey(parent, columns, oldRow, compare))
+      if (!LosesKey(parent, fk, columns, oldRow, compare))
         continue;
       if (context.Transaction.SnapshotIsolation)
         context.Transaction.ProtectTable(child);
@@ -398,7 +403,7 @@ internal sealed class ForeignKeyEnforcer
       // leave the original child key unchanged, skipping its normal check.
       if ((action == ForeignKeyAction.SetDefault ||
            action is ForeignKeyAction.Cascade or ForeignKeyAction.SetNull && context.Session.Catalog.TriggersOf(child.ObjectId).Length != 0) &&
-          (replacement == null || LosesKey(parent, columns, oldRow, replacement)) &&
+          (replacement == null || LosesKey(parent, fk, columns, oldRow, replacement)) &&
           Violated(child, fk, oldKey, context))
       {
         if (!IsDeferred(fk, context))

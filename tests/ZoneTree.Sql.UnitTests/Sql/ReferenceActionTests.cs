@@ -50,6 +50,46 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ImplicitParentKeyUsesItsCollationInBothDirections()
+  {
+    Exec("CREATE TABLE p(k TEXT, PRIMARY KEY(k COLLATE NOCASE)); " +
+         "CREATE TABLE c(pid TEXT REFERENCES p ON UPDATE CASCADE ON DELETE CASCADE); " +
+         "INSERT INTO p VALUES('abc'); INSERT INTO c VALUES('ABC'); UPDATE p SET k='new'");
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("new"));
+    Exec("DELETE FROM p");
+    Assert.That(Query("SELECT pid FROM c"), Is.Empty);
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void ImplicitBinaryKeyDoesNotCascadeToAnotherParent()
+  {
+    Exec("CREATE TABLE p(k TEXT COLLATE NOCASE, PRIMARY KEY(k COLLATE BINARY)); " +
+         "CREATE TABLE c(pid TEXT REFERENCES p ON DELETE CASCADE); " +
+         "INSERT INTO p VALUES('A'),('a'); INSERT INTO c VALUES('A'),('a'); DELETE FROM p WHERE k COLLATE BINARY='a'");
+    Assert.That(Query("SELECT pid FROM c"), Is.EqualTo("A"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void CaseOnlyChangeCanLoseAnImplicitBinaryKey()
+  {
+    Exec("CREATE TABLE p(k TEXT COLLATE NOCASE, PRIMARY KEY(k COLLATE BINARY)); " +
+         "CREATE TABLE c(pid TEXT REFERENCES p); INSERT INTO p VALUES('a'); INSERT INTO c VALUES('a')");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE p SET k='A'")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void SelfReferenceUsesTheActualPrimaryKeyComparison()
+  {
+    Exec("CREATE TABLE t(k TEXT COLLATE NOCASE, pid TEXT REFERENCES t, PRIMARY KEY(k COLLATE BINARY))");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES('A','a')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+  }
+
+  [Test]
   public void DeferredParentUsesItsOwnComparison()
   {
     Exec("""
