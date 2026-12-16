@@ -482,6 +482,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   /// </summary>
   public override int ExecuteNonQuery()
   {
+    ActiveReader?.Close();
     var list = Statements();
     long changes = -1;
     foreach (var s in list)
@@ -508,6 +509,8 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   /// <summary>The body of <see cref="ExecuteNonQueryAsync"/>, which a batch runs for each command.</summary>
   internal async Task<int> RunNonQueryAsync(CancellationToken cancellationToken)
   {
+    if (ActiveReader != null)
+      await ActiveReader.CloseAsync().ConfigureAwait(false);
     var list = Statements();
     long changes = -1;
     for (var i = 0; i < list.Count; ++i)
@@ -528,6 +531,7 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   /// </summary>
   public override object ExecuteScalar()
   {
+    ActiveReader?.Close();
     var list = Statements();
     object result = null;
     var found = false;
@@ -561,6 +565,8 @@ public sealed class ZoneTreeSqlCommand : DbCommand
   /// <summary>The body of <see cref="ExecuteScalarAsync"/>, which a batch runs for its first command.</summary>
   internal async Task<object> RunScalarAsync(CancellationToken cancellationToken)
   {
+    if (ActiveReader != null)
+      await ActiveReader.CloseAsync().ConfigureAwait(false);
     var list = Statements();
     object result = null;
     var found = false;

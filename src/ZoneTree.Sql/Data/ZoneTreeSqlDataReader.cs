@@ -46,15 +46,29 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     this.behavior = behavior;
   }
 
+  // Capture this execution's parameter values in the statements themselves.
+  // The caller can change the command before NextResult or Close runs.
+  void BindStatements()
+  {
+    for (var i = 0; i < statements.Count; ++i)
+    {
+      var statement = statements[i];
+      statement.Reset();
+      (owners?[i] ?? command).Bind(statement);
+    }
+  }
+
   /// <summary>Runs the statements up to the first that returns rows; a failure closes the reader.</summary>
   internal void Start()
   {
     try
     {
+      BindStatements();
       Advance();
     }
     catch
     {
+      Stop();
       Close();
       throw;
     }
@@ -68,10 +82,12 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   {
     try
     {
+      BindStatements();
       await AdvanceAsync(cancellationToken).ConfigureAwait(false);
     }
     catch
     {
+      Stop();
       await CloseAsync().ConfigureAwait(false);
       throw;
     }
@@ -86,8 +102,6 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       var s = statements[index];
       try
       {
-        s.Reset();
-        (owners?[index] ?? command).Bind(s);
         if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
         {
           var changes = s.Execute();
@@ -119,8 +133,6 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       var s = statements[index];
       try
       {
-        s.Reset();
-        (owners?[index] ?? command).Bind(s);
         if (s.ColumnCount == 0 && s.Syntax is not Parsing.PragmaStatement and not Parsing.ExplainStatement)
         {
           var changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
@@ -699,12 +711,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     {
       FinishResult();
       while (++index < statements.Count)
-      {
-        var s = statements[index];
-        s.Reset();
-        (owners?[index] ?? command).Bind(s);
-        s.Execute();
-      }
+        statements[index].Execute();
     }
     finally
     {
@@ -727,12 +734,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     {
       FinishResult();
       while (++index < statements.Count)
-      {
-        var s = statements[index];
-        s.Reset();
-        (owners?[index] ?? command).Bind(s);
-        await s.ExecuteAsync().ConfigureAwait(false);
-      }
+        await statements[index].ExecuteAsync().ConfigureAwait(false);
     }
     finally
     {

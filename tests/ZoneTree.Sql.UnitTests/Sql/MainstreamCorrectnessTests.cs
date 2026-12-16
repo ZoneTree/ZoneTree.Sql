@@ -221,4 +221,44 @@ public sealed class MainstreamCorrectnessTests
     reader.Dispose();
     Assert.That(Attempts(db), Is.Zero);
   }
+
+  [TestCase("close")]
+  [TestCase("next")]
+  [TestCase("reuse")]
+  [TestCase("reuse-async")]
+  public async Task PendingWriteKeepsTheParametersOfItsOwnExecution(string finish)
+  {
+    using var db = Open();
+    db.NativeSession.Execute("INSERT INTO jobs VALUES(2,0)");
+    using var cmd = new ZoneTreeSqlCommand(
+        "SELECT @id; UPDATE jobs SET attempts=attempts+1 WHERE id=@id", db);
+    var id = cmd.Parameters.AddWithValue("@id", 1L);
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read() && reader.GetInt64(0) == 1, Is.True);
+    id.Value = 2L;
+    if (finish == "next")
+      Assert.That(await reader.NextResultAsync(), Is.False);
+    else if (finish == "reuse")
+      cmd.ExecuteNonQuery();
+    else if (finish == "reuse-async")
+      await cmd.ExecuteScalarAsync();
+    reader.Dispose();
+    Assert.That(Attempts(db), Is.EqualTo(1));
+    Assert.That(db.NativeSession.ExecuteScalar("SELECT attempts FROM jobs WHERE id=2"),
+        Is.EqualTo(finish.StartsWith("reuse", StringComparison.Ordinal) ? 1 : 0));
+  }
+
+  [Test]
+  public void ReaderBindingFailureCannotRunPendingStatements([Values] bool useAsync)
+  {
+    using var db = Open();
+    using var cmd = new ZoneTreeSqlCommand(
+        "SELECT 1; SELECT @bad; UPDATE jobs SET attempts=1", db);
+    cmd.Parameters.AddWithValue("@bad", "invalid").DbType = System.Data.DbType.Guid;
+    if (useAsync)
+      Assert.ThrowsAsync<FormatException>(() => cmd.ExecuteReaderAsync());
+    else
+      Assert.Throws<FormatException>(() => cmd.ExecuteReader());
+    Assert.That(Attempts(db), Is.Zero);
+  }
 }
