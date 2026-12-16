@@ -73,4 +73,17 @@ public sealed class DateFunctionTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("2452944.024264259|2451545"));
     Assert.That(Query("SELECT strftime('%_',0),strftime('abc%',0),strftime('%%',0)"), Is.EqualTo("NULL|NULL|%"));
   }
+
+  [Test]
+  public void UnixEpochBindsSubsecondsToRealWithoutChangingWholeSeconds()
+  {
+    const string t = "'1970-01-01 00:00:00.125'";
+    Assert.That(Query($"SELECT typeof(unixepoch({t})),unixepoch({t}),typeof(unixepoch({t},'SUBSEC')),unixepoch({t},'subsecond')"),
+        Is.EqualTo("integer|0|real|0.125"));
+    Assert.That(Query($"SELECT unixepoch({t},?1)", "subsec"), Is.EqualTo("0.125"));
+    Assert.That(Query("SELECT unixepoch('1969-12-31 23:59:59.875','subsec')"), Is.EqualTo("-0.125"));
+    Assert.That(Query("SELECT typeof(unixepoch('subsec'))"), Is.EqualTo("real"));
+    Exec("CREATE TABLE modifiers(m TEXT); INSERT INTO modifiers VALUES('subsec'),('+0 seconds')");
+    Assert.That(Query($"SELECT unixepoch({t},m) FROM modifiers ORDER BY rowid"), Is.EqualTo("0.125\n0"));
+  }
 }

@@ -2559,6 +2559,9 @@ internal sealed class Binder
     try
     {
       arguments = BindArguments(f.Arguments, scope, mode);
+      if (resolved == null && f.Name.Equals("unixepoch", StringComparison.OrdinalIgnoreCase) &&
+          CanReturnFractionalSeconds(arguments))
+        resolved = DateTimeFunctions.FractionalUnixEpoch(TogetherTypes(arguments));
       resolved ??= Functions.Resolve(f.Name, TogetherTypes(arguments))
           ?? throw ZoneTreeSqlException.Error($"no such function: {f.Name}");
       for (var i = 0; i < arguments.Count; ++i)
@@ -2576,6 +2579,21 @@ internal sealed class Binder
     var call = new BoundFunction { Function = resolved, Arguments = arguments, Type = resolved.ReturnType };
     InheritFunctionCollation(call, arguments);
     return Fold(call);
+  }
+
+  static bool CanReturnFractionalSeconds(List<BoundExpr> arguments)
+  {
+    for (var i = 0; i < arguments.Count; ++i)
+    {
+      if (arguments[i] is BoundConstant { Value: var value })
+      {
+        if (value.Type == SqlType.Text && !value.IsNull && DateTimeFunctions.IsSubsecond(value.TextValue.Trim()))
+          return true;
+      }
+      else if (i > 0)
+        return true;
+    }
+    return false;
   }
 
   // A column's default collation governs the input. Only an explicit

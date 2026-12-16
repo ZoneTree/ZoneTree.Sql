@@ -62,9 +62,8 @@ internal static class DateTimeFunctions
     Functions.Register("time", 0, int.MaxValue, t => Make("time", t, static (d, subsec) => SqlValue.Text(d.Value.ToString(subsec ? "HH:mm:ss.fff" : "HH:mm:ss", Invariant)), spells: SqlType.Time));
     Functions.Register("datetime", 0, int.MaxValue, t => Make("datetime", t, static (d, subsec) => SqlValue.Text(d.Format(subsec ? "yyyy-MM-dd HH:mm:ss.fff" : "yyyy-MM-dd HH:mm:ss")), spells: SqlType.Timestamp));
     Functions.Register("julianday", 0, int.MaxValue, t => Make("julianday", t, static (d, _) => SqlValue.Real(d.Julian), SqlType.Real));
-    Functions.Register("unixepoch", 0, int.MaxValue, t => Make("unixepoch", t, static (d, subsec) =>
-        subsec ? SqlValue.Real(d.UnixSeconds) : SqlValue.Integer((long)Math.Floor(d.UnixSeconds)),
-        SqlType.Integer));
+    Functions.Register("unixepoch", 0, int.MaxValue, t => Make("unixepoch", t,
+        static (d, _) => SqlValue.Integer((long)Math.Floor(d.UnixSeconds)), SqlType.Integer));
     Functions.Register("strftime", 1, int.MaxValue, t => new ScalarFunction
     {
       Name = "strftime",
@@ -113,6 +112,14 @@ internal static class DateTimeFunctions
       },
     });
   }
+
+  // A dynamic modifier can select subsecond precision per row. Keep the
+  // vector REAL throughout, including rows requesting integral seconds.
+  internal static ScalarFunction FractionalUnixEpoch(SqlType[] types) => Make("unixepoch", types,
+      static (d, subsec) => SqlValue.Real(subsec ? d.UnixSeconds : Math.Floor(d.UnixSeconds)), SqlType.Real);
+
+  internal static bool IsSubsecond(string text) => text.Equals("subsec", StringComparison.OrdinalIgnoreCase) ||
+      text.Equals("subsecond", StringComparison.OrdinalIgnoreCase);
 
   static ScalarFunction Make(string name, SqlType[] types, Func<Instant, bool, SqlValue> format, SqlType returnType = SqlType.Text,
       SqlType spells = SqlType.Null) => new()
@@ -174,6 +181,11 @@ internal static class DateTimeFunctions
             var s = v.TextValue.Trim();
             if (s.Equals("now", StringComparison.OrdinalIgnoreCase))
               result = context?.StatementTime ?? DateTime.UtcNow;
+            else if (IsSubsecond(s))
+            {
+              result = context?.StatementTime ?? DateTime.UtcNow;
+              subsec = true;
+            }
             else if (double.TryParse(s, NumberStyles.Float, Invariant, out var n))
             {
               if (!double.IsFinite(n))
@@ -188,21 +200,24 @@ internal static class DateTimeFunctions
     }
     var modifiers = args.Length > 1 ? args[1..] : [];
     var unix = false;
+    string first = null;
     if (!modifiers.IsEmpty && !modifiers[0].IsNull)
     {
       // Numeric interpretations apply to the original input only.
-      var first = modifiers[0].ToString();
+      first = modifiers[0].ToString();
       if (first.Equals("unixepoch", StringComparison.OrdinalIgnoreCase) ||
           first.Equals("julianday", StringComparison.OrdinalIgnoreCase))
       {
         if (double.IsNaN(numeric))
           return false;
         unix = first[0] is 'u' or 'U';
+        first = null;
         modifiers = modifiers[1..];
       }
       else if (first.Equals("auto", StringComparison.OrdinalIgnoreCase))
       {
         unix = numeric < 0 || numeric >= 5373484.5;
+        first = null;
         modifiers = modifiers[1..];
       }
     }
@@ -213,7 +228,8 @@ internal static class DateTimeFunctions
     {
       if (m.IsNull)
         return false;
-      var s = m.ToString().TrimEnd().ToLowerInvariant();
+      var s = (first ?? m.ToString()).TrimEnd().ToLowerInvariant();
+      first = null;
       if (s.Length == 0 || char.IsWhiteSpace(s[0]))
         return false;
       if (s == "floor" && !AddMilliseconds(ref result, -overflow * (long)MillisecondsPerDay))
