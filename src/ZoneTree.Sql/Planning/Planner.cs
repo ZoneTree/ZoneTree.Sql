@@ -1581,7 +1581,7 @@ internal sealed partial class Planner
         // lets us restore the original DECIMAL without the row.
         if (column.Type == SqlType.Decimal && column.DecimalPrecision < 0)
           return false;
-        mayNeedRow |= column.Type == SqlType.Real;
+        mayNeedRow |= column.Type is SqlType.Real or SqlType.Decimal;
       }
       if (index.Columns.Any(c => c.Ordinal == o && c.Collation == Collation.Binary))
         continue;
@@ -1591,7 +1591,7 @@ internal sealed partial class Planner
         continue;
       return false;
     }
-    // A REAL zero may require the row to recover its sign. If a virtual
+    // A REAL or DECIMAL zero may require the row to recover its sign. If a virtual
     // result is needed too, plan its inputs and evaluation up front.
     return !mayNeedRow || !needsVirtual;
   }

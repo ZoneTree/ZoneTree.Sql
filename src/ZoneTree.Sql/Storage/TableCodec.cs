@@ -571,7 +571,8 @@ internal sealed class TableCodec
       var v = reader.Read(type);
       // Only a stored non-key column can distinguish -0.0 from 0.0.
       // Both signs sort as the same key. Fetch that row for a zero.
-      if (type == SqlType.Real && !v.IsNull && v.Double == 0 && !Table.Columns[c.Ordinal].IsPrimaryKey)
+      if (type is SqlType.Real or SqlType.Decimal && !v.IsNull &&
+          (type == SqlType.Real ? v.Double == 0 : v.DecimalValue == 0m) && !Table.Columns[c.Ordinal].IsPrimaryKey)
         return false;
       if (shortKey && type is SqlType.Text or SqlType.Blob && !v.IsNull)
         v = type == SqlType.Text ? SqlValue.Text(v.Span.ToArray()) : SqlValue.Blob(v.Span.ToArray());

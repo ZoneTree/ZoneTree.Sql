@@ -28,19 +28,35 @@ public sealed class QuerySemanticsTests : SqlTestBase
     }
   }
 
-  [Test]
-  public void CoveringIndexJoinPreservesTheSignOfZero()
+  [TestCase("k")]
+  [TestCase("v")]
+  public void DecimalIndexPreservesTheSignOfStoredAndVirtualZero(string column)
   {
     Exec("""
-        CREATE TABLE s(k REAL);
-        INSERT INTO s VALUES('-0.0'),('0.0');
+        CREATE TABLE t(k DECIMAL(8,2), v DECIMAL(8,2) AS (k) VIRTUAL);
+        INSERT INTO t VALUES('-0.00'),('0.00'),(NULL);
+        """);
+    var sql = $"SELECT rowid FROM t WHERE {column}=0 AND CAST(CAST({column} AS REAL) AS TEXT)='-0.0'";
+    Assert.That(Query(sql), Is.EqualTo("1"));
+    Exec($"CREATE INDEX ix ON t({column})");
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql), Does.Contain("INDEX ix"));
+    Assert.That(Query(sql), Is.EqualTo("1"));
+  }
+
+  [TestCase("REAL")]
+  [TestCase("DECIMAL(8,2)")]
+  public void CoveringIndexJoinPreservesTheSignOfZero(string type)
+  {
+    Exec($"""
+        CREATE TABLE s(k {type});
+        INSERT INTO s VALUES('-0.00'),('0.00');
         INSERT INTO s SELECT value FROM generate_series(1,1000);
         CREATE INDEX sk ON s(k);
-        CREATE TABLE j(k REAL);
+        CREATE TABLE j(k {type});
         INSERT INTO j VALUES(0),(5);
         ANALYZE;
         """);
-    const string sql = "SELECT CAST(s.k AS TEXT) FROM j JOIN s ON j.k=s.k ORDER BY s.rowid";
+    const string sql = "SELECT CAST(CAST(s.k AS REAL) AS TEXT) FROM j JOIN s ON j.k=s.k ORDER BY s.rowid";
     Assert.That(Query("EXPLAIN QUERY PLAN " + sql), Does.Contain("INDEX JOIN s USING COVERING INDEX sk"));
     Assert.That(Query(sql), Is.EqualTo("-0.0\n0.0\n5.0"));
   }
