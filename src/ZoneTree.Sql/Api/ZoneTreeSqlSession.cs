@@ -538,8 +538,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>
   /// Whether a statement takes the writer gate in serialized-writer mode, so an async method can await
   /// it first: autocommit DML, BEGIN IMMEDIATE and EXCLUSIVE, SAVEPOINT, the first write of a
-  /// transaction, and EXPLAIN ANALYZE of such DML, which runs it. DDL is left out: it takes the DDL gate
-  /// before the writer gate, and taking them the other way round could deadlock. So is an autocommit
+  /// transaction, and EXPLAIN ANALYZE of such DML, which runs it. DDL acquires its gates together
+  /// synchronously. Also left out is an autocommit
   /// DELETE without WHERE, which may run as a truncate, which takes no writer gate (<see cref="TryTruncate"/>).
   /// </summary>
   internal bool NeedsWriterGate(Statement syntax)
@@ -1125,6 +1125,29 @@ public sealed class ZoneTreeSqlSession : IDisposable
       return;
     holdsDdlGate = false;
     Database.DdlGate.Release();
+  }
+
+  Transaction ExplicitDdlTransaction()
+  {
+    if (holdsDdlGate)
+      return ExplicitTransaction(write: true);
+    // A previous write or BEGIN IMMEDIATE can already own the writer
+    // gate. Always take it first so a waiter cannot block that writer's DDL.
+    var takeWriter = !holdsWriterGate && Database.Options.WriteConcurrency == WriteConcurrency.Serialized;
+    if (takeWriter)
+      AcquireWriterGate();
+    try
+    {
+      AcquireDdlGate();
+      return ExplicitTransaction(write: true);
+    }
+    catch
+    {
+      ReleaseDdlGate();
+      if (takeWriter)
+        ReleaseWriterGate();
+      throw;
+    }
   }
 
   internal void Begin(BeginStatement statement)
@@ -1975,8 +1998,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
     if (explicitActive)
     {
-      AcquireDdlGate();
-      var tx = ExplicitTransaction(write: true);
+      var tx = ExplicitDdlTransaction();
       pendingCatalog ??= Database.Catalog.ToBuilder();
       pendingChanged ??= [];
       var changedBefore = pendingChanged.Count;

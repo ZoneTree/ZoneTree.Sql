@@ -5,6 +5,43 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// <summary>ZoneTreeSqlStatement.Timeout: each step of a statement's work has a time limit.</summary>
 public sealed class TimeoutTests : SqlTestBase
 {
+  [Test]
+  public void SchemaTimeoutReleasesOnlyANewWriterGate([Values] bool alreadyWriting)
+  {
+    Exec("PRAGMA write_concurrency=serialized");
+    Exec(alreadyWriting ? "BEGIN IMMEDIATE" : "BEGIN");
+    Session.BusyTimeout = TimeSpan.Zero;
+    // Simulate an autocommit schema change that has no writer gate.
+    Assert.That(Database.DdlGate.Wait(0), Is.True);
+    try
+    {
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE a(x INTEGER)")).Code,
+          Is.EqualTo(ZoneTreeSqlErrorCode.Locked));
+      Assert.That(Database.WriterGate.CurrentCount, Is.EqualTo(alreadyWriting ? 0 : 1));
+    }
+    finally
+    {
+      Database.DdlGate.Release();
+    }
+    Exec("CREATE TABLE a(x INTEGER); COMMIT");
+    Assert.That(Database.WriterGate.CurrentCount, Is.EqualTo(1));
+  }
+
+  [Test]
+  public void WaitingForTheWriterCannotBlockItsSchemaChange()
+  {
+    Exec("PRAGMA write_concurrency=serialized; BEGIN IMMEDIATE");
+    Session.BusyTimeout = TimeSpan.Zero;
+    using var other = Database.OpenSession();
+    other.BusyTimeout = TimeSpan.Zero;
+    other.BeginTransaction();
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => other.Execute("CREATE TABLE a(x INTEGER)")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    Exec("CREATE TABLE b(x INTEGER); COMMIT");
+    other.Execute("CREATE TABLE a(x INTEGER); COMMIT");
+    Assert.That(Query("SELECT count(*) FROM a CROSS JOIN b"), Is.EqualTo("0"));
+  }
+
   static ZoneTreeSqlException TimesOut(ZoneTreeSqlStatement statement)
   {
     var watch = Stopwatch.StartNew();

@@ -492,13 +492,12 @@ and `SET DEFAULT` still run during the modifying statement.
   - Waiting honors `busy_timeout`.
   - A transaction keeps the gate until its commit is visible, also while an async method awaits the
     commit's sync (§5.5), so the next writer's snapshot holds the commit.
-  - The async methods (§10.1) await the gate before the statement that takes it, which then finds it held,
-    `EXPLAIN ANALYZE` of such a statement included, and again before an autocommit statement's attempt that
-    follows a wait of its retries. They take it synchronously, as the synchronous methods do, in three
-    cases: DDL, which takes the DDL gate first, so taking the writer gate ahead could deadlock; an
-    autocommit `DELETE` without `WHERE`, which may run as a truncate (§5.8) and take no gate; and an
-    autocommit statement's attempt that follows a failed one at once, which in this mode only a schema
-    change causes.
+  - The async methods (§10.1) await the gate before executing DML, including `EXPLAIN ANALYZE` of DML,
+    and again after a retry delay. DDL in an explicit transaction acquires the writer gate synchronously
+    before the schema gate, following the same order as a transaction that has already written rows.
+    Autocommit `DELETE` without `WHERE` can use the truncate path (§5.8) and skip the writer gate.
+    It takes the gate synchronously when it deletes rows individually. An immediate autocommit retry
+    after a schema change also takes the gate synchronously.
 
   Immediate transactions and autocommit DML then never conflict. A deferred transaction can still get `Busy`
   if a commit after its snapshot touched what it read or writes, as SQLite reports `SQLITE_BUSY_SNAPSHOT`.
