@@ -105,12 +105,23 @@ internal sealed class ForeignKeyEnforcer
     }
     else
       columns = fk.ParentColumns.Select(c => parent.FindColumn(c)?.Ordinal ?? throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"")).ToArray();
+    // Both the parent lookup and ON UPDATE CASCADE assign one value per column.
+    // Repeated destinations would silently overwrite an earlier component.
+    static bool Repeats(int[] ordinals)
+    {
+      for (var i = 1; i < ordinals.Length; ++i)
+        if (ordinals.AsSpan(0, i).Contains(ordinals[i]))
+          return true;
+      return false;
+    }
+
     // A named parent key must be unique over all rows under the declared collations.
     bool Matches(KeyColumn[] key) => key.Length == columns.Length &&
         key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].KeyCollation == k.Collation) &&
         columns.All(c => key.Any(k => k.Ordinal == c));
     index = null;
-    if (columns.Length != fk.Columns.Length || (fk.ParentColumns != null && !Matches(parent.Key) &&
+    if (columns.Length != fk.Columns.Length || Repeats(columns) || Repeats(fk.Columns) ||
+        (fk.ParentColumns != null && !Matches(parent.Key) &&
         (index = parent.Indexes.Find(ix => ix.Unique && ix.Where == null && Matches(ix.Columns))) == null))
       throw ZoneTreeSqlException.Error($"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
     return columns;

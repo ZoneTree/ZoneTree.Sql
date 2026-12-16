@@ -14,6 +14,18 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
   }
 
+  [TestCase("UNIQUE(a,a)", "x,y", "p(a,a)")]
+  [TestCase("PRIMARY KEY(a,a)", "x,y", "p")]
+  [TestCase("PRIMARY KEY(a,b)", "y,y", "p(a,b)")]
+  public void CompositeReferencesCannotOverwriteAKeyComponent(string key, string childKey, string target)
+  {
+    Exec($"CREATE TABLE p(a INTEGER,b INTEGER,{key}); INSERT INTO p VALUES(2,2); CREATE TABLE c(x INTEGER,y INTEGER, " +
+         $"FOREIGN KEY({childKey}) REFERENCES {target} ON UPDATE CASCADE)");
+    Assert.That(() => Exec("INSERT INTO c VALUES(1,2)"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("foreign key mismatch"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("PRAGMA foreign_key_check"));
+  }
+
   [Test]
   public void UpdatingANullableKeyValidatesItsDefinitionEvenAfterALeadingNull()
   {
