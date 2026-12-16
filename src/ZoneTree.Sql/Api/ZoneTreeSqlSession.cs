@@ -220,9 +220,34 @@ public sealed class ZoneTreeSqlSession : IDisposable
   public bool DeferForeignKeys { get; set; }
 
   /// <summary>Deferred foreign keys to check at commit: a child table, its key and the values.</summary>
-  List<(TableDef Child, ForeignKeyDef Key, SqlValue[] Values)> deferredKeys;
+  readonly record struct DeferredKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values)
+  {
+    // The same constraint may be queued by either side. Keep distinct types
+    // separate and compare the actual values, including embedded zero bytes.
+    public bool Equals(DeferredKey other)
+    {
+      if (Key != other.Key || Child != other.Child)
+        return false;
+      for (var i = 0; i < Values.Length; ++i)
+        if (Values[i].Type != other.Values[i].Type ||
+            Expressions.Comparison.Compare(Values[i], other.Values[i], Collation.Binary) != 0)
+          return false;
+      return true;
+    }
 
-  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add((child, key, values));
+    public override int GetHashCode()
+    {
+      var hash = new HashCode();
+      hash.Add(Key);
+      foreach (ref readonly var value in Values.AsSpan())
+        hash.Add(HyperLogLog.Hash(in value));
+      return hash.ToHashCode();
+    }
+  }
+
+  List<DeferredKey> deferredKeys;
+
+  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add(new(child, key, values));
 
   /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
   void CheckDeferredKeys(Transaction tx)
@@ -232,11 +257,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     var enforcer = new ForeignKeyEnforcer(Database, Catalog);
     var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
     context.NewExecution(Database.NextExecutionId());
-    var seen = new HashSet<string>();
-    foreach (var (child, key, values) in deferredKeys)
+    var seen = deferredKeys.Count > 1 ? new HashSet<DeferredKey>() : null;
+    foreach (var entry in deferredKeys)
     {
-      var id = child.Name + "\0" + key.GetHashCode() + "\0" + string.Join("\0", values.Select(v => v.IsNull ? "\u0001" : v.ToString()));
-      if (seen.Add(id) && enforcer.Violated(child, key, values, context))
+      if ((seen == null || seen.Add(entry)) && enforcer.Violated(entry.Child, entry.Key, entry.Values, context))
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
     deferredKeys = null;
