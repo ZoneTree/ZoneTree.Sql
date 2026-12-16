@@ -1036,8 +1036,8 @@ internal sealed class VCast : VExpr
     var count = v.IsConstant ? 1 : input.Count;
     var o = v.IsConstant ? ConstantResult() : Result(count);
     var source = v.Type;
-    // Fast paths for the common widenings.
-    if (source.Physical() == PhysicalType.Int64 && Type == SqlType.Real)
+    // Temporal values share the integer buffer, but are not numeric widenings.
+    if (source is SqlType.Integer or SqlType.Boolean && Type == SqlType.Real)
     {
       if (!v.IsConstant)
       {
@@ -1054,19 +1054,22 @@ internal sealed class VCast : VExpr
       }
       return o;
     }
-    if (source.Physical() == PhysicalType.Int64 && Type.Physical() == PhysicalType.Int64 && (source == SqlType.Boolean || Type == SqlType.Integer || Type == SqlType.Boolean && source == SqlType.Integer && implicitConversion))
+    if (source == SqlType.Integer && Type == SqlType.Boolean && implicitConversion)
     {
-      if (Type == SqlType.Boolean)
+      // Only an explicit cast or condition accepts arbitrary nonzero integers.
+      for (var i = 0; i < count; ++i)
       {
-        for (var i = 0; i < count; ++i)
-        {
-          if (v.IsNull(i))
-            o.SetNull(i);
-          else
-            o.I64[i] = v.I64[i] != 0 ? 1 : 0;
-        }
-        return o;
+        if (v.IsNull(i))
+          o.SetNull(i);
+        else if (v.I64[i] is 0 or 1)
+          o.I64[i] = v.I64[i];
+        else
+          o.Set(i, Conversions.ConvertImplicit(v.Get(i), Type));
       }
+      return o;
+    }
+    if (Type == SqlType.Integer && (source == SqlType.Boolean || !implicitConversion && source.Physical() == PhysicalType.Int64))
+    {
       Array.Copy(v.I64, o.I64, count);
       if (v.HasNulls)
       {

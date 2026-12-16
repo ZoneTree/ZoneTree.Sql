@@ -65,6 +65,41 @@ public sealed class SqlValueConversionTests : SqlTestBase
     }
   }
 
+  [TestCase("INSERT INTO b SELECT 2")]
+  [TestCase("INSERT INTO b SELECT x FROM t")]
+  [TestCase("UPDATE t SET flag=x")]
+  public void BooleanStorageRejectsNonBinaryIntegers(string sql)
+  {
+    Exec("CREATE TABLE b(flag BOOLEAN); CREATE TABLE t(x INTEGER, flag BOOLEAN); INSERT INTO t VALUES(1,0),(-1,0)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT count(*) FROM b"), Is.EqualTo("0"));
+    Assert.That(Query("SELECT count(*) FROM t WHERE flag"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void BooleanStorageAcceptsBinaryIntegersAndExplicitTruthConversion()
+  {
+    Exec("CREATE TABLE t(x INTEGER, flag BOOLEAN); INSERT INTO t(x) VALUES(1),(0),(NULL); UPDATE t SET flag=x");
+    Assert.That(Query("SELECT flag FROM t ORDER BY rowid"), Is.EqualTo("1\n0\nNULL"));
+    Exec("UPDATE t SET flag=CAST(2 AS BOOLEAN) WHERE x IS NULL");
+    Assert.That(Query("SELECT count(*) FROM t WHERE flag"), Is.EqualTo("2"));
+  }
+
+  [TestCase("INTEGER", "d")]
+  [TestCase("REAL", "ts")]
+  [TestCase("INTEGER", "tm")]
+  [TestCase("DATE", "TRUE")]
+  [TestCase("TIME", "FALSE")]
+  [TestCase("TIMESTAMP", "TRUE")]
+  public void VectorStorageDoesNotReinterpretTemporalValues(string target, string expression)
+  {
+    Exec("CREATE TABLE t(d DATE, tm TIME, ts TIMESTAMP); INSERT INTO t VALUES('2024-01-02','12:00','2024-01-02 12:00')");
+    Exec($"CREATE TABLE dst(x {target})");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec($"INSERT INTO dst SELECT {expression} FROM t"));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT count(*) FROM dst"), Is.EqualTo("0"));
+  }
+
   [TestCase("INSERT INTO b VALUES ('abc')")]
   [TestCase("INSERT INTO b VALUES ('123')")]
   [TestCase("INSERT INTO b VALUES (X'61'), ('a')")]
