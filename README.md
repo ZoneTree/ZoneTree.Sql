@@ -2,11 +2,13 @@
 
 # ZoneTree.Sql
 
-[![NuGet](https://img.shields.io/nuget/v/ZoneTree.Sql.svg)](https://www.nuget.org/packages/ZoneTree.Sql/)
-[![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml)
+<!-- Keep SVG badges and charts unlinked. Use text links for navigation. -->
+
+![NuGet](https://img.shields.io/nuget/v/ZoneTree.Sql.svg)
+![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql/actions/workflows/dotnet.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
-[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
+![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)
 
 **ZoneTree.Sql is an embedded SQL database for .NET with concurrent writers and parallel analytics.**
 It runs inside your application, speaks SQLite’s SQL dialect and enforces strict column types.
@@ -19,7 +21,7 @@ ACID transactions use **serializable isolation by default**.
 
 [Quick start](#quick-start) · [SQL docs](https://zonetree.dev/docs/sql/) · [Server docs](https://zonetree.dev/docs/server/) · [Benchmarks](#performance) · [SQL features](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell)
 
-[![Native throughput compared with SQLite. ZoneTree.Sql handled 7.89× as many primary key lookups, 16.67× as many individually committed inserts and 6.88× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
+![Native throughput compared with SQLite. ZoneTree.Sql handled 7.89× as many primary key lookups, 16.67× as many individually committed inserts and 6.88× as many operations in a 95% read workload.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-throughput.svg)
 
 On a 20-core machine, ZoneTree.Sql led SQLite in **32 of 33**
 [read and write comparisons](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes)
@@ -196,7 +198,7 @@ ZoneTree.Sql had lower median latency on **all 24 warm queries**, both with prep
 and with ad hoc SQL. Results matched across **191 inputs**. Both engines used compacted databases,
 and ZoneTree.Sql used its default parallelism.
 
-[![Prepared query speedups over SQLite, from 1.3× for customer payments to 41.1× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf-query.md#full-results)
+![Prepared query speedups over SQLite, from 1.3× for customer payments to 41.1× for grouping Northwind order lines by product.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-queries.svg)
 
 Grouping **609_283 order lines** by product took **4.13 ms** in ZoneTree.Sql and **169.73 ms** in SQLite.
 With 20 readers cycling through 16 employee IDs, ZoneTree.Sql served **28_128_019 lookups per second**,
@@ -210,7 +212,7 @@ ZoneTree.Sql’s vectorized engine processes rows in batches and can split joins
 and window functions across cores. It led SQLite on **all ten analytical queries** with all 20 cores
 available. Grouping 2 million rows into ten buckets took **6.7 ms** in ZoneTree.Sql and **629.9 ms** in SQLite.
 
-[![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 99.2× at SF1 and 147.4× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#analytics)
+![ZoneTree.Sql led on all ten analytical queries. Summed times for 22 TPC-H-derived queries gave speedups of 99.2× at SF1 and 147.4× at SF10.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-analytics.svg)
 
 The TPC-H-derived workload scales from about 6 million line items at SF1 to 60 million at SF10.
 At SF1, the best times for the 22 queries add up to **823.2 ms** for ZoneTree.Sql and **81_667.3 ms**
