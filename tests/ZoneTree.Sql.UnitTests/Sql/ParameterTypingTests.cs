@@ -468,13 +468,14 @@ public sealed class ParameterTypingTests : SqlTestBase
   {
     using var s = Session.Prepare("SELECT CAST(?1 AS INTEGER), CAST(?1 AS TEXT)");
     Assert.That(Describe(s), Is.EqualTo("Integer Integer NULL, Text Text NULL"));
-    s.Bind(1, "15kg");
-    Assert.That(Describe(s), Is.EqualTo("Integer Integer 15, Text Text 15kg"));
+    s.Bind(1, "1.5e2");
+    Assert.That(Describe(s), Is.EqualTo("Integer Integer 150, Text Text 1.5e2"));
     s.Bind(1, -2.7);
     Assert.That(Describe(s), Is.EqualTo("Integer Integer -2, Text Text -2.7"));
     s.Bind(1, SqlValue.Null);
     Assert.That(Describe(s), Is.EqualTo("Integer Integer NULL, Text Text NULL"));
-    Assert.That(Query("SELECT CAST(?1 AS INTEGER), ?1", "5x"), Is.EqualTo("5|5x"));
-    Assert.That(Query("SELECT CAST(?1 AS INTEGER)", "5x"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT CAST(?1 AS INTEGER), ?1", "005"), Is.EqualTo("5|005"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(?1 AS INTEGER), ?1", "5x"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(?1 AS INTEGER)", "5x"));
   }
 }

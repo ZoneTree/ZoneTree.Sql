@@ -66,21 +66,82 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
-  public void IntegerCastsTruncateTheNumericPrefixBeforeRoundingCanChangeIt()
+  public void IntegerCastsAcceptCompleteWholeNumbersWithoutFloatingPointRounding()
   {
     Assert.That(Query("""
-        SELECT CAST('9007199254740993.9' AS INTEGER),
-               CAST(' -9223372036854775806.99 dollars' AS INTEGER),
-               CAST(CAST('9007199254740993.0' AS BLOB) AS INTEGER),
-               CAST('0.999999999999999999999999999999' AS INTEGER),
-               CAST('1.234e2' AS INTEGER), CAST('-.2' AS INTEGER),
-               CAST('1e400' AS INTEGER)
-        """), Is.EqualTo("9007199254740993|-9223372036854775806|9007199254740993|0|123|0|9223372036854775807"));
+        SELECT CAST(' +123.00 ' AS INT), CAST('1.5e2' AS INTEGER), CAST(NULL AS INTEGER),
+               CAST('9007199254740993.0' AS INTEGER), CAST(CAST('9007199254740993.0' AS BLOB) AS INTEGER),
+               CAST('-9223372036854775808e0' AS INTEGER), CAST('9223372036854775807' AS INTEGER)
+        """), Is.EqualTo("123|150|NULL|9007199254740993|9007199254740993|-9223372036854775808|9223372036854775807"));
+    Assert.That(Query("SELECT CAST(?1 AS INTEGER)", " \u2003 -42 \u00a0 "), Is.EqualTo("-42"));
+  }
+
+  [TestCase("")]
+  [TestCase("abc")]
+  [TestCase("123abc")]
+  [TestCase("123\0")]
+  [TestCase("123.99")]
+  [TestCase("-1.5e-2")]
+  [TestCase("9007199254740993.9")]
+  [TestCase("9223372036854775807.1")]
+  [TestCase("1.000000000000000000000000000001")]
+  [TestCase("1e-400")]
+  [TestCase("0.999999999999999999999999999999e0")]
+  [TestCase("9223372036854775808")]
+  [TestCase("-9223372036854775809")]
+  [TestCase("1e400")]
+  public void IntegerCastsRejectInvalidOrInexactText(string text)
+  {
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(?1 AS INTEGER)", text));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
+  }
+
+  [Test]
+  public void IntegerCastsTruncateNumbersButDoNotClampOverflow()
+  {
+    Assert.That(Query("SELECT CAST(123.99 AS INTEGER), CAST(-123.99 AS INTEGER), CAST(?1 AS INTEGER)", -12.9m),
+        Is.EqualTo("123|-123|-12"));
+    Assert.That(Query("SELECT CAST(?1 AS INTEGER), CAST(?2 AS INTEGER)", (double)long.MinValue, (decimal)long.MaxValue),
+        Is.EqualTo("-9223372036854775808|9223372036854775807"));
+    foreach (var value in new object[] { (double)long.MaxValue, Math.BitDecrement((double)long.MinValue),
+        double.PositiveInfinity, double.NegativeInfinity, (decimal)long.MaxValue + 1, (decimal)long.MinValue - 1 })
+    {
+      var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(?1 AS INTEGER)", value));
+      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    }
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(1e400 AS INT)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST(X'313278' AS INTEGER)"));
+  }
+
+  [Test]
+  public void IntegerStorageStaysLosslessAndFailedCastsLeaveTheTransactionUsable()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, source TEXT, n INTEGER);
+        INSERT INTO t VALUES(1,'42','123.00'),(2,'5x','1.5e2'),(3,NULL,NULL);
+        BEGIN;
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET n=CAST(source AS INTEGER)"));
+    Assert.That(Query("SELECT n FROM t ORDER BY id"), Is.EqualTo("123\n150\nNULL"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET n=1.5")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Exec("UPDATE t SET n='2.5e1' WHERE id=2; INSERT INTO t(id,n) VALUES(4,CAST(-1.5 AS INTEGER)); COMMIT");
+    Assert.That(Query("SELECT CAST(source AS INTEGER) FROM t WHERE id IN (1,3) ORDER BY id"), Is.EqualTo("42\nNULL"));
+    Assert.That(Query("SELECT n FROM t ORDER BY id"), Is.EqualTo("123\n25\nNULL\n-1"));
+  }
+
+  [Test]
+  public void StrictIntegerCastsDoNotChangeGettersFormattingOrTruth()
+  {
+    using var s = Session.Prepare("SELECT '9007199254740993.9 kg', '12345e-2x', 1e400");
+    Assert.That(s.Step(), Is.True);
+    Assert.That(s.GetInt64(0), Is.EqualTo(9_007_199_254_740_993L));
+    Assert.That(s.GetValue(1).ToInt64(), Is.EqualTo(123));
+    Assert.That(s.GetInt64(2), Is.EqualTo(long.MaxValue));
     Assert.That(Query("""
-        SELECT CAST('0.999999999999999999999999999999e0' AS INTEGER),
-               CAST('-9.2233720368547758069e18' AS INTEGER),
-               CAST('12345e-2x' AS INTEGER), CAST('0e999999999999' AS INTEGER)
-        """), Is.EqualTo("0|-9223372036854775806|123|0"));
+        SELECT printf('%d', '15kg'), CAST('5x' AS BOOLEAN),
+               CASE WHEN '1e-2x' THEN 1 ELSE CAST('bad' AS INT) END
+        """), Is.EqualTo("15|1|1"));
   }
 
   [Test]
@@ -107,6 +168,8 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [TestCase("1.0000000000000001")]
+  [TestCase("15kg")]
+  [TestCase("123\0")]
   [TestCase("5e-400")]
   [TestCase("9223372036854775808.0")]
   public void IntegerStorageRejectsTextThatOnlyRoundsToAnInteger(string text)

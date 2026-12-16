@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using ZoneTree.Sql.Types;
@@ -9,11 +10,30 @@ namespace ZoneTree.Sql.Expressions;
 /// </summary>
 /// <remarks>
 /// Implicit conversions are lossless or fail, as values stored into SQLite STRICT
-/// tables are. CAST follows SQLite: text converts by its longest numeric prefix.
+/// tables are. An INTEGER cast can truncate a numeric value, but text must spell a whole number.
 /// </remarks>
 internal static class Conversions
 {
   static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+  static bool TryParseInteger(ReadOnlySpan<byte> text, out long value)
+  {
+    // Preserve the Unicode whitespace accepted by string.Trim without decoding a string.
+    text = text[Ascii.Trim(text)];
+    if (!text.IsEmpty && (text[0] >= 128 || text[^1] >= 128))
+    {
+      while (Rune.DecodeFromUtf8(text, out var first, out var size) == OperationStatus.Done && Rune.IsWhiteSpace(first))
+        text = text[size..];
+      while (Rune.DecodeLastFromUtf8(text, out var last, out var width) == OperationStatus.Done && Rune.IsWhiteSpace(last))
+        text = text[..^width];
+    }
+
+    // .NET accepts trailing NULs. SQL treats them as part of the value.
+    value = 0;
+    return !text.IsEmpty && text[^1] != 0 &&
+        (long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out value) ||
+         long.TryParse(text, NumberStyles.Float, Invariant, out value));
+  }
 
   /// <summary>
   /// A REAL as a DECIMAL: its 15 significant digits, the digits a REAL shows, as PostgreSQL converts
@@ -94,18 +114,12 @@ internal static class Conversions
               break;
             }
           case SqlType.Text:
+            if (TryParseInteger(value.Span, out var integer))
             {
-              var s = value.TextValue.Trim();
-              // Keep the plain integer fast path. Parse decimal and exponent forms
-              // as integers too, so rounding through a double cannot change a key.
-              if (long.TryParse(s, NumberStyles.AllowLeadingSign, Invariant, out var l) ||
-                  long.TryParse(s, NumberStyles.Float, Invariant, out l))
-              {
-                result = SqlValue.Integer(l);
-                return true;
-              }
-              break;
+              result = SqlValue.Integer(integer);
+              return true;
             }
+            break;
         }
         break;
       case SqlType.Real:
@@ -264,37 +278,46 @@ internal static class Conversions
   static string Quote(in SqlValue value) =>
       value.Type == SqlType.Text ? "'" + value.TextValue + "'" : value.ToString();
 
-  /// <summary>
-  /// CAST(value AS target), with SQLite's rules for text and numbers.
-  /// </summary>
+  static SqlValue CastInteger(in SqlValue value)
+  {
+    switch (value.Type.Physical())
+    {
+      case PhysicalType.Int64:
+        return SqlValue.Integer(value.Int64);
+      case PhysicalType.Double:
+      case PhysicalType.Decimal:
+        try
+        {
+          return SqlValue.Integer(value.Type == SqlType.Real
+              ? checked((long)value.Double)
+              : (long)value.DecimalValue);
+        }
+        catch (OverflowException e)
+        {
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "integer overflow", e);
+        }
+      case PhysicalType.Bytes:
+        if (TryParseInteger(value.Span, out var integer))
+          return SqlValue.Integer(integer);
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+            $"cannot cast {value.Type.DeclaredName()} to INTEGER. Expected a whole number in the signed 64-bit range");
+      default:
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch, $"cannot cast {value.Type.DeclaredName()} to INTEGER");
+    }
+  }
+
+  /// <summary>CAST(value AS target).</summary>
   public static SqlValue Cast(in SqlValue value, SqlType target)
   {
     if (value.IsNull)
       return SqlValue.NullOf(target);
+    if (target == SqlType.Integer)
+      return CastInteger(in value);
     if (TryConvertImplicit(in value, target, out var result))
       return result;
     var source = value.Type;
     switch (target)
     {
-      case SqlType.Integer:
-        switch (source)
-        {
-          case SqlType.Real:
-            return SqlValue.Integer(RealToInteger(value.Double));
-          case SqlType.Decimal:
-            {
-              var m = decimal.Truncate(value.DecimalValue);
-              return SqlValue.Integer(m > long.MaxValue ? long.MaxValue : m < long.MinValue ? long.MinValue : (long)m);
-            }
-          case SqlType.Text:
-          case SqlType.Blob:
-            return SqlValue.Integer(TextToInteger(Encoding.UTF8.GetString(value.Span)));
-          case SqlType.Date:
-          case SqlType.Time:
-          case SqlType.Timestamp:
-            return SqlValue.Integer(value.Int64);
-        }
-        break;
       case SqlType.Real:
         switch (source)
         {
@@ -354,6 +377,7 @@ internal static class Conversions
         $"cannot cast {source.DeclaredName()} to {target.DeclaredName()}");
   }
 
+  // Getters and printf retain their permissive prefix and saturation rules.
   public static long RealToInteger(double d)
   {
     if (double.IsNaN(d))

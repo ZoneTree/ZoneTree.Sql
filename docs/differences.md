@@ -16,14 +16,20 @@ when porting queries or [importing a dump](compatibility.md).
 | `'1' + 1` | 2 | 2: an untyped literal adapts to its context |
 | Concatenating two BLOBs | The result is TEXT | The result is a BLOB. All bytes are preserved, including zeros. Concatenation with TEXT still returns TEXT. |
 | `text_column = integer_column` | Compares by affinity | A type error that suggests a `CAST` |
+| `CAST(x AS INTEGER)` | Reads the integer prefix of text, so `'1.5e2'` gives `1` and `'abc'` gives `0`. Overflow clamps to the nearest limit. | Text and UTF-8 BLOBs must spell a whole number. `'1.5e2'` gives `150`. `'123.99'` and `'15kg'` raise an error. Numeric `REAL` and `DECIMAL` values truncate toward zero, so `-123.99` gives `-123`. An integer outside the signed 64-bit range raises an error. `NULL` stays `NULL`. |
 | A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
 | `date()`, `time()`, `datetime()`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP` | TEXT | TEXT, as in SQLite. Beside a `DATE`, `TIME` or `TIMESTAMP` value (a column default, an `INSERT`, a comparison, `BETWEEN`, `IN`, `CASE`, `COALESCE`) the text takes the type it spells, as a literal adapts: `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP` and `WHERE day >= date('now', '-7 days')` need no `CAST` |
 | `typeof()` | `integer`, `real`, `text`, `blob`, `null` | Those, plus `boolean`, `decimal`, `date`, `time`, `timestamp`, `uuid` |
-| `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | TEXT: `'1'`, `'1.5'`, `'x'`, as PostgreSQL's `->>`; JSON `true` and `false` read `'1'` and `'0'`, so `CAST(j ->> 'n' AS INTEGER)` gives SQLite's number |
+| `json_extract(j, path)`, `j ->> path` | The JSON value's own type: `1`, `1.5`, `'x'` | Returns TEXT such as `'1'`, `'1.5'` and `'x'`. JSON `true` and `false` read as `'1'` and `'0'`. Use `CAST(j ->> 'n' AS INTEGER)` for whole numbers. |
 | `DECIMAL(p, s)` | NUMERIC affinity: precision and scale are ignored | As PostgreSQL's `numeric(p, s)`: a stored value rounds half away from zero to `s` places, keeping `p - s` or more integer digits is a `numeric field overflow`, and it reads back with `s` places (`2.50`, not `2.5`); `DECIMAL(p)` is `DECIMAL(p, 0)`. `CAST(x AS DECIMAL(p, s))` rounds and checks the same way. A `REAL` converts through the 15 digits it shows, as PostgreSQL converts float8, so `1.005` stores as `1.01` |
 | A numeric literal stored in a `DECIMAL` column | Its nearest double | The value 123_456_789.123456789 keeps every digit |
 | `json_each`, `json_tree`: `key` | INTEGER for array elements, TEXT for object members | TEXT for both: `'0'`, `'1'`, ...; `value` and `atom` are TEXT as `->>` returns them |
+
+`INSERT` and `UPDATE` require lossless conversion to an `INTEGER` column. They accept `'123.00'` and
+`'1.5e2'` and reject both `1.5` and `'1.5'`. To discard the fraction of a numeric value explicitly,
+use `CAST(1.5 AS INTEGER)`. The `GetInt64` and `ToInt64` accessors and `printf('%d', …)` still read
+a leading number from text.
 
 ## Expressions and functions
 
