@@ -577,27 +577,32 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         if (temporary.Triggers.Count != 0 && !ReferenceEquals(mergedShared, shared))
           RetireDroppedTriggers(shared);
-        var b = shared.ToBuilder();
-        foreach (var (name, t) in temporary.Tables)
-        {
-          b.Views.Remove(name);
-          b.Tables[name] = t;
-        }
-        foreach (var (name, i) in temporary.Indexes)
-          b.Indexes[name] = i;
-        foreach (var (name, v) in temporary.Views)
-        {
-          b.Tables.Remove(name);
-          b.Views[name] = v;
-        }
-        foreach (var (name, t) in temporary.Triggers)
-          b.Triggers[name] = t;
-        merged = b.Build(shared, temporary);
+        merged = WithTemporary(shared, temporary);
         mergedShared = shared;
         mergedTemporary = temporary;
       }
       return merged;
     }
+  }
+
+  internal static CatalogSnapshot WithTemporary(CatalogSnapshot shared, CatalogSnapshot temporary)
+  {
+    var b = shared.ToBuilder();
+    foreach (var (name, t) in temporary.Tables)
+    {
+      b.Views.Remove(name);
+      b.Tables[name] = t;
+    }
+    foreach (var (name, i) in temporary.Indexes)
+      b.Indexes[name] = i;
+    foreach (var (name, v) in temporary.Views)
+    {
+      b.Tables.Remove(name);
+      b.Views[name] = v;
+    }
+    foreach (var (name, t) in temporary.Triggers)
+      b.Triggers[name] = t;
+    return b.Build(shared, temporary);
   }
 
   // A DROP in this or another session can retire the main target of a
@@ -1864,9 +1869,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
       var mark = tx.UndoMark;
       try
       {
-        new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged) { Interruption = interruption, Session = this }.Execute(statement, command);
+        var renamed = new DdlExecutor(Database, tx, pendingCatalog, sql, pendingChanged)
+            { Interruption = interruption, Session = this }.Execute(statement, command);
         pendingSnapshot = pendingCatalog.Build();
         pendingCatalog = pendingSnapshot.ToBuilder();
+        temporary = renamed ?? temporary;
       }
       catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Rollback)
       {
@@ -1909,7 +1916,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
           var builder = Database.Catalog.ToBuilder();
           var changed = new List<TableDef>();
           deferredKeys = null;
-          new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement, command);
+          var renamed = new DdlExecutor(Database, tx, builder, sql, changed)
+              { Interruption = interruption, Session = this }.Execute(statement, command);
           var snapshot = builder.Build();
           CheckDeferredKeys(tx, snapshot);
           Database.SchemaLock.EnterWriteLock();
@@ -1917,7 +1925,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
           {
             committed = tx.TryCommit(Durable);
             if (committed)
+            {
               Database.Publish(snapshot, changed, tx.CommitTimestamp);
+              temporary = renamed ?? temporary;
+            }
           }
           finally
           {

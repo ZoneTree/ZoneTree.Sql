@@ -137,8 +137,11 @@ internal sealed class DdlExecutor
     savedRecord = (record.NextObjectId, record.NextStorageId);
   }
 
-  public void Execute(Statement statement, ZoneTreeSqlStatement command)
+  // A main-schema rename can also change this session's temporary views and triggers.
+  // Return their replacement snapshot for installation only if the DDL succeeds.
+  public CatalogSnapshot Execute(Statement statement, ZoneTreeSqlStatement command)
   {
+    CatalogSnapshot renamed = null;
     switch (statement)
     {
       case CreateTableStatement s:
@@ -155,6 +158,8 @@ internal sealed class DdlExecutor
         break;
       case AlterTableStatement s:
         Alter(s);
+        if (!temp && s.Action is AlterTableAction.RenameTable or AlterTableAction.RenameColumn)
+          renamed = RenameTemporaryDependencies(s);
         break;
       case CreateTriggerStatement s:
         CreateTrigger(s);
@@ -163,6 +168,7 @@ internal sealed class DdlExecutor
         throw ZoneTreeSqlException.Error($"unsupported DDL statement {statement.GetType().Name}");
     }
     SaveRecord();
+    return renamed;
   }
 
   // ───────────────────────────── CREATE TABLE ─────────────────────────────
@@ -1495,67 +1501,10 @@ internal sealed class DdlExecutor
     var snapshot = visible ?? catalog.Build();
     // TEMP binding uses the visible pre-ALTER objects. The catalog builder
     // already owns a copy of the table and all its columns.
-    var source = snapshot.FindTable(table.Name).Columns[column.Ordinal];
-    var views = new List<(ViewDef View, string Sql)>();
-    var bound = (Views: new List<string>(), Triggers: new List<string>());
-    foreach (var view in catalog.Views.Values.ToList())
-    {
-      if (!RenamedInView(view, source, old, newName, snapshot, out var sql))
-        continue;
-      bound.Views.Add(view.Name);
-      if (sql != null)
-        views.Add((view, sql));
-    }
-    var triggers = new List<(TriggerDef Trigger, string Sql)>();
-    foreach (var trigger in catalog.Triggers.Values.ToList())
-    {
-      var found = new List<ColumnExpr>();
-      if (!Binds(trigger, snapshot, Collector(source, old, found), out _))
-        continue;
-      bound.Triggers.Add(trigger.Name);
-      var sql = ColumnRenamer.Trigger(trigger.Sql, found, table.Name, old, newName);
-      if (sql != trigger.Sql)
-        triggers.Add((trigger, sql));
-    }
+    var source = snapshot.FindTable(table.Name);
+    var bound = RewriteDependencies(catalog, snapshot, source, source.Columns[column.Ordinal], newName);
     column.Name = newName;
-    foreach (var (view, sql) in views)
-    {
-      var statement = (CreateViewStatement)SqlParser.ParseOne(sql);
-      var renamed = new ViewDef { Name = view.Name, ObjectId = view.ObjectId, Temporary = view.Temporary, Columns = statement.Columns, Query = statement.Query, Sql = sql };
-      catalog.Views[view.Name] = renamed;
-      WriteView(renamed);
-    }
-    foreach (var (trigger, sql) in triggers)
-    {
-      var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
-      renamed.Temporary = trigger.Temporary;
-      renamed.TargetId = trigger.TargetId;
-      catalog.Triggers[trigger.Name] = renamed;
-      WriteTrigger(renamed);
-    }
-    // As in SQLite, a view or trigger that bound before must bind after: a reference
-    // through a derived table or another view is not rewritten, and fails the rename.
-    var after = visible == null ? catalog.Build() : null;
-    if (after != null)
-    {
-      foreach (var view in bound.Views)
-      {
-        var current = catalog.Views[view];
-        try
-        {
-          new Binder(after, current.Sql, null, false).Bind(new SelectStatement { Query = current.Query, Start = current.Query.Start, End = current.Query.End });
-        }
-        catch (ZoneTreeSqlException e)
-        {
-          throw ZoneTreeSqlException.Error($"error in view {view} after rename: {e.Message}");
-        }
-      }
-      foreach (var name in bound.Triggers)
-      {
-        if (!Binds(catalog.Triggers[name], after, null, out var message))
-          throw ZoneTreeSqlException.Error($"error in trigger {name} after rename: {message}");
-      }
-    }
+    ValidateDependencies(bound, AfterRename());
     table.Sql = ColumnRenamer.Table(table.Sql, true, table.Name, old, newName);
     foreach (var c in table.Columns)
     {
@@ -1626,40 +1575,7 @@ internal sealed class DdlExecutor
   {
     var old = original.Name;
     var snapshot = visible ?? catalog.Build();
-    var current = snapshot.FindTable(old);
-    var views = new List<(ViewDef View, string Sql)>();
-    var boundViews = new List<string>();
-    foreach (var view in catalog.Views.Values.ToList())
-    {
-      var refs = new Binder.TableReferences(current);
-      try
-      {
-        new Binder(snapshot, view.Sql, null, false) { Renaming = refs }
-            .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
-      }
-      catch (ZoneTreeSqlException)
-      {
-        continue;
-      }
-      boundViews.Add(view.Name);
-      var edits = TableEdits(refs, newName);
-      if (edits.Count > 0)
-        views.Add((view, ColumnRenamer.Apply(view.Sql, edits)));
-    }
-    var triggers = new List<(TriggerDef Trigger, string Sql)>();
-    var boundTriggers = new List<string>();
-    foreach (var trigger in catalog.Triggers.Values.ToList())
-    {
-      var refs = new Binder.TableReferences(current);
-      if (!Binds(trigger, snapshot, null, out _, refs))
-        continue;
-      boundTriggers.Add(trigger.Name);
-      var edits = TableEdits(refs, newName);
-      if (string.Equals(trigger.Table, old, StringComparison.OrdinalIgnoreCase))
-        edits.AddRange(ColumnRenamer.TableAfterOn(trigger.Sql, old, newName));
-      if (edits.Count > 0)
-        triggers.Add((trigger, ColumnRenamer.Apply(trigger.Sql, edits)));
-    }
+    var bound = RewriteDependencies(catalog, snapshot, snapshot.FindTable(old), null, newName);
     var table = Replace(original);
     catalog.Tables.Remove(old);
     table.Name = newName;
@@ -1692,40 +1608,130 @@ internal sealed class DdlExecutor
       copy.Sql = ColumnRenamer.ReferencedTable(copy.Sql, old, newName);
       WriteTable(copy);
     }
-    foreach (var (view, sql) in views)
+    ValidateDependencies(bound, AfterRename());
+  }
+
+  CatalogSnapshot AfterRename() => temp
+      ? ZoneTreeSqlSession.WithTemporary(visible.Main ?? visible, catalog.Build())
+      : catalog.Build();
+
+  CatalogSnapshot RenameTemporaryDependencies(AlterTableStatement statement)
+  {
+    var before = Session.Catalog;
+    var temporary = before.Temp;
+    if (temporary == null || temporary.Views.Count == 0 && temporary.Triggers.Count == 0)
+      return null;
+    var original = before.Main.FindTable(statement.Table.Name);
+    var column = statement.Action == AlterTableAction.RenameColumn ? original.FindColumn(statement.ColumnName) : null;
+    var builder = temporary.ToBuilder();
+    var bound = RewriteDependencies(builder, before, original, column, statement.NewName);
+    var result = builder.Build();
+    ValidateDependencies(bound, ZoneTreeSqlSession.WithTemporary(catalog.Build(), result));
+    return result;
+  }
+
+  // Bind all references against the old definitions before installing any edits.
+  (List<ViewDef> Views, List<TriggerDef> Triggers) RewriteDependencies(CatalogBuilder objects,
+      CatalogSnapshot before, TableDef table, ColumnDef column, string newName)
+  {
+    var views = new List<ViewDef>();
+    var triggers = new List<TriggerDef>();
+    foreach (var view in objects.Views.Values)
     {
-      var statement = (CreateViewStatement)SqlParser.ParseOne(sql);
-      var renamed = new ViewDef { Name = view.Name, ObjectId = view.ObjectId, Temporary = view.Temporary, Columns = statement.Columns, Query = statement.Query, Sql = sql };
-      catalog.Views[view.Name] = renamed;
-      WriteView(renamed);
+      string text;
+      if (column != null)
+      {
+        if (!RenamedInView(view, column, column.Name, newName, before, out text))
+          continue;
+      }
+      else
+      {
+        var refs = new Binder.TableReferences(table);
+        try
+        {
+          new Binder(before, view.Sql, null, false) { Renaming = refs }
+              .Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
+        }
+        catch (ZoneTreeSqlException)
+        {
+          continue;
+        }
+        text = refs.Nodes.Count == 0 ? null : ColumnRenamer.Apply(view.Sql, TableEdits(refs, newName));
+      }
+      if (text == null)
+        views.Add(view);
+      else
+      {
+        var statement = (CreateViewStatement)SqlParser.ParseOne(text);
+        views.Add(new ViewDef { Name = view.Name, ObjectId = view.ObjectId, Temporary = view.Temporary,
+            Columns = statement.Columns, Query = statement.Query, Sql = text });
+      }
     }
-    foreach (var (trigger, sql) in triggers)
+    foreach (var trigger in objects.Triggers.Values)
     {
-      var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, sql);
-      renamed.Temporary = trigger.Temporary;
-      renamed.TargetId = trigger.TargetId;
-      catalog.Triggers[trigger.Name] = renamed;
-      WriteTrigger(renamed);
+      var refs = new Binder.TableReferences(table);
+      var found = column == null ? null : new List<ColumnExpr>();
+      if (!Binds(trigger, before, column == null ? null : Collector(column, column.Name, found), out _, refs))
+        continue;
+      var onTarget = trigger.Temporary ? trigger.TargetId == table.ObjectId :
+          string.Equals(trigger.Table, table.Name, StringComparison.OrdinalIgnoreCase);
+      string text;
+      if (column != null)
+        text = ColumnRenamer.Trigger(trigger.Sql, found, onTarget, refs.Nodes, column.Name, newName);
+      else
+      {
+        var edits = TableEdits(refs, newName);
+        if (onTarget)
+          edits.AddRange(ColumnRenamer.TableAfterOn(trigger.Sql, table.Name, newName));
+        text = edits.Count == 0 ? trigger.Sql : ColumnRenamer.Apply(trigger.Sql, edits);
+      }
+      if (text == trigger.Sql)
+        triggers.Add(trigger);
+      else
+      {
+        var renamed = CatalogStore.TriggerFromSql(trigger.Name, trigger.ObjectId, text);
+        renamed.Temporary = trigger.Temporary;
+        renamed.TargetId = trigger.TargetId;
+        triggers.Add(renamed);
+      }
     }
-    if (visible != null)
-      return;
-    var after = catalog.Build();
-    foreach (var name in boundViews)
+    foreach (var view in views)
     {
-      var view = catalog.Views[name];
+      if (objects.Views[view.Name] == view)
+        continue;
+      objects.Views[view.Name] = view;
+      if (!view.Temporary)
+        WriteView(view);
+    }
+    foreach (var trigger in triggers)
+    {
+      if (objects.Triggers[trigger.Name] == trigger)
+        continue;
+      objects.Triggers[trigger.Name] = trigger;
+      if (!trigger.Temporary)
+        WriteTrigger(trigger);
+    }
+    return (views, triggers);
+  }
+
+  // A view or trigger that bound before the rename must still bind after it.
+  static void ValidateDependencies((List<ViewDef> Views, List<TriggerDef> Triggers) bound, CatalogSnapshot after)
+  {
+    foreach (var view in bound.Views)
+    {
       try
       {
         new Binder(after, view.Sql, null, false).Bind(new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End });
       }
       catch (ZoneTreeSqlException e)
       {
-        throw ZoneTreeSqlException.Error($"error in view {name} after rename: {e.Message}");
+        throw ZoneTreeSqlException.Error($"error in view {view.Name} after rename: {e.Message}");
       }
     }
-    foreach (var name in boundTriggers)
+    foreach (var trigger in bound.Triggers)
     {
-      if (!Binds(catalog.Triggers[name], after, null, out var message))
-        throw ZoneTreeSqlException.Error($"error in trigger {name} after rename: {message}");
+      if (!Binds(trigger, after, null, out var message))
+        throw ZoneTreeSqlException.Error($"error in trigger {trigger.Name} after rename: {message}");
     }
   }
 
@@ -1763,8 +1769,10 @@ internal sealed class DdlExecutor
       Binder.TableReferences refs = null)
   {
     message = null;
-    var target = snapshot.FindTable(trigger.Table);
-    var targetView = target == null ? snapshot.FindView(trigger.Table) : null;
+    var targetSchema = trigger.Temporary && trigger.TargetId < ZoneTreeSqlDatabase.TemporaryIdStart
+        ? snapshot.Main ?? snapshot : snapshot;
+    var target = targetSchema.FindTable(trigger.Table);
+    var targetView = target == null ? targetSchema.FindView(trigger.Table) : null;
     if (target == null && targetView == null)
       return false;
     Binder NewBinder()

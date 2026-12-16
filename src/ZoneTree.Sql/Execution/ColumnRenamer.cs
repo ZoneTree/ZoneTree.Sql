@@ -113,12 +113,13 @@ internal static class ColumnRenamer
   /// column lists naming the renamed table's column: UPDATE OF, INSERT INTO t (...), and
   /// UPDATE t SET targets.
   /// </summary>
-  public static string Trigger(string sql, IEnumerable<ColumnExpr> references, string table, string column, string newName)
+  public static string Trigger(string sql, IEnumerable<ColumnExpr> references, bool onTarget,
+      HashSet<SqlNode> tableReferences, string column, string newName)
   {
     var s = (CreateTriggerStatement)SqlParser.ParseOne(sql);
     var tokens = Lexer.Tokenize(sql);
     var edits = Renamed(references, newName).ToList();
-    if (s.UpdateColumns != null && Is(s.Table, table))
+    if (s.UpdateColumns != null && onTarget)
     {
       // UPDATE OF a, b ON t: the names after OF.
       var of = tokens.FindIndex(t => t.Keyword == Keyword.Of);
@@ -132,7 +133,7 @@ internal static class ColumnRenamer
     {
       switch (step)
       {
-        case InsertStatement insert when Is(insert.Table.Name, table):
+        case InsertStatement insert when Targets(insert.Table):
           if (insert.Columns != null)
           {
             var open = AfterParen(tokens, TokenAt(tokens, insert.Table.End), sql.Length);
@@ -143,12 +144,15 @@ internal static class ColumnRenamer
             if (upsert.Sets != null)
               RenameSets(upsert.Sets);
           break;
-        case UpdateStatement update when Is(update.Table.Name, table):
+        case UpdateStatement update when Targets(update.Table):
           RenameSets(update.Sets);
           break;
       }
     }
     return Apply(sql, edits);
+
+    // The trigger was reparsed, so compare positions of bound target names.
+    bool Targets(ObjectName name) => tableReferences.Any(n => n is ObjectName && n.Start == name.Start);
 
     void RenameSets(List<SetClause> sets)
     {

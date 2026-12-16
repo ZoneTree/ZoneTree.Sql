@@ -70,4 +70,37 @@ public sealed class RenameTableTests : SqlTestBase
          "ALTER TABLE t RENAME COLUMN x TO y; INSERT INTO src VALUES(2),(3),(3)");
     Assert.That(Query("SELECT y FROM t"), Is.EqualTo("3"));
   }
+
+  [Test]
+  public void TemporaryDependenciesFollowMainRenamesEvenWhenOldNamesAreReused()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TEMP VIEW v AS SELECT t.x,a.x AS y FROM t,t AS a; " +
+         "CREATE TEMP TRIGGER ti AFTER INSERT ON t BEGIN UPDATE t SET x=NEW.x+1; END; " +
+         "ALTER TABLE t RENAME TO \"new t\"; ALTER TABLE \"new t\" RENAME COLUMN x TO z; " +
+         "CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(41); INSERT INTO \"new t\" VALUES(6)");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("7|7"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("41"));
+    Assert.That(Query("SELECT tbl_name FROM temp.sqlite_schema WHERE name='ti'"), Is.EqualTo("new t"));
+  }
+
+  [Test]
+  public void RollbackRestoresTemporaryDefinitionsWithTheirMainTable()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(7); CREATE TEMP VIEW v AS SELECT x FROM t; " +
+         "BEGIN; ALTER TABLE t RENAME TO u; SAVEPOINT s; ALTER TABLE u RENAME COLUMN x TO y");
+    Assert.That(Query("SELECT y FROM v"), Is.EqualTo("7"));
+    Exec("ROLLBACK TO s");
+    Assert.That(Query("SELECT x FROM v"), Is.EqualTo("7"));
+    Exec("ROLLBACK; INSERT INTO t VALUES(8)");
+    Assert.That(Query("SELECT x FROM v ORDER BY x"), Is.EqualTo("7\n8"));
+  }
+
+  [Test]
+  public void TemporaryShadowAndQualifiedMainReferencesRenameIndependently()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1); CREATE TEMP TABLE t(x INTEGER); INSERT INTO t VALUES(2); " +
+         "CREATE TEMP VIEW v AS SELECT main.t.x AS a,temp.t.x AS b FROM main.t,temp.t; " +
+         "ALTER TABLE main.t RENAME COLUMN x TO y; ALTER TABLE main.t RENAME TO u");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("1|2"));
+  }
 }
