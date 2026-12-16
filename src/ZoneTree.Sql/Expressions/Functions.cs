@@ -441,8 +441,8 @@ internal static class Functions
     Register("sqlite_version", 0, 0, t => Make("sqlite_version", SqlType.Text, [], static (_, _) => SqlValue.Text("3.46.0")));
     Register("zonetree_sql_version", 0, 0, t => Make("zonetree_sql_version", SqlType.Text, [], static (_, _) => SqlValue.Text(EngineVersion)));
 
-    Register("printf", 1, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));
-    Register("format", 1, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => SqlValue.Text(Printf.Format(a)), propagatesNull: false));
+    Register("printf", 1, int.MaxValue, t => Make("printf", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
+    Register("format", 1, int.MaxValue, t => Make("format", SqlType.Text, Repeat(SqlType.Null, t.Length), static (a, _) => Printf.Format(a), propagatesNull: false));
 
     RegisterMath();
   }
@@ -733,11 +733,11 @@ internal static class Utf8
 /// </summary>
 internal static class Printf
 {
-  public static string Format(ReadOnlySpan<SqlValue> args)
+  public static SqlValue Format(ReadOnlySpan<SqlValue> args)
   {
     if (args.Length == 0 || args[0].IsNull)
-      return null;
-    var format = args[0].TextValue ?? args[0].ToString();
+      return SqlValue.NullOf(SqlType.Text);
+    var format = args[0].ToString();
     var sb = new StringBuilder();
     var next = 1;
     var i = 0;
@@ -751,6 +751,8 @@ internal static class Printf
       }
       if (i >= format.Length)
         break;
+      var alternate = false;
+      var group = false;
       var leftAlign = false;
       var plus = false;
       var zero = false;
@@ -759,6 +761,12 @@ internal static class Printf
       {
         switch (format[i])
         {
+          case '#':
+            alternate = true;
+            break;
+          case ',':
+            group = true;
+            break;
           case '-':
             leftAlign = true;
             break;
@@ -774,17 +782,20 @@ internal static class Printf
         }
         ++i;
       }
-      var width = 0;
-      while (i < format.Length && char.IsAsciiDigit(format[i]))
-        width = width * 10 + (format[i++] - '0');
+      var width = ReadSize(format, ref i, args, ref next);
+      if (width < 0)
+      {
+        width = -width;
+        leftAlign = true;
+      }
       var precision = -1;
       if (i < format.Length && format[i] == '.')
       {
         ++i;
-        precision = 0;
-        while (i < format.Length && char.IsAsciiDigit(format[i]))
-          precision = precision * 10 + (format[i++] - '0');
+        precision = Math.Abs(ReadSize(format, ref i, args, ref next));
       }
+      if (width > Storage.Overflow.MaxLength - sb.Length)
+        throw Storage.Overflow.TooBig();
       while (i < format.Length && format[i] == 'l')
         ++i;
       if (i >= format.Length)
@@ -801,18 +812,13 @@ internal static class Printf
       {
         case 'd':
         case 'i':
-          {
-            var v = arg.IsNull ? 0 : ToInteger(arg);
-            text = v.ToString(CultureInfo.InvariantCulture);
-            if (plus && v >= 0)
-              text = "+" + text;
-            else if (space && v >= 0)
-              text = " " + text;
-            break;
-          }
         case 'u':
-          text = ((ulong)(arg.IsNull ? 0 : ToInteger(arg))).ToString(CultureInfo.InvariantCulture);
-          break;
+        case 'x':
+        case 'X':
+        case 'o':
+          AppendInteger(sb, arg.IsNull ? 0 : ToInteger(arg), conversion, width, precision,
+              leftAlign, zero, plus, space, alternate, group);
+          continue;
         case 'f':
         case 'F':
           text = (arg.IsNull ? 0 : ToReal(arg)).ToString("F" + (precision < 0 ? 6 : precision), CultureInfo.InvariantCulture);
@@ -826,15 +832,6 @@ internal static class Printf
         case 'g':
         case 'G':
           text = (arg.IsNull ? 0 : ToReal(arg)).ToString("G" + (precision < 0 ? 6 : Math.Max(precision, 1)), CultureInfo.InvariantCulture);
-          break;
-        case 'x':
-          text = (arg.IsNull ? 0 : ToInteger(arg)).ToString("x", CultureInfo.InvariantCulture);
-          break;
-        case 'X':
-          text = (arg.IsNull ? 0 : ToInteger(arg)).ToString("X", CultureInfo.InvariantCulture);
-          break;
-        case 'o':
-          text = Convert.ToString(arg.IsNull ? 0 : ToInteger(arg), 8);
           break;
         case 'c':
           {
@@ -863,7 +860,7 @@ internal static class Printf
       {
         if (leftAlign)
           text = text.PadRight(width);
-        else if (zero && conversion is 'd' or 'i' or 'f' or 'F' or 'e' or 'E' or 'g' or 'G' or 'x' or 'X' or 'u' or 'o')
+        else if (zero && conversion is 'f' or 'F' or 'e' or 'E' or 'g' or 'G')
         {
           var negative = text.StartsWith('-') || text.StartsWith('+');
           text = negative ? text[0] + text[1..].PadLeft(width - 1, '0') : text.PadLeft(width, '0');
@@ -873,7 +870,84 @@ internal static class Printf
       }
       sb.Append(text);
     }
-    return sb.ToString();
+    return SqlValue.Text(sb.ToString());
+  }
+
+  static int ReadSize(string format, ref int i, ReadOnlySpan<SqlValue> args, ref int next)
+  {
+    long value = 0;
+    if (i < format.Length && format[i] == '*')
+    {
+      ++i;
+      if (next < args.Length)
+      {
+        var arg = args[next++];
+        value = arg.IsNull ? 0 : ToInteger(arg);
+      }
+    }
+    else
+    {
+      while (i < format.Length && char.IsAsciiDigit(format[i]))
+      {
+        value = value * 10 + (format[i++] - '0');
+        if (value > Storage.Overflow.MaxLength)
+          throw Storage.Overflow.TooBig();
+      }
+    }
+    if (value is < -Storage.Overflow.MaxLength or > Storage.Overflow.MaxLength)
+      throw Storage.Overflow.TooBig();
+    return (int)value;
+  }
+
+  static void AppendInteger(StringBuilder sb, long value, char conversion, int width, int precision,
+      bool left, bool zero, bool plus, bool space, bool alternate, bool group)
+  {
+    var signed = conversion is 'd' or 'i';
+    var negative = signed && value < 0;
+    var sign = !signed ? "" : negative ? "-" : plus ? "+" : space ? " " : "";
+    var prefix = !alternate || value == 0 ? "" : conversion switch
+    {
+      'x' => "0x", 'X' => "0X", 'o' => "0", _ => "",
+    };
+    var number = negative ? unchecked((ulong)-value) : unchecked((ulong)value);
+    Span<char> digits = stackalloc char[22]; // 64 bits in base eight
+    if (conversion == 'o')
+    {
+      var start = digits.Length;
+      do
+      {
+        digits[--start] = (char)('0' + (number & 7));
+        number >>= 3;
+      } while (number != 0);
+      digits = digits[start..];
+    }
+    else
+    {
+      number.TryFormat(digits, out var length, conversion switch { 'x' => "x", 'X' => "X", _ => "D" }, CultureInfo.InvariantCulture);
+      digits = digits[..length];
+    }
+    var count = Math.Max(precision, digits.Length);
+    if (zero)
+      count = Math.Max(count, width - sign.Length);
+    var commas = group && conversion is 'd' or 'i' or 'u' ? (count - 1) / 3 : 0;
+    var total = count + sign.Length + prefix.Length + commas;
+    if (total > Storage.Overflow.MaxLength - sb.Length)
+      throw Storage.Overflow.TooBig();
+    var pad = Math.Max(width - total, 0);
+    if (!left)
+      sb.Append(' ', pad);
+    sb.Append(sign).Append(prefix);
+    if (commas == 0)
+      sb.Append('0', count - digits.Length).Append(digits);
+    else
+      for (var remaining = count; remaining > 0; --remaining)
+      {
+        if (remaining < count && remaining % 3 == 0)
+          sb.Append(',');
+        sb.Append(remaining > digits.Length ? '0' : digits[^remaining]);
+      }
+    if (left)
+      sb.Append(' ', pad);
   }
 
   static long ToInteger(in SqlValue v) => v.Type switch
