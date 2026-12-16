@@ -1447,9 +1447,20 @@ internal sealed partial class Planner
     // A covering entry already holds the indexed value. Other paths must
     // fetch the actual inputs, including any out-of-row text or blobs.
     var covering = best.Index != null && !best.IsPoint && !emitRowRefs && Covers(table, best.Index, flags);
-    var virtuals = covering ? null : VirtualColumns.ForRead(table, catalog, flags);
-    var inputs = virtuals?.Inputs ?? flags;
-    if (virtuals != null)
+    VirtualColumns before = null, after = null;
+    if (!covering && table.HasVirtualColumns)
+    {
+      if (residual == null)
+        after = VirtualColumns.ForRead(table, catalog, flags);
+      else
+      {
+        var read = new HashSet<int>();
+        ColumnsWithOuter(residual, read);
+        after = VirtualColumns.ForFilteredScan(table, catalog, flags, read, out before);
+      }
+    }
+    var inputs = after?.Inputs ?? before?.Inputs ?? flags;
+    if (after != null || before != null)
       references = null;
     Operator op;
     if (best.Index == null)
@@ -1465,21 +1476,16 @@ internal sealed partial class Planner
     {
       op = new IndexScanOp(table, best.Index, seek, best.ProvidesOrder && best.Reverse, inputs, covering, emitRowRefs, references);
     }
-    if (virtuals != null)
+    if (before != null)
+      op = new VirtualColumnOp(op, before, flags);
+    if (after != null)
     {
-      // A predicate on base fields can reject rows before computing their
-      // virtual results. Include the outer references of correlated subqueries.
       if (residual != null)
       {
-        var read = new HashSet<int>();
-        ColumnsWithOuter(residual, read);
-        if (!read.Any(i => i < table.ColumnCount && table.Columns[i].IsVirtual))
-        {
-          op = Filter(op, residual);
-          residual = null;
-        }
+        op = Filter(op, residual);
+        residual = null;
       }
-      op = new VirtualColumnOp(op, virtuals, flags);
+      op = new VirtualColumnOp(op, after, flags);
     }
     if (best.ProvidesOrder || (order != null && order.Count == 0))
       return new OrderedAccess(op);
@@ -2173,7 +2179,8 @@ internal sealed partial class Planner
   // Bind in dependency order. A read stops at stored columns. A write also
   // follows dependencies of stored expressions and tracks moving index keys.
   internal static BoundGenerated[] BindGenerated(CatalogSnapshot catalog, TableDef table,
-      HashSet<int> updated = null, bool[] required = null, bool reading = false, ColumnDef added = null)
+      HashSet<int> updated = null, bool[] required = null, bool reading = false, ColumnDef added = null,
+      bool[] available = null)
   {
     var binder = new Binder(catalog, table.Sql, null, false);
     var ordered = new List<BoundGenerated>();
@@ -2209,7 +2216,7 @@ internal sealed partial class Planner
     void Bind(ColumnDef column)
     {
       var i = column.Ordinal;
-      if (column.Generated == null || state[i] == bound)
+      if (column.Generated == null || state[i] == bound || available?[i] == true)
         return;
       if (column.GeneratedStored && (reading || added != null && column != added))
         return;

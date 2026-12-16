@@ -156,6 +156,24 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void VirtualFiltersRunBeforeProjectionAndAssignmentValues()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; });
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,y INTEGER AS(observe(x)),valid BOOLEAN AS(y>-10),
+                       magnitude INTEGER AS(abs(y)),w INTEGER AS(magnitude+1));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL),(4,-4);
+        """);
+    Assert.That(Query("SELECT w FROM t WHERE valid ORDER BY id"), Is.EqualTo("6\n5"));
+    Assert.That(calls, Is.EqualTo(4));
+    Assert.That(Query("SELECT id,y FROM t WHERE (SELECT valid) ORDER BY id"), Is.EqualTo("2|-5\n4|-4"));
+    Assert.That(Query("UPDATE t SET x=magnitude WHERE valid RETURNING x"), Is.EqualTo("5\n4"));
+    Assert.That(Query("SELECT x FROM t ORDER BY id"), Is.EqualTo("-9223372036854775808\n5\nNULL\n4"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT w FROM t WHERE NOT valid"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""

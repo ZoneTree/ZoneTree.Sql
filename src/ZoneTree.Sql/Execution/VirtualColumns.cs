@@ -74,6 +74,37 @@ internal sealed class VirtualColumns
     return null;
   }
 
+  // A virtual predicate must not force unrelated projection or SET values
+  // on rows that it rejects. Carry shared dependencies through the filter.
+  public static VirtualColumns ForFilteredScan(TableDef table, CatalogSnapshot catalog, bool[] needed,
+      HashSet<int> predicate, out VirtualColumns before)
+  {
+    before = null;
+    bool[] available = null;
+    foreach (var i in predicate)
+      if ((uint)i < (uint)table.ColumnCount && table.Columns[i].IsVirtual)
+        (available ??= new bool[needed.Length])[i] = true;
+    if (available == null)
+      return ForRead(table, catalog, needed);
+
+    before = new VirtualColumns(table, catalog, available);
+    foreach (var (column, _) in before.expressions)
+      available[column.Ordinal] = true;
+    foreach (var column in table.Columns)
+    {
+      if (!column.IsVirtual || !needed[column.Ordinal] || available[column.Ordinal])
+        continue;
+      var after = new VirtualColumns(table, catalog, needed, available);
+      for (var i = 0; i < after.Inputs.Length; ++i)
+        after.Inputs[i] |= before.Inputs[i];
+      return after;
+    }
+    // All requested virtual values were dependencies of the predicate.
+    for (var i = 0; i < before.Inputs.Length; ++i)
+      before.Inputs[i] |= needed[i] && !available[i];
+    return null;
+  }
+
   // A write already computes the virtuals needed for constraints and indexes.
   // Only bind additional values when the expression that reads them will run.
   public static VirtualColumns Additional(TableDef table, CatalogSnapshot catalog, HashSet<int> read,
@@ -89,14 +120,18 @@ internal sealed class VirtualColumns
     return extra == null ? null : new VirtualColumns(table, catalog, extra);
   }
 
-  VirtualColumns(TableDef table, CatalogSnapshot catalog, bool[] needed)
+  VirtualColumns(TableDef table, CatalogSnapshot catalog, bool[] needed, bool[] available = null)
   {
     Inputs = new bool[table.ColumnCount + (table.IsRowidTable ? 1 : 0)];
     if (needed == null)
       Array.Fill(Inputs, true);
     else
       Array.Copy(needed, Inputs, Math.Min(needed.Length, Inputs.Length));
-    var bound = Planner.BindGenerated(catalog, table, required: Inputs, reading: true);
+    if (available != null)
+      for (var i = 0; i < Inputs.Length; ++i)
+        if (available[i])
+          Inputs[i] = false;
+    var bound = Planner.BindGenerated(catalog, table, required: Inputs, reading: true, available: available);
     foreach (var (ordinal, _) in bound)
       Inputs[ordinal] = false;
     expressions = ExpressionCompiler.CompileGenerated(table, bound);
