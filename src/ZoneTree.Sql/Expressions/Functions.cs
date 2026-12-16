@@ -363,7 +363,8 @@ internal static class Functions
     Register("quote", 1, 1, _ => Make("quote", SqlType.Text, [SqlType.Null], static (a, _) =>
         SqlValue.Text(Quote(a[0])), propagatesNull: false));
     Register("unistr_quote", 1, 1, _ => Make("unistr_quote", SqlType.Text, [SqlType.Null], static (a, _) =>
-        SqlValue.Text(a[0] is { Type: SqlType.Text, IsNull: false } ? UnicodeLiterals.Quote(a[0].TextValue) : Quote(a[0])),
+        a[0] is { Type: SqlType.Text, IsNull: false } && UnicodeLiterals.NeedsEscapes(a[0].Span)
+            ? SqlValue.Text(UnicodeLiterals.Quote(a[0].Span)) : SqlValue.Text(Quote(a[0])),
         propagatesNull: false));
 
     Register("round", 1, 2, t =>
@@ -905,7 +906,7 @@ internal static class Printf
           AppendCharacter(sb, arg, width, precision, leftAlign);
           break;
         default:
-          AppendText(sb, arg, conversion, width, precision, leftAlign, bang);
+          AppendText(sb, arg, conversion, width, precision, leftAlign, bang, alternate);
           break;
       }
     }
@@ -930,7 +931,7 @@ internal static class Printf
       sb.Append(' ', padding);
   }
 
-  static void AppendText(Output sb, in SqlValue arg, char conversion, int width, int precision, bool left, bool bang)
+  static void AppendText(Output sb, in SqlValue arg, char conversion, int width, int precision, bool left, bool bang, bool alternate)
   {
     var text = arg.IsNull ? conversion switch
     {
@@ -942,12 +943,24 @@ internal static class Printf
       text = text[..(bang ? Utf8.ByteOffset(text, precision) : precision)];
     var quote = conversion == 'Q' && !arg.IsNull;
     var escape = conversion switch { 'q' or 'Q' => (byte)'\'', 'w' => (byte)'"', _ => (byte)0 };
-    var extra = (quote ? 2 : 0) + (escape == 0 ? 0 : text.Count(escape));
+    var unicode = alternate && (conversion == 'q' || quote && UnicodeLiterals.NeedsEscapes(text));
+    var extra = unicode ? UnicodeLiterals.EscapedLength(text, quote) - text.Length :
+        (quote ? 2 : 0) + (escape == 0 ? 0 : text.Count(escape));
     if (extra > Storage.Overflow.MaxLength - sb.Length - text.Length)
       throw Storage.Overflow.TooBig();
     var padding = Math.Max(0, width - extra - (bang && width > 0 ? Utf8.CharCount(text) : text.Length));
     if (!left)
       sb.Append(' ', padding);
+    if (unicode)
+      UnicodeLiterals.Escape(text, sb.Extend(text.Length + extra), quote);
+    else
+      AppendQuoted(sb, text, quote, escape);
+    if (left)
+      sb.Append(' ', padding);
+  }
+
+  static void AppendQuoted(Output sb, ReadOnlySpan<byte> text, bool quote, byte escape)
+  {
     if (quote)
       sb.Append('\'');
     if (escape != 0)
@@ -963,8 +976,6 @@ internal static class Printf
     text.CopyTo(sb.Extend(text.Length));
     if (quote)
       sb.Append('\'');
-    if (left)
-      sb.Append(' ', padding);
   }
 
   static int ReadSize(ReadOnlySpan<byte> format, ref int i, ReadOnlySpan<SqlValue> args, ref int next)

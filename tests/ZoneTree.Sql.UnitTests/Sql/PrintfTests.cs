@@ -53,4 +53,15 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("'ä''':a\"\":(NULL):(NULL):NU"));
     Assert.That(Query("SELECT hex(printf('%s/%z',x'610062', x'6263'))"), Is.EqualTo("612F6263"));
   }
+
+  [Test]
+  public void AlternateQuotingEscapesControlsAfterApplyingPrecision()
+  {
+    const string input = "ä\n\\'x";
+    var quoted = (string)Session.ExecuteScalar("SELECT printf('%#Q', ?)", input);
+    Assert.That(quoted, Is.EqualTo(@"unistr('ä\u000a\\''x')"));
+    Assert.That(Session.ExecuteScalar("SELECT " + quoted), Is.EqualTo(input));
+    Assert.That(Query(@"SELECT printf('%#q:%#Q:%#q',?1,'a\b','a\b'),format('%#!.1Q:%#8q',?1,char(10))", input),
+        Is.EqualTo(@"ä\u000a\\''x:'a\b':a\\b|'ä':  \u000a"));
+  }
 }

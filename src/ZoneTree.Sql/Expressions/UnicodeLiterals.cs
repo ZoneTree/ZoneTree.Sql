@@ -63,24 +63,50 @@ internal static class UnicodeLiterals
 
   static ZoneTreeSqlException Invalid() => ZoneTreeSqlException.Error("invalid Unicode escape");
 
-  public static string Quote(string text)
-  {
-    if (!text.AsSpan().ContainsAnyInRange('\0', '\u001f'))
-      return "'" + text.Replace("'", "''") + "'";
+  // The dump function includes NUL. printf applies its own field precision
+  // and NUL termination before asking for the same control escapes.
+  public static bool NeedsEscapes(ReadOnlySpan<byte> text) => text.ContainsAnyInRange((byte)0, (byte)31);
 
-    // Include NUL so our own dumps, too, preserve the complete value.
-    var result = new StringBuilder("unistr('");
-    foreach (var c in text)
+  public static byte[] Quote(ReadOnlySpan<byte> text)
+  {
+    var bytes = new byte[EscapedLength(text, wrap: true)];
+    Escape(text, bytes, wrap: true);
+    return bytes;
+  }
+
+  public static int EscapedLength(ReadOnlySpan<byte> text, bool wrap)
+  {
+    long length = text.Length + (wrap ? 10 : 0);
+    foreach (var b in text)
+      length += b < ' ' ? 5 : b is (byte)'\\' or (byte)'\'' ? 1 : 0;
+    return length > Storage.Overflow.MaxLength ? throw Storage.Overflow.TooBig() : (int)length;
+  }
+
+  public static void Escape(ReadOnlySpan<byte> text, Span<byte> output, bool wrap)
+  {
+    if (wrap)
     {
-      if (c < ' ')
-        result.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+      "unistr('"u8.CopyTo(output);
+      output = output[8..];
+    }
+    var i = 0;
+    foreach (var b in text)
+    {
+      if (b < ' ')
+      {
+        "\\u00"u8.CopyTo(output[i..]);
+        i += 4;
+        output[i++] = (byte)('0' + (b >> 4));
+        output[i++] = "0123456789abcdef"u8[b & 15];
+      }
       else
       {
-        if (c is '\\' or '\'')
-          result.Append(c);
-        result.Append(c);
+        if (b is (byte)'\\' or (byte)'\'')
+          output[i++] = b;
+        output[i++] = b;
       }
     }
-    return result.Append("')").ToString();
+    if (wrap)
+      "')"u8.CopyTo(output[i..]);
   }
 }
