@@ -1151,6 +1151,15 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// </summary>
   public void BeginTransaction() => Begin(new BeginStatement());
 
+  // A discarded attempt can change the next attempt's SQL inputs, even
+  // the target of an UPDATE using last_insert_rowid(). Ordinary rollback
+  // leaves the counters intact and turns off deferred foreign key checks.
+  (long Changes, long TotalChanges, long LastInsertRowid, bool DeferForeignKeys) RetryState
+  {
+    get => (Changes, TotalChanges, LastInsertRowid, DeferForeignKeys);
+    set => (Changes, TotalChanges, LastInsertRowid, DeferForeignKeys) = value;
+  }
+
   /// <summary>
   /// Runs a body in a transaction and commits it. On a conflict (<see cref="ZoneTreeSqlErrorCode.Busy"/>,
   /// from a statement or from the commit) the transaction rolls back and the whole body runs
@@ -1162,6 +1171,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   public T Execute<T>(Func<ZoneTreeSqlSession, T> body, int maxAttempts = 10)
   {
     CheckExecute<T>(body, maxAttempts);
+    var before = RetryState;
     for (var attempt = 1; ; ++attempt)
     {
       BeginTransaction();
@@ -1175,6 +1185,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         if (InTransaction)
           Rollback();
+        RetryState = before;
         if (attempt >= 2)
           Thread.Sleep(Random.Shared.Next(0, Math.Min(attempt * 2, 20)));
       }
@@ -1315,6 +1326,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   async ValueTask<T> RunTransactionAsync<T>(Func<ZoneTreeSqlSession, T> body, Func<ZoneTreeSqlSession, ValueTask<T>> asynchronousBody,
       int maxAttempts)
   {
+    var before = RetryState;
     for (var attempt = 1; ; ++attempt)
     {
       try
@@ -1328,6 +1340,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       {
         if (InTransaction)
           Rollback();
+        RetryState = before;
         if (attempt >= 2)
           await Task.Delay(Random.Shared.Next(0, Math.Min(attempt * 2, 20))).ConfigureAwait(false);
       }

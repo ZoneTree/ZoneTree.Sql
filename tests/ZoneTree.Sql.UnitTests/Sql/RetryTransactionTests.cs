@@ -4,6 +4,39 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class RetryTransactionTests
 {
   [Test]
+  public async Task RetryTargetsTheOriginalLastInsertAndKeepsItsChangeCounts([Values] bool useAsync)
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    using var other = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE jobs(id INTEGER PRIMARY KEY, changed INTEGER, total INTEGER);
+        CREATE TABLE audit(id INTEGER PRIMARY KEY);
+        INSERT INTO jobs(id) VALUES(3),(1),(2);
+        """);
+    s.DeferForeignKeys = true;
+    var attempts = 0;
+    bool Body(ZoneTreeSqlSession tx)
+    {
+      tx.Execute("UPDATE jobs SET changed=changes(), total=total_changes() WHERE id=last_insert_rowid()");
+      tx.Execute("INSERT INTO audit VALUES(1)");
+      if (++attempts == 1)
+        other.Execute("UPDATE jobs SET changed=1 WHERE id=3");
+      tx.Execute("UPDATE jobs SET changed=0 WHERE id=3");
+      return tx.DeferForeignKeys;
+    }
+
+    var deferred = useAsync ? await s.ExecuteAsync(Body) : s.Execute(Body);
+    Assert.That(attempts, Is.EqualTo(2));
+    Assert.That(s.ExecuteScalar("SELECT id FROM jobs WHERE total IS NOT NULL"), Is.EqualTo(2));
+    Assert.That(s.ExecuteScalar("SELECT changed FROM jobs WHERE id=2"), Is.EqualTo(3));
+    Assert.That(s.ExecuteScalar("SELECT total FROM jobs WHERE id=2"), Is.EqualTo(3));
+    Assert.That(s.TotalChanges, Is.EqualTo(6));
+    Assert.That(deferred, Is.True);
+    Assert.That(s.DeferForeignKeys, Is.False);
+  }
+
+  [Test]
   public void ConcurrentTransfersAllCommit()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();
