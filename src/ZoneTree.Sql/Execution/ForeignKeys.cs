@@ -91,13 +91,19 @@ internal sealed class ForeignKeyEnforcer
         var type = Parent.Columns[ordinal].Type;
         if (value.Type == type)
           keyRow[ordinal] = value;
-        else if (checking || Expressions.Comparison.CanLoseEquality(value.Type, type))
+        else if (checking || value.Type != SqlType.Text && Expressions.Comparison.CanLoseEquality(value.Type, type))
         {
           if (!Expressions.Comparison.TryEqualityKey(value, type, out keyRow[ordinal]))
             return false;
         }
         else
+        {
+          // Writes reject malformed text immediately. A valid spelling of
+          // NaN converts to NULL, which cannot match a parent key.
           keyRow[ordinal] = Expressions.Conversions.ConvertImplicit(value, type);
+          if (keyRow[ordinal].IsNull)
+            return false;
+        }
       }
       if (index == null && Parent.IsRowidTable)
         keyRow[codec.RowidSlot] = keyRow[Parent.RowidColumn];

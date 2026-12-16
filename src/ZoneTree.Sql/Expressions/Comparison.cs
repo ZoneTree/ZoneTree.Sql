@@ -67,7 +67,7 @@ internal static class Comparison
 
   // These assignments can succeed while changing the result of equality.
   public static bool CanLoseEquality(SqlType source, SqlType target) =>
-      source == SqlType.Integer && target == SqlType.Real ||
+      source is SqlType.Integer or SqlType.Text && target == SqlType.Real ||
       source == SqlType.Timestamp && target == SqlType.Date ||
       source == SqlType.Real && target == SqlType.Decimal;
 
@@ -83,7 +83,8 @@ internal static class Comparison
     {
       SqlType.Date => value.Int64 % TimeSpan.TicksPerDay == 0,
       SqlType.Decimal => (double)key.DecimalValue == value.Double,
-      _ => IntegerReal(value.Int64, key.Double) == 0,
+      SqlType.Real when value.Type == SqlType.Integer => IntegerReal(value.Int64, key.Double) == 0,
+      _ => !key.IsNull, // A non-null TEXT spelling of NaN becomes SQL NULL.
     };
   }
 

@@ -9,6 +9,38 @@ public sealed class MixedForeignKeyTests(string storage) : SqlTestBase(storage)
       "CREATE TABLE c(pid TEXT REFERENCES p(id) ";
 
   [Test]
+  public void ConvertingTextToNullCannotExemptAChildKey()
+  {
+    Exec("""
+        CREATE TABLE p(k REAL PRIMARY KEY);
+        INSERT INTO p VALUES(1);
+        CREATE TABLE c(k TEXT REFERENCES p);
+        INSERT INTO c VALUES(NULL),('01');
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES('NaN')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("BEGIN; PRAGMA defer_foreign_keys=ON");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES('bad')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Exec("UPDATE c SET k='NaN' WHERE k IS NOT NULL");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo("c|2|p|0"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("UPDATE c SET k='1.0' WHERE k='NaN'; COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void ConvertedNullCannotMatchANullSelfReference()
+  {
+    Exec("CREATE TABLE t(k REAL UNIQUE, parent TEXT REFERENCES t(k))");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(NULL,'NaN')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("INSERT INTO t VALUES(NULL,NULL),(1,'01')");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
   public void IntegerChildMustEqualTheRealParentWithoutRounding()
   {
     Exec("""
