@@ -44,10 +44,11 @@ internal sealed class ExecContext
     set => statementTime = value;
   }
 
-  /// <summary>Starts a new execution: a new id, and 'now' to be read again.</summary>
-  public void NewExecution(long id)
+  /// <summary>Each transaction attempt needs its own subquery and materialized CTE results.</summary>
+  public void NewExecution(Transaction transaction)
   {
-    ExecutionId = id;
+    Transaction = transaction;
+    ExecutionId = Database.NextExecutionId();
     statementTime = default;
   }
 

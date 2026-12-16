@@ -285,8 +285,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
   {
     if (deferredKeys == null || deferredKeys.Count == 0)
       return;
-    var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
-    context.NewExecution(Database.NextExecutionId());
+    var context = new ExecContext { Database = Database, Session = this };
+    context.NewExecution(tx);
     CheckKeys(context, deferredKeys, mainSchema, tempSchema);
     deferredKeys = null;
   }

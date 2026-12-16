@@ -932,7 +932,6 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     var values = ConvertParameters(bound.ParameterTypes);
     context ??= new ExecContext { Database = session.Database, Session = session, Lists = lists };
-    context.NewExecution(session.Database.NextExecutionId());
     context.Parameters = values;
     context.Interruption = interruption;
     context.Profiling = analyzing;
@@ -1434,7 +1433,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         ownTransaction = session.AcquireReadTransaction();
         tx = ownTransaction;
       }
-      ctx.Transaction = tx;
+      ctx.NewExecution(tx);
       if (!SchemaCurrent(tx))
       {
         EndOwnTransaction();
@@ -1549,7 +1548,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   {
     // Each attempt of an autocommit statement's conflict retries: an interrupt or the timeout stops them.
     ctx.CheckCancellation();
-    ctx.Transaction = tx;
+    ctx.NewExecution(tx);
     if (!SchemaCurrent(tx))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
     var result = new DmlResult();
