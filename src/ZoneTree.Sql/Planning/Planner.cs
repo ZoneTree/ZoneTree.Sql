@@ -84,7 +84,7 @@ internal sealed class InsertPlan : ExecutablePlan
   public bool[] Targeted { get; init; }
 
   /// <summary>The generated columns, in the order they are computed.</summary>
-  public (int Ordinal, VExpr Value)[] Generated { get; init; }
+  public (ColumnDef Column, VExpr Value)[] Generated { get; init; }
 
   /// <summary>Replaces just the constants of a plain INSERT whose plan the previous statement released.</summary>
   public void BindRow(List<Expr> row)
@@ -140,7 +140,7 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   public ReturningPlan Returning { get; init; }
 
-  public (int Ordinal, VExpr Value)[] Generated { get; init; }
+  public (ColumnDef Column, VExpr Value)[] Generated { get; init; }
 
   public bool RefreshSets { get; init; }
 }
@@ -2139,39 +2139,59 @@ internal sealed partial class Planner
   /// The generated columns of a table, compiled over the table row, ordered so a column
   /// is computed after the generated columns it reads.
   /// </summary>
-  internal (int Ordinal, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool[] required = null)
+  internal (ColumnDef Column, VExpr Value)[] CompileGenerated(TableDef table, HashSet<int> updated = null, bool[] required = null)
   {
     if (!Array.Exists(table.Columns, static c => c.Generated != null))
       return [];
     var ordered = BindGenerated(catalog, table, updated, required);
-    var result = new (int, VExpr)[ordered.Length];
-    for (var i = 0; i < ordered.Length; ++i)
-      result[i] = (ordered[i].Ordinal, Compile(ordered[i].Value));
-    return result;
+    return ExpressionCompiler.CompileGenerated(table, ordered);
   }
 
   // Bind in dependency order. A read stops at stored columns. A write also
   // follows dependencies of stored expressions and tracks moving index keys.
-  internal static (int Ordinal, BoundExpr Value)[] BindGenerated(CatalogSnapshot catalog, TableDef table,
+  internal static BoundGenerated[] BindGenerated(CatalogSnapshot catalog, TableDef table,
       HashSet<int> updated = null, bool[] required = null, bool reading = false)
   {
     var binder = new Binder(catalog, table.Sql, null, false);
-    var ordered = new List<(int, BoundExpr)>();
+    var ordered = new List<BoundGenerated>();
+    const byte visiting = 1, bound = 2, eager = 3;
     var state = new byte[table.ColumnCount];
     foreach (var column in table.Columns)
       if (required == null || required[column.Ordinal])
         Bind(column);
+    // Validate the entire graph, then walk it backwards from the outputs.
+    // A dependency used only inside a branch must wait for the selected rows.
+    if (required != null && ordered.Count > 1)
+      for (var i = ordered.Count - 1; i >= 0; --i)
+      {
+        var item = ordered[i];
+        if (required[item.Ordinal] || state[item.Ordinal] == eager || table.Columns[item.Ordinal].GeneratedStored)
+          RequireInputs(item.Value);
+        else
+          ordered[i] = item with { Deferred = true };
+      }
     return [.. ordered];
+
+    void RequireInputs(BoundExpr expression)
+    {
+      SqlDepth.EnsureStack();
+      if (expression is BoundCase or BoundFunction { Function: { Registered: false, Name: "iif" or "ifnull" or "coalesce" } })
+        return;
+      if (expression is BoundColumn c && c.Index < state.Length)
+        state[c.Index] = eager;
+      foreach (var child in expression.Children)
+        RequireInputs(child);
+    }
 
     void Bind(ColumnDef column)
     {
       var i = column.Ordinal;
-      if (column.Generated == null || reading && column.GeneratedStored || state[i] == 2)
+      if (column.Generated == null || reading && column.GeneratedStored || state[i] == bound)
         return;
       SqlDepth.EnsureStack();
-      if (state[i] == 1)
+      if (state[i] == visiting)
         throw ZoneTreeSqlException.Error($"generated column loop on \"{column.Name}\"");
-      state[i] = 1;
+      state[i] = visiting;
       var value = binder.BindOverTable(column.Generated, table);
       if (BoundExprs.Any(value, static e => e is BoundFunction { Function.Deterministic: false }))
         throw ZoneTreeSqlException.Error("non-deterministic functions prohibited in generated columns");
@@ -2179,7 +2199,7 @@ internal sealed partial class Planner
       BoundExprs.Columns(value, reads);
       foreach (var r in reads)
       {
-        if (reading)
+        if (reading && (r >= table.ColumnCount || !table.Columns[r].IsVirtual))
           required[r] = true;
         if (r < table.ColumnCount)
           Bind(table.Columns[r]);
@@ -2188,8 +2208,8 @@ internal sealed partial class Planner
         updated.Add(i);
       if (value.Type != column.Type && value.Type != SqlType.Null)
         value = new BoundCast { Operand = value, Type = column.Type, Implicit = true, Store = true };
-      ordered.Add((i, value));
-      state[i] = 2;
+      ordered.Add(new BoundGenerated(i, value));
+      state[i] = bound;
     }
   }
 

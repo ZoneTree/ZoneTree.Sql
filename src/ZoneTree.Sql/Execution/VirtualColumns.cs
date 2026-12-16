@@ -99,39 +99,56 @@ internal sealed class VirtualColumns
     var bound = Planner.BindGenerated(catalog, table, required: Inputs, reading: true);
     foreach (var (ordinal, _) in bound)
       Inputs[ordinal] = false;
-    expressions = Compile(table, bound);
-  }
-
-  static (ColumnDef Column, VExpr Value)[] Compile(TableDef table, (int Ordinal, BoundExpr Value)[] bound)
-  {
-    var compiler = new ExpressionCompiler(null);
-    var expressions = new (ColumnDef, VExpr)[bound.Length];
-    for (var i = 0; i < bound.Length; ++i)
-    {
-      var (ordinal, expression) = bound[i];
-      expressions[i] = (table.Columns[ordinal], compiler.Compile(expression));
-    }
-    return expressions;
+    expressions = ExpressionCompiler.CompileGenerated(table, bound);
   }
 
   public void Evaluate(DataChunk chunk, ExecContext context) => Evaluate(expressions, chunk, context);
 
   static void Evaluate((ColumnDef Column, VExpr Value)[] expressions, DataChunk chunk, ExecContext context)
   {
+    chunk.ResetDeferred();
     foreach (var (column, expression) in expressions)
+      Assign(column, expression.Evaluate(chunk, context), chunk.Columns[column.Ordinal], chunk.Count);
+  }
+
+  // The result may alias another column or be constant. Keep the output slot
+  // independent of both before computing the next expression.
+  static void Assign(ColumnDef column, Vector values, Vector target, int count)
+  {
+    if (column.DecimalScale >= 0)
     {
-      var values = expression.Evaluate(chunk, context);
-      // The result may alias another column or be constant. Keep the scan's
-      // output slot independent of both before computing the next expression.
-      var target = chunk.Columns[column.Ordinal];
-      if (column.DecimalScale >= 0)
+      for (var r = 0; r < count; ++r)
+        target.Set(r, DecimalScale.Assign(values.Get(r), column));
+    }
+    else
+      for (var r = 0; r < count; ++r)
+        target.CopyRow(values, r, r);
+  }
+
+  internal sealed class Deferred : VExpr
+  {
+    readonly ColumnDef column;
+    readonly VExpr expression;
+
+    public Deferred(ColumnDef column, VExpr expression)
+    {
+      Type = column.Type;
+      this.column = column;
+      this.expression = expression;
+    }
+
+    public override Vector Evaluate(DataChunk input, ExecContext context)
+    {
+      SqlDepth.EnsureStack();
+      input.Deferred ??= new (Vector, bool)[input.ColumnCount];
+      ref var slot = ref input.Deferred[column.Ordinal];
+      if (!slot.Ready)
       {
-        for (var r = 0; r < chunk.Count; ++r)
-          target.Set(r, DecimalScale.Assign(values.Get(r), column));
+        (slot.Values ??= new Vector(Type, input.Count)).EnsureCapacity(input.Count);
+        Assign(column, expression.Evaluate(input, context), slot.Values, input.Count);
+        slot.Ready = true;
       }
-      else
-        for (var r = 0; r < chunk.Count; ++r)
-          target.CopyRow(values, r, r);
+      return slot.Values;
     }
   }
 
@@ -149,7 +166,7 @@ internal sealed class VirtualColumns
       Type = value.Type;
       this.inputs = inputs;
       ordinals = value.Ordinals;
-      expressions = Compile(value.Table, value.Definitions);
+      expressions = ExpressionCompiler.CompileGenerated(value.Table, value.Definitions);
       frame = new DataChunk(new Vector[value.Table.ColumnCount + 1], 0);
     }
 

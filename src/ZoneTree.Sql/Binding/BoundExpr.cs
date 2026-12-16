@@ -65,11 +65,16 @@ internal sealed class BoundColumn : BoundExpr
   public override string ToString() => Name ?? "#" + Index;
 }
 
+internal readonly record struct BoundGenerated(int Ordinal, BoundExpr Value)
+{
+  public bool Deferred { get; init; }
+}
+
 /// <summary>A conditional read. Only the stored inputs belong to the surrounding query's scope.</summary>
 internal sealed class BoundVirtual : BoundExpr
 {
   public TableDef Table { get; init; }
-  public (int Ordinal, BoundExpr Value)[] Definitions { get; init; }
+  public BoundGenerated[] Definitions { get; init; }
   public int[] Ordinals { get; init; }
   public List<BoundExpr> Inputs { get; set; }
 

@@ -620,7 +620,7 @@ internal sealed class DmlExecutor
     var column = table.Columns[^1];
     var (checks, names) = planner.CompileChecks(table);
     var generated = !column.GeneratedStored ? null :
-        planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
+        planner.CompileGenerated(table).Where(g => g.Column == column).ToArray();
     var required = Planner.WriteColumns(table);
     if (required != null && column.GeneratedStored)
       foreach (var node in SqlNodes.Descendants(column.Generated))
@@ -756,18 +756,18 @@ internal sealed class DmlExecutor
   }
 
   /// <summary>Computes the generated columns of a row from its other columns.</summary>
-  void ComputeGenerated((int Ordinal, VExpr Value)[] generated, SqlValue[] values, ExecContext context)
+  void ComputeGenerated((ColumnDef Column, VExpr Value)[] generated, SqlValue[] values, ExecContext context)
   {
     if (generated == null || generated.Length == 0)
       return;
-    foreach (var (ordinal, expression) in generated)
+    tableChunk.ResetDeferred();
+    foreach (var (column, expression) in generated)
     {
       ResetChunk(tableChunk);
       PutRow(values, 0);
       tableChunk.Count = 1;
       var v = expression.Evaluate(tableChunk, context).Get(0);
-      var column = writer.Table.Columns[ordinal];
-      values[ordinal] = v.IsNull ? SqlValue.NullOf(column.Type) : DecimalScale.Assign(v, column);
+      values[column.Ordinal] = v.IsNull ? SqlValue.NullOf(column.Type) : DecimalScale.Assign(v, column);
     }
   }
 

@@ -356,8 +356,20 @@ internal sealed class DataChunk
 
   public int ColumnCount => Columns.Length;
 
+  // Only allocated for a generated expression with conditional dependencies.
+  // A gathered subset has its own cache because its row numbers are different.
+  internal (Vector Values, bool Ready)[] Deferred;
+
+  internal void ResetDeferred()
+  {
+    if (Deferred != null)
+      for (var i = 0; i < Deferred.Length; ++i)
+        Deferred[i].Ready = false;
+  }
+
   public void Gather(DataChunk input, ReadOnlySpan<int> rows)
   {
+    ResetDeferred();
     Count = rows.Length;
     for (var c = 0; c < input.ColumnCount; ++c)
       if (input.Columns[c] is { } source)

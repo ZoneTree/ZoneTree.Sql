@@ -79,6 +79,37 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void GeneratedExpressionsReadGuardedDependenciesOnlyOnDemand()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, a => { ++calls; return a[0]; });
+    Exec("""
+        CREATE TABLE t(x INTEGER, m INTEGER AS(observe(abs(x))), v INTEGER AS(m+m),
+                       safe INTEGER AS(CASE WHEN x<-10 THEN 0 ELSE v+v END));
+        INSERT INTO t VALUES(-9223372036854775808),(-4),(NULL);
+        """);
+    Assert.That(Query("SELECT safe FROM t ORDER BY rowid"), Is.EqualTo("0\n16\nNULL"));
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("SELECT if(x IS NULL,0,safe) FROM t ORDER BY rowid"), Is.EqualTo("0\n16\n0"));
+    Assert.That(Query("SELECT v,safe FROM t WHERE rowid=2"), Is.EqualTo("8|16"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT m,safe FROM t"));
+    Exec("CREATE INDEX ix ON t(safe); UPDATE t SET x=-7 WHERE rowid=2; REINDEX ix");
+    Assert.That(Query("SELECT rowid FROM t WHERE safe=28"), Is.EqualTo("2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TABLE bad(x INTEGER,a INTEGER AS(iif(x,b,0)),b INTEGER AS(a+1))"));
+  }
+
+  [Test]
+  public void StoredColumnsCanGuardAnInvalidVirtualInput()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER,v INTEGER AS(abs(x)),s INTEGER AS(iif(x<-10,0,v)) STORED);
+        INSERT INTO t VALUES(-9223372036854775808),(-4),(-6),(NULL);
+        UPDATE t SET x=-5 WHERE rowid=2;
+        """);
+    Assert.That(Query("SELECT s FROM t ORDER BY rowid"), Is.EqualTo("0\n5\n6\nNULL"));
+  }
+
+  [Test]
   public void ReturningReadsOnlyTheRowThatWasWritten()
   {
     Exec("""

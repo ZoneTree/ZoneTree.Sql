@@ -24,6 +24,31 @@ internal sealed class ExpressionCompiler
   bool conditional;
   VBetweenValue betweenValue;
 
+  VExpr[] deferred;
+
+  // Compile each definition just once. A deferred dependency is a shared
+  // expression over a branch's input, not a slot populated by the scan.
+  internal static (ColumnDef Column, VExpr Value)[] CompileGenerated(TableDef table, BoundGenerated[] bound)
+  {
+    var compiler = new ExpressionCompiler(null);
+    var count = bound.Length;
+    foreach (var item in bound)
+      if (item.Deferred)
+        --count;
+    var result = new (ColumnDef, VExpr)[count];
+    var i = 0;
+    foreach (var item in bound)
+    {
+      var column = table.Columns[item.Ordinal];
+      var expression = compiler.Compile(item.Value);
+      if (item.Deferred)
+        (compiler.deferred ??= new VExpr[table.ColumnCount])[item.Ordinal] = new VirtualColumns.Deferred(column, expression);
+      else
+        result[i++] = (column, expression);
+    }
+    return result;
+  }
+
   /// <summary>
   /// Compiles an expression. Evaluating it recurses as deeply as it nests, so in a deep one every
   /// <see cref="Operator.StackCheckInterval"/>-th level checks the thread's stack (<see cref="VStackCheck"/>);
@@ -45,6 +70,8 @@ internal sealed class ExpressionCompiler
     switch (e)
     {
       case BoundColumn c:
+        if (deferred != null && c.Index < deferred.Length && deferred[c.Index] is { } value)
+          return value;
         return new VColumn(c.Index) { Type = c.Type };
       case BoundVirtual v:
         return new VirtualColumns.Conditional(v, v.Inputs.Select(Compile).ToArray());
