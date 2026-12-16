@@ -106,6 +106,8 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
         Is.EqualTo("9007199254740993|0|9007199254740993\nNULL|1|2"));
     Assert.That(Query("SELECT nullif(9007199254740993,9007199254740992.0), nullif(?1,?2)", 9007199254740993L, 0.5),
         Is.EqualTo("9007199254740993|9007199254740993"));
+    Assert.That(Query("SELECT nullif(CAST('9007199254740993' AS DECIMAL),r), nullif(?1,r) FROM t WHERE i=2",
+        1.234567890123456789m), Is.EqualTo("9007199254740993|1.234567890123456789"));
   }
 }
 

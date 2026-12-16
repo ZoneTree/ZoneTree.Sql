@@ -262,10 +262,9 @@ internal static class Functions
     Register("nullif", 2, 2, t =>
     {
       var common = CommonType(t);
-      // Compare mixed INTEGER and REAL directly. Widening first can both
-      // invent a match and corrupt the untouched first argument on a miss.
-      var targets = (t[0], t[1]) is (SqlType.Integer, SqlType.Real) or (SqlType.Real, SqlType.Integer)
-          ? t : [common, common];
+      // Comparison handles mixed numbers. Casting the arguments first can
+      // round an INTEGER or DECIMAL that NULLIF must return unchanged.
+      var targets = t[0].IsNumeric() && t[1].IsNumeric() ? t : [common, common];
       return Make("nullif", t[0] == SqlType.Null ? common : t[0], targets,
           static (a, _) => NullIf(a, Catalog.Collation.Binary), propagatesNull: false);
     });
