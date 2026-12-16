@@ -64,10 +64,14 @@ public sealed class DropPurgeTests
       {
         s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
         s.Execute("CREATE TABLE keep (id INTEGER PRIMARY KEY)");
+        // The large insert sends the subsequent DROP records through the
+        // background writer in the same transaction.
+        s.Execute("BEGIN");
         s.Execute("INSERT INTO t SELECT value, 'v' || value FROM generate_series(1, 30000)");
         s.Execute("INSERT INTO keep VALUES (1)");
         table = db.Catalog.Tables["t"].StorageId;
         s.Execute("DROP TABLE t");
+        s.Execute("COMMIT");
         Assert.That(Keys(db, table), Is.EqualTo(30000), "not purged yet");
         s.Execute("VACUUM INTO ?", Path.Combine(root, "copy"));
       }

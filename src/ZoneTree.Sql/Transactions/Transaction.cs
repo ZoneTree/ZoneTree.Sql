@@ -407,7 +407,7 @@ internal sealed class Transaction : IDisposable
     if (trackCache)
       Track(in key);
     if (behind != null)
-      behind.Put(in key, WriteBehind.Tombstone);
+      behind.Put(in key, null);
     else
       writer.Delete(in key);
     if (writer.HasConflict)

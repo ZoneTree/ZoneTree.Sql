@@ -47,9 +47,6 @@ internal sealed class WriteBehind
     public readonly int Count = count;
   }
 
-  /// <summary>Marks a pending deletion.</summary>
-  public static readonly byte[] Tombstone = [];
-
   const int GenerationSize = 16_384;
 
   const int BatchSize = 256;
@@ -171,7 +168,7 @@ internal sealed class WriteBehind
           if (i + 1 < count && StoreKey.Compare(in sortKeys[order[i]], in sortKeys[order[i + 1]]) == 0)
             continue;
           ref readonly var item = ref items[order[i]];
-          if (ReferenceEquals(item.Value, Tombstone))
+          if (item.Value == null)
             deleted[deletes++] = item.Key;
           else
           {
@@ -227,6 +224,7 @@ internal sealed class WriteBehind
     return (int)((h >> 32) % (uint)workers);
   }
 
+  /// <summary>Null deletes the key. An empty array is a value, including a pending DROP record.</summary>
   public void Put(in StoreKey key, byte[] value)
   {
     if (failure != null)
@@ -294,9 +292,7 @@ internal sealed class WriteBehind
   {
     if (current.Values.TryGetValue(key, out value) || TryLive(in key, out value))
     {
-      found = !ReferenceEquals(value, Tombstone);
-      if (!found)
-        value = null;
+      found = value != null;
       return true;
     }
     found = false;
