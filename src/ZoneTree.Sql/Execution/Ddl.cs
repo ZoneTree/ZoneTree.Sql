@@ -236,16 +236,7 @@ internal sealed class DdlExecutor
             table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
             break;
           case ColumnConstraintKind.References:
-            table.ForeignKeys.Add(new ForeignKeyDef
-            {
-              Name = cc.Name,
-              Columns = [column.Ordinal],
-              ParentTable = cc.ForeignKey.Table,
-              ParentColumns = cc.ForeignKey.Columns,
-              OnDelete = cc.ForeignKey.OnDelete,
-              OnUpdate = cc.ForeignKey.OnUpdate,
-              Deferred = cc.ForeignKey.InitiallyDeferred,
-            });
+            table.ForeignKeys.Add(ColumnReference(column, cc));
             break;
         }
       }
@@ -350,6 +341,17 @@ internal sealed class DdlExecutor
       throw ZoneTreeSqlException.Error($"no such collation sequence: {ic.Collation}");
     return new KeyColumn(column.Ordinal, ic.Descending, collation);
   }
+
+  static ForeignKeyDef ColumnReference(ColumnDef column, ColumnConstraint constraint) => new()
+  {
+    Name = constraint.Name,
+    Columns = [column.Ordinal],
+    ParentTable = constraint.ForeignKey.Table,
+    ParentColumns = constraint.ForeignKey.Columns,
+    OnDelete = constraint.ForeignKey.OnDelete,
+    OnUpdate = constraint.ForeignKey.OnUpdate,
+    Deferred = constraint.ForeignKey.InitiallyDeferred,
+  };
 
   ColumnDef BuildColumn(ColumnDefinition cd, int ordinal, string tableName)
   {
@@ -1139,6 +1141,17 @@ internal sealed class DdlExecutor
 
   // ───────────────────────────── ALTER TABLE ─────────────────────────────
 
+  bool HasRows(TableDef table)
+  {
+    var b = new KeyBuilder();
+    b.WriteInt64(table.StorageId);
+    using var it = tx.CreateIterator(false, 1, false);
+    it.Seek(b.ToKey());
+    b.AppendPrefixEnd();
+    var upper = b.ToKey();
+    return it.Next() && StoreKey.Compare(it.CurrentKey, upper) < 0;
+  }
+
   void Alter(AlterTableStatement s)
   {
     if (!catalog.Tables.TryGetValue(s.Table.Name, out var original))
@@ -1168,6 +1181,12 @@ internal sealed class DdlExecutor
             throw ZoneTreeSqlException.Error("Cannot add a column with non-constant default");
           foreach (var cc in cd.Constraints)
           {
+            if (cc.Kind == ColumnConstraintKind.References)
+            {
+              if (Session.ForeignKeys && column.Default is not (null or LiteralExpr { Kind: LiteralKind.Null }) && HasRows(table))
+                throw ZoneTreeSqlException.Error("Cannot add a REFERENCES column with a non-NULL default value");
+              table.ForeignKeys.Add(ColumnReference(column, cc));
+            }
             if (cc.Kind == ColumnConstraintKind.Check)
               table.Checks.Add(new CheckDef { Name = cc.Name, Expression = cc.Expression, Sql = Text(cc.Expression) });
           }
