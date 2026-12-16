@@ -975,30 +975,20 @@ internal sealed class DmlExecutor
     // Deleting after the scan: the scan never meets its own deletions.
     var before = Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
     var after = Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
-    foreach (var (key, value, old) in targets)
+    var revisit = MayChangeTargets(context, table, TriggerEvent.Delete);
+    foreach (var (key, scanned, old) in targets)
     {
+      var value = scanned;
+      if (revisit && !Refresh(context, in key, ref value, old, out _))
+        continue;
       // The chunks go with the row: whatever reads a value the scan left unread reads it first.
       if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
         ResolveReferences(tx, old, null, null);
       if (Keys(context) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
-      if (before.Length > 0)
-      {
-        if (!Fire(context, table, before, old, null, null))
-          continue;
-        // A BEFORE trigger may have deleted or changed the row.
-        if (!tx.TryGet(in key, out var current))
-          continue;
-        if (!ReferenceEquals(current, value))
-        {
-          w.Codec.DecodeRow(in key, current, old, tx);
-          w.Delete(tx, in key, current, old);
-          ++result.Changes;
-          if (after.Length > 0)
-            Fire(context, table, after, old, null, null);
-          continue;
-        }
-      }
+      if (before.Length > 0 && (!Fire(context, table, before, old, null, null) ||
+          !Refresh(context, in key, ref value, old, out _)))
+        continue;
       w.Delete(tx, in key, value, old);
       ++result.Changes;
       var keys = Keys(context);

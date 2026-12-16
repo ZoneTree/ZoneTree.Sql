@@ -25,4 +25,37 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT * FROM t ORDER BY id"), Is.EqualTo(expected));
     Assert.That(Query("SELECT id FROM t WHERE k=30"), Is.Empty);
   }
+
+  [Test]
+  public void DeleteRemovesTheCurrentIndexEntry()
+  {
+    Exec(Seed + "CREATE TRIGGER d AFTER DELETE ON t WHEN OLD.id=1 BEGIN UPDATE t SET k=30 WHERE id=2; END;");
+    Exec("DELETE FROM t");
+    Assert.That(Query("SELECT id FROM t WHERE k=30"), Is.Empty);
+  }
+
+  [Test]
+  public void CascadeDeletesEachRowOnce()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,pid INTEGER REFERENCES t(id) ON DELETE CASCADE);
+        INSERT INTO t VALUES(1,NULL),(2,1);
+        CREATE TABLE log(x INTEGER);
+        CREATE TRIGGER d AFTER DELETE ON t BEGIN INSERT INTO log VALUES(OLD.id); END;
+        """);
+    Exec("DELETE FROM t");
+    Assert.That(Query("SELECT x FROM log ORDER BY rowid"), Is.EqualTo("2\n1"));
+  }
+
+  [Test]
+  public void BeforeDeleteChangeCannotBypassReferences()
+  {
+    Exec(Seed + """
+        CREATE TABLE c(pid INTEGER REFERENCES t(id) ON DELETE RESTRICT);
+        INSERT INTO c VALUES(1);
+        CREATE TRIGGER d BEFORE DELETE ON t BEGIN UPDATE t SET k=k+1 WHERE id=OLD.id; END;
+        """);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM t WHERE id=1"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
 }
