@@ -706,6 +706,7 @@ internal sealed class Binder
           if (left.Columns.Count != right.Columns.Count)
             throw ZoneTreeSqlException.Error($"SELECTs to the left and right of {OperatorName(compound.Operator)} do not have the same number of result columns");
           var keyCollations = CompoundCollations(left, right, compound.Operator != CompoundOperator.UnionAll);
+          var rightColumns = right.Columns;
           // Unify the column types.
           var columns = new List<OutputColumn>();
           var leftExprs = new List<BoundExpr>();
@@ -734,7 +735,8 @@ internal sealed class Binder
           }
           return new LogicalSetOperation
           {
-            Left = left, Right = right, Operator = compound.Operator, Columns = columns, KeyCollations = keyCollations,
+            Left = left, Right = right, Operator = compound.Operator, Columns = columns,
+            KeyCollations = keyCollations, RightColumns = rightColumns,
           };
         }
       default:
@@ -2457,7 +2459,16 @@ internal sealed class Binder
       var visible = sub.Columns.Where(c => !c.Hidden).ToList();
       if (visible.Count != 1)
         throw ZoneTreeSqlException.Error($"sub-select returns {visible.Count} columns - expected 1");
-      var projected = new BoundColumn { Type = visible[0].Type, Collation = visible[0].Collation, ExplicitCollation = visible[0].ExplicitCollation };
+      // SQLite compares IN against the final SELECT expression, even when
+      // the compound's result names and types come from the whole query.
+      var source = sub is LogicalLimit limit ? limit.Input : sub;
+      if (source is LogicalSort sort)
+        source = sort.Input;
+      var comparison = source is LogicalSetOperation set ? set.RightColumns[0] : visible[0];
+      var projected = new BoundColumn
+      {
+        Type = visible[0].Type, Collation = comparison.Collation, ExplicitCollation = comparison.ExplicitCollation,
+      };
       if (Unmatchable(operand, projected) != null)
       {
         // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.

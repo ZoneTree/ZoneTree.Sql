@@ -139,6 +139,9 @@ internal sealed class LogicalSetOperation : LogicalNode
 
   public Collation[] KeyCollations { get; init; }
 
+  // Original expression metadata before casts unify the result types.
+  public List<OutputColumn> RightColumns { get; init; }
+
   public override IEnumerable<LogicalNode> Inputs => [Left, Right];
 }
 

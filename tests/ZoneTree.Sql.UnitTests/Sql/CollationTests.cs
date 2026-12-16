@@ -262,4 +262,18 @@ public sealed class CollationTests : SqlTestBase
     Assert.That(Query("WITH RECURSIVE c(x) AS (SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'a' FROM c LIMIT 3) SELECT count(*) FROM c"),
         Is.EqualTo("3"));
   }
+
+  [Test]
+  public void CompoundMembershipComparesWithTheLastTermAfterSortingLimitingAndWidening()
+  {
+    Exec("CREATE TABLE c(n TEXT COLLATE NOCASE, s TEXT); INSERT INTO c VALUES('a','A')");
+    Assert.That(Query("""
+        SELECT 'a' IN (SELECT 'A' UNION ALL SELECT 'X' COLLATE NOCASE),
+               'a' IN (SELECT 'A' COLLATE NOCASE UNION ALL SELECT 'X'),
+               'a' IN (SELECT 'A' EXCEPT SELECT 'X' COLLATE NOCASE),
+               'a' IN (SELECT NULL UNION ALL SELECT 'A' COLLATE NOCASE ORDER BY 1 DESC LIMIT 1),
+               s IN (SELECT 'a' UNION ALL SELECT 'X' COLLATE NOCASE),
+               n IN (SELECT 'A' UNION ALL SELECT 'X' COLLATE BINARY) FROM c
+        """), Is.EqualTo("1|0|1|1|1|0"));
+  }
 }
