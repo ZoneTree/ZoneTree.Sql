@@ -2191,11 +2191,10 @@ internal sealed partial class Planner
     }
   }
 
-  // Which computed values must be present in a row being written? Trigger
-  // programs are compiled separately and can inspect the complete NEW row.
-  internal bool[] WriteColumns(TableDef table)
+  // The values needed regardless of which trigger and conflict branches run.
+  internal static bool[] WriteColumns(TableDef table, BoundUpdate refresh = null)
   {
-    if (!table.HasVirtualColumns || catalog.TriggersOf(table.ObjectId).Length != 0)
+    if (!table.HasVirtualColumns)
       return null;
     var required = Storage.TableCodec.IndexedOrdinalsOf(table);
     foreach (var column in table.Columns)
@@ -2208,6 +2207,14 @@ internal sealed partial class Planner
       foreach (var node in SqlNodes.Descendants(check.Expression))
         if (node is ColumnExpr c && table.FindColumn(c.Column) is { } column)
           required[column.Ordinal] = true;
+    if (refresh != null)
+    {
+      var read = new HashSet<int>();
+      foreach (var set in refresh.Sets)
+        ColumnsWithOuter(set.Value, read);
+      foreach (var i in read)
+        required[i] = true;
+    }
     return required;
   }
 

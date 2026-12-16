@@ -288,8 +288,9 @@ bytes   variable-width data: inline values, and the descriptors of out-of-row va
 - **A row is never empty:** the header is always present.
 - **Generated columns** default to `VIRTUAL`. Reads compute the requested expressions in dependency
   order. A base row contains only the `STORED` results. A covering index can supply an indexed virtual
-  value directly. Writes compute values needed for stored expressions, indexes, constraints,
-  `RETURNING`, upserts and triggers. A trigger can inspect the complete row.
+  value directly. Writes compute values needed for stored expressions, indexes and constraints.
+  Upserts and triggers request additional values from each row as their conditions and actions
+  run. `RETURNING` computes its values only for rows that the statement actually changes.
 - A key column with a binary collation lives in the key alone. Other collations also keep the
   original value in the row.
 - **Schema versions:**

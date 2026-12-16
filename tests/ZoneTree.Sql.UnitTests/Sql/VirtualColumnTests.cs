@@ -79,6 +79,38 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void TriggerInputsFollowTheEventWhenClauseAndActualOldAndNewReferences()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),w INTEGER AS(v+1));
+        CREATE TABLE log(n INTEGER);
+        CREATE TRIGGER d AFTER DELETE ON t BEGIN INSERT INTO log VALUES(old.w); END;
+        INSERT INTO t VALUES(1,-9223372036854775808);
+        CREATE TRIGGER i AFTER INSERT ON t WHEN new.x>0 BEGIN INSERT INTO log VALUES(new.v); END;
+        INSERT INTO t VALUES(2,-9223372036854775808),(3,4);
+        CREATE TRIGGER u AFTER UPDATE ON t WHEN old.x<0 AND new.v>0
+          BEGIN INSERT INTO log VALUES((SELECT new.w)); END;
+        UPDATE t SET x=-7 WHERE id=1;
+        DELETE FROM t WHERE id=1;
+        """);
+    Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("4\n8\n8"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM t WHERE id=2"));
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("2\n3"));
+  }
+
+  [Test]
+  public void RefreshAfterTriggerRecomputesTheSetInputsForTheChangedRow()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,y INTEGER,z INTEGER,bad INTEGER AS(abs(x)),w INTEGER AS(y+1));
+        INSERT INTO t VALUES (1,-9223372036854775808,2,0),(2,-9223372036854775808,5,0);
+        CREATE TRIGGER u AFTER UPDATE OF z ON t WHEN new.id=1 BEGIN UPDATE t SET y=10 WHERE id=2; END;
+        UPDATE t SET z=w;
+        """);
+    Assert.That(Query("SELECT id,y,z FROM t ORDER BY id"), Is.EqualTo("1|2|3\n2|10|11"));
+  }
+
+  [Test]
   public void UnrelatedIndexesAndWritesDoNotDemandEveryVirtualValue()
   {
     Exec("""

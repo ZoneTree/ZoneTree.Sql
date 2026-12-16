@@ -117,7 +117,7 @@ internal sealed class DmlExecutor
 
   TableWriter writer;
 
-  VirtualColumns refreshColumns;
+  (ExecutablePlan Plan, VirtualColumns Columns) refresh;
 
   DataChunk tableChunk;
 
@@ -140,8 +140,9 @@ internal sealed class DmlExecutor
   {
     public TriggerDef Definition;
     public VExpr When;
+    public VirtualRowPair WhenVirtuals;
     public bool WhenHasSubquery;
-    public ExecutablePlan[] Steps;
+    public (ExecutablePlan Plan, VirtualRowPair Virtuals)[] Steps;
     public DmlExecutor Nested;
     public DataChunk Row;
   }
@@ -235,19 +236,31 @@ internal sealed class DmlExecutor
     var catalog = trigger.Temporary ? visible : visible.Main ?? visible;
     program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) { inheritedAction = action } };
     var planner = new Planner(database, catalog);
+    var required = Planner.WriteColumns(table);
+    var read = required == null ? null : new HashSet<int>();
+    VirtualRowPair Inputs()
+    {
+      if (read == null || read.Count == 0)
+        return null;
+      var inputs = VirtualRowPair.Create(table, catalog, read, required, table.ColumnCount + (table.IsRowidTable ? 1 : 0));
+      read.Clear();
+      return inputs;
+    }
+
     if (trigger.When != null)
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
-      binder.UseTriggerScope(table, trigger.Event);
+      binder.UseTriggerScope(table, trigger.Event, read);
       var predicate = binder.BindStandaloneOuter(trigger.When);
       binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
+      program.WhenVirtuals = Inputs();
       program.WhenHasSubquery = Binding.BoundExprs.Any(predicate, static e => e is Binding.BoundSubquery);
       program.When = planner.Compile(predicate);
     }
     program.Steps = trigger.Body.Select(step =>
     {
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
-      binder.UseTriggerScope(table, trigger.Event);
+      binder.UseTriggerScope(table, trigger.Event, read);
       // Only unqualified steps inherit the caller's policy. Never mutate the shared trigger syntax.
       var bound = binder.Bind(step);
       binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
@@ -258,7 +271,7 @@ internal sealed class DmlExecutor
         else if (bound is Binding.BoundUpdate { Action: ConflictAction.Default } update)
           update.Action = action;
       }
-      return planner.Build(bound);
+      return (planner.Build(bound), Inputs());
     }).ToArray();
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
@@ -322,14 +335,16 @@ internal sealed class DmlExecutor
           // An earlier firing can change the tables read by an uncorrelated WHEN.
           if (program.WhenHasSubquery)
             context.ExecutionId = database.NextExecutionId();
+          program.WhenVirtuals?.Evaluate(row, context);
           var v = program.When.Evaluate(DataChunk.OneRow, context);
           if (v.IsNull(0) || v.I64[0] == 0)
             continue;
         }
-        foreach (var step in program.Steps)
+        foreach (var (step, virtuals) in program.Steps)
         {
           // A trigger step has fresh result caches but shares the statement clock.
           context.ExecutionId = database.NextExecutionId();
+          virtuals?.Evaluate(row, context);
           RunStep(step, program.Nested, context);
         }
       }
@@ -387,7 +402,7 @@ internal sealed class DmlExecutor
     if (writer == null || writer.Table != table)
     {
       writer = new TableWriter(database, table);
-      refreshColumns = null;
+      refresh = default;
       row = new SqlValue[writer.Codec.RowWidth];
       oldRow = new SqlValue[writer.Codec.RowWidth];
       upsertRow = null;
@@ -606,7 +621,7 @@ internal sealed class DmlExecutor
     var (checks, names) = planner.CompileChecks(table);
     var generated = !column.GeneratedStored ? null :
         planner.CompileGenerated(table).Where(g => g.Ordinal == column.Ordinal).ToArray();
-    var required = planner.WriteColumns(table);
+    var required = Planner.WriteColumns(table);
     if (required != null && column.GeneratedStored)
       foreach (var node in SqlNodes.Descendants(column.Generated))
         if (node is ColumnExpr c && table.FindColumn(c.Column) is { } input)
@@ -1047,7 +1062,7 @@ internal sealed class DmlExecutor
     return false;
   }
 
-  bool Refresh(ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
+  bool Refresh(ExecutablePlan plan, ExecContext context, in StoreKey key, ref byte[] value, SqlValue[] old, out bool changed)
   {
     var tx = context.Transaction;
     changed = false;
@@ -1055,9 +1070,14 @@ internal sealed class DmlExecutor
       return false;
     if (TableCodec.HasOutOfRow(value) || !current.AsSpan().SequenceEqual(value))
     {
-      if (writer.Table.HasVirtualColumns)
-        refreshColumns ??= VirtualColumns.ForRead(writer.Table, database.Catalog);
-      writer.Codec.DecodeRow(in key, current, old, tx, virtuals: refreshColumns);
+      if (writer.Table.HasVirtualColumns && refresh.Plan != plan)
+      {
+        // Trigger steps share an executor but can read different SET inputs.
+        var update = plan is UpdatePlan { RefreshSets: true } ? (Binding.BoundUpdate)plan.Bound : null;
+        var required = Planner.WriteColumns(writer.Table, update);
+        refresh = (plan, VirtualColumns.ForWrite(writer.Table, database.Catalog, required));
+      }
+      writer.Codec.DecodeRow(in key, current, old, tx, virtuals: refresh.Columns);
       value = current;
       changed = true;
     }
@@ -1094,7 +1114,7 @@ internal sealed class DmlExecutor
     var table = plan.Table;
     if (revisit)
     {
-      if (!Refresh(context, in key, ref value, old, out var changed))
+      if (!Refresh(plan, context, in key, ref value, old, out var changed))
         return;
       if (changed)
       {
@@ -1120,7 +1140,7 @@ internal sealed class DmlExecutor
     if (before.Length > 0)
     {
       if (!Fire(context, before, old, updated) ||
-          !Refresh(context, in key, ref value, old, out var changed))
+          !Refresh(plan, context, in key, ref value, old, out var changed))
         return;
       if (changed)
       {
@@ -1140,7 +1160,7 @@ internal sealed class DmlExecutor
     {
       // The conflict deletions ran referential actions. Preserve their changes
       // to unassigned columns and remove indexes using the actual current row.
-      if (!Refresh(context, in key, ref value, old, out var changed))
+      if (!Refresh(plan, context, in key, ref value, old, out var changed))
       {
         keys.CheckReplacement(table, updated, null, context);
         return;
@@ -1222,7 +1242,7 @@ internal sealed class DmlExecutor
     foreach (var (key, scanned, old) in targets)
     {
       var value = scanned;
-      if (revisit && !Refresh(context, in key, ref value, old, out _))
+      if (revisit && !Refresh(plan, context, in key, ref value, old, out _))
         continue;
       // The chunks go with the row: whatever reads a value the scan left unread reads it first.
       if ((before.Length > 0 || after.Length > 0) && HasReferences(old))
@@ -1230,7 +1250,7 @@ internal sealed class DmlExecutor
       if (Keys(context, table) is { } parentKeys && parentKeys.Referencing(table).Count > 0 && HasReferences(old))
         ResolveReferences(tx, old, null, parentKeys.ReferencedColumns(table));
       if (before.Length > 0 && (!Fire(context, before, old, null) ||
-          !Refresh(context, in key, ref value, old, out _)))
+          !Refresh(plan, context, in key, ref value, old, out _)))
         continue;
       w.Delete(tx, in key, value, old);
       ++result.Changes;

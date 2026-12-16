@@ -202,12 +202,17 @@ internal sealed class Binder
   }
 
   /// <summary>The scope enclosing every statement: the OLD and NEW rows of a trigger, or null.</summary>
-  Scope rootScope;
+  TriggerScope rootScope;
+
+  sealed class TriggerScope(HashSet<int> virtualReads) : Scope(null)
+  {
+    public readonly HashSet<int> VirtualReads = virtualReads;
+  }
 
   /// <summary>Binds a trigger body: OLD.* and NEW.* name the row that fired it.</summary>
-  public void UseTriggerScope(TableDef table, TriggerEvent ev)
+  public void UseTriggerScope(TableDef table, TriggerEvent ev, HashSet<int> virtualReads = null)
   {
-    rootScope = new Scope(null);
+    rootScope = new TriggerScope(virtualReads);
     if (ev != TriggerEvent.Insert)
       AddTableToScope(rootScope, table, "old", 0);
     // The trigger frame reserves the OLD slots even for INSERT.
@@ -343,7 +348,7 @@ internal sealed class Binder
     }
   }
 
-  sealed class Scope(Scope parent)
+  class Scope(Scope parent)
   {
     public readonly Scope Parent = parent;
     public readonly List<ScopeColumn> Columns = [];
@@ -445,6 +450,8 @@ internal sealed class Binder
       if (depth > 0)
       {
         ++scope.OuterHits;
+        if (scope == rootScope && found.Source?.IsVirtual == true)
+          rootScope.VirtualReads?.Add(found.Index);
         if (table == null && found.Merged != null)
           return BoundExprs.MapColumns(found.Merged, c => new BoundOuterColumn
           {
