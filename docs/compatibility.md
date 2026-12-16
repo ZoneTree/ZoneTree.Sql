@@ -41,7 +41,7 @@ the type used for storage, comparisons, expression binding and `typeof()`.
 | `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. Lengths such as `NVARCHAR2(100)` are advisory. |
 | `CHARACTER VARYING`, `NATIONAL CHARACTER`, `NATIONAL CHAR`, `NATIONAL VARCHAR`, `NATIONAL CHARACTER VARYING`, `NATIONAL CHAR VARYING` | `TEXT` | No fixed-width padding. |
 | `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT` | `TEXT` | All use the same text representation. |
-| `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `BYTEA`, `RAW`, `LONG RAW`, `IMAGE` | `BLOB` | Use SQL blob literals such as `X'00FF'`. A type alias does not decode a vendor's binary literal syntax. |
+| `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `BYTEA`, `RAW`, `LONG RAW`, `IMAGE` | `BLOB` | Use binary parameters or literals such as `X'00FF'`. Writing text requires an explicit `CAST(value AS BLOB)` to store the UTF-8 bytes. A type alias does not decode a vendor's binary literal syntax. |
 | `FLOAT4`, `FLOAT8` | `REAL` | Both use 64-bit floating point. No rounding to 32 bits. |
 | `NUMBER` column | `INTEGER`, `REAL` or `DECIMAL` | Requires `PRAGMA number_type` or an explicit column type. |
 | `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL` | Always uses the declared precision and scale. |

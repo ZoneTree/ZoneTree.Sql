@@ -64,4 +64,28 @@ public sealed class SqlValueConversionTests : SqlTestBase
       Assert.That((value.ToInt64(), value.ToDouble(), value.ToDecimal()), Is.EqualTo((0L, 0d, 0m)), type.ToString());
     }
   }
+
+  [TestCase("INSERT INTO b VALUES ('abc')")]
+  [TestCase("INSERT INTO b VALUES ('123')")]
+  [TestCase("INSERT INTO b VALUES (X'61'), ('a')")]
+  [TestCase("INSERT INTO b SELECT v FROM t")]
+  [TestCase("UPDATE b SET v='abc'")]
+  public void BlobStorageRequiresBinaryValues(string sql)
+  {
+    Exec("CREATE TABLE b(v BLOB) STRICT; INSERT INTO b VALUES(X'61'); CREATE TABLE t(v TEXT); INSERT INTO t VALUES('abc')");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT hex(v) FROM b"), Is.EqualTo("61"));
+  }
+
+  [Test]
+  public void BlobParametersAndComparisonsDistinguishTextFromItsEncoding()
+  {
+    Exec("CREATE TABLE b(v BLOB)");
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO b VALUES(?1)", "a"));
+    Assert.That(e.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Exec("INSERT INTO b VALUES(?1)", new byte[] { 97 });
+    Assert.That(Query("SELECT v='a', 'a'<v, v=CAST('a' AS BLOB) FROM b"), Is.EqualTo("0|1|1"));
+    Exec("INSERT INTO b VALUES(CAST(?1 AS BLOB))", "ü\0");
+    Assert.That(Query("SELECT hex(v) FROM b ORDER BY rowid"), Is.EqualTo("61\nC3BC00"));
+  }
 }

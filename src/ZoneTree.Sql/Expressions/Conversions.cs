@@ -183,13 +183,6 @@ internal static class Conversions
           return true;
         }
         break;
-      case SqlType.Blob:
-        if (source == SqlType.Text)
-        {
-          result = SqlValue.Blob(value.Bytes);
-          return true;
-        }
-        break;
       case SqlType.Date:
         if (source == SqlType.Text && TryParseDate(value.TextValue, out var date))
         {
@@ -337,7 +330,8 @@ internal static class Conversions
           return SqlValue.Text(value.Bytes);
         break;
       case SqlType.Blob:
-        return SqlValue.Blob(Encoding.UTF8.GetBytes(value.ToString()));
+        // TEXT and BLOB are distinct storage classes. An explicit cast can reuse the UTF-8 bytes.
+        return source == SqlType.Text ? SqlValue.Blob(value.Bytes) : SqlValue.Blob(Encoding.UTF8.GetBytes(value.ToString()));
       case SqlType.Timestamp:
         if (source == SqlType.Integer)
           return SqlValue.Timestamp(DateTime.UnixEpoch.AddSeconds(value.Int64));
