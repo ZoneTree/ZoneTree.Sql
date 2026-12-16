@@ -831,11 +831,6 @@ internal static class Printf
         continue;
       }
       ++i;
-      if (i >= format.Length)
-      {
-        sb.Append('%');
-        break;
-      }
       var alternate = false;
       var bang = false;
       var group = false;
@@ -888,7 +883,7 @@ internal static class Printf
       while (i < format.Length && format[i] == 'l')
         ++i;
       if (i >= format.Length)
-        break;
+        throw ZoneTreeSqlException.Error("incomplete format directive. Use %% for a literal percent sign.");
       var conversion = (char)format[i++];
       // Neither a literal percent nor SQLite's no-op %n consumes a value.
       if (conversion == 'n')
@@ -933,7 +928,7 @@ internal static class Printf
           AppendText(sb, arg, conversion, width, precision, leftAlign, bang, alternate);
           break;
         default:
-          return sb.Result();
+          throw ZoneTreeSqlException.Error($"invalid format directive at byte {i}");
       }
     }
     return sb.Result();

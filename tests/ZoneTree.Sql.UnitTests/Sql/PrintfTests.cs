@@ -83,7 +83,7 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
   [Test]
   public void PercentAndNoOpDirectivesDoNotConsumeValues()
   {
-    Assert.That(Query("SELECT printf('a%n%5%:%d:%-3%:%s:%',7,'end'), format('%*n:%s',3,'ok')"),
+    Assert.That(Query("SELECT printf('a%n%5%:%d:%-3%:%s:%%',7,'end'), format('%*n:%s',3,'ok')"),
         Is.EqualTo("a    %:7:%  :end:%|:ok"));
   }
 
@@ -92,7 +92,17 @@ public sealed class PrintfTests(string storage) : SqlTestBase(storage)
   {
     Assert.That(Query("SELECT printf('%p:%#p:%r:%r:%r:%05r:%.4r',42,42,11,-22,103,1,2)"),
         Is.EqualTo("2A:0x2A:11th:-22nd:103rd:001st:02nd"));
-    Assert.That(Query("SELECT format('prefix%k%s','ignored','tail')"), Is.EqualTo("prefix"));
+  }
+
+  [TestCase("prefix%k%s")]
+  [TestCase("prefix%")]
+  [TestCase("prefix%10.")]
+  [TestCase("%ll")]
+  public void InvalidDirectivesCannotSilentlyTruncateOutput(string format)
+  {
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT format(?1,'ignored','tail')", format));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Error));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT printf(?1)", format));
   }
 
   [Test]
