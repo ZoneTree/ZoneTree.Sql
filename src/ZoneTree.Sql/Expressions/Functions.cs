@@ -479,9 +479,9 @@ internal static class Functions
     Unary("tan", Math.Tan);
     Unary("tanh", Math.Tanh);
     Unary("exp", Math.Exp);
-    Unary("ln", Math.Log);
-    Unary("log10", Math.Log10);
-    Unary("log2", Math.Log2);
+    Unary("ln", static x => x > 0 ? Math.Log(x) : double.NaN);
+    Unary("log10", static x => x > 0 ? Math.Log10(x) : double.NaN);
+    Unary("log2", static x => x > 0 ? Math.Log2(x) : double.NaN);
     Unary("sqrt", Math.Sqrt);
     Unary("degrees", x => x * 180.0 / Math.PI);
     Unary("radians", x => x * Math.PI / 180.0);
@@ -499,8 +499,11 @@ internal static class Functions
     }
 
     Register("log", 1, 2, t => t.Length == 1
-        ? Make("log", SqlType.Real, [SqlType.Real], static (a, _) => SqlValue.Real(Math.Log10(a[0].Double)))
-        : Make("log", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Log(a[1].Double) / Math.Log(a[0].Double))));
+        ? Make("log", SqlType.Real, [SqlType.Real], static (a, _) =>
+            a[0].Double > 0 ? SqlValue.Real(Math.Log10(a[0].Double)) : SqlValue.NullOf(SqlType.Real))
+        : Make("log", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) =>
+            a[0].Double > 1 && a[1].Double > 0
+                ? SqlValue.Real(Math.Log(a[1].Double) / Math.Log(a[0].Double)) : SqlValue.NullOf(SqlType.Real)));
     foreach (var name in new[] { "pow", "power" })
       Register(name, 2, 2, _ => Make(name, SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Pow(a[0].Double, a[1].Double))));
     Register("atan2", 2, 2, _ => Make("atan2", SqlType.Real, [SqlType.Real, SqlType.Real], static (a, _) => SqlValue.Real(Math.Atan2(a[0].Double, a[1].Double))));

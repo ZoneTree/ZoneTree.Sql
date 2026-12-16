@@ -42,4 +42,12 @@ public sealed class ScalarBoundaryTests(string storage) : SqlTestBase(storage)
     Assert.That(Query($"SELECT {function}(' hi ',''),{function}('😀😃😀','😀'),{function}('😃😀😃','😃')"),
         Is.EqualTo($" hi |{first}|{(function == "trim" ? "😀" : second)}"));
   }
+
+  [Test]
+  public void InvalidLogarithmInputsGiveNull()
+  {
+    Assert.That(Query("SELECT log(0),ln(0),log2(0),log10(0),log(2,0),log(0,100),log(1,100),log(0.5,2)"),
+        Is.EqualTo("NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL"));
+    Assert.That(Query("SELECT log(2,65536),log(100),ln(1)"), Is.EqualTo("16|2|0"));
+  }
 }
