@@ -3025,7 +3025,7 @@ internal sealed class Binder
       // An aggregate in an inner WHERE can still belong to an enclosing SELECT.
       var allowed = scope.CanAggregate;
       scope.CanAggregate = false;
-      var args = BindArguments(f.Arguments, scope, ExprMode.Plain);
+      var args = BindArguments(f.Arguments, scope, ExprMode.Plain, f.Filter != null);
       var function = UserFunctions?.Aggregate(f.Name, args.Count) ?? Aggregates.Resolve(f.Name, args.Select(a => a.Type).ToArray());
       for (var i = 0; i < args.Count && i < function.ArgumentTypes.Length; ++i)
       {
@@ -3042,7 +3042,8 @@ internal sealed class Binder
         Filter = filter,
         OrderBy = f.OrderBy?.Select(t => new SortKey
         {
-          Expression = Settle(BindExpr(t.Expression, scope, ExprMode.Plain)),
+          Expression = f.Filter == null ? Settle(BindExpr(t.Expression, scope, ExprMode.Plain))
+              : BindFilteredArgument(t.Expression, scope, ExprMode.Plain),
           Descending = t.Descending,
           Nulls = t.Nulls,
         }).ToList(),
@@ -3136,12 +3137,28 @@ internal sealed class Binder
   }
 
   /// <summary>Binds a function's arguments, each settled as an operand, in a loop: a call nests in a call with few frames.</summary>
-  List<BoundExpr> BindArguments(List<Expr> arguments, Scope scope, ExprMode mode)
+  List<BoundExpr> BindArguments(List<Expr> arguments, Scope scope, ExprMode mode, bool filtered = false)
   {
     var bound = new List<BoundExpr>(arguments.Count);
     foreach (var a in arguments)
-      bound.Add(Settle(BindExpr(a, scope, mode)));
+      bound.Add(filtered ? BindFilteredArgument(a, scope, mode) : Settle(BindExpr(a, scope, mode)));
     return bound;
+  }
+
+  // FILTER selects the input rows before evaluating arguments and local
+  // ordering keys. Keep virtual reads in that expression, out of the scan.
+  BoundExpr BindFilteredArgument(Expr argument, Scope scope, ExprMode mode)
+  {
+    var previous = deferFolding;
+    deferFolding = true;
+    try
+    {
+      return Settle(BindExpr(argument, scope, mode));
+    }
+    finally
+    {
+      deferFolding = previous;
+    }
   }
 
   /// <summary>

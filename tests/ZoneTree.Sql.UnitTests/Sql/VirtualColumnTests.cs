@@ -150,6 +150,24 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void AggregateFilterGuardsVirtualArgumentsAndSortKeys()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER,v INTEGER AS(abs(x)),valid BOOLEAN AS(x>-10));
+        INSERT INTO t VALUES(1,-9223372036854775808),(2,-5),(3,NULL),(4,7);
+        """);
+    const string sql = """
+        SELECT sum(v) FILTER(WHERE valid),count(DISTINCT v) FILTER(WHERE valid),
+               group_concat(id ORDER BY v DESC) FILTER(WHERE valid),sum(v) FILTER(WHERE 0)
+        FROM t
+        """;
+    Assert.That(Query(sql), Is.EqualTo("12|2|4,2|NULL"));
+    Session.QueryMemoryLimit = 65536;
+    Assert.That(Query(sql), Is.EqualTo("12|2|4,2|NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT sum(v) FILTER(WHERE id=1) FROM t"));
+  }
+
+  [Test]
   public void ConditionalExpressionsReadVirtualInputsOnlyForSelectedRows()
   {
     Exec("""
