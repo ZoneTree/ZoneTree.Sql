@@ -22,6 +22,7 @@ internal sealed class ExpressionCompiler
   /// <summary>How deeply the expression being compiled nests (<see cref="Compile"/>).</summary>
   int depth;
   bool conditional;
+  VBetweenValue betweenValue;
 
   /// <summary>
   /// Compiles an expression. Evaluating it recurses as deeply as it nests, so in a deep one every
@@ -78,6 +79,16 @@ internal sealed class ExpressionCompiler
         return new VInParameter(Compile(i.Operand), i.ListIndex - 1, i.Not, i.Collation);
       case BoundInList i:
         return new VInList(Compile(i.Operand), i.Values.Select(Compile).ToArray(), i.Not, i.Collation, i.Values.All(v => v.IsConstant));
+      case BoundBetween b:
+        {
+          var operand = Compile(b.Operand);
+          var previous = betweenValue;
+          betweenValue = new VBetweenValue { Type = operand.Type };
+          try { return new VBetween(operand, betweenValue, Compile(b.Test)) { Type = SqlType.Boolean }; }
+          finally { betweenValue = previous; }
+        }
+      case BoundBetweenValue:
+        return betweenValue;
       case BoundLike l:
         return new VLike(Compile(l.Operand), Compile(l.Pattern), l.Escape == null ? null : Compile(l.Escape), l.Kind, l.Not, l.CaseSensitive);
       case BoundFunction { Function: { Registered: false, Name: "iif" } } f:

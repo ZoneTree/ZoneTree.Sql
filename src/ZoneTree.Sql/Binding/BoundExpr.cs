@@ -311,6 +311,22 @@ internal sealed class BoundInList : BoundExpr
   public override IEnumerable<BoundExpr> Children => [Operand, .. Values];
 }
 
+// Keep both comparisons together if repeating the left expression could
+// yield another value. Each comparison can still use its own coercions.
+internal sealed class BoundBetween(BoundExpr operand, BoundExpr test) : BoundExpr
+{
+  public BoundExpr Operand { get; } = operand;
+
+  public BoundExpr Test { get; } = test;
+
+  public override IEnumerable<BoundExpr> Children => [Operand, Test];
+}
+
+internal sealed class BoundBetweenValue : BoundExpr
+{
+  public SqlType Spells { get; init; }
+}
+
 internal sealed class BoundLike : BoundExpr
 {
   public LikeKind Kind { get; set; }
@@ -665,6 +681,8 @@ internal static class BoundExprs
         };
       case BoundInList i:
         return new BoundInList { ListIndex = i.ListIndex, Collation = i.Collation, Operand = MapColumns(i.Operand, map), Values = i.Values.Select(x => MapColumns(x, map)).ToList(), Not = i.Not, Type = i.Type };
+      case BoundBetween b:
+        return new BoundBetween(MapColumns(b.Operand, map), MapColumns(b.Test, map)) { Type = b.Type };
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = MapColumns(l.Operand, map), Pattern = MapColumns(l.Pattern, map), Escape = MapColumns(l.Escape, map), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:

@@ -82,4 +82,42 @@ public sealed class UserFunctionTests : SqlTestBase
     Exec("CREATE TABLE c (v INTEGER CHECK (twice(v) < 10))");
     Assert.That(() => Exec("INSERT INTO c VALUES (6)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("CHECK constraint failed"));
   }
+
+  [Test]
+  public void BetweenReadsVolatileValuesOncePerRow()
+  {
+    var calls = 0;
+    Database.CreateFunction("tick", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    }, deterministic: false);
+    Assert.That(Query("SELECT tick(x) BETWEEN 3 AND 5.5 FROM t ORDER BY id"), Is.EqualTo("1\nNULL\n1\n0"));
+    Assert.That(calls, Is.EqualTo(4));
+
+    calls = 0;
+    Assert.That(Query("SELECT id FROM t WHERE (tick(id) + 1) NOT BETWEEN 3 AND 4 ORDER BY id"), Is.EqualTo("1\n4"));
+    Assert.That(calls, Is.EqualTo(4));
+
+    calls = 0;
+    Assert.That(Query("SELECT (SELECT tick(t.id)) BETWEEN 1 AND 4 FROM t ORDER BY id"), Is.EqualTo("1\n1\n1\n1"));
+    Assert.That(calls, Is.EqualTo(4));
+  }
+
+  [Test]
+  public void NestedBetweenValuesStaySeparateAfterGrouping()
+  {
+    var calls = 0;
+    Database.CreateFunction("tick", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    }, deterministic: false);
+    Assert.That(Query("""
+        SELECT g, tick(max(x)) BETWEEN
+            CASE WHEN tick(min(id)) BETWEEN 1 AND 2 THEN 1 ELSE 4 END AND 5
+        FROM t GROUP BY g ORDER BY g
+        """), Is.EqualTo("a|1\nb|0"));
+    Assert.That(calls, Is.EqualTo(4));
+  }
 }

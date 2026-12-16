@@ -728,6 +728,24 @@ internal sealed class VGenericCompare<TOp> : VExpr where TOp : struct, ICompareO
 
 // ───────────────────────────── Logic ─────────────────────────────
 
+// A compiled expression owns its slot. Borrow the vector for this chunk only.
+internal sealed class VBetweenValue : VExpr
+{
+  public Vector Value;
+
+  public override Vector Evaluate(DataChunk input, ExecContext context) => Value;
+}
+
+internal sealed class VBetween(VExpr operand, VBetweenValue slot, VExpr test) : VExpr
+{
+  public override Vector Evaluate(DataChunk input, ExecContext context)
+  {
+    slot.Value = operand.Evaluate(input, context);
+    try { return test.Evaluate(input, context); }
+    finally { slot.Value = null; }
+  }
+}
+
 internal sealed class VAnd(VExpr left, VExpr right) : VExpr
 {
   public override Vector Evaluate(DataChunk input, ExecContext context)

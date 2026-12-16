@@ -1282,6 +1282,8 @@ internal sealed class Binder
         };
       case BoundInList i:
         return new BoundInList { ListIndex = i.ListIndex, Collation = i.Collation, Operand = map(i.Operand), Values = i.Values.Select(map).ToList(), Not = i.Not, Type = i.Type };
+      case BoundBetween b:
+        return new BoundBetween(map(b.Operand), map(b.Test)) { Type = b.Type };
       case BoundLike l:
         return new BoundLike { Kind = l.Kind, Operand = map(l.Operand), Pattern = map(l.Pattern), Escape = l.Escape == null ? null : map(l.Escape), Not = l.Not, CaseSensitive = l.CaseSensitive, Type = l.Type };
       case BoundFunction f:
@@ -1739,13 +1741,7 @@ internal sealed class Binder
       case BinaryExpr b:
         return BindBinary(b, scope, mode);
       case BetweenExpr b:
-        {
-          var operand = BindExpr(b.Operand, scope, mode);
-          var low = BindExpr(b.Low, scope, mode);
-          var high = BindExpr(b.High, scope, mode);
-          var both = BoundExprs.And(Compare(BinaryOp.GreaterOrEqual, operand, low), Compare(BinaryOp.LessOrEqual, operand, high));
-          return b.Not ? Not(both) : both;
-        }
+        return BindBetween(b, scope, mode);
       case InExpr i:
         return BindIn(i, scope, mode);
       case LikeExpr l:
@@ -2212,6 +2208,28 @@ internal sealed class Binder
     return e;
   }
 
+  BoundExpr BindBetween(BetweenExpr b, Scope scope, ExprMode mode)
+  {
+    var operand = BindExpr(b.Operand, scope, mode);
+    var low = BindExpr(b.Low, scope, mode);
+    var high = BindExpr(b.High, scope, mode);
+    // Keep ordinary ranges as independent terms for seeks and range kernels.
+    var value = operand;
+    if (operand is not (BoundColumn or BoundConstant or BoundParameter or BoundOuterColumn) &&
+        BoundExprs.Any(operand, static x => x is BoundSubquery or BoundFunction { Function.Deterministic: false, Function.Stable: false }))
+      value = new BoundBetweenValue
+      {
+        Type = operand.Type,
+        Collation = operand.Collation,
+        ExplicitCollation = operand.ExplicitCollation,
+        Spells = Spelled(operand),
+      };
+    var both = BoundExprs.And(Compare(BinaryOp.GreaterOrEqual, value, low), Compare(BinaryOp.LessOrEqual, value, high));
+    if (value != operand)
+      both = new BoundBetween(operand, both) { Type = SqlType.Boolean };
+    return b.Not ? Not(both) : both;
+  }
+
   /// <summary>Binds a comparison without rounding an integer to the precision of a REAL.</summary>
   BoundExpr Compare(BinaryOp op, BoundExpr left, BoundExpr right)
   {
@@ -2354,7 +2372,12 @@ internal sealed class Binder
   /// The type the TEXT of date(), time() and datetime() spells (CURRENT_DATE, CURRENT_TIME and
   /// CURRENT_TIMESTAMP included): DATE, TIME or TIMESTAMP; Null for any other expression.
   /// </summary>
-  static SqlType Spelled(BoundExpr e) => e is BoundFunction { Type: SqlType.Text } f ? f.Function.Spells : SqlType.Null;
+  static SqlType Spelled(BoundExpr e) => e switch
+  {
+    BoundFunction { Type: SqlType.Text } f => f.Function.Spells,
+    BoundBetweenValue b => b.Spells,
+    _ => SqlType.Null,
+  };
 
   /// <summary>
   /// The types of expressions that take one type together, such as CASE results or COALESCE
