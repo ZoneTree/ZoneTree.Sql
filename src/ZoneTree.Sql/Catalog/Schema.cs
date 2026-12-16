@@ -259,6 +259,9 @@ internal sealed class CheckDef
 
 internal sealed class ForeignKeyDef
 {
+  // Preserved by CopyMembers across ALTER, distinct after DROP and CREATE.
+  internal readonly object Identity = new();
+
   public string Name { get; set; }
 
   public int[] Columns { get; set; }

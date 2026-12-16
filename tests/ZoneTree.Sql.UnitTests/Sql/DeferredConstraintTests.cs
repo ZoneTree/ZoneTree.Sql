@@ -25,4 +25,36 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
     Exec("ROLLBACK");
   }
+
+  const string Pending = "CREATE TABLE p(k INTEGER PRIMARY KEY); " +
+      "CREATE TABLE c(x INTEGER, pid INTEGER REFERENCES p(k) DEFERRABLE INITIALLY DEFERRED); " +
+      "BEGIN; INSERT INTO c VALUES(0,1); ";
+
+  [Test]
+  public void RenamingAChildCannotHideAViolation()
+  {
+    Exec(Pending + "ALTER TABLE c RENAME TO new_c; CREATE TABLE c(z INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
+    Exec("INSERT INTO p VALUES(1); COMMIT");
+  }
+
+  [TestCase("ALTER TABLE p RENAME TO new_p; INSERT INTO new_p VALUES(1)")]
+  [TestCase("ALTER TABLE c RENAME COLUMN pid TO pid2; INSERT INTO p VALUES(1)")]
+  [TestCase("ALTER TABLE c DROP COLUMN x; INSERT INTO p VALUES(1)")]
+  [TestCase("ALTER TABLE c DROP COLUMN pid")]
+  [TestCase("DROP TABLE c; CREATE TABLE c(z INTEGER)")]
+  public void CommitUsesSurvivingConstraintsAndCurrentOrdinals(string change)
+  {
+    Exec(Pending + change + "; COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void AddedGeneratedKeyIsCheckedAgainstTheNewSchema()
+  {
+    Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); CREATE TABLE c(x INTEGER); INSERT INTO c VALUES(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(
+        "ALTER TABLE c ADD COLUMN k INTEGER AS(x+1) REFERENCES p(k) DEFERRABLE INITIALLY DEFERRED"));
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("2"));
+  }
 }

@@ -250,11 +250,11 @@ public sealed class ZoneTreeSqlSession : IDisposable
   internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add(new(child, key, values));
 
   /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
-  void CheckDeferredKeys(Transaction tx)
+  void CheckDeferredKeys(Transaction tx, CatalogSnapshot schema = null)
   {
     if (deferredKeys == null || deferredKeys.Count == 0)
       return;
-    var enforcer = new ForeignKeyEnforcer(Database, Catalog);
+    var enforcer = new ForeignKeyEnforcer(Database, schema ?? Catalog);
     var context = new ExecContext { Database = Database, Session = this, Transaction = tx };
     context.NewExecution(Database.NextExecutionId());
     var seen = deferredKeys.Count > 1 ? new HashSet<DeferredKey>() : null;
@@ -620,6 +620,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   void ExecuteTemporaryDdl(Statement statement, string sql, Interruption interruption = default)
   {
     var builder = temporary.ToBuilder();
+    CatalogSnapshot next;
     var changed = new List<TableDef>();
     var autocommit = !explicitActive;
     var tx = autocommit ? new Transaction(Database.Store, false, false, recordUndo: false) : ExplicitTransaction(write: true);
@@ -629,8 +630,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (autocommit)
         deferredKeys = null;
       new DdlExecutor(Database, tx, builder, sql, changed, temp: true, visible: Catalog) { Interruption = interruption, Session = this }.Execute(statement);
+      next = builder.Build();
       if (autocommit)
-        CheckDeferredKeys(tx);
+        CheckDeferredKeys(tx, next);
       if (autocommit && !tx.TryCommit(Durable))
         throw ZoneTreeSqlException.Conflict();
     }
@@ -647,7 +649,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
       if (!autocommit && !KeepsUndo)
         tx.ReleaseUndo(mark);
     }
-    var next = builder.Build();
     foreach (var t in temporary.Tables.Values)
     {
       if (!next.Tables.TryGetValue(t.Name, out var now) || !ReferenceEquals(now, t))
@@ -1847,8 +1848,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
           var changed = new List<TableDef>();
           deferredKeys = null;
           new DdlExecutor(Database, tx, builder, sql, changed) { Interruption = interruption, Session = this }.Execute(statement);
-          CheckDeferredKeys(tx);
           var snapshot = builder.Build();
+          CheckDeferredKeys(tx, snapshot);
           Database.SchemaLock.EnterWriteLock();
           try
           {

@@ -158,9 +158,21 @@ internal sealed class ForeignKeyEnforcer
   /// </summary>
   public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context)
   {
-    // A deferred DROP can be followed by removal of its children before COMMIT.
-    if (catalog.FindTable(child.Name) == null)
-      return false;
+    // Resolve a queued constraint against the current schema. A column may
+    // have moved, either table may have been renamed, or the key may be gone.
+    var current = catalog.FindTable(child.Name);
+    if (current != child)
+    {
+      if (current?.ObjectId != child.ObjectId)
+        current = catalog.Tables.Values.FirstOrDefault(t => t.ObjectId == child.ObjectId);
+      if (current == null)
+        return false;
+      var identity = fk.Identity;
+      fk = current.ForeignKeys.Find(k => k.Identity == identity);
+      if (fk == null)
+        return false;
+      child = current;
+    }
     if (catalog.FindTable(fk.ParentTable) == null)
     {
       var (remaining, _) = Plan(child, fk, "missing-parent", () =>
