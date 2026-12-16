@@ -87,6 +87,19 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 
+  [TestCase("TEXT COLLATE NOCASE", "'abc'", "ABC", "")]
+  [TestCase("INTEGER", "1", "01", "DELETE FROM p;")]
+  public void RebuiltParentMustMatchTheStoredChildValues(string type, string key, string child, string beforeDrop)
+  {
+    Exec($"CREATE TABLE p(k {type} PRIMARY KEY); " +
+         "CREATE TABLE c(pid TEXT REFERENCES p DEFERRABLE INITIALLY DEFERRED); " +
+         $"INSERT INTO p VALUES({key}); INSERT INTO c VALUES(NULL),('{child}'); " +
+         $"BEGIN; {beforeDrop} DROP TABLE p; CREATE TABLE p(k TEXT PRIMARY KEY); INSERT INTO p VALUES({key})");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec($"INSERT INTO p VALUES('{child}'); COMMIT");
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
   [Test]
   public void AddedGeneratedKeyIsCheckedAgainstTheNewSchema()
   {

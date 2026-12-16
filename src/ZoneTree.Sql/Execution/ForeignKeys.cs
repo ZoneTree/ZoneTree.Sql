@@ -52,10 +52,11 @@ internal sealed class ForeignKeyEnforcer
 
   // Shared by write checks and foreign_key_check. The referenced columns can
   // be in a different order than their unique index. Reuse its codec and row.
-  internal sealed class ParentLookup
+  sealed class ParentLookup
   {
     public readonly TableDef Parent;
     public readonly int[] Columns;
+    public bool CheckedAllRows;
     readonly IndexDef index;
     TableCodec codec;
     SqlValue[] keyRow;
@@ -93,6 +94,52 @@ internal sealed class ForeignKeyEnforcer
         keyRow[codec.RowidSlot] = keyRow[Parent.RowidColumn];
       var key = index == null ? codec.RowKey(keyRow) : codec.UniqueLookupKey(index, keyRow);
       return !checking && tx.SnapshotIsolation ? tx.TryGetForUpdate(in key, out _) : tx.TryGet(in key, out _);
+    }
+  }
+
+  // Share the same row and key decoding for foreign_key_check and for
+  // deferred constraints whose parent was rebuilt during a migration.
+  internal static IEnumerable<(SqlValue Rowid, string Parent, int Id)> Violations(
+      TableDef table, IReadOnlyList<ForeignKeyDef> keys, CatalogSnapshot catalog, Transaction tx, Interruption interruption)
+  {
+    var codec = new TableCodec(table);
+    var needed = new bool[codec.RowWidth];
+    var row = new SqlValue[codec.RowWidth];
+    var lookups = new ParentLookup[keys.Count];
+    for (var i = 0; i < lookups.Length; ++i)
+    {
+      var fk = keys[i];
+      foreach (var c in fk.Columns)
+        needed[c] = true;
+      if (catalog.FindTable(fk.ParentTable) is { } parent)
+        lookups[i] = new(table, fk, parent);
+    }
+    // Scan once in rowid order. Even rowid, oid and _rowid_ can all be
+    // ordinary user columns, so read the actual rowid from the storage key.
+    var prefix = new KeyBuilder();
+    prefix.WriteInt64(table.StorageId);
+    using var it = tx.CreateIterator(false, 64, false);
+    it.Seek(prefix.ToKey());
+    prefix.AppendPrefixEnd();
+    var upper = prefix.ToKey();
+    while (it.Next())
+    {
+      var key = it.CurrentKey;
+      if (StoreKey.Compare(in key, in upper) >= 0)
+        break;
+      interruption.Check();
+      codec.DecodeRow(in key, it.CurrentValue, row, tx, needed: needed);
+      for (var i = lookups.Length - 1; i >= 0; --i)
+      {
+        var fk = keys[i];
+        var missing = false;
+        foreach (var c in fk.Columns)
+          missing |= row[c].IsNull;
+        if (missing || lookups[i]?.Exists(tx, row, fk.Columns, checking: true) == true)
+          continue;
+        yield return (table.IsRowidTable ? row[codec.RowidSlot] : SqlValue.NullOf(SqlType.Integer),
+            fk.ParentTable, lookups.Length - 1 - i);
+      }
     }
   }
 
@@ -209,7 +256,7 @@ internal sealed class ForeignKeyEnforcer
         var args = new SqlValue[fk.Columns.Length];
         for (var i = 0; i < args.Length; ++i)
           args[i] = row[fk.Columns[i]];
-        context.Session.DeferKey(child, fk, args);
+        context.Session.DeferKey(child, fk, args, lookup.Parent.ObjectId);
         continue;
       }
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
@@ -241,7 +288,7 @@ internal sealed class ForeignKeyEnforcer
   /// Whether a deferred key is violated now: rows of the child hold the values and no
   /// parent row has them. Later statements of the transaction may have fixed either side.
   /// </summary>
-  public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context)
+  public bool Violated(TableDef child, ForeignKeyDef fk, SqlValue[] values, ExecContext context, int parentId = 0)
   {
     // Resolve a queued constraint against the current schema. A column may
     // have moved, either table may have been renamed, or the key may be gone.
@@ -266,6 +313,20 @@ internal sealed class ForeignKeyEnforcer
       return Exists((QueryPlan)remaining, [], context);
     }
     var lookup = ParentKey(child, fk);
+    // A replacement parent can change the type or collation that made a
+    // stored child match the queued key. Check the actual rows once per
+    // constraint in this commit attempt, even if many keys were queued.
+    if (lookup.CheckedAllRows)
+      return false;
+    if (parentId != 0 && parentId != lookup.Parent.ObjectId)
+    {
+      if (context.Transaction.SnapshotIsolation)
+        context.Transaction.ProtectTable(child);
+      if (Violations(child, [fk], catalog, context.Transaction, context.Interruption).Any())
+        return true;
+      lookup.CheckedAllRows = true;
+      return false;
+    }
     var where = ChildPredicate(child, fk, lookup.Parent, lookup.Columns);
     var (childPlan, _) = Plan(child, fk, "child", () => $"SELECT 1 FROM {Quote(child.Name)} WHERE {where} LIMIT 1", context);
     return Exists((QueryPlan)childPlan, values, context) &&
@@ -410,7 +471,7 @@ internal sealed class ForeignKeyEnforcer
               break;
             if (IsDeferred(fk, context, action))
             {
-              context.Session.DeferKey(child, fk, oldKey);
+              context.Session.DeferKey(child, fk, oldKey, parent.ObjectId);
               break;
             }
             throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
@@ -449,7 +510,7 @@ internal sealed class ForeignKeyEnforcer
       return;
     if (!IsDeferred(fk, context))
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
-    context.Session.DeferKey(child, fk, key);
+    context.Session.DeferKey(child, fk, key, ParentKey(child, fk).Parent.ObjectId);
   }
 
   void RunDml(TableDef child, ForeignKeyDef fk, string kind, Func<string> sql, SqlValue[] args, ExecContext context)

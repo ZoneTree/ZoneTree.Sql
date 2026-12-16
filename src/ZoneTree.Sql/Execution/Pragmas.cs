@@ -1,7 +1,6 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
-using ZoneTree.Sql.Storage;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -147,45 +146,8 @@ internal static class Pragmas
       {
         if (table.ForeignKeys.Count == 0)
           continue;
-        var codec = new TableCodec(table);
-        var needed = new bool[codec.RowWidth];
-        var row = new SqlValue[codec.RowWidth];
-        var lookups = new ForeignKeyEnforcer.ParentLookup[table.ForeignKeys.Count];
-        for (var i = 0; i < lookups.Length; ++i)
-        {
-          var fk = table.ForeignKeys[i];
-          foreach (var c in fk.Columns)
-            needed[c] = true;
-          if (catalog.FindTable(fk.ParentTable) is { } parent)
-            lookups[i] = new(table, fk, parent);
-        }
-        // Scan once in rowid order. Even rowid, oid and _rowid_ can all be
-        // ordinary user columns, so read the actual rowid from the storage key.
-        var prefix = new KeyBuilder();
-        prefix.WriteInt64(table.StorageId);
-        using var it = tx.CreateIterator(false, 64, false);
-        it.Seek(prefix.ToKey());
-        prefix.AppendPrefixEnd();
-        var upper = prefix.ToKey();
-        while (it.Next())
-        {
-          var key = it.CurrentKey;
-          if (StoreKey.Compare(in key, in upper) >= 0)
-            break;
-          interruption.Check();
-          codec.DecodeRow(in key, it.CurrentValue, row, tx, needed: needed);
-          for (var i = lookups.Length - 1; i >= 0; --i)
-          {
-            var fk = table.ForeignKeys[i];
-            var missing = false;
-            foreach (var c in fk.Columns)
-              missing |= row[c].IsNull;
-            if (missing || lookups[i]?.Exists(tx, row, fk.Columns, checking: true) == true)
-              continue;
-            r.Add(SqlValue.Text(table.Name), table.IsRowidTable ? row[codec.RowidSlot] : SqlValue.NullOf(SqlType.Integer),
-                SqlValue.Text(fk.ParentTable), SqlValue.Integer(lookups.Length - 1 - i));
-          }
-        }
+        foreach (var (rowid, parent, id) in ForeignKeyEnforcer.Violations(table, table.ForeignKeys, catalog, tx, interruption))
+          r.Add(SqlValue.Text(table.Name), rowid, SqlValue.Text(parent), SqlValue.Integer(id));
       }
     }
     finally

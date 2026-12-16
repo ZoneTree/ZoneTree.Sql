@@ -238,13 +238,13 @@ public sealed class ZoneTreeSqlSession : IDisposable
   }
 
   /// <summary>Deferred foreign keys to check at commit: a child table, its key and the values.</summary>
-  readonly record struct DeferredKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values)
+  readonly record struct DeferredKey(TableDef Child, ForeignKeyDef Key, SqlValue[] Values, int ParentId)
   {
     // The same constraint may be queued by either side. Keep distinct types
     // separate and compare the actual values, including embedded zero bytes.
     public bool Equals(DeferredKey other)
     {
-      if (Key != other.Key || Child != other.Child)
+      if (Key != other.Key || Child != other.Child || ParentId != other.ParentId)
         return false;
       for (var i = 0; i < Values.Length; ++i)
         if (Values[i].Type != other.Values[i].Type ||
@@ -257,6 +257,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     {
       var hash = new HashCode();
       hash.Add(Key);
+      hash.Add(ParentId);
       foreach (ref readonly var value in Values.AsSpan())
         hash.Add(HyperLogLog.Hash(in value));
       return hash.ToHashCode();
@@ -265,7 +266,8 @@ public sealed class ZoneTreeSqlSession : IDisposable
 
   List<DeferredKey> deferredKeys;
 
-  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values) => (deferredKeys ??= []).Add(new(child, key, values));
+  internal void DeferKey(TableDef child, ForeignKeyDef key, SqlValue[] values, int parentId) =>
+      (deferredKeys ??= []).Add(new(child, key, values, parentId));
 
   /// <summary>Checks the deferred foreign keys against the transaction's rows; throws when one is violated.</summary>
   void CheckDeferredKeys(Transaction tx, CatalogSnapshot mainSchema = null, CatalogSnapshot tempSchema = null)
@@ -284,7 +286,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
       // Only the schema being changed has an unpublished replacement.
       ref var enforcer = ref (entry.Child.Temporary ? ref temp : ref main);
       enforcer ??= new ForeignKeyEnforcer(Database, (entry.Child.Temporary ? tempSchema : mainSchema) ?? ConstraintCatalog(entry.Child.Temporary));
-      if (enforcer.Violated(entry.Child, entry.Key, entry.Values, context))
+      if (enforcer.Violated(entry.Child, entry.Key, entry.Values, context, entry.ParentId))
         throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.ForeignKey, "FOREIGN KEY constraint failed");
     }
     deferredKeys = null;
