@@ -274,6 +274,7 @@ internal sealed class Binder
     public ColumnDef Source;
     public Collation Collation;
     public bool Hidden;
+    public bool QualifiedOnly;
     /// <summary>Hidden from * because a USING/NATURAL join merged it with a left column.</summary>
     public bool MergedAway;
     /// <summary>Value of an unqualified USING key. Qualified references still read this table's slot.</summary>
@@ -343,7 +344,7 @@ internal sealed class Binder
     {
       if (!string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
         continue;
-      if (table != null && !string.Equals(c.Table, table, StringComparison.OrdinalIgnoreCase))
+      if (table == null ? c.QualifiedOnly : !string.Equals(c.Table, table, StringComparison.OrdinalIgnoreCase))
         continue;
       if (found != null && found.Index != c.Index)
       {
@@ -3163,10 +3164,14 @@ internal sealed class Binder
       {
         var name = s.Columns[i];
         var column = table.FindColumn(name);
-        if (column == null && table.IsRowidTable && table.RowidColumn < 0 && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
+        if (column == null && table.IsRowidTable && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
         {
-          targets[i] = table.Columns.Length;
-          continue;
+          if (table.RowidColumn < 0)
+          {
+            targets[i] = table.Columns.Length;
+            continue;
+          }
+          column = table.Columns[table.RowidColumn];
         }
         if (column == null)
           throw ZoneTreeSqlException.Error($"table {table.Name} has no column named {name}");
@@ -3274,7 +3279,10 @@ internal sealed class Binder
       var scope = new Scope(null);
       AddTableToScope(scope, table, table.Name, 0);
       var excludedOffset = table.Columns.Length + 1;
+      var firstExcluded = scope.Columns.Count;
       AddTableToScope(scope, table, "excluded", excludedOffset);
+      for (var i = firstExcluded; i < scope.Columns.Count; ++i)
+        scope.Columns[i].QualifiedOnly = true;
       upsert.Sets = BindSets(clause.Sets, table, scope);
       if (clause.Where != null)
         upsert.Where = ToCondition(BindExpr(clause.Where, scope, ExprMode.Plain));
@@ -3309,9 +3317,9 @@ internal sealed class Binder
     SqlType type;
     if (column == null)
     {
-      if (table.IsRowidTable && table.RowidColumn < 0 && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
+      if (table.IsRowidTable && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_")
       {
-        ordinal = table.Columns.Length;
+        ordinal = table.RowidColumn >= 0 ? table.RowidColumn : table.Columns.Length;
         type = SqlType.Integer;
       }
       else

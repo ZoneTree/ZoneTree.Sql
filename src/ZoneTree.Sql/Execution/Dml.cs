@@ -42,6 +42,8 @@ internal sealed class DmlExecutor
 
   SqlValue[] upsertRow;
 
+  DataChunk upsertScope;
+
   public DmlExecutor(ZoneTreeSqlDatabase database)
   {
     this.database = database;
@@ -244,6 +246,7 @@ internal sealed class DmlExecutor
       row = new SqlValue[writer.Codec.RowWidth];
       oldRow = new SqlValue[writer.Codec.RowWidth];
       upsertRow = null;
+      upsertScope = null;
       var types = table.Columns.Select(c => c.Type).ToList();
       types.Add(SqlType.Integer);
       // Generated values, checks and RETURNING evaluate one row at a time.
@@ -621,22 +624,21 @@ internal sealed class DmlExecutor
     codec.DecodeRow(in existingKey, existingValue, oldRow, tx);
     // The SET scope: the existing row, then excluded.*: the row that was to be inserted.
     var width = codec.RowWidth;
-    var types = new SqlType[(table.Columns.Length + 1) * 2];
-    for (var c = 0; c < table.Columns.Length; ++c)
+    var offset = table.Columns.Length + 1;
+    if (upsertScope == null)
     {
-      types[c] = table.Columns[c].Type;
-      types[table.Columns.Length + 1 + c] = table.Columns[c].Type;
+      var types = new SqlType[offset * 2];
+      for (var c = 0; c < offset; ++c)
+        types[c] = types[offset + c] = tableChunk.Columns[c].Type;
+      upsertScope = new DataChunk(types, 1);
     }
-    types[table.Columns.Length] = SqlType.Integer;
-    types[^1] = SqlType.Integer;
-    var scope = new DataChunk(types, 1);
-    for (var c = 0; c < table.Columns.Length; ++c)
+    var scope = upsertScope;
+    ResetChunk(scope);
+    for (var c = 0; c < width; ++c)
     {
       scope.Columns[c].Set(0, in oldRow[c]);
-      scope.Columns[table.Columns.Length + 1 + c].Set(0, in values[c]);
+      scope.Columns[offset + c].Set(0, in values[c]);
     }
-    if (table.IsRowidTable)
-      scope.Columns[table.Columns.Length].Set(0, in oldRow[codec.RowidSlot]);
     scope.Count = 1;
     if (upsert.Where != null)
     {

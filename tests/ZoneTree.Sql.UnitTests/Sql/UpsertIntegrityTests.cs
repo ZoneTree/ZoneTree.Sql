@@ -41,4 +41,30 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
     Assert.That(Query(sql + "3 RETURNING x,y"), Is.EqualTo("3|6"));
     Assert.That(Query("SELECT op FROM audit ORDER BY rowid"), Is.EqualTo("bi\nbu\nau"));
   }
+
+  [Test]
+  public void ExcludedHasTheCandidateRowidAndNeedsAQualifier()
+  {
+    Exec("""
+        CREATE TABLE t(k TEXT UNIQUE,n INTEGER);
+        INSERT INTO t VALUES('a',1);
+        INSERT INTO t(rowid,k,n) VALUES(12,'a',2) ON CONFLICT(k) DO UPDATE SET n=excluded.rowid;
+        """);
+    Assert.That(Query("SELECT rowid,n FROM t"), Is.EqualTo("1|12"));
+    Exec("INSERT INTO t VALUES('a',3) ON CONFLICT(k) DO UPDATE SET n=n+1 WHERE k=excluded.k");
+    Assert.That(Query("SELECT n FROM t"), Is.EqualTo("13"));
+  }
+
+  [Test]
+  public void ExcludedIncludesAssignedAndAliasedPrimaryKeys()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,k TEXT UNIQUE,n INTEGER);
+        INSERT INTO t VALUES(1,'a',1);
+        INSERT INTO t(k,n) VALUES('a',2) ON CONFLICT(k) DO UPDATE SET n=excluded.id;
+        """);
+    Assert.That(Query("SELECT n FROM t"), Is.EqualTo("2"));
+    Exec("INSERT INTO t(rowid,k) VALUES(1,'b') ON CONFLICT(id) DO UPDATE SET k=excluded.k");
+    Assert.That(Query("SELECT id,k FROM t"), Is.EqualTo("1|b"));
+  }
 }
