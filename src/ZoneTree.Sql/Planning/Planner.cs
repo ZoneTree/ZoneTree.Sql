@@ -579,13 +579,18 @@ internal sealed partial class Planner
   /// <summary>How deeply the operator being built nests in its plan (<see cref="BuildOperator"/>).</summary>
   int buildDepth;
 
-  // Only propagate singlePass through consumers that never reopen their input.
-  // A single textual reference inside a correlated subquery can run many times.
-  public Operator BuildOperator(LogicalNode node, bool singlePass = false)
+  // Only propagate a known read frequency through consumers that never
+  // reopen their input. A single textual reference can run many times.
+  enum CteRead { Repeated, Once, PerOuterRow }
+
+  public Operator BuildSubquery(BoundSubquery query) =>
+      BuildOperator(query.Plan, query.Correlated ? CteRead.PerOuterRow : CteRead.Once);
+
+  Operator BuildOperator(LogicalNode node, CteRead read = CteRead.Repeated)
   {
     SqlDepth.EnsureStack();
     ++buildDepth;
-    var op = BuildNode(node, singlePass);
+    var op = BuildNode(node, read);
     if (buildDepth % Operator.StackCheckInterval == 0)
       op.ChecksStack = true;
     --buildDepth;
@@ -605,16 +610,16 @@ internal sealed partial class Planner
     return new ProjectOp(input, expressions, project.Types);
   }
 
-  Operator BuildNode(LogicalNode node, bool singlePass)
+  Operator BuildNode(LogicalNode node, CteRead read)
   {
     switch (node)
     {
       case LogicalScan scan:
         return BuildAccess(scan, null, out _);
       case LogicalFilter f:
-        return BuildFilter(f, singlePass);
+        return BuildFilter(f, read);
       case LogicalProject p:
-        return BuildProject(p, BuildOperator(p.Input, singlePass));
+        return BuildProject(p, BuildOperator(p.Input, read));
       case LogicalJoin j:
         return BuildJoin(j, null);
       case LogicalAggregate a:
@@ -634,20 +639,23 @@ internal sealed partial class Planner
             return BuildSort(sort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
           if (l.Input is LogicalTrim { Input: LogicalSort trimmedSort } trim && l.Limit != null)
             return new TrimOp(BuildSort(trimmedSort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset)), trim.Count);
-          return ProjectOp.WithLimit(BuildOperator(l.Input, singlePass), l.Limit == null ? null : Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
+          return ProjectOp.WithLimit(BuildOperator(l.Input, read), l.Limit == null ? null : Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
         }
       case LogicalDistinct d:
-        return new DistinctOp(BuildOperator(d.Input, singlePass), d.Columns.Select(c => c.Collation).ToArray());
+        return new DistinctOp(BuildOperator(d.Input, read), d.Columns.Select(c => c.Collation).ToArray());
       case LogicalValues v:
         return new ValuesOp(v.Rows.Select(r => r.Select(Compile).ToArray()).ToArray(), v.Types);
       case LogicalSetOperation s:
-        return new SetOperationOp(BuildOperator(s.Left, singlePass), BuildOperator(s.Right, singlePass), s.Operator, s.KeyCollations);
+        return new SetOperationOp(BuildOperator(s.Left, read), BuildOperator(s.Right, read), s.Operator, s.KeyCollations);
       case LogicalTrim t:
-        return new TrimOp(BuildOperator(t.Input, singlePass), t.Count);
+        return new TrimOp(BuildOperator(t.Input, read), t.Count);
       case LogicalCteRef c:
         if (c.Inline is { } direct)
           return BuildOperator(direct);
-        if (singlePass && c.Cte is { Recursive: true, Readers: 1, Materialized: false })
+        // A correlated subquery may stream a definition tied to its own
+        // outer row. An older scope's result must survive repeated reads.
+        if (c.Cte is { Recursive: true, Readers: 1, Materialized: false } &&
+            (read == CteRead.Once || read == CteRead.PerOuterRow && c.OuterOffset == 0))
           return BuildRecursion(c.Cte);
         return new CteScanOp(c, this, c.Cte.Forwarded.Scan is { } source ? NeededOf(source) : null);
       case LogicalRecursiveRef r:
@@ -782,7 +790,7 @@ internal sealed partial class Planner
   /// </summary>
   Operator BuildQueryRoot(LogicalNode node)
   {
-    var built = BuildOperator(node, singlePass: true);
+    var built = BuildOperator(node, CteRead.Once);
     if (database == null || node is not LogicalProject { Input: LogicalFilter { Input: LogicalScan } filter } ||
         built is not ProjectOp { ColumnSource: TableScanOp scan } ||
         !scan.Seek.IsFullScan || !scan.Forward || scan.Comparisons == null)
@@ -1122,7 +1130,7 @@ internal sealed partial class Planner
     return residual == null ? access : Filter(access, residual);
   }
 
-  Operator BuildFilter(LogicalFilter f, bool singlePass = false)
+  Operator BuildFilter(LogicalFilter f, CteRead frequency = CteRead.Repeated)
   {
     var input = InlineSource(f.Input);
     if (input is LogicalScan scan)
@@ -1142,7 +1150,7 @@ internal sealed partial class Planner
     }
     if (f.Input is LogicalJoin join)
       return BuildJoin(join, f.Predicate);
-    return Filter(BuildOperator(f.Input, singlePass), f.Predicate);
+    return Filter(BuildOperator(f.Input, frequency), f.Predicate);
   }
 
   // ───────────────────────────── Access paths ─────────────────────────────

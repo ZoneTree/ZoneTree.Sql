@@ -2455,6 +2455,8 @@ internal sealed class RecursiveCteOp : Operator
 
   long toSkip;
 
+  long limitHint;
+
   long remainingHint;
 
   GroupTable seen;
@@ -2490,12 +2492,13 @@ internal sealed class RecursiveCteOp : Operator
 
   public override IEnumerable<Operator> Children => [initial, recursive];
 
-  public override void SetLimitHint(long rows) => remainingHint = rows;
+  public override void SetLimitHint(long rows) => limitHint = rows;
 
   protected override void OpenCore(ExecContext context)
   {
     if (previous != null || step != null)
       Close();
+    remainingHint = limitHint;
     remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
     if (remaining < 0)
       remaining = long.MaxValue;

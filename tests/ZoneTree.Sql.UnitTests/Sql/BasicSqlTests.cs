@@ -451,6 +451,62 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void SubqueriesCanStopASingleRecursiveReader()
+  {
+    const string definition = """
+        WITH RECURSIVE c(x) AS (
+          SELECT 1 UNION ALL SELECT CASE WHEN x>=3 THEN abs(-9223372036854775808) ELSE x+1 END FROM c
+        )
+        """;
+    Assert.That(Query($"SELECT ({definition} SELECT x FROM c WHERE x>2)"), Is.EqualTo("3"));
+    Assert.That(Query($"{definition} SELECT EXISTS(SELECT 1 FROM c WHERE x=3)"), Is.EqualTo("1"));
+    Assert.That(Query($"SELECT 3 IN ({definition} SELECT x FROM c LIMIT 3)"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void ARecursiveReaderCanRestartForEachDefiningOuterRow()
+  {
+    Assert.That(Query("""
+        SELECT (WITH RECURSIVE c(x) AS (
+          SELECT g.value UNION ALL
+          SELECT CASE WHEN x>=g.value+2 THEN abs(-9223372036854775808) ELSE x+1 END FROM c
+        ) SELECT x FROM c LIMIT 1 OFFSET 2)
+        FROM generate_series(1,3) AS g
+        """), Is.EqualTo("3\n4\n5"));
+  }
+
+  [Test]
+  public void AScalarRecursiveReaderStartsEveryAnchorWithTheSameDemand()
+  {
+    Assert.That(Query("""
+        SELECT (WITH RECURSIVE c(x) AS (
+          SELECT CASE WHEN value>g.value THEN abs(-9223372036854775808) ELSE value END
+          FROM generate_series(g.value,10)
+          UNION ALL SELECT x+1 FROM c LIMIT 5
+        ) SELECT x FROM c)
+        FROM generate_series(1,3) AS g
+        """), Is.EqualTo("1\n2\n3"));
+  }
+
+  [Test]
+  public void NestedReadersKeepTheDefiningRowsRecursiveResult()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    Assert.That(Query("""
+        SELECT (WITH RECURSIVE c(x) AS (
+          SELECT observe(g.value) UNION ALL SELECT x+1 FROM c LIMIT 3
+        ) SELECT sum((SELECT x FROM c WHERE x>=h.value)) FROM generate_series(1,3) h)
+        FROM generate_series(1,2) g
+        """), Is.EqualTo("6\n7"));
+    Assert.That(calls, Is.EqualTo(2));
+  }
+
+  [Test]
   public void OuterLimitStopsRecursionAfterFilteringAndSkippingRows()
   {
     foreach (var operation in new[] { "UNION", "UNION ALL" })
