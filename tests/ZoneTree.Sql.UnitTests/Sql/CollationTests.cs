@@ -23,6 +23,33 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void InSubqueriesDeduplicateByTheComparisonCollation()
+  {
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("""
+        SELECT 'A' COLLATE NOCASE IN (SELECT CASE WHEN value%2=1 THEN 'a' ELSE 'A' END FROM generate_series(1,5000)),
+               'x' COLLATE RTRIM IN (SELECT 'x' || printf('%*s',value,'') FROM generate_series(1,80)),
+               'ä' COLLATE de_ci IN (SELECT CASE WHEN value%2=1 THEN 'Ä' ELSE 'ä' END FROM generate_series(1,5000))
+        """), Is.EqualTo("1|1|1"));
+  }
+
+  [Test]
+  public void CollatedInSeeksUseOriginalTextForTheIndexKey()
+  {
+    Exec("""
+        CREATE TABLE t(k TEXT COLLATE by_length);
+        CREATE INDEX ix ON t(k);
+        INSERT INTO t SELECT CAST(value AS TEXT) FROM generate_series(1,1000);
+        CREATE TABLE keys(k TEXT);
+        INSERT INTO keys VALUES('1'),('123'),('123'),(NULL);
+        ANALYZE;
+        """);
+    const string sql = "SELECT k FROM t WHERE k IN (SELECT k FROM keys) ORDER BY k";
+    Assert.That(Query("EXPLAIN QUERY PLAN " + sql), Does.Contain("SEARCH t"));
+    Assert.That(Query(sql), Is.EqualTo("1\n123"));
+  }
+
+  [Test]
   public void FunctionResultUsesOnlyWrittenCollations()
   {
     Exec("CREATE TABLE c(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE); INSERT INTO c VALUES (1,'a'),(2,'A')");

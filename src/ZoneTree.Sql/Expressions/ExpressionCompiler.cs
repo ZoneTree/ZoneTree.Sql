@@ -322,12 +322,15 @@ internal sealed class VSubquery : VExpr
 
   bool cachedSetHasNull;
 
-  List<SqlValue> cachedValues;
+  // An index seek needs a representative original value for each collated
+  // key. A registered collation's sort key need not itself be valid text.
+  List<SqlValue> seekValues;
+  byte[] scratch;
 
   /// <summary>What the IN set reserved from a memory limit; a correlated run gives it back first.</summary>
   MemoryHold held;
 
-  readonly Storage.KeyBuilder builder = new();
+  readonly Storage.KeyBuilder builder;
 
   public VSubquery(BoundSubquery subquery, Planner planner, VExpr operand)
   {
@@ -335,7 +338,10 @@ internal sealed class VSubquery : VExpr
     this.planner = planner;
     this.operand = operand;
     if (subquery.Kind == SubqueryKind.In)
+    {
       setType = subquery.Plan.Columns[0].Type;
+      builder = new();
+    }
     Type = subquery.Type;
   }
 
@@ -378,6 +384,8 @@ internal sealed class VSubquery : VExpr
   public List<SqlValue> InValues(ExecContext context, SqlType type)
   {
     EnsureRun(context);
+    if (seekValues != null)
+      return seekValues;
     var values = new List<SqlValue>(cachedSet.Count);
     foreach (var key in cachedSet)
       values.Add(new Storage.KeyReader(key.Bytes).Read(type));
@@ -451,7 +459,7 @@ internal sealed class VSubquery : VExpr
             }
             if (operandVector.IsNull(i))
             {
-              if (cachedValues.Count == 0 && !cachedSetHasNull && cachedSet.Count == 0)
+              if (!cachedSetHasNull && cachedSet.Count == 0)
                 o.I64[i] = subquery.Not ? 1 : 0;
               else
                 o.SetNull(i);
@@ -472,34 +480,33 @@ internal sealed class VSubquery : VExpr
     return o;
   }
 
+  void Encode(in SqlValue value)
+  {
+    builder.Clear();
+    if (value.Type == SqlType.Text && subquery.Collation != Collation.Binary)
+      builder.WriteText(Comparison.Collate(value.Span, subquery.Collation, ref scratch));
+    else
+      builder.Write(in value, value.Type, false);
+  }
+
   bool Contains(SqlValue value)
   {
-    if (subquery.Collation == Collation.Binary)
+    // The set keeps its projected type. A lossy conversion is a miss,
+    // which still has to observe NULLs on the right of IN or NOT IN.
+    if (value.Type != setType)
     {
-      // The set keeps its projected type. A lossy conversion is a miss,
-      // which still has to observe NULLs on the right of IN or NOT IN.
-      if (value.Type != setType)
-      {
-        if (!Comparison.TryEqualityKey(value, setType, out var key))
-          return false;
-        value = key;
-      }
-      builder.Clear();
-      builder.Write(value, value.Type, false);
-      return cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(builder.Span);
+      if (!Comparison.TryEqualityKey(value, setType, out var key))
+        return false;
+      value = key;
     }
-    foreach (var v in cachedValues)
-    {
-      if (Comparison.Compare(in value, v, subquery.Collation) == 0)
-        return true;
-    }
-    return false;
+    Encode(in value);
+    return cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>().Contains(builder.Span);
   }
 
   /// <summary>An uncorrelated subquery's result, shared by the copies of a parallel pipeline.</summary>
   sealed record Captured(SqlValue Scalar, bool Exists, HashSet<ByteKey> Set, bool SetHasNull, List<SqlValue> Values);
 
-  Captured Capture() => new(cachedScalar, cachedExists, cachedSet, cachedSetHasNull, cachedValues);
+  Captured Capture() => new(cachedScalar, cachedExists, cachedSet, cachedSetHasNull, seekValues);
 
   void Restore(Captured c)
   {
@@ -507,7 +514,7 @@ internal sealed class VSubquery : VExpr
     cachedExists = c.Exists;
     cachedSet = c.Set;
     cachedSetHasNull = c.SetHasNull;
-    cachedValues = c.Values;
+    seekValues = c.Values;
   }
 
   void Run(ExecContext context)
@@ -548,17 +555,16 @@ internal sealed class VSubquery : VExpr
           {
             cachedSet ??= new HashSet<ByteKey>(ByteKeyComparer.Instance);
             cachedSet.Clear();
-            cachedValues ??= [];
-            cachedValues.Clear();
+            if (subquery.Collation != Collation.Binary && (operand == null || context.SharedSubqueries != null))
+              (seekValues ??= []).Clear();
             cachedSetHasNull = false;
             held.Release();
+            var lookup = cachedSet.GetAlternateLookup<ReadOnlySpan<byte>>();
             DataChunk chunk;
             while ((chunk = op.Next(context)) != null)
             {
               var v = chunk.Columns[0];
-              // A set entry and its encoded key; past a memory limit the statement fails cleanly.
-              if (context.Memory is { } memory)
-                held.Add(memory, chunk.Count * (subquery.Collation != Collation.Binary ? 96L : 64L) + MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
+              long bytes = 0;
               for (var r = 0; r < chunk.Count; ++r)
               {
                 if (v.IsNull(r))
@@ -566,13 +572,22 @@ internal sealed class VSubquery : VExpr
                   cachedSetHasNull = true;
                   continue;
                 }
+                if (subquery.NeverMatches)
+                  continue;
                 var value = v.Get(r);
-                builder.Clear();
-                builder.Write(in value, v.Type, false);
-                cachedSet.Add(new ByteKey(builder.ToArray()));
-                if (subquery.Collation != Collation.Binary)
-                  cachedValues.Add(value);
+                Encode(in value);
+                // The span lookup copies a key only on its first insertion.
+                if (!lookup.Add(builder.Span))
+                  continue;
+                bytes += 64L + builder.Length;
+                if (seekValues != null)
+                {
+                  seekValues.Add(value);
+                  bytes += 32L + value.Span.Length;
+                }
               }
+              if (bytes != 0 && context.Memory is { } memory)
+                held.Add(memory, bytes);
             }
             break;
           }

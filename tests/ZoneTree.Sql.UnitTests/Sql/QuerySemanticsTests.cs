@@ -8,6 +8,30 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("value%3", "2", "1")]
+  [TestCase("NULL", "2", "NULL")]
+  [TestCase("CASE WHEN value=4096 THEN NULL ELSE 1 END", "2", "NULL")]
+  [TestCase("CASE WHEN value%2=0 THEN x'00' ELSE x'0000' END", "x'0000'", "1")]
+  [TestCase("value", "'word'", "0")]
+  [TestCase("CASE WHEN value=5000 THEN NULL ELSE value END", "'word'", "NULL")]
+  public void InSubqueriesChargeOnlyRetainedKeysAcrossBatches(string projection, string probe, string expected)
+  {
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query($"SELECT {probe} IN (SELECT {projection} FROM generate_series(1,5000))"), Is.EqualTo(expected));
+  }
+
+  [Test]
+  public void InSubqueriesStillChargeDistinctKeysAndTheirBytes()
+  {
+    Session.QueryMemoryLimit = 1024;
+    foreach (var sql in new[]
+    {
+      "SELECT 1 IN (SELECT value FROM generate_series(1,5000))",
+      "SELECT x'00' IN (SELECT zeroblob(2048))",
+    })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(sql)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+  }
+
   [TestCase("DECIMAL", "1.00", "1")]
   [TestCase("REAL", "-0.0", "0.0")]
   public void SecondaryIndexPreservesNumericTextInFiltersAndProjections(string type, string first, string second)
