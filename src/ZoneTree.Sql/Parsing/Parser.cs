@@ -1582,7 +1582,7 @@ internal sealed class Parser
       if (primaryKey != null)
         primaryKey.AutoIncrement = true;
       else
-        columns[^1].MisplacedAutoIncrement = true;
+        columns[columns.Count - 1].MisplacedAutoIncrement = true;
     }
     Expect(TokenKind.RightParen);
     return columns;
