@@ -451,7 +451,7 @@ internal sealed class BoundFrame
 
   public BoundExpr EndOffset { get; set; }
 
-  public FrameExclude Exclude { get; set; }
+  public FrameExclude? Exclude { get; set; }
 }
 
 /// <summary>A window function call: evaluated by a window node over sorted partitions.</summary>

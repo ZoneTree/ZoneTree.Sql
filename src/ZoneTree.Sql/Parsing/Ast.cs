@@ -702,7 +702,13 @@ public sealed class WindowFrame : SqlNode
   public FrameBound StartBound { get; set; }
   /// <summary>The end bound, or null for a frame written with one bound.</summary>
   public FrameBound EndBound { get; set; }
-  public FrameExclude Exclude { get; set; }
+  // An explicit EXCLUDE NO OTHERS is observable for nth_value on empty frames.
+  internal FrameExclude? ExcludeClause { get; private set; }
+  public FrameExclude Exclude
+  {
+    get => ExcludeClause.GetValueOrDefault();
+    set => ExcludeClause = value;
+  }
 }
 
 public sealed class WindowSpec : SqlNode

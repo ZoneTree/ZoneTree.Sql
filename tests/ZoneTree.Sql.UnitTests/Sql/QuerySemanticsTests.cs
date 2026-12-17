@@ -870,6 +870,46 @@ public sealed class QuerySemanticsTests : SqlTestBase
         Is.EqualTo("0\n0\n0"));
   }
 
+  [TestCase("GROUPS CURRENT ROW EXCLUDE GROUP")]
+  [TestCase("ROWS CURRENT ROW EXCLUDE CURRENT ROW")]
+  [TestCase("ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING EXCLUDE TIES")]
+  [TestCase("ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING EXCLUDE NO OTHERS")]
+  public void NthValueSkipsPositionValidationForEmptyExcludedFrames(string frame)
+  {
+    Exec(Seed);
+    Assert.That(Query($"""
+        SELECT nth_value(id,0) OVER w, nth_value(id,NULL) OVER w
+        FROM t WINDOW w AS (ORDER BY k {frame})
+        """), Is.EqualTo("NULL|NULL\nNULL|NULL\nNULL|NULL"));
+  }
+
+  [Test]
+  public void NthValueValidatesEachRequestedPosition()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT nth_value(id,id-1) OVER w, nth_value(id,9223372036854775807) OVER w
+        FROM t WINDOW w AS (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) ORDER BY id
+        """), Is.EqualTo("NULL|NULL\n1|NULL\n2|NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT nth_value(id,0) OVER (ROWS CURRENT ROW EXCLUDE TIES) FROM t"));
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Query("SELECT nth_value(id,NULL) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) FROM t"));
+  }
+
+  [TestCase("1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW", "2|2|NULL|2\n1|3|3|4\n2|4|4|6\n3|5|5|8\n4|4|NULL|4")]
+  [TestCase("1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP", "NULL|NULL|NULL|NULL\n3|3|NULL|3\n2|2|NULL|2\n5|5|NULL|5\n4|4|NULL|4")]
+  [TestCase("1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES", "1|1|NULL|1\n2|3|3|5\n2|3|3|5\n4|5|5|9\n4|5|5|9")]
+  [TestCase("2 PRECEDING AND 1 PRECEDING EXCLUDE TIES", "NULL|NULL|NULL|NULL\nNULL|NULL|NULL|NULL\n1|2|2|3\n2|2|NULL|2\n3|4|4|7")]
+  [TestCase("1 FOLLOWING AND 2 FOLLOWING EXCLUDE GROUP", "3|3|NULL|3\n3|4|4|7\n5|5|NULL|5\n5|5|NULL|5\nNULL|NULL|NULL|NULL")]
+  public void FrameExclusionsClipPeerGroupsToTheFrame(string bounds, string expected)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,1),(2,1),(3,2),(4,2),(5,3)");
+    Assert.That(Query($"""
+        SELECT first_value(id) OVER w, last_value(id) OVER w, nth_value(id,2) OVER w, sum(id) OVER w
+        FROM t WINDOW w AS (ORDER BY k ROWS BETWEEN {bounds}) ORDER BY id
+        """), Is.EqualTo(expected));
+  }
+
   [Test]
   public void RankingAndOffsetFunctionsIgnoreFrameExpressions()
   {

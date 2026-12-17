@@ -21,7 +21,7 @@ internal sealed class WindowSpecPlan : AggregateInputs
   public VExpr StartOffset;
   public FrameBoundKind EndKind;
   public VExpr EndOffset;
-  public FrameExclude Exclude;
+  public FrameExclude? Exclude;
   public SqlType Type;
   public Collation Collation;
 }
@@ -426,10 +426,38 @@ internal sealed partial class WindowOp : Operator
           result[order[ps + i]] = SqlValue.Real((double)PeerEnd(i) / count);
         return;
     }
-    // Frame-based functions.
+    // Value functions can index the frame directly, without aggregate buffers.
+    var exclude = spec.Exclude.GetValueOrDefault();
+    if (spec.Name is "first_value" or "last_value" or "nth_value")
+    {
+      var last = spec.Name == "last_value";
+      var nth = spec.Name == "nth_value";
+      for (var i = 0; i < count; ++i)
+      {
+        var (fs, fe) = Frame(spec, i, count, groupOf, groupStart, orderVectors, order, ps, startOffset, endOffset);
+        var members = FrameMembers(exclude, i, fs, fe, PeerStart(i), PeerEnd(i));
+        var row = order[ps + i];
+        long position = last ? members.Count : 1;
+        // With an explicit EXCLUDE, SQLite validates the position only
+        // when there is a row left to feed to nth_value.
+        if (nth && (members.Count > 0 || !spec.Exclude.HasValue))
+        {
+          var value = args[1].Get(row);
+          if (value.IsNull || value.Int64 <= 0)
+            throw ZoneTreeSqlException.Error("second argument to nth_value must be a positive integer");
+          position = value.Int64;
+        }
+        result[row] = members.Count == 0 || position > members.Count
+            ? SqlValue.NullOf(spec.Type)
+            : args[0].Get(order[ps + members[(int)position - 1]]);
+      }
+      return;
+    }
+
+    // Aggregate windows.
     var single = new int[1];
     var vectors = args.Select(a => new Vector(a.Type, 1)).ToArray();
-    var incremental = spec.StartKind == FrameBoundKind.UnboundedPreceding && spec.Exclude == FrameExclude.NoOthers;
+    var incremental = spec.StartKind == FrameBoundKind.UnboundedPreceding && exclude == FrameExclude.NoOthers;
     var trackBytes = resultMemory != null && spec.Type.Physical() == PhysicalType.Bytes;
     var usage = new PartitionMemory();
     AggregateState state = null;
@@ -439,32 +467,9 @@ internal sealed partial class WindowOp : Operator
     {
       var (fs, fe) = Frame(spec, i, count, groupOf, groupStart, orderVectors, order, ps, startOffset, endOffset);
       var row = order[ps + i];
-      switch (spec.Name)
-      {
-        case "first_value":
-        case "last_value":
-        case "nth_value":
-          {
-            var members = FrameMembers(spec, i, fs, fe, groupOf, filter, order, ps);
-            int index;
-            if (spec.Name == "first_value")
-              index = members.Count > 0 ? members[0] : -1;
-            else if (spec.Name == "last_value")
-              index = members.Count > 0 ? members[^1] : -1;
-            else
-            {
-              var nth = args[1].Get(row);
-              if (nth.IsNull || nth.Int64 <= 0)
-                throw ZoneTreeSqlException.Error("second argument to nth_value must be a positive integer");
-              index = nth.Int64 <= members.Count ? members[(int)nth.Int64 - 1] : -1;
-            }
-            result[row] = index < 0 ? SqlValue.NullOf(spec.Type) : args[0].Get(order[ps + index]);
-            continue;
-          }
-      }
       // These built-ins return an immutable snapshot. Peers with identical
       // frames can share its bytes. Application callbacks still run per row.
-      if (spec.Exclude == FrameExclude.NoOthers && fs == previousStart && fe == previousEnd &&
+      if (exclude == FrameExclude.NoOthers && fs == previousStart && fe == previousEnd &&
           state is GroupConcatState or JsonGroupState)
       {
         result[row] = result[order[ps + i - 1]];
@@ -476,15 +481,16 @@ internal sealed partial class WindowOp : Operator
         state.EnsureGroups(1);
         previousEnd = 0;
       }
-      if (incremental)
+      if (exclude == FrameExclude.NoOthers)
       {
-        for (var k = previousEnd; k < fe; ++k)
+        for (var k = incremental ? previousEnd : fs; k < fe; ++k)
           Add(state, order[ps + k], args, vectors, filter, single);
       }
       else
       {
-        foreach (var k in FrameMembers(spec, i, fs, fe, groupOf, null, order, ps))
-          Add(state, order[ps + k], args, vectors, filter, single);
+        var members = FrameMembers(exclude, i, fs, fe, PeerStart(i), PeerEnd(i));
+        for (var k = 0; k < members.Count; ++k)
+          Add(state, order[ps + members[k]], args, vectors, filter, single);
       }
       previousStart = fs;
       previousEnd = fe;
@@ -675,30 +681,38 @@ internal sealed partial class WindowOp : Operator
     return lo;
   }
 
-  /// <summary>The frame's positions after EXCLUDE and FILTER.</summary>
-  static List<int> FrameMembers(WindowSpecPlan spec, int i, int fs, int fe, int[] groupOf, Vector filter, int[] order, int ps)
+  // EXCLUDE removes one contiguous range, with the current row kept
+  // inside it for EXCLUDE TIES. Index either side without building a list.
+  readonly record struct FramePositions(int Start, int LeftEnd, int Current, int RightStart, int End)
   {
-    var members = new List<int>(Math.Max(0, fe - fs));
-    for (var k = fs; k < fe; ++k)
+    public int Count => LeftEnd - Start + (Current >= 0 ? 1 : 0) + (End - RightStart);
+
+    public int this[int index]
     {
-      switch (spec.Exclude)
+      get
       {
-        case FrameExclude.CurrentRow when k == i:
-          continue;
-        case FrameExclude.Group when groupOf[k] == groupOf[i]:
-          continue;
-        case FrameExclude.Ties when groupOf[k] == groupOf[i] && k != i:
-          continue;
+        if (index < LeftEnd - Start)
+          return Start + index;
+        index -= LeftEnd - Start;
+        if (Current >= 0)
+        {
+          if (index == 0)
+            return Current;
+          --index;
+        }
+        return RightStart + index;
       }
-      if (filter != null)
-      {
-        var row = order[ps + k];
-        if (filter.IsNull(row) || filter.I64[row] == 0)
-          continue;
-      }
-      members.Add(k);
     }
-    return members;
+  }
+
+  static FramePositions FrameMembers(FrameExclude exclude, int i, int fs, int fe, int peerStart, int peerEnd)
+  {
+    if (exclude == FrameExclude.NoOthers)
+      return new(fs, fe, -1, fe, fe);
+    var from = exclude == FrameExclude.CurrentRow ? i : peerStart;
+    var to = exclude == FrameExclude.CurrentRow ? i + 1 : peerEnd;
+    var keep = exclude == FrameExclude.Ties && fs <= i && i < fe;
+    return new(fs, Math.Clamp(from, fs, fe), keep ? i : -1, Math.Clamp(to, fs, fe), fe);
   }
 
   protected override DataChunk NextCore(ExecContext context)

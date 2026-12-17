@@ -229,6 +229,9 @@ text. A request to validate a BLOB as JSONB or to parse text as JSON5
 - `LAG` and `LEAD` use the supplied default when the offset is NULL. Without
   a default they return NULL.
 - `NTILE` takes the bucket count from the first ordered row in each partition.
+- `NTH_VALUE` requires a positive integer position. As in SQLite, when an
+  explicit `EXCLUDE` clause leaves an empty frame, the result is NULL and
+  the position is not validated for that row.
 - `RANGE` accepts non-negative fractional offsets with a single numeric
   ordering key. `ROWS` and `GROUPS` require non-negative integer offsets.
   A frame cannot end in an earlier boundary category than it starts in.

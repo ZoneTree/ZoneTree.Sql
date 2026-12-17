@@ -3479,7 +3479,7 @@ internal sealed class Binder
         var orderType = window.OrderBy.Count == 1 ? window.OrderBy[0].Expression.Type : SqlType.Null;
         frame.StartOffset = BindFrameOffset(spec.Frame.StartBound.Offset, frame.Unit, orderType);
         frame.EndOffset = BindFrameOffset(spec.Frame.EndBound?.Offset, frame.Unit, orderType);
-        frame.Exclude = spec.Frame.Exclude;
+        frame.Exclude = spec.Frame.ExcludeClause;
       }
     }
     else if (window.OrderBy.Count == 0)
