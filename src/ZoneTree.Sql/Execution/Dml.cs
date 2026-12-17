@@ -311,8 +311,8 @@ internal sealed class DmlExecutor
   }
 
   /// <summary>
-  /// Runs the row triggers of an event. Returns false when a BEFORE trigger raised IGNORE:
-  /// the row is skipped.
+  /// Runs the row triggers of an event. A false result skips the row for a BEFORE
+  /// trigger and suppresses RETURNING for an INSTEAD OF trigger.
   /// </summary>
   bool Fire(ExecContext context, TriggerProgram[] triggers, SqlValue[] oldRow, SqlValue[] newRow)
   {
@@ -569,8 +569,8 @@ internal sealed class DmlExecutor
     void Run(SqlValue[] values)
     {
       CompleteRow(plan, context, values);
-      Fire(context, triggers, null, values);
-      ReturnRow(plan.Returning, result, values, context);
+      if (Fire(context, triggers, null, values))
+        ReturnRow(plan.Returning, result, values, context);
     }
     if (plan.ValuesRows != null)
     {
@@ -607,8 +607,8 @@ internal sealed class DmlExecutor
         var ordinal = plan.Sets[i].Ordinal;
         updated[ordinal] = sets[i].IsNull ? SqlValue.NullOf(table.Columns[ordinal].Type) : sets[i];
       }
-      Fire(context, triggers, old, updated);
-      ReturnRow(plan.Returning, result, updated, context);
+      if (Fire(context, triggers, old, updated))
+        ReturnRow(plan.Returning, result, updated, context);
     }
     return result;
   }
@@ -621,8 +621,8 @@ internal sealed class DmlExecutor
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Delete);
     foreach (var (old, _) in ReadViewRows(plan.Source, table.Columns.Length, null, context))
     {
-      Fire(context, triggers, old, null);
-      ReturnRow(plan.Returning, result, old, context);
+      if (Fire(context, triggers, old, null))
+        ReturnRow(plan.Returning, result, old, context);
     }
     return result;
   }

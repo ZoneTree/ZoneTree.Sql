@@ -43,6 +43,30 @@ public sealed class InsteadOfTriggerTests : SqlTestBase
   }
 
   [Test]
+  public void ReturningSkipsRowsIgnoredByInsteadOfTriggers()
+  {
+    Exec("""
+        CREATE VIEW w AS SELECT id FROM t;
+        CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN
+          SELECT RAISE(IGNORE) WHERE NEW.id=2;
+          INSERT INTO t(id) VALUES(NEW.id);
+        END;
+        CREATE TRIGGER wu INSTEAD OF UPDATE ON w BEGIN
+          SELECT RAISE(IGNORE) WHERE OLD.id=1;
+          UPDATE t SET id=NEW.id WHERE id=OLD.id;
+        END;
+        CREATE TRIGGER wd INSTEAD OF DELETE ON w BEGIN
+          SELECT RAISE(IGNORE) WHERE OLD.id=13;
+          DELETE FROM t WHERE id=OLD.id;
+        END;
+        """);
+    Assert.That(Query("INSERT INTO w VALUES(1),(2),(3) RETURNING id"), Is.EqualTo("1\n3"));
+    Assert.That(Query("UPDATE w SET id=id+10 RETURNING id"), Is.EqualTo("13"));
+    Assert.That(Query("DELETE FROM w RETURNING id"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT id FROM t"), Is.EqualTo("13"));
+  }
+
+  [Test]
   public void UpdateFrom()
   {
     Exec("INSERT INTO v VALUES (1, 'X', 10), (2, 'Y', 20)");
