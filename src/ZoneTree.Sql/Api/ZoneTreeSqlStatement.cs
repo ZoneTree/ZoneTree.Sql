@@ -1680,8 +1680,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var execution = watch.Elapsed.TotalMilliseconds;
     var dmlStatement = inner.kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
     var count = dmlStatement ? session.Changes : rows;
-    // An INSERT ... VALUES evaluates its rows without an operator.
-    var top = inner.plan is InsertPlan { ValuesRows: not null } ? null : TopOperator(inner.plan);
+    // Only a buffered INSERT ... VALUES runs the source operator.
+    var top = inner.plan is InsertPlan { ValuesRows: not null, Source.Profile: null } ? null : TopOperator(inner.plan);
     return PlanRows(top, measured: true,
     [
       string.Create(CultureInfo.InvariantCulture, $"Planning time: {planning:0.###} ms"),

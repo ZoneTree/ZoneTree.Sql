@@ -80,6 +80,9 @@ internal sealed class InsertPlan : ExecutablePlan
   /// <summary>For INSERT ... VALUES: the value expressions of each row, evaluated without chunks.</summary>
   public VExpr[][] ValuesRows { get; init; }
 
+  /// <summary>Whether an INSERT trigger must wait for all the VALUES expressions to finish.</summary>
+  public bool BufferForTriggers { get; init; }
+
   /// <summary>Per row slot: whether the source provides it.</summary>
   public bool[] Targeted { get; init; }
 
@@ -2514,6 +2517,13 @@ internal sealed partial class Planner
     // INSERT SELECT reads the source once and buffers the chosen rows
     // before writing, even when the source also reads the target table.
     var source = BuildOperator(i.Source, CteRead.Once);
+    var values = (source as ValuesOp)?.Rows;
+    // A single row already evaluates every expression before its write.
+    // Plain constants and bound parameters cannot see an earlier row's effects.
+    var computed = values is { Length: > 1 } && Array.Exists(values,
+        static row => Array.Exists(row, static e => e is not (VConstant or VParameter)));
+    if (computed && (readsTarget || returning != null || i.Table.View != null))
+      values = null;
     var defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray();
     return new InsertPlan
     {
@@ -2521,9 +2531,8 @@ internal sealed partial class Planner
       Table = i.Table,
       Targets = i.TargetOrdinals,
       Targeted = targeted,
-      // Self-reading VALUES must take the same snapshot as INSERT SELECT.
-      // A single row already evaluates every expression before its write.
-      ValuesRows = source is ValuesOp values && (!readsTarget || values.Rows.Length == 1) ? values.Rows : null,
+      ValuesRows = values,
+      BufferForTriggers = computed,
       Source = source,
       Defaults = defaults,
       ReplaceDefaults = CompileReplaceDefaults(i.Table, i.Action, defaults),

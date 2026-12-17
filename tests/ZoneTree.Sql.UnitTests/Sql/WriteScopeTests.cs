@@ -23,6 +23,61 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReturningReadsEachNewRowAfterTheValuesExpressionsHaveFinished()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(10)");
+    Assert.That(Query("""
+        INSERT INTO t VALUES(9),(last_insert_rowid()),(last_insert_rowid())
+        RETURNING x,last_insert_rowid(),(SELECT count(*) FROM t)
+        """), Is.EqualTo("9|2|2\n1|3|3\n1|4|4"));
+  }
+
+  [TestCase("BEFORE")]
+  [TestCase("AFTER")]
+  public void MultiRowValuesCannotObservePreviousInsertTriggerWrites(string timing)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(10); CREATE TABLE log(n INTEGER)");
+    using var insert = Session.Prepare("""
+        INSERT INTO t VALUES(9),((SELECT count(*) FROM log)),(last_insert_rowid())
+        """);
+    Assert.That(insert.Step(), Is.False);
+    insert.Reset();
+    Assert.That(Query("SELECT x FROM t ORDER BY rowid"), Is.EqualTo("10\n9\n0\n3"));
+    Exec($"CREATE TRIGGER ti {timing} INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x); END");
+    Assert.That(insert.Step(), Is.False);
+    Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("9\n0\n4"));
+  }
+
+  [Test]
+  public void InsertTriggersBufferComputedInputsButKeepLiteralAndParameterRowsDirect()
+  {
+    Exec("""
+        CREATE TABLE t(s TEXT);
+        CREATE TRIGGER ti AFTER INSERT ON t BEGIN SELECT 1; END
+        """);
+    Assert.That(Query("EXPLAIN ANALYZE INSERT INTO t VALUES('a'),(CAST(last_insert_rowid() AS TEXT))"),
+        Does.Contain("VALUES (2 rows)"));
+    Assert.That(Query("EXPLAIN ANALYZE INSERT INTO t VALUES('b'),('c')"), Does.Not.Contain("VALUES (2 rows)"));
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("INSERT INTO t VALUES(?1),(?1) RETURNING length(s)", new string('a', 2000)),
+        Is.EqualTo("2000\n2000"));
+  }
+
+  [Test]
+  public void MultiRowValuesAreReadBeforeInsteadOfInsertTriggers()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER);
+        INSERT INTO t VALUES(10);
+        CREATE VIEW v AS SELECT x FROM t;
+        CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(NEW.x); END
+        """);
+    Exec("INSERT INTO v VALUES(9),((SELECT count(*) FROM t)),((SELECT sum(x) FROM v))");
+    Assert.That(Query("SELECT x FROM t ORDER BY rowid"), Is.EqualTo("10\n9\n1\n10"));
+    Assert.That(Query("SELECT changes(),last_insert_rowid()"), Is.EqualTo("0|1"));
+  }
+
+  [Test]
   public void AnUnrelatedReadKeepsTheRowByRowValuesSemantics()
   {
     Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(n INTEGER); INSERT INTO u VALUES(10)");

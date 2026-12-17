@@ -730,7 +730,9 @@ internal sealed class DmlExecutor
           var matched = UpdateTriggers(update, context);
           (upserts ??= new RowTriggers[plan.Upserts.Length])[i] = matched;
         }
-    if (plan.ValuesRows != null)
+    // Trigger programs are resolved for this execution. Their writes must
+    // not become visible to a later row of the same VALUES source.
+    if (plan.ValuesRows != null && !(plan.BufferForTriggers && triggers.Any))
     {
       // INSERT ... VALUES: each row is evaluated straight into the row buffer.
       foreach (var expressions in plan.ValuesRows)
@@ -742,7 +744,7 @@ internal sealed class DmlExecutor
       }
       return result;
     }
-    // INSERT ... SELECT: the whole source is read before the first write, so a source
+    // Buffered inserts read the whole source before the first write, so a source
     // that reads the target table never sees the rows being inserted.
     var pending = new List<SqlValue[]>();
     plan.Source.Open(context);
