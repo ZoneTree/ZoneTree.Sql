@@ -648,6 +648,32 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void InsertSelectStopsItsRecursiveSourceBeforeBufferingWrites()
+  {
+    Exec("CREATE TABLE target(x INTEGER); INSERT INTO target VALUES(1)");
+    Session.QueryMemoryLimit = 4096;
+    Exec("""
+        WITH RECURSIVE c(x) AS (
+          SELECT x FROM target UNION ALL
+          SELECT CASE WHEN x=5 THEN abs(-9223372036854775808) ELSE x+1 END FROM c
+        ) INSERT INTO target SELECT x FROM c LIMIT 2 OFFSET 3
+        """);
+    Assert.That(Query("SELECT x FROM target ORDER BY rowid"), Is.EqualTo("1\n4\n5"));
+  }
+
+  [Test]
+  public void InsertSelectKeepsReadingTheOriginalTargetDuringRecursion()
+  {
+    Exec("CREATE TABLE target(x INTEGER); INSERT INTO target VALUES(1)");
+    Exec("""
+        WITH RECURSIVE c(x) AS (
+          SELECT x FROM target UNION ALL SELECT x+(SELECT count(*) FROM target t WHERE t.x<=c.x) FROM c LIMIT 4
+        ) INSERT INTO target SELECT x FROM c
+        """);
+    Assert.That(Query("SELECT x FROM target ORDER BY rowid"), Is.EqualTo("1\n1\n2\n3\n4"));
+  }
+
+  [Test]
   public void RecursiveStepsCheckTheBudgetBeforeReadingAnotherBatch()
   {
     Session.QueryMemoryLimit = 4096;

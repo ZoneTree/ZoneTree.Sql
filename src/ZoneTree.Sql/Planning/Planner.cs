@@ -2503,7 +2503,9 @@ internal sealed partial class Planner
     var targeted = new bool[i.Table.Columns.Length + 1];
     foreach (var t in i.TargetOrdinals)
       targeted[t] = true;
-    var source = BuildOperator(i.Source);
+    // INSERT SELECT reads the source once and buffers the chosen rows
+    // before writing, even when the source also reads the target table.
+    var source = BuildOperator(i.Source, CteRead.Once);
     var defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray();
     return new InsertPlan
     {
