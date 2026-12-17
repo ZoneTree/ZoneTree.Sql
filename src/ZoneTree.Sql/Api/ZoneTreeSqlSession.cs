@@ -2141,7 +2141,14 @@ public sealed class ZoneTreeSqlSession : IDisposable
         AcquireWriterGate();
       try
       {
-        var tx = new Transaction(Database.Store, false, false, recordUndo: false);
+        var tx = statement.SpareAutocommit;
+        if (tx == null)
+          tx = new Transaction(Database.Store, false, false, recordUndo: false);
+        else
+        {
+          statement.SpareAutocommit = null;
+          tx.RestartAutocommit();
+        }
         deferredKeys = null;
         try
         {
@@ -2150,7 +2157,12 @@ public sealed class ZoneTreeSqlSession : IDisposable
             var result = statement.RunPlan(tx);
             CheckDeferredKeys(tx);
             if (CommitWrite(tx))
+            {
+              // An async durable commit still owns its transaction until EndSync.
+              if (pendingSync == null && result.Returning == null && tx.TryRecycleAutocommit())
+                statement.SpareAutocommit = tx;
               return result;
+            }
           }
           catch (ZoneTreeSqlException e) when (e.Resolution == ConflictAction.Fail)
           {

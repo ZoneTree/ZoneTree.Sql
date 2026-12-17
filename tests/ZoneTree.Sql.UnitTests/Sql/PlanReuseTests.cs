@@ -7,6 +7,41 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class PlanReuseTests : SqlTestBase
 {
   [Test]
+  public void AutocommitReusesOnlyTheWrapperAcrossCommitsFailuresAndReplanning()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT UNIQUE)");
+    using var other = Database.OpenSession();
+    using var insert = Session.Prepare("INSERT INTO t VALUES(?, ?)");
+    long Add(long id, string code)
+    {
+      insert.Bind(1, id);
+      insert.Bind(2, code);
+      return insert.Execute();
+    }
+
+    Assert.That(Add(1, "one"), Is.EqualTo(1));
+    var idle = insert.SpareAutocommit;
+    Assert.That(idle, Is.Not.Null);
+    Assert.That(idle.Writer, Is.Null);
+    other.Execute("INSERT INTO t VALUES(2, 'two')");
+    Assert.That(Add(3, "three"), Is.EqualTo(1));
+    Assert.That(insert.SpareAutocommit, Is.SameAs(idle));
+    Assert.That(other.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(3L));
+    Assert.Throws<ZoneTreeSqlException>(() => Add(4, "two"));
+    Assert.That(insert.SpareAutocommit, Is.Null);
+    insert.Reset();
+    Assert.That(Add(4, "four"), Is.EqualTo(1));
+    other.Execute("CREATE INDEX ix ON t(code DESC)");
+    Exec("BEGIN");
+    Assert.That(Add(5, "five"), Is.EqualTo(1));
+    Assert.That(other.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(4L));
+    Exec("ROLLBACK");
+    Assert.That(Add(5, "five"), Is.EqualTo(1));
+    Assert.That(other.ExecuteScalar("SELECT id FROM t INDEXED BY ix WHERE code='five'"), Is.EqualTo(5L));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void InsertBindingsStayIndependentAcrossUtf8RebindingAndSchemaChanges()
   {
     var seen = new List<Types.SqlValue>();

@@ -1649,6 +1649,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   // its result until its changes have been applied to the session counters.
   DmlResult spareResult;
 
+  internal Transaction SpareAutocommit;
+
   internal DmlResult RunPlan(Transaction tx)
   {
     // Each attempt of an autocommit statement's conflict retries: an interrupt or the timeout stops them.

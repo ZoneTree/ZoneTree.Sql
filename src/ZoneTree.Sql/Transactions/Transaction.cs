@@ -96,6 +96,32 @@ internal sealed class Transaction : IDisposable
 
   public bool IsReadOnly { get; }
 
+  // Only an idle statement may keep this wrapper. The underlying transaction
+  // has ended and been disposed. Scans can keep their iterator owner's identity,
+  // so never recycle a wrapper that handed out an iterator.
+  bool openedIterator;
+
+  public bool TryRecycleAutocommit()
+  {
+    if (!IsEnded || Failed || IsReadOnly || SnapshotIsolation || RecordUndo || openedIterator ||
+        behind != null || ingesting || writtenAll || writtenCount > 16 || filter != null ||
+        otherDependencies != null || protectedTables != null || Sequences != null)
+      return false;
+    firstDependency = null;
+    reader = writer = null;
+    return true;
+  }
+
+  public void RestartAutocommit()
+  {
+    System.Diagnostics.Debug.Assert(IsEnded && writer == null && reader == null);
+    writer = tree.BeginTransaction(TransactionIsolationLevel.Serializable);
+    reader = writer;
+    HasWrites = IsEnded = false;
+    WriteVersion = 0;
+    directWrites = writtenCount = 0;
+  }
+
   public bool SnapshotIsolation { get; }
 
   /// <summary>True in explicit transactions: every write records its before-image.</summary>
@@ -609,6 +635,8 @@ internal sealed class Transaction : IDisposable
 
   public ITransactionIterator<StoreKey, byte[]> CreateIterator(bool reverse, int prefetch, bool contributeToCache)
   {
+    if (!IsReadOnly)
+      openedIterator = true;
     // An iterator reads the tree: the background writes must be in it.
     Drain();
     var options = new TransactionIteratorOptions
