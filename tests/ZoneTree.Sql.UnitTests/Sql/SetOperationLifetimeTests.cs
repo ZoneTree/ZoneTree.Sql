@@ -14,7 +14,9 @@ public sealed class SetOperationLifetimeTests
     public int Opened;
     public int Closed;
     public bool Fail;
-    bool done;
+    public bool FailAtEnd;
+    public int Batches = 1;
+    int produced;
 
     readonly long key;
 
@@ -27,18 +29,17 @@ public sealed class SetOperationLifetimeTests
     protected override void OpenCore(ExecContext context)
     {
       ++Opened;
-      done = false;
+      produced = 0;
     }
 
     protected override DataChunk NextCore(ExecContext context)
     {
-      if (Fail)
+      if (Fail || FailAtEnd && produced == Batches)
         throw new InvalidOperationException();
-      if (done)
+      if (produced == Batches)
         return null;
-      done = true;
       var chunk = new DataChunk(Types, 1) { Count = 1 };
-      chunk.Columns[0].I64[0] = key;
+      chunk.Columns[0].I64[0] = key + produced++;
       return chunk;
     }
 
@@ -83,6 +84,29 @@ public sealed class SetOperationLifetimeTests
     set.Close();
     Assert.That(left.Closed, Is.EqualTo(1));
     Assert.That(right.Closed, Is.EqualTo(1));
+  }
+
+  [TestCase(true, 0)]
+  [TestCase(false, 0)]
+  [TestCase(false, 30)]
+  public void SortReturnsItsReservationOnCloseAndFailedBuild(bool top, int spillLimit)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = memory };
+    var input = new Input(1) { Batches = 3 };
+    var limit = top ? new VConstant(SqlValue.Integer(2), SqlType.Integer) : null;
+    var sort = new SortOp(input, [new VColumn(0) { Type = SqlType.Integer }], [true], [false], [Collation.Binary], limit);
+    sort.Open(context);
+    Assert.That(sort.Next(context).Columns[0].I64[0], Is.EqualTo(3));
+    Assert.That(memory.Used, Is.Positive);
+    sort.Close();
+    sort.Close();
+    Assert.That(memory.Used, Is.Zero);
+    input.FailAtEnd = true;
+    Assert.Throws<InvalidOperationException>(() => sort.Open(context));
+    Assert.That(memory.Used, Is.Zero);
+    sort.Close();
+    Assert.That(input.Closed, Is.EqualTo(input.Opened));
   }
 
   [Test]

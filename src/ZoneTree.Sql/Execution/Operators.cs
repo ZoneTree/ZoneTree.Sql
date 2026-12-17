@@ -651,26 +651,41 @@ internal sealed partial class SortOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    input.Open(context);
-    var (take, skip) = Bounds(context);
-    var keep = LimitOp.End(take, skip);
-    store ??= NewStore(keep);
-    ResetSpill();
-    Fill(context, keep);
-    if (runs != null)
+    Close();
+    try
     {
-      MergeRuns(context, context.Memory, skip, take);
-      return;
+      long take, skip, keep;
+      input.Open(context);
+      try
+      {
+        (take, skip) = Bounds(context);
+        keep = LimitOp.End(take, skip);
+        store ??= NewStore(keep);
+        Fill(context, keep);
+      }
+      finally
+      {
+        input.Close();
+      }
+      if (runs != null)
+      {
+        MergeRuns(context, context.Memory, skip, take);
+        return;
+      }
+      position = (int)Math.Min(skip, order.Length);
+      end = (int)Math.Min(order.Length, keep);
     }
-    position = (int)Math.Min(skip, order.Length);
-    end = (int)Math.Min(order.Length, keep);
+    catch
+    {
+      Close();
+      throw;
+    }
   }
 
   /// <summary>Reads the input into the store and orders it, keeping the first heapSize rows.</summary>
   void Fill(ExecContext context, long heapSize)
   {
     var width = Types.Length;
-    store.Clear();
     var keyVectors = new Vector[keys.Length];
     var comparer = new RowComparer(store.Columns[width..], descending, nullsFirst, collations);
     if (heapSize <= 100_000)
@@ -794,7 +809,12 @@ internal sealed partial class SortOp : Operator
     return output;
   }
 
-  public override void Close() => input.Close();
+  public override void Close()
+  {
+    ResetSpill();
+    order = null;
+    store?.Clear(clearReferences: true);
+  }
 
   public override string Describe() => limit == null ? "SORT" : "TOP-N SORT";
 }

@@ -816,6 +816,15 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ClosedSortLeavesTheBudgetForTheNextUnionBranch()
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Session.QueryMemoryLimit = 900;
+    const string branch = "SELECT value FROM (SELECT value FROM generate_series(1,32) ORDER BY value DESC LIMIT 20)";
+    Assert.That(Query($"SELECT sum(value) FROM ({branch} UNION ALL {branch})"), Is.EqualTo("900"));
+  }
+
+  [Test]
   public void ClosedWindowsLeaveTheBudgetForTheNextUnionBranch()
   {
     Session.QueryMemoryLimit = 1024;

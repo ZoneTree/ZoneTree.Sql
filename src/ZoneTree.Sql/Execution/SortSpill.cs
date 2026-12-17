@@ -78,8 +78,8 @@ internal sealed partial class SortOp
     var hasBytes = MemoryEstimate.HasBytes(types);
     var columns = new Vector[types.Length];
     var view = new DataChunk(columns, 0);
-    SortSpill spill = null;
-    long reserved = 0;
+    // Keep ownership on the operator even if reading or sorting a later chunk fails.
+    chargedMemory = memory;
     DataChunk chunk;
     while ((chunk = input.Next(context)) != null)
     {
@@ -100,10 +100,10 @@ internal sealed partial class SortOp
         {
           if (store.Count > 0)
           {
-            spill ??= new SortSpill { Writer = new SpillWriter(memory, types) };
-            WriteRun(spill, comparer, context);
-            memory.Release(reserved);
-            reserved = 0;
+            runs ??= new SortSpill { Writer = new SpillWriter(memory, types) };
+            WriteRun(runs, comparer, context);
+            memory.Release(charged);
+            charged = 0;
             continue;
           }
           // Not even an empty sort holds these rows: take what fits, at least one.
@@ -111,7 +111,7 @@ internal sealed partial class SortOp
           bytes = MemoryEstimate.Rows(columns, start, count, rowBytes, hasBytes);
           memory.ForceReserve(bytes);
         }
-        reserved += bytes;
+        charged += bytes;
         if (start == 0 && count == n)
           store.Append(view);
         else
@@ -123,9 +123,6 @@ internal sealed partial class SortOp
       }
     }
     order = SortedOrder(comparer);
-    chargedMemory = memory;
-    charged = reserved;
-    runs = spill;
   }
 
   /// <summary>The store's rows in sort order; ties keep their input order.</summary>
@@ -158,7 +155,6 @@ internal sealed partial class SortOp
   void MergeRuns(ExecContext context, QueryMemory memory, long skip, long take)
   {
     var spill = runs;
-    runs = null;
     var mergeOrder = MergeOrder();
     var sources = new List<MergeSource>();
     foreach (var run in spill.Runs)
@@ -166,6 +162,7 @@ internal sealed partial class SortOp
     sources.Add(new StoreSource(store, order, order.Length));
     sources = RunMerger.Reduce(sources, mergeOrder, spill.Writer, RunMerger.FanIn(memory, spill.Writer), context);
     spilled = new MergedOutput(new RunMerger(sources, mergeOrder), Types.Length, Types, spill);
+    runs = null;
     spilled.Bound(skip, take);
   }
 }
