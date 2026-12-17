@@ -540,43 +540,49 @@ internal ref struct KeyReader
   public BytesRef ReadBytes()
   {
     var mask = Mask();
-    ++position;
-    var start = position;
-    var escapeByte = (byte)(KeyTags.Escape ^ mask);
-    var zeroByte = mask;
-    var terminatorByte = (byte)(KeyTags.Terminator ^ mask);
-    var hasEscapes = false;
-    var i = start;
-    while (true)
-    {
-      var b = array[i];
-      if (b == zeroByte)
-      {
-        var next = array[i + 1];
-        if (next == terminatorByte)
-          break;
-        if (next == escapeByte)
-        {
-          hasEscapes = true;
-          i += 2;
-          continue;
-        }
-        throw new FormatException("A malformed bytes element.");
-      }
-      ++i;
-    }
-    position = i + 2;
-    if (!hasEscapes && mask == 0)
-      return new BytesRef(array, start, i - start);
-    var result = new List<byte>(i - start);
-    for (var j = start; j < i; ++j)
+    var start = position + 1;
+    SkipBytes(mask, out var escapes);
+    var limit = position - 2;
+    if (escapes == 0 && mask == 0)
+      return new BytesRef(array, start, limit - start);
+    var result = new byte[limit - start - escapes];
+    var n = 0;
+    for (var j = start; j < limit; ++j)
     {
       var b = (byte)(array[j] ^ mask);
-      result.Add(b);
+      result[n++] = b;
       if (b == 0)
         ++j;
     }
-    return new BytesRef(result.ToArray());
+    return new BytesRef(result);
+  }
+
+  // Locating a row key after an index prefix needs just the end of
+  // each element, even when its bytes are escaped or descending.
+  void SkipBytes(byte mask, out int escapes)
+  {
+    var escapeByte = (byte)(KeyTags.Escape ^ mask);
+    var terminatorByte = (byte)(KeyTags.Terminator ^ mask);
+    escapes = 0;
+    var i = position + 1;
+    while (i < end - 1)
+    {
+      if (array[i] == mask)
+      {
+        var next = array[i + 1];
+        if (next == terminatorByte)
+        {
+          position = i + 2;
+          return;
+        }
+        if (next != escapeByte)
+          break;
+        ++escapes;
+        ++i;
+      }
+      ++i;
+    }
+    throw new FormatException("A malformed bytes element.");
   }
 
   /// <summary>Skips one element.</summary>
@@ -595,7 +601,7 @@ internal ref struct KeyReader
         return;
       case KeyTags.Bytes:
       case KeyTags.String:
-        ReadBytes();
+        SkipBytes(mask, out _);
         return;
       case KeyTags.Floating:
       case KeyTags.DateTime:
@@ -612,7 +618,14 @@ internal ref struct KeyReader
         return;
       case KeyTags.NegativeDecimal:
       case KeyTags.PositiveDecimal:
-        ReadDecimal();
+        // Skip the exponent and find the terminator of the digit string.
+        // Negatives complement the payload again, including its terminator.
+        position += 2;
+        var terminator = tag == KeyTags.NegativeDecimal ? (byte)~mask : mask;
+        var digits = array.AsSpan(position, end - position).IndexOf(terminator);
+        if (digits < 0)
+          throw new FormatException("A malformed decimal element.");
+        position += digits + 1;
         return;
     }
     if (tag > KeyTags.WideNegativeInteger && tag < KeyTags.WidePositiveInteger)

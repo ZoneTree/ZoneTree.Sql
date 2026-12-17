@@ -53,6 +53,37 @@ public sealed class KeyPrefixTests : SqlTestBase
   }
 
   [Test]
+  public void SkippingVariableIndexColumnsFindsTheSameSuffixAsReadingThem()
+  {
+    var builder = new KeyBuilder();
+    byte[][] samples = [[], [0], [1, 0, 0, 255, 0], "abc"u8.ToArray()];
+    foreach (var descending in new[] { false, true })
+      foreach (var bytes in samples)
+        foreach (var number in new[] { decimal.MinValue, -0.000123m, 0m, 12.30m, decimal.MaxValue })
+        {
+          builder.Clear();
+          builder.WriteText("a\0b"u8, descending);
+          builder.WriteBlob(bytes, descending);
+          builder.WriteDecimal(number, descending);
+          builder.WriteInt64(12345);
+          var key = builder.ToArray();
+          var skip = new KeyReader(key);
+          var read = new KeyReader(key);
+          skip.Skip();
+          Assert.That(read.ReadBytes().ToUtf16(), Is.EqualTo("a\0b"));
+          Assert.That(skip.Position, Is.EqualTo(read.Position));
+          skip.Skip();
+          Assert.That(read.ReadBytes().Span.ToArray(), Is.EqualTo(bytes));
+          Assert.That(skip.Position, Is.EqualTo(read.Position));
+          skip.Skip();
+          Assert.That(read.ReadDecimal(), Is.EqualTo(number));
+          Assert.That(skip.Position, Is.EqualTo(read.Position));
+          Assert.That(skip.ReadInt64(), Is.EqualTo(12345L));
+          Assert.That(skip.AtEnd, Is.True);
+        }
+  }
+
+  [Test]
   public void InlineIntegerSeeksMatchTheStoredEncoding()
   {
     var builder = new KeyBuilder();
