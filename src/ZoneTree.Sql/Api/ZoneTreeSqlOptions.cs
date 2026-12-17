@@ -142,7 +142,9 @@ public sealed class ZoneTreeSqlOptions
   /// 500 ns. Unique text lookups also keep compact rowid hints, growing on demand
   /// to 8 MiB at the default size. Repeated inserts can retain one 2 MiB
   /// uniqueness filter. A checkpoint after a load can retain a 128 KiB
-  /// bitmap of changed keys. 0 disables these caches.
+  /// bitmap of changed keys. Repeated short range scans can retain up to
+  /// 512 batches of about 8 KiB each at the default size, shared by readers
+  /// at the same snapshot. 0 disables these caches.
   /// </summary>
   public int RowCacheSize { get; set; } = 65_536;
 

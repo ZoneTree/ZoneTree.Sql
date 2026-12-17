@@ -65,6 +65,7 @@ internal sealed class RowCache
   readonly Bucket[] buckets;
 
   public readonly UniqueRowidHints UniqueRowids;
+  public readonly Execution.RangeCache Ranges;
   public readonly Transactions.CommitCache Commits = new();
 
   readonly int shift;
@@ -128,6 +129,8 @@ internal sealed class RowCache
   public RowCache(int capacity)
   {
     UniqueRowids = new UniqueRowidHints(capacity);
+    if (capacity >= Execution.RangeCache.MinimumRows)
+      Ranges = new Execution.RangeCache(capacity);
     var count = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(capacity / 2, 16));
     buckets = new Bucket[count];
     shift = 64 - BitOperations.Log2((uint)count);

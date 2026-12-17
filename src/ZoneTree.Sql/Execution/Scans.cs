@@ -379,6 +379,66 @@ internal struct ScanBuffer
 
   public int Capacity => Keys?.Length ?? 0;
 
+  RangeCache cache;
+  RangeCache.Key pageKey;
+  int bucket;
+  StoreKey afterPage;
+
+  public void ResetPage()
+  {
+    cache = null;
+    pageKey = default;
+    afterPage = default;
+  }
+
+  public bool TryReadPage(ExecContext context, TableDef table, bool[] needed, bool reverse,
+      (StoreKey Lower, StoreKey Upper) range, int count, ref int rangeIndex)
+  {
+    if (!afterPage.IsDefault || !context.Transaction.IsReadOnly || context.Memory != null ||
+        context.Profiling || table.Temporary || table.HasVirtualColumns || needed.Length > 64 ||
+        context.Database.Store.RowCache?.Ranges is not { } pages)
+      return false;
+    ulong mask = 0;
+    for (var i = 0; i < needed.Length; ++i)
+      if (needed[i])
+        mask |= 1UL << i;
+    pageKey = new RangeCache.Key(context.Transaction.SnapshotTimestamp, table.Layout, reverse, range, mask);
+    if (pages.TryRead(in pageKey, count, Output, out afterPage, out bucket))
+    {
+      if (afterPage.IsDefault)
+        ++rangeIndex;
+      return true;
+    }
+    if (bucket >= 0)
+      cache = pages;
+    return false;
+  }
+
+  public void SavePage(int count, int read, bool ended)
+  {
+    if (cache == null || count == 0)
+      return;
+    Output.Count = count;
+    cache.Add(bucket, in pageKey, Output, ended ? default : Keys[read - 1]);
+    cache = null;
+  }
+
+  // A hint is not a hard LIMIT. A consumer such as a filter may need
+  // more rows. Resume after the last visible storage key in the batch.
+  public bool Position(ITransactionIterator<StoreKey, byte[]> iterator, bool reverse,
+      in StoreKey lower, in StoreKey upper)
+  {
+    if (!afterPage.IsDefault)
+    {
+      TableScanOp.Position(iterator, reverse, in afterPage, in lower, in upper);
+      iterator.Next();
+      afterPage = default;
+      return false;
+    }
+    TableScanOp.Position(iterator, reverse, reverse ? upper : lower, in lower, in upper);
+    return reverse;
+  }
+
   public void EnsureCapacity(int rows, SqlType[] types, bool emitRowRefs)
   {
     if (rows <= Capacity)
@@ -700,6 +760,7 @@ internal sealed class TableScanOp : Operator
     rangeIndex = 0;
     var prefetch = expectLarge && limitHint > 4096 ? 64 : 0;
     cacheBudget = context.Database?.Options.ScanCacheBudget ?? 0;
+    buffer.ResetPage();
     cachedBytes = 0;
     var contribute = cacheBudget > 0;
     if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch || contribute != iteratorContributes)
@@ -774,6 +835,10 @@ internal sealed class TableScanOp : Operator
     var firstVector = inlineColumns == null ? null : output.Columns[inlineColumns[0].Ordinal];
     var leading = leadingInteger >= 0 ? output.Columns[leadingInteger].I64 : null;
     var canSkip = topSlot >= 0 || Comparisons != null;
+    if (!positioned && !canSkip && !emitRowRefs && cacheBudget == long.MaxValue && ranges.Count == 1 &&
+        limitHint <= RangeCache.MaxRows && limit <= RangeCache.MaxRows &&
+        buffer.TryReadPage(context, table, needed, reverse, ranges[0], limit, ref rangeIndex))
+      return output;
     // A finite cache budget needs the per-row byte accounting in the regular loop.
     var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
@@ -788,9 +853,8 @@ internal sealed class TableScanOp : Operator
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
       {
-        TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
+        checksUpper = buffer.Position(it, reverse, in lower, in upper);
         positioned = true;
-        checksUpper = reverse;
       }
       // One call reads the records of the chunk, then they are decoded.
       var wanted = limit - n;
@@ -859,6 +923,8 @@ internal sealed class TableScanOp : Operator
       }
       // A short read ended the range.
       var rangeEnded = read < wanted;
+      if (rangeEnded || n == limit)
+        buffer.SavePage(n, read, rangeEnded);
       if (iteratorContributes && cachedBytes > cacheBudget)
       {
         StopCaching();
@@ -955,6 +1021,7 @@ internal sealed class TableScanOp : Operator
   public override void Close()
   {
     ReturnIterator();
+    buffer.ResetPage();
     ranges?.Clear();
   }
 
@@ -1078,6 +1145,7 @@ internal sealed class IndexScanOp : Operator
     activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
+    buffer.ResetPage();
     if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction))
     {
       ReturnIterator();
@@ -1101,6 +1169,9 @@ internal sealed class IndexScanOp : Operator
     var tx = context.Transaction;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
+    if (!positioned && !emitRowRefs && ranges.Count == 1 && limit <= RangeCache.MaxRows &&
+        buffer.TryReadPage(context, table, needed, reverse, ranges[0], limit, ref rangeIndex))
+      return output;
     var keys = buffer.Keys;
     var values = buffer.Values;
     while (n < limit && rangeIndex < ranges.Count)
@@ -1108,9 +1179,8 @@ internal sealed class IndexScanOp : Operator
       var (lower, upper) = ranges[rangeIndex];
       if (!positioned)
       {
-        TableScanOp.Position(it, reverse, reverse ? upper : lower, in lower, in upper);
+        checksUpper = buffer.Position(it, reverse, in lower, in upper);
         positioned = true;
-        checksUpper = reverse;
       }
       // One call reads the entries of the chunk; an entry whose row is gone leaves
       // room for another read.
@@ -1160,6 +1230,8 @@ internal sealed class IndexScanOp : Operator
         ++n;
       }
       // A short read ended the range.
+      if (read < wanted || n == limit)
+        buffer.SavePage(n, read, read < wanted);
       if (read < wanted)
         NextRange();
     }
@@ -1189,6 +1261,7 @@ internal sealed class IndexScanOp : Operator
   public override void Close()
   {
     ReturnIterator();
+    buffer.ResetPage();
     ranges?.Clear();
   }
 
