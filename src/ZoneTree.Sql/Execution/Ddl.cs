@@ -1545,7 +1545,7 @@ internal sealed class DdlExecutor
           }
           var version = table.Layouts.Keys.Max() + 1;
           table.BuildLayout(version);
-          CheckDropDependencies(original, table, column.Name);
+          CheckDropDependencies(original.Columns[column.Ordinal]);
           WriteTable(table);
           foreach (var index in table.Indexes)
             WriteIndex(index);
@@ -1584,20 +1584,32 @@ internal sealed class DdlExecutor
     }
   }
 
-  void CheckDropDependencies(TableDef original, TableDef table, string name)
+  void CheckDropDependencies(ColumnDef removed)
   {
-    if (catalog.Views.Count == 0 && catalog.Triggers.Count == 0)
+    var before = visible ?? Session.Catalog;
+    var main = before.Main ?? before;
+    var local = before.Temp;
+    var checkMain = !temp && (main.Views.Count != 0 || main.Triggers.Count != 0);
+    var checkTemp = local != null && (local.Views.Count != 0 || local.Triggers.Count != 0);
+    if (!checkMain && !checkTemp)
       return;
-    var current = visible ?? catalog.Build();
-    var other = current.ToBuilder();
-    other.Tables[table.Name] = visible == null ? original : table;
-    var before = visible ?? other.Build();
-    var after = visible == null ? current : other.Build();
-    var removed = original.FindColumn(name);
+    // Stored definitions resolve in main. TEMP definitions can reference
+    // either schema, including an explicitly qualified shadowed table.
+    var next = catalog.Build();
+    if (checkMain)
+      CheckDropDependencies(removed, main, main, next);
+    if (checkTemp)
+      CheckDropDependencies(removed, local, before,
+          ZoneTreeSqlSession.WithTemporary(temp ? main : next, temp ? next : local));
+  }
+
+  static void CheckDropDependencies(ColumnDef removed, CatalogSnapshot objects, CatalogSnapshot before, CatalogSnapshot after)
+  {
+    var name = removed.Name;
     var referenced = false;
     void OnColumn(ColumnExpr _, ColumnDef source) => referenced |= source == removed;
 
-    foreach (var view in catalog.Views.Values)
+    foreach (var view in objects.Views.Values)
     {
       var query = new SelectStatement { Query = view.Query, Start = view.Query.Start, End = view.Query.End };
       referenced = false;
@@ -1620,7 +1632,7 @@ internal sealed class DdlExecutor
         throw ZoneTreeSqlException.Error($"error in view {view.Name} after drop column: {e.Message}");
       }
     }
-    foreach (var trigger in catalog.Triggers.Values)
+    foreach (var trigger in objects.Triggers.Values)
     {
       referenced = false;
       if (!Binds(trigger, before, OnColumn, out _))

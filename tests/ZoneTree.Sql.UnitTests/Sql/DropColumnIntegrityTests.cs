@@ -58,4 +58,24 @@ public sealed class DropColumnIntegrityTests(string storage) : SqlTestBase(stora
          "ALTER TABLE t DROP COLUMN x; INSERT INTO t VALUES(1)");
     Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1"));
   }
+
+  [TestCase("CREATE TEMP VIEW v AS SELECT x FROM main.t")]
+  [TestCase("CREATE TEMP TRIGGER tr AFTER UPDATE OF x ON t BEGIN SELECT 1; END")]
+  [TestCase("CREATE TEMP TRIGGER tr AFTER INSERT ON log BEGIN INSERT INTO main.t(x) VALUES(NEW.y); END")]
+  public void MainColumnDropChecksSessionDependenciesEvenWithAShadowingTempTable(string dependency)
+  {
+    Exec("CREATE TABLE t(id INTEGER,x INTEGER); CREATE TABLE log(y INTEGER); " + dependency +
+         "; CREATE TEMP TABLE t(id INTEGER,x INTEGER)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE main.t DROP COLUMN x"));
+    Exec("ALTER TABLE temp.t DROP COLUMN x; INSERT INTO main.t VALUES(1,2)");
+    Assert.That(Query("SELECT x FROM main.t"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void TemporaryViewKeepsItsQualifiedBindingsAfterAnUnrelatedColumnDrop()
+  {
+    Exec("CREATE TEMP TABLE t(id INTEGER,x INTEGER); CREATE TEMP VIEW v AS SELECT id FROM temp.t; " +
+         "ALTER TABLE temp.t DROP COLUMN x; INSERT INTO t VALUES(2)");
+    Assert.That(Query("SELECT * FROM v"), Is.EqualTo("2"));
+  }
 }
