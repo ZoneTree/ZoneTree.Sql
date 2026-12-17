@@ -1705,11 +1705,22 @@ internal sealed partial class HashJoinOp : Operator
   {
     var table = reusable;
     reusable = null;
-    if (context.Memory is { } memory)
-      return BuildTableBudgeted(context, memory);
-    table ??= NewTable(right.Types);
-    Build(context, table);
-    return table;
+    var memory = context.Memory;
+    if (memory != null || table == null)
+      table = NewTable(right.Types);
+    try
+    {
+      if (!Build(context, table, false, ref table.Charged))
+        return null;
+      table.Memory = memory;
+      return table;
+    }
+    finally
+    {
+      // Only a completed table transfers its reservation to the workers.
+      if (memory != null && table.Memory == null)
+        memory.Release(table.Charged);
+    }
   }
 
   bool[] rightMatched;
@@ -1771,11 +1782,24 @@ internal sealed partial class HashJoinOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     Close();
-    if (context.Memory is { } memory)
+    try
     {
-      OpenBudgeted(context, memory);
-      return;
+      if (context.Memory is { } memory)
+        OpenBudgeted(context, memory);
+      else
+        OpenInMemory(context);
     }
+    catch
+    {
+      cachedBuild = false;
+      builtExecution = -1;
+      Close();
+      throw;
+    }
+  }
+
+  void OpenInMemory(ExecContext context)
+  {
     budgeted = false;
     if (shared != null)
     {
@@ -1804,7 +1828,7 @@ internal sealed partial class HashJoinOp : Operator
       longHeads.Clear();
       byteHeads.Clear();
       var own = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
-      Build(context, own);
+      Build(context, own, false, ref buildReserved);
       next = own.Next;
       builtExecution = context.ExecutionId;
       builtTransaction = context.Transaction;
@@ -1818,51 +1842,54 @@ internal sealed partial class HashJoinOp : Operator
     pending.Clear();
   }
 
-  /// <summary>Reads the right side into a table: rows, and each key's chain of rows, newest first.</summary>
-  void Build(ExecContext context, Table table)
+  /// <summary>
+  /// Reads the build input once. Store the keys as well for a serial join that
+  /// may need to partition. A shared table that doesn't fit falls back to serial.
+  /// </summary>
+  bool Build(ExecContext context, Table table, bool withKeys, ref long reserved)
   {
-    right.Open(context);
-    var build = table.Rows;
-    var longHeads = table.LongHeads;
-    var next = table.Next;
-    var rightKeyVectors = new Vector[rightKeys.Length];
-    var lookup = table.ByteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
-    DataChunk chunk;
-    while ((chunk = right.Next(context)) != null)
+    var memory = context.Memory;
+    var types = table.Rows.Types;
+    var rowBytes = memory == null ? 0 : MemoryEstimate.RowBytes(types) + 44;
+    var hasBytes = memory != null && MemoryEstimate.HasBytes(types);
+    var keyVectors = new Vector[rightKeys.Length];
+    try
     {
-      var n = chunk.Count;
-      if (n == 0)
-        continue;
-      for (var k = 0; k < rightKeys.Length; ++k)
-        rightKeyVectors[k] = rightKeys[k].Evaluate(chunk, context);
-      var start = build.Count;
-      build.Append(chunk);
-      if (next.Length < build.Count)
-        Array.Resize(ref next, Math.Max(build.Count, next.Length * 2));
-      for (var r = 0; r < n; ++r)
+      right.Open(context);
+      DataChunk chunk;
+      while ((chunk = right.Next(context)) != null)
       {
-        var row = start + r;
-        next[row] = -1;
-        if (singleInt64)
+        var n = chunk.Count;
+        if (n == 0)
+          continue;
+        for (var k = 0; k < rightKeys.Length; ++k)
+          keyVectors[k] = rightKeys[k].Evaluate(chunk, context);
+        var start = table.Rows.Count;
+        table.Rows.Append(chunk, withKeys ? keyVectors : null);
+        Chain(table, keyVectors, start, n);
+        if (memory == null)
+          continue;
+        var bytes = MemoryEstimate.Rows(chunk.Columns, 0, n, rowBytes, hasBytes);
+        if (memory.TryReserve(bytes))
         {
-          var v = rightKeyVectors[0];
-          if (v.IsNull(r))
-            continue;
-          var key = v.I64[v.IsConstant ? 0 : r];
-          if (longHeads.TryGetValue(key, out var head))
-            next[row] = head;
-          longHeads[key] = row;
+          reserved += bytes;
           continue;
         }
-        if (!EncodeKey(rightKeyVectors, r))
-          continue;
-        if (lookup.TryGetValue(builder.Span, out var h))
-          next[row] = h;
-        lookup[builder.Span] = row;
+        if (withKeys)
+        {
+          memory.ForceReserve(bytes);
+          reserved += bytes;
+          grace = new GraceJoin(this, memory);
+          grace.PartitionBuild(context, table);
+        }
+        return false;
       }
+      return true;
     }
-    right.Close();
-    table.Next = next;
+    finally
+    {
+      right.Close();
+    }
   }
 
   void Flush(ref DataChunk current)

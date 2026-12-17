@@ -213,6 +213,50 @@ public sealed class SetOperationLifetimeTests
     }
   }
 
+  [TestCase(-1, false)]
+  [TestCase(0, false)]
+  [TestCase(100, false)]
+  [TestCase(100, true)]
+  public void FailedHashBuildOrPartitionClosesTheActiveInputAndReleasesMemory(int spillLimit, bool failProbe)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = spillLimit < 0 ? null : memory };
+    var left = new Input(1) { Batches = 5, FailAtEnd = failProbe };
+    var right = new Input(1) { Batches = 5, FailAtEnd = !failProbe };
+    var join = HashJoin(left, right);
+    Assert.Throws<InvalidOperationException>(() => join.Open(context));
+    Assert.That(memory.Used, Is.Zero);
+    Assert.That(right.Closed, Is.EqualTo(1));
+    Assert.That(left.Closed, Is.EqualTo(failProbe ? 1 : 0));
+    join.Close();
+    right.FailAtEnd = left.FailAtEnd = false;
+    join.Open(context);
+    Assert.That(join.Next(context), Is.Not.Null);
+    if (spillLimit > 0)
+      Assert.That(left.Closed, Is.EqualTo(left.Opened), "partitioning consumed the probe input");
+    join.Close();
+    Assert.That(memory.Used, Is.Zero);
+    Assert.That(left.Closed, Is.EqualTo(left.Opened));
+    Assert.That(right.Closed, Is.EqualTo(right.Opened));
+  }
+
+  [TestCase(-1)]
+  [TestCase(0)]
+  [TestCase(100)]
+  public void SharedHashBuildUnwindsErrorsAndBudgetFallback(int spillLimit)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = spillLimit < 0 ? null : memory };
+    var right = new Input(1) { Batches = 5, FailAtEnd = true };
+    var join = HashJoin(new Input(1), right);
+    if (spillLimit > 0)
+      Assert.That(join.BuildTable(context), Is.Null);
+    else
+      Assert.Throws<InvalidOperationException>(() => join.BuildTable(context));
+    Assert.That(memory.Used, Is.Zero);
+    Assert.That(right.Closed, Is.EqualTo(1));
+  }
+
   [Test]
   public void SharedHashBuildRemainsChargedUntilTheOwnerReturnsIt()
   {

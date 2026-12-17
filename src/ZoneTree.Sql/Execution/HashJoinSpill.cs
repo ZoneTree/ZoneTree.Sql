@@ -119,61 +119,6 @@ internal sealed partial class HashJoinOp
     Next = [],
   };
 
-  /// <summary>
-  /// Reads the right side into a table while the budget allows, with its keys as extra
-  /// columns when withKeys. False when the budget refused a chunk: that chunk is in the
-  /// table, its bytes counted, and the right side is still open for the rest.
-  /// </summary>
-  bool BuildBudgeted(ExecContext context, QueryMemory memory, Table table, bool withKeys, ref long reserved)
-  {
-    right.Open(context);
-    var types = table.Rows.Types;
-    // A row, its chain link and a share of the key's hash entry.
-    var rowBytes = MemoryEstimate.RowBytes(types) + 4 + 40;
-    var hasBytes = MemoryEstimate.HasBytes(types);
-    var keyVectors = new Vector[rightKeys.Length];
-    DataChunk chunk;
-    while ((chunk = right.Next(context)) != null)
-    {
-      var n = chunk.Count;
-      if (n == 0)
-        continue;
-      for (var k = 0; k < rightKeys.Length; ++k)
-        keyVectors[k] = rightKeys[k].Evaluate(chunk, context);
-      var start = table.Rows.Count;
-      if (withKeys)
-        table.Rows.Append(chunk, keyVectors);
-      else
-        table.Rows.Append(chunk);
-      Chain(table, keyVectors, start, n);
-      var bytes = n * rowBytes + (hasBytes ? MemoryEstimate.VariableBytes(chunk.Columns, 0, n) : 0);
-      reserved += bytes;
-      if (!memory.TryReserve(bytes))
-      {
-        memory.ForceReserve(bytes);
-        return false;
-      }
-    }
-    right.Close();
-    return true;
-  }
-
-  /// <summary>BuildTable under a budget: null when the table does not fit, and parallel probes give way to a serial join.</summary>
-  Table BuildTableBudgeted(ExecContext context, QueryMemory memory)
-  {
-    var table = NewTable(right.Types);
-    long reserved = 0;
-    if (!BuildBudgeted(context, memory, table, false, ref reserved))
-    {
-      right.Close();
-      memory.Release(reserved);
-      return null;
-    }
-    table.Memory = memory;
-    table.Charged = reserved;
-    return table;
-  }
-
   void OpenBudgeted(ExecContext context, QueryMemory memory)
   {
     budgeted = true;
@@ -198,21 +143,17 @@ internal sealed partial class HashJoinOp
       longHeads = table.LongHeads;
       byteHeads = table.ByteHeads;
       ownsTable = true;
-      long reserved = 0;
-      var fits = BuildBudgeted(context, memory, table, true, ref reserved);
-      next = table.Next;
       buildMemory = memory;
-      buildReserved = reserved;
+      if (!Build(context, table, true, ref buildReserved))
+      {
+        ReleaseBuild();
+        grace.PartitionProbe(context);
+        return;
+      }
+      next = table.Next;
       builtExecution = context.ExecutionId;
       builtTransaction = context.Transaction;
       builtVersion = context.Transaction?.WriteVersion ?? 0;
-      if (!fits)
-      {
-        grace = new GraceJoin(this, memory);
-        grace.Partition(context, table);
-        ReleaseBuild();
-        return;
-      }
       cachedBuild = InvariantBuild && context.CacheBuild(this);
     }
     var current = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
@@ -593,15 +534,14 @@ internal sealed partial class HashJoinOp
 
     bool nullsDone;
 
-    /// <summary>
-    /// Partitions the rows the table holds and the rest of the right side, then the whole
-    /// left side; the table is given up.
-    /// </summary>
-    public void Partition(ExecContext context, Table built)
+    SpillPartitions builds;
+
+    /// <summary>Partitions the rows already in the table and the rest of the open build input.</summary>
+    public void PartitionBuild(ExecContext context, Table built)
     {
       var rightWidth = op.right.Types.Length;
       var keyCount = op.rightKeys.Length;
-      var builds = new SpillPartitions(memory, op.BuildTypes, SpillHash.Fanout);
+      builds = new SpillPartitions(memory, op.BuildTypes, SpillHash.Fanout);
       owned.Add(builds);
       if (outerRight)
       {
@@ -626,9 +566,14 @@ internal sealed partial class HashJoinOp
         for (var r = 0; r < chunk.Count; ++r)
           AddRight(builds, row, keyVectors, r);
       }
-      op.right.Close();
       builds.Finish();
       nullRights?.Finish();
+    }
+
+    public void PartitionProbe(ExecContext context)
+    {
+      var keyCount = op.leftKeys.Length;
+      var keyVectors = new Vector[keyCount];
       var leftWidth = op.leftWidth;
       var probes = new SpillPartitions(memory, op.ProbeTypes, SpillHash.Fanout);
       owned.Add(probes);
@@ -637,24 +582,31 @@ internal sealed partial class HashJoinOp
         nullLefts = new SpillPartitions(memory, op.ProbeTypes, 1);
         owned.Add(nullLefts);
       }
-      op.leftOpen = true;
-      op.left.Open(context);
-      var probeRow = new Vector[leftWidth + keyCount];
-      while ((chunk = op.left.Next(context)) != null)
+      try
       {
-        if (chunk.Count == 0)
-          continue;
-        for (var k = 0; k < keyCount; ++k)
-          keyVectors[k] = op.leftKeys[k].Evaluate(chunk, context);
-        Array.Copy(chunk.Columns, probeRow, leftWidth);
-        Array.Copy(keyVectors, 0, probeRow, leftWidth, keyCount);
-        for (var r = 0; r < chunk.Count; ++r)
+        op.left.Open(context);
+        DataChunk chunk;
+        var probeRow = new Vector[leftWidth + keyCount];
+        while ((chunk = op.left.Next(context)) != null)
         {
-          if (op.KeyHash(keyVectors, r, out var hash))
-            probes.Add(SpillHash.Partition(hash, 0), probeRow, r);
-          else
-            nullLefts?.Add(0, probeRow, r);
+          if (chunk.Count == 0)
+            continue;
+          for (var k = 0; k < keyCount; ++k)
+            keyVectors[k] = op.leftKeys[k].Evaluate(chunk, context);
+          Array.Copy(chunk.Columns, probeRow, leftWidth);
+          Array.Copy(keyVectors, 0, probeRow, leftWidth, keyCount);
+          for (var r = 0; r < chunk.Count; ++r)
+          {
+            if (op.KeyHash(keyVectors, r, out var hash))
+              probes.Add(SpillHash.Partition(hash, 0), probeRow, r);
+            else
+              nullLefts?.Add(0, probeRow, r);
+          }
         }
+      }
+      finally
+      {
+        op.left.Close();
       }
       probes.Finish();
       nullLefts?.Finish();
