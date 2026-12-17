@@ -29,66 +29,66 @@
   <text x="676" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">250</text>
   <text x="36" y="178" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">N6</text>
   <text x="78" y="178" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Quantity by product</text>
-  <rect x="340" y="159" width="5.13" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="159" width="5.73" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="175" width="228.12" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="178" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">3.82</text>
+  <text x="806" y="178" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">4.26</text>
   <text x="908" y="178" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">169.73</text>
   <rect x="932" y="155" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="178" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">44.43×</text>
+  <text x="978" y="178" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">39.83×</text>
   <text x="36" y="232" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">N7</text>
   <text x="78" y="232" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Gross amount by order</text>
-  <rect x="340" y="213" width="7.98" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="213" width="8.07" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="229" width="111.95" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="232" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">5.94</text>
+  <text x="806" y="232" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">6.00</text>
   <text x="908" y="232" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">83.29</text>
   <rect x="932" y="209" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="232" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">14.03×</text>
+  <text x="978" y="232" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">13.87×</text>
   <text x="36" y="286" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">N8</text>
   <text x="78" y="286" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Top 10 by net revenue</text>
-  <rect x="340" y="267" width="14.62" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="267" width="14.71" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="283" width="228.43" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="286" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.88</text>
+  <text x="806" y="286" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">10.95</text>
   <text x="908" y="286" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">169.96</text>
   <rect x="932" y="263" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="286" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">15.62×</text>
+  <text x="978" y="286" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">15.53×</text>
   <text x="36" y="340" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E4</text>
   <text x="78" y="340" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Average salary</text>
-  <rect x="340" y="321" width="11.19" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="321" width="11.02" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="337" width="58.48" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="340" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.33</text>
+  <text x="806" y="340" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.20</text>
   <text x="908" y="340" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">43.51</text>
   <rect x="932" y="317" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="340" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">5.22×</text>
+  <text x="978" y="340" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">5.31×</text>
   <text x="36" y="394" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E5</text>
   <text x="78" y="394" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Current salaries over 100k</text>
-  <rect x="340" y="375" width="12.56" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="375" width="12.32" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="391" width="119.58" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="394" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.34</text>
+  <text x="806" y="394" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.17</text>
   <text x="908" y="394" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">88.97</text>
   <rect x="932" y="371" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="394" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.52×</text>
+  <text x="978" y="394" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.70×</text>
   <text x="36" y="448" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E6</text>
   <text x="78" y="448" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Peak salary per employee</text>
-  <rect x="340" y="429" width="22.79" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="429" width="22.08" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="445" width="213.35" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="448" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">16.96</text>
+  <text x="806" y="448" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">16.43</text>
   <text x="908" y="448" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">158.74</text>
   <rect x="932" y="425" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="448" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.36×</text>
+  <text x="978" y="448" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.66×</text>
   <text x="36" y="502" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E7</text>
   <text x="78" y="502" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Top 100 salaries</text>
-  <rect x="340" y="483" width="11.89" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="483" width="11.72" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="499" width="104.92" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="502" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.85</text>
+  <text x="806" y="502" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">8.72</text>
   <text x="908" y="502" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">78.06</text>
   <rect x="932" y="479" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="502" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.82×</text>
+  <text x="978" y="502" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.95×</text>
   <text x="36" y="556" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E8</text>
   <text x="78" y="556" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Avg. salary by department</text>
-  <rect x="340" y="537" width="33.13" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="537" width="33.18" height="10" rx="3" fill="#53e5c1" />
   <rect x="340" y="553" width="318.87" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="556" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">24.65</text>
+  <text x="806" y="556" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">24.69</text>
   <text x="908" y="556" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">237.26</text>
   <rect x="932" y="533" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="556" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.63×</text>
+  <text x="978" y="556" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.61×</text>
 </svg>
