@@ -30,6 +30,33 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void BufferedUpdateReservesComputedAssignmentBytesBeforeWriting()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT); INSERT INTO t VALUES(1,'x'),(2,'y')");
+    Session.QueryMemoryLimit = 4096;
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET id=id+10,s=repeat(s,3000)"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT id,s FROM t ORDER BY id"), Is.EqualTo("1|x\n2|y"));
+    Assert.That(Exec("UPDATE t SET id=id+10,s=repeat(s,3000) WHERE id=1"), Is.EqualTo(1));
+  }
+
+  [Test]
+  public void BufferedUpdateDoesNotChargeDiscardedJoinColumns()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER);
+        CREATE TABLE src(k INTEGER PRIMARY KEY, payload TEXT);
+        INSERT INTO t VALUES(1,0);
+        INSERT INTO src VALUES(1,repeat('a',8192));
+        INSERT INTO src SELECT value,NULL FROM generate_series(2,100);
+        ANALYZE;
+        """);
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Exec("UPDATE t SET n=length(payload) FROM src WHERE id=k"), Is.EqualTo(1));
+    Assert.That(Query("SELECT n FROM t"), Is.EqualTo("8192"));
+  }
+
+  [Test]
   public void StreamingReplaceEvaluatesEachAssignmentOnceWithOutOfRowValues()
   {
     var calls = 0;

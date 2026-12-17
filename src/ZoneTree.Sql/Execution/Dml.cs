@@ -986,18 +986,25 @@ internal sealed class DmlExecutor
         var n = chunk.Count;
         if (n == 0)
           continue;
-        // Rows read before the first write are held: past a memory limit the statement fails cleanly.
+        // The target copies share unassigned payloads. Extra FROM columns are
+        // discarded after evaluating SET, whose own results may be much larger.
         if (materialize && context.Memory != null)
         {
           var copies = sets == null ? 1 : 2;
           context.Memory.Reserve(n * (copies * 32L * w.Codec.RowWidth + 48) +
-              copies * MemoryEstimate.VariableBytes(chunk.Columns, 0, n));
+              MemoryEstimate.VariableBytes(chunk.Columns.AsSpan(0, w.Codec.RowWidth), 0, n));
         }
         if (sets != null)
         {
           plan.SetVirtuals?.Evaluate(chunk, context);
           for (var i = 0; i < sets.Length; ++i)
             sets[i] = plan.Sets[i].Value.Evaluate(chunk, context);
+          if (materialize && context.Memory != null)
+          {
+            var bytes = MemoryEstimate.VariableBytes(sets, 0, n);
+            if (bytes != 0)
+              context.Memory.Reserve(bytes);
+          }
         }
         for (var r = 0; r < n; ++r)
         {
