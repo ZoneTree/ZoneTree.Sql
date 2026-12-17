@@ -36,6 +36,8 @@ internal sealed class Transaction : IDisposable
 
   WriteBehind behind;
 
+  InsertFilter filter;
+
   int directWrites;
 
   /// <summary>Hands the rest of a large transaction's writes to background workers.</summary>
@@ -272,11 +274,25 @@ internal sealed class Transaction : IDisposable
     written[writtenCount++] = cache.BucketOf(in key);
   }
 
-  void BeginCacheCommit() => cache?.BeginCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll);
+  void ReleaseFilter()
+  {
+    filter?.Release();
+    filter = null;
+  }
 
-  void EndCacheCommit(bool committed) =>
-      cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll,
-          committed ? writer.CommitTimestamp : 0, writer.TransactionId);
+  void BeginCacheCommit()
+  {
+    cache?.BeginCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll);
+    cache?.Inserts.Begin(filter, tree, writer.SnapshotTimestamp);
+  }
+
+  void EndCacheCommit(bool committed)
+  {
+    var timestamp = committed ? writer.CommitTimestamp : 0;
+    cache?.Inserts.End(filter, timestamp);
+    filter = null;
+    cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll, timestamp, writer.TransactionId);
+  }
 
   /// <summary>
   /// Reads a key and protects it like a written key: a later commit of it by another
@@ -316,40 +332,24 @@ internal sealed class Transaction : IDisposable
   /// value it has otherwise.
   /// </summary>
   /// <remarks>
-  /// Direct writes check and write in one call of the ZoneTree transaction. Once the background
-  /// workers write for the transaction, the write goes to them like any other, after the check.
+  /// Only the SQL thread issues adds. It can check for absence before handing
+  /// the write to the ordinary write path, including any background workers.
   /// </remarks>
   public bool TryAdd(int storageId, in StoreKey key, byte[] value, out byte[] existing, ulong hint = 0)
   {
     EnsureWritable();
-    // A table with only a composite primary key can use TryAdd for every row, without a Put.
-    if (behind != null || (AllowWriteBehind && directWrites >= WriteBehindThreshold && StartWriteBehind()))
+    if (!HasWrites && !RecordUndo && cache != null && filter == null)
+      filter = cache.Inserts.Take(tree, writer.SnapshotTimestamp, storageId, in key);
+    if (behind is { CheckedFilter: false } && !ingesting && filter == null)
     {
-      if (!behind.CheckedFilter && !ingesting)
-      {
-        Drain();
-        behind.CheckedFilter = true;
-        behind.Filter = InsertFilter.Create(tree, storageId);
-      }
-      existing = null;
-      if ((behind.Filter == null || behind.Filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing))
-        return false;
-      PutCore(in key, value, null, trackCache: true, filtered: true, hint);
-      return true;
+      Drain();
+      behind.CheckedFilter = true;
+      filter = InsertFilter.Create(tree, storageId);
     }
-    if (!writer.TryAdd(in key, in value, out existing))
+    existing = null;
+    if ((filter == null || filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing))
       return false;
-    if (hint != 0)
-      cache?.UniqueRowids.Add(hint);
-    if (RecordUndo)
-      (undo ??= []).Add(new UndoEntry(key, null));
-    HasWrites = true;
-    ++WriteVersion;
-    Track(in key);
-    if (AllowWriteBehind)
-      ++directWrites;
-    if (writer.HasConflict)
-      FailWithConflict();
+    PutCore(in key, value, null, trackCache: true, filtered: true, hint);
     return true;
   }
 
@@ -367,7 +367,7 @@ internal sealed class Transaction : IDisposable
     // The ordered batch ends the stream of individual writes. Start counting
     // again so a few catalog writes between indexes run directly, without
     // waking workers and immediately waiting for them at the next scan.
-    behind?.ReleaseFilter();
+    ReleaseFilter();
     behind = null;
     directWrites = 0;
     if (RecordUndo)
@@ -403,14 +403,16 @@ internal sealed class Transaction : IDisposable
     ++WriteVersion;
     if (trackCache)
       Track(in key);
+    if (!filtered)
+      filter?.Record(in key);
     if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
-    {
-      if (!filtered)
-        behind.Filter?.Record(in key);
       behind.Put(in key, value, hint);
-    }
     else
+    {
       writer.Upsert(in key, in value);
+      if (hint != 0)
+        cache?.UniqueRowids.Add(hint);
+    }
     if (writer.HasConflict)
       FailWithConflict();
   }
@@ -514,7 +516,7 @@ internal sealed class Transaction : IDisposable
         writer.Delete(in key);
       else
       {
-        behind?.Filter?.Record(in key);
+        filter?.Record(in key);
         writer.Upsert(in key, in before);
       }
     }
@@ -617,7 +619,6 @@ internal sealed class Transaction : IDisposable
     }
     if (behind != null)
     {
-      behind.ReleaseFilter();
       try
       {
         behind.Drain();
@@ -629,6 +630,8 @@ internal sealed class Transaction : IDisposable
       if (writer.HasConflict)
         Failed = true;
     }
+    if (Failed || !HasWrites || cache == null)
+      ReleaseFilter();
     if (Failed)
     {
       writer.Rollback();
@@ -698,9 +701,9 @@ internal sealed class Transaction : IDisposable
       return;
     IsEnded = true;
     idleIterators = null;
+    ReleaseFilter();
     if (behind != null)
     {
-      behind.ReleaseFilter();
       // No background write may land after the rollback.
       try
       {

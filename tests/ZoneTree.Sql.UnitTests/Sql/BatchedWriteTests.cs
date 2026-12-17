@@ -24,6 +24,38 @@ public sealed class BatchedWriteTests
 
   const int Rows = 30_000;
 
+  [TestCase(true)]
+  [TestCase(false)]
+  public void UniqueInsertsAcrossCommitsSeeAllCommittedKeys(bool bulk)
+  {
+    using var db = Open(SynchronousMode.Normal);
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE)");
+    if (bulk)
+      a.Execute("INSERT INTO t SELECT value, 'k' || value FROM generate_series(1, 6000)");
+    else
+    {
+      using var insert = a.Prepare("INSERT INTO t(code) VALUES(?)");
+      for (var i = 1; i <= 1500; ++i)
+      {
+        insert.Bind(1, "k" + i);
+        insert.Execute();
+      }
+    }
+    a.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+    b.Execute("INSERT INTO t(code) VALUES('next')");
+    a.Execute("INSERT OR IGNORE INTO t(code) VALUES('k1'), ('k1500'), ('next'), ('new'), ('new')");
+    Assert.That(a.Changes, Is.EqualTo(1));
+    b.Execute("UPDATE t SET code='moved' WHERE id=1");
+    a.Execute("INSERT OR IGNORE INTO t(code) VALUES('moved'), ('k1')");
+    Assert.That(a.Changes, Is.EqualTo(1));
+    Assert.Throws<ZoneTreeSqlException>(() => a.Execute("INSERT INTO t(code) VALUES('aborted'), ('new')"));
+    b.Execute("INSERT INTO t(code) VALUES('aborted')");
+    Assert.That(b.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo((bulk ? 6000 : 1500) + 4));
+    Assert.That(b.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [Test]
   public void PendingUpsertsSeeTheLatestValueAcrossBatchesAndDrains()
   {
@@ -96,7 +128,11 @@ public sealed class BatchedWriteTests
       Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
     }
     else
+    {
       a.Execute("COMMIT");
+      // The load's filter predates the other session's disjoint insert.
+      Assert.Throws<ZoneTreeSqlException>(() => b.Execute("INSERT INTO t VALUES (8000, 'k5000b')"));
+    }
     Assert.That(b.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(overlaps ? 1L : 6001L));
     Assert.That(b.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
   }

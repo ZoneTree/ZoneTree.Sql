@@ -65,6 +65,7 @@ internal sealed class RowCache
   readonly Bucket[] buckets;
 
   public readonly UniqueRowidHints UniqueRowids;
+  public readonly Transactions.InsertFilterCache Inserts = new();
 
   readonly int shift;
 

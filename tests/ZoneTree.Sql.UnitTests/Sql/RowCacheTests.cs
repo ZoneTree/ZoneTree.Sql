@@ -2,6 +2,31 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 
 public sealed class RowCacheTests : SqlTestBase
 {
+  [TestCase(true)]
+  [TestCase(false)]
+  public void OverlappingCommitIntervalsDiscardTheInsertFilter(bool finishFirst)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT UNIQUE)");
+    var tree = Database.Store.Tree;
+    var id = Database.Catalog.Tables["t"].Indexes.Single().StorageId;
+    var cache = new Transactions.InsertFilterCache();
+    var builder = new Storage.KeyBuilder();
+    builder.WriteInt64(id);
+    var key = builder.ToKey();
+    using var reader = tree.BeginReadOnlyTransaction();
+    var snapshot = reader.SnapshotTimestamp;
+    var filter = Transactions.InsertFilter.Create(tree, id);
+    cache.Begin(filter, tree, snapshot);
+    cache.End(filter, snapshot);
+    Assert.That(cache.Take(tree, snapshot, id, key), Is.SameAs(filter));
+    Assert.That(cache.Take(tree, snapshot, id, key), Is.Null);
+    cache.Begin(filter, tree, snapshot);
+    cache.Begin(null, tree, snapshot);
+    cache.End(finishFirst ? filter : null, snapshot + 1);
+    cache.End(finishFirst ? null : filter, snapshot + 2);
+    Assert.That(cache.Take(tree, snapshot + 2, id, key), Is.Null);
+  }
+
   [Test]
   public void UniqueTextHintsMustMatchTheFullStoredValue()
   {

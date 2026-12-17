@@ -140,7 +140,8 @@ public sealed class ZoneTreeSqlOptions
   /// Rows and index entries that read-only statements fetch by key, kept for the next
   /// read: a hit costs a few nanoseconds where a point read of the tree costs about
   /// 500 ns. Unique text lookups also keep compact rowid hints, growing on demand
-  /// to 8 MiB at the default size. 0 disables both caches.
+  /// to 8 MiB at the default size. Repeated inserts can retain one 2 MiB
+  /// uniqueness filter. 0 disables all three caches.
   /// </summary>
   public int RowCacheSize { get; set; } = 65_536;
 

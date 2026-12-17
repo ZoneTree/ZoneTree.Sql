@@ -248,6 +248,7 @@ internal sealed class Store : IDisposable
 
   public void Dispose()
   {
+    RowCache?.Inserts.Clear();
     treeMaintainer.Dispose();
     systemMaintainer.Dispose();
     Tree.Dispose();
