@@ -987,6 +987,8 @@ internal sealed class IndexScanOp : Operator
 
   TableCodec codec;
 
+  RowidProbe probe;
+
   List<(StoreKey Lower, StoreKey Upper)> ranges;
 
   readonly KeyBuilder rangeBuilder = new();
@@ -1042,7 +1044,14 @@ internal sealed class IndexScanOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     context.Transaction.TrackSerializableRead(table);
-    codec ??= new TableCodec(table);
+    if (codec == null)
+    {
+      codec = new TableCodec(table);
+      // The rowids of consecutive index entries can be far apart. Reuse
+      // the same verified disk offset as a series of primary-key lookups.
+      if (!covering && table.IsRowidTable)
+        probe = new RowidProbe(codec);
+    }
     activeReferences = references?.For(context.Transaction);
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
@@ -1103,7 +1112,7 @@ internal sealed class IndexScanOp : Operator
           continue;
         }
         var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
-        if (!tx.TryGet(in rowKey, out var rowValue))
+        if (!tx.TryGet(in rowKey, out var rowValue, probe))
           continue;
         codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded, tx, activeReferences);
         if (emitRowRefs)

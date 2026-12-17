@@ -145,6 +145,42 @@ public sealed class CheckpointTests
   }
 
   [Test]
+  public void IndexRangeFetchesAcrossGapsAndChangesRespectTheReadersSnapshot()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var reader = db.OpenSession();
+    using var writer = db.OpenSession();
+    writer.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, grp INTEGER, payload INTEGER);
+        CREATE INDEX ix ON t(grp);
+        INSERT INTO t VALUES (0, 0, 900);
+        INSERT INTO t SELECT value, value % 10, value * 7 FROM generate_series(1, 2000) WHERE value<>910;
+        """);
+    db.Checkpoint();
+    using var range = reader.Prepare("SELECT id, payload FROM t INDEXED BY ix WHERE grp=? ORDER BY id");
+    long Sum(long group)
+    {
+      range.Bind(1, group);
+      long result = 0;
+      while (range.Step())
+        result += range.GetInt64(0) + range.GetInt64(1);
+      range.Reset();
+      return result;
+    }
+    reader.Execute("BEGIN READ ONLY");
+    var before = 8L * (10 * 200 * 201 / 2 - 910) + 900;
+    Assert.That(Sum(1), Is.EqualTo(8L * (10 * 199 * 200 / 2 + 200)));
+    Assert.That(Sum(0), Is.EqualTo(before));
+    writer.Execute("UPDATE t SET payload=-1 WHERE id=400; DELETE FROM t WHERE id=500; INSERT INTO t VALUES(910,0,1)");
+    Assert.That(Sum(0), Is.EqualTo(before));
+    reader.Execute("COMMIT");
+    Assert.That(Sum(0), Is.EqualTo(before - 2801 - 4000 + 911));
+    reader.Execute("BEGIN; UPDATE t SET payload=payload+100 WHERE id=910");
+    Assert.That(Sum(0), Is.EqualTo(before - 2801 - 4000 + 1011));
+    reader.Execute("ROLLBACK");
+  }
+
+  [Test]
   public void RowidPositionsAreOnlyHintsForTheCommittedWriter()
   {
     using var db = Open(TimeSpan.Zero);
