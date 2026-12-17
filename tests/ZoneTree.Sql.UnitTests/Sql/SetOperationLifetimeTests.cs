@@ -132,6 +132,29 @@ public sealed class SetOperationLifetimeTests
     }
   }
 
+  [TestCase(0)]
+  [TestCase(100)]
+  public void HashAggregateReleasesGroupsAndFailedBuilds(int spillLimit)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = memory };
+    var input = new Input(1) { Batches = 5 };
+    var count = new HashAggregateOp.AggregateSpec { Function = Aggregates.Resolve("count", []), Arguments = [] };
+    var aggregate = new HashAggregateOp(input, [new VColumn(0) { Type = SqlType.Integer }], [count],
+        [SqlType.Integer, SqlType.Integer], [Collation.Binary]);
+    aggregate.Open(context);
+    Assert.That(aggregate.Next(context).Columns[1].I64[0], Is.EqualTo(1));
+    Assert.That(memory.Used, Is.Positive);
+    aggregate.Close();
+    aggregate.Close();
+    Assert.That(memory.Used, Is.Zero);
+    input.FailAtEnd = true;
+    Assert.Throws<InvalidOperationException>(() => aggregate.Open(context));
+    Assert.That(memory.Used, Is.Zero);
+    aggregate.Close();
+    Assert.That(input.Closed, Is.EqualTo(input.Opened));
+  }
+
   [Test]
   public void WindowReleasesItsInputAndBudgetOnEarlyExitAndFailure([Values] bool multiple)
   {

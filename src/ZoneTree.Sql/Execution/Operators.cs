@@ -1149,6 +1149,8 @@ internal sealed partial class HashAggregateOp : Operator
 
   AggregateState[] states;
 
+  bool active;
+
   int position;
 
   DataChunk output;
@@ -1292,14 +1294,29 @@ internal sealed partial class HashAggregateOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    Close();
     input.Open(context);
-    ResetSpill();
-    groups ??= NewGroupTable();
-    groups.Clear();
-    if (context.Memory != null || states == null || !Array.TrueForAll(states, static s => s.ResetForReuse() >= 0))
-      states = NewStates();
-    Consume(context);
-    position = 0;
+    active = true;
+    try
+    {
+      try
+      {
+        groups ??= NewGroupTable();
+        if (context.Memory != null || states == null)
+          states = NewStates();
+        Consume(context);
+        position = 0;
+      }
+      finally
+      {
+        input.Close();
+      }
+    }
+    catch
+    {
+      Close();
+      throw;
+    }
   }
 
   /// <summary>Copies of constant arguments expanded to a chunk's rows, by aggregate and argument.</summary>
@@ -1414,7 +1431,16 @@ internal sealed partial class HashAggregateOp : Operator
     return output;
   }
 
-  public override void Close() => input.Close();
+  public override void Close()
+  {
+    if (!active)
+      return;
+    active = false;
+    if (states != null && (chargedMemory != null || !Array.TrueForAll(states, static s => s.ResetForReuse() >= 0)))
+      states = null;
+    groups?.Clear(clearReferences: true);
+    ResetSpill();
+  }
 
   public override string Describe() => ungrouped ? "AGGREGATE" :
       Ordered ? "ORDERED AGGREGATE (1 key)" : $"HASH AGGREGATE ({groupBy.Length} keys)";

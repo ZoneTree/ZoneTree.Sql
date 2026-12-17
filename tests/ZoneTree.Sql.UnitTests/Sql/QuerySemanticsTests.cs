@@ -855,6 +855,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ClosedAggregateLeavesTheBudgetForTheNextUnionBranch([Values] bool grouped)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Session.QueryMemoryLimit = 1024;
+    var first = grouped
+        ? "SELECT count(*) AS n FROM generate_series(1,8) GROUP BY value"
+        : "SELECT length(group_concat(repeat('x',700))) AS n";
+    Assert.That(Query($"""
+        SELECT sum(n) FROM (
+          {first}
+          UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,20) ORDER BY value DESC LIMIT 20))
+        """), Is.EqualTo(grouped ? "218" : "910"));
+  }
+
+  [Test]
   public void ClosedDistinctLeavesTheBudgetForTheNextUnionBranch()
   {
     Session.QueryMemoryLimit = 900;

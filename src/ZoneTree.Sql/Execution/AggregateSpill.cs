@@ -670,6 +670,26 @@ internal sealed partial class HashAggregateOp
   void ConsumeBudgeted(ExecContext context, QueryMemory memory)
   {
     var aggregator = NewAggregator(memory, 0, false, groups, states);
+    try
+    {
+      AddInput(context, aggregator);
+      aggregator.Finish(context);
+      aggregator.Spill?.Finish();
+    }
+    catch
+    {
+      aggregator.Spill?.Dispose();
+      aggregator.Release();
+      throw;
+    }
+    spill = aggregator.Spill;
+    chargedMemory = memory;
+    charged = aggregator.Reserved;
+    aggregator.HandOver();
+  }
+
+  void AddInput(ExecContext context, SpillingAggregator aggregator)
+  {
     var keyVectors = new Vector[groupBy.Length];
     var argumentVectors = aggregates.Select(a => new Vector[a.Arguments.Length]).ToArray();
     var masks = new Vector[aggregates.Length];
@@ -695,12 +715,6 @@ internal sealed partial class HashAggregateOp
       aggregator.Add(keyVectors, argumentVectors, masks, SpillingAggregator.Sequence(ref sequenceVector, rows, n), n);
       rows += n;
     }
-    aggregator.Finish(context);
-    aggregator.Spill?.Finish();
-    spill = aggregator.Spill;
-    chargedMemory = memory;
-    charged = aggregator.Reserved;
-    aggregator.HandOver();
   }
 
   /// <summary>After the groups in memory: the spilled partitions aggregated one by one, merged in first-seen order.</summary>
