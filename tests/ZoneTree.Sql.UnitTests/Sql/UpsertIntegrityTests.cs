@@ -141,6 +141,22 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void CompositeConflictTargetRecognizesAnIndexedRowidAlias()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k TEXT, n INTEGER);
+        CREATE UNIQUE INDEX uk ON t(k,oid);
+        INSERT INTO t VALUES(1,'x',0);
+        """);
+    foreach (var target in new[] { "k,oid", "rowid,k", "k,id" })
+      Exec($"INSERT INTO t VALUES(1,'x',1) ON CONFLICT({target}) DO UPDATE SET n=n+excluded.n");
+    Assert.That(Query("SELECT n FROM t"), Is.EqualTo("3"));
+    // A primary key conflict alone does not match the composite target.
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES(1,'y',1) ON CONFLICT(k,oid) DO NOTHING"));
+  }
+
+  [Test]
   public void ExplicitRowidColumnStillShadowsTheHiddenKeyForConflicts()
   {
     Exec("CREATE TABLE t(rowid INTEGER UNIQUE); INSERT INTO t(oid,rowid) VALUES(1,10)");
