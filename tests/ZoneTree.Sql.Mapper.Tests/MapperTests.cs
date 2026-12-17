@@ -320,6 +320,35 @@ public class MapperTests
   }
 
   [Test]
+  public async Task ResetCannotReplayAStreamingWrite([Values] bool useAsync)
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    session.Execute("CREATE TABLE counter(n INTEGER); INSERT INTO counter VALUES(0)");
+    using var statement = session.Prepare("UPDATE counter SET n=n+1 RETURNING n");
+    bool more;
+    if (useAsync)
+    {
+      await using var rows = statement.StreamAsync<int>().GetAsyncEnumerator();
+      Assert.That(await rows.MoveNextAsync(), Is.True);
+      Assert.That(rows.Current, Is.EqualTo(1));
+      session.Reset();
+      more = await rows.MoveNextAsync();
+    }
+    else
+    {
+      using var rows = statement.Stream<int>().GetEnumerator();
+      Assert.That(rows.MoveNext(), Is.True);
+      Assert.That(rows.Current, Is.EqualTo(1));
+      session.Reset();
+      more = rows.MoveNext();
+    }
+    Assert.That(session.ExecuteScalar("SELECT n FROM counter"), Is.EqualTo(1));
+    Assert.That(more, Is.False);
+    Assert.That(statement.Stream<int>().Single(), Is.EqualTo(2));
+  }
+
+  [Test]
   public void BindingsAndColumnPositionsAreLocalToEachExecution()
   {
     using var database = ZoneTreeSqlDatabase.OpenInMemory();

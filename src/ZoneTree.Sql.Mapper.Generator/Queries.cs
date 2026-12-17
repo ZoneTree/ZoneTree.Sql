@@ -233,17 +233,24 @@ internal static class EmbeddedQueries
       pending = false;
     }
 
-    void Start()
+    bool CanStep()
     {
-      if (started) return;
-      ValidateStatement(statement);
-      started = true;
+      if (!started)
+      {
+        ValidateStatement(statement);
+        started = true;
+      }
+#if !MAPPER_SERVER
+      // Reset clears the current row. Stepping again would start a new
+      // execution, including a second write for DML with RETURNING.
+      else if (statement.ChunkRows == 0) return false;
+#endif
+      return true;
     }
 
     public bool MoveNext()
     {
-      if (disposed) return false;
-      Start();
+      if (disposed || !CanStep()) return false;
       if (!statement.Step()) return false;
       Read();
       return true;
@@ -253,7 +260,7 @@ internal static class EmbeddedQueries
     {
       if (disposed) return new(false);
       token.ThrowIfCancellationRequested();
-      Start();
+      if (!CanStep()) return new(false);
       var step = statement.StepAsync(token);
       // The native statement owns the pending read. Forward its ValueTask once
       // and map on Current after it completes, without copying an async struct.
