@@ -51,6 +51,25 @@ internal sealed partial class WindowOp : Operator
   /// <summary>What the materialized input and the results reserved from a memory limit.</summary>
   MemoryHold held;
 
+  // Text and blob results can grow independently of the input. Parallel
+  // partitions share this reservation until their results are consumed.
+  QueryMemory resultMemory;
+  long resultBytes;
+
+  void ReserveResults(long bytes)
+  {
+    resultMemory.Reserve(bytes);
+    Interlocked.Add(ref resultBytes, bytes);
+  }
+
+  void ReleaseResults()
+  {
+    if (resultBytes == 0)
+      return;
+    resultMemory.Release(resultBytes);
+    resultBytes = 0;
+  }
+
   public WindowOp(Operator input, WindowSpecPlan[] windows)
   {
     this.input = input;
@@ -64,6 +83,7 @@ internal sealed partial class WindowOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     Close();
+    resultMemory = context.Memory;
     try
     {
       int[] offsets;
@@ -110,6 +130,8 @@ internal sealed partial class WindowOp : Operator
   public override void Close()
   {
     held.Release();
+    ReleaseResults();
+    resultMemory = null;
     ResetSpill();
     store = null;
     results = null;
@@ -372,8 +394,12 @@ internal sealed partial class WindowOp : Operator
     // Frame-based functions.
     var single = new int[1];
     var vectors = args.Select(a => new Vector(a.Type, 1)).ToArray();
-    AggregateState running = null;
-    var runningUpTo = 0;
+    var incremental = spec.StartKind == FrameBoundKind.UnboundedPreceding && spec.Exclude == FrameExclude.NoOthers;
+    var trackBytes = resultMemory != null && spec.Type.Physical() == PhysicalType.Bytes;
+    long pending = 0;
+    AggregateState state = null;
+    var previousStart = -1;
+    var previousEnd = 0;
     for (var i = 0; i < count; ++i)
     {
       var (fs, fe) = Frame(spec, i, count, groupOf, groupStart, orderVectors, order, ps, startOffset, endOffset);
@@ -401,29 +427,46 @@ internal sealed partial class WindowOp : Operator
             continue;
           }
       }
-      // An aggregate over the frame. A frame growing from the partition start, without
-      // exclusions, is computed incrementally; any other frame is computed per row.
-      var incremental = spec.StartKind == FrameBoundKind.UnboundedPreceding && spec.Exclude == FrameExclude.NoOthers;
-      if (incremental)
+      // These built-ins return an immutable snapshot. Peers with identical
+      // frames can share its bytes. Application callbacks still run per row.
+      if (spec.Exclude == FrameExclude.NoOthers && fs == previousStart && fe == previousEnd &&
+          state is GroupConcatState or JsonGroupState)
       {
-        if (running == null || fe < runningUpTo)
-        {
-          running = spec.Aggregate.CreateState(spec.Collation);
-          running.EnsureGroups(1);
-          runningUpTo = 0;
-        }
-        for (var k = runningUpTo; k < fe; ++k)
-          Add(running, order[ps + k], args, vectors, filter, single);
-        runningUpTo = Math.Max(runningUpTo, fe);
-        result[row] = running.Result(0);
+        result[row] = result[order[ps + i - 1]];
         continue;
       }
-      var state = spec.Aggregate.CreateState(spec.Collation);
-      state.EnsureGroups(1);
-      foreach (var k in FrameMembers(spec, i, fs, fe, groupOf, null, order, ps))
-        Add(state, order[ps + k], args, vectors, filter, single);
+      if (!incremental || state == null || fe < previousEnd)
+      {
+        state = spec.Aggregate.CreateState(spec.Collation);
+        state.EnsureGroups(1);
+        previousEnd = 0;
+      }
+      if (incremental)
+      {
+        for (var k = previousEnd; k < fe; ++k)
+          Add(state, order[ps + k], args, vectors, filter, single);
+      }
+      else
+      {
+        foreach (var k in FrameMembers(spec, i, fs, fe, groupOf, null, order, ps))
+          Add(state, order[ps + k], args, vectors, filter, single);
+      }
+      previousStart = fs;
+      previousEnd = fe;
       result[row] = state.Result(0);
+      // MIN, MAX and ANY_VALUE reference payloads already held by the input.
+      if (trackBytes && !result[row].IsNull && state is not (MinMaxValueState or AnyValueState))
+      {
+        pending += result[row].Bytes.Length;
+        if (pending >= 64 * 1024)
+        {
+          ReserveResults(pending);
+          pending = 0;
+        }
+      }
     }
+    if (pending > 0)
+      ReserveResults(pending);
   }
 
   static void Add(AggregateState state, int row, Vector[] args, Vector[] vectors, Vector filter, int[] single)

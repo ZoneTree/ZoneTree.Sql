@@ -762,6 +762,36 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void WindowResultsShareUnchangedConcatenationsAndChargeDistinctOnes()
+  {
+    Session.QueryMemoryLimit = 12 * 1024;
+    const string sql = """
+        SELECT length(group_concat(repeat('x',20)) OVER (ORDER BY value {0}))
+        FROM generate_series(1,64)
+        """;
+    foreach (var frame in new[] { "ROWS UNBOUNDED PRECEDING", "ROWS 20 PRECEDING" })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(string.Format(sql, frame))).Code,
+          Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query(string.Format(sql, "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING")),
+        Is.EqualTo(string.Join('\n', Enumerable.Repeat("1343", 64))));
+  }
+
+  [Test]
+  public void WindowResultsChargeApplicationBlobsButReuseExistingTextInputs()
+  {
+    Database.CreateAggregate<long>("payload", 1, SqlType.Blob, () => 0,
+        (n, _) => n + 1, n => SqlValue.Blob(new byte[1024]));
+    Session.QueryMemoryLimit = 8192;
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Query("SELECT length(payload(value) OVER (ORDER BY value)) FROM generate_series(1,16)"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("""
+        SELECT length(max(CASE WHEN value=1 THEN repeat('x',2048) END) OVER (ORDER BY value))
+        FROM generate_series(1,16)
+        """), Is.EqualTo(string.Join('\n', Enumerable.Repeat("2048", 16))));
+  }
+
+  [Test]
   public void ClosedWindowsLeaveTheBudgetForTheNextUnionBranch()
   {
     Session.QueryMemoryLimit = 1024;

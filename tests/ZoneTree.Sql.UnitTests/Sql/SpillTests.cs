@@ -235,6 +235,39 @@ public sealed class SpillTests
   ];
 
   [Test]
+  public void SpilledWindowsReleaseTextResultsBeforeTheNextPartition()
+  {
+    using var db = Open(0);
+    using var s = db.OpenSession();
+    const string sql = """
+        SELECT group_concat(repeat('x',40)) OVER (PARTITION BY value%16 ORDER BY value)
+        FROM generate_series(1,128)
+        """;
+    var expected = Rows(s, sql, sort: false);
+    s.QueryMemoryLimit = 4096;
+    Assert.That(Rows(s, sql, sort: false), Is.EqualTo(expected));
+    Assert.That(db.SpillFiles, Is.Positive);
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
+  public void ParallelWindowPartitionsShareTheResultBudget()
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    const string sql = """
+        SELECT group_concat(repeat('x',40)) OVER (PARTITION BY value%8 ORDER BY value)
+        FROM generate_series(1,64)
+        """;
+    s.QueryMemoryLimit = 10240;
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Rows(s, sql, sort: false)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(db.SpillFiles, Is.Zero);
+    s.QueryMemoryLimit = 32768;
+    Assert.That(Rows(s, sql, sort: false), Has.Count.EqualTo(64));
+  }
+
+  [Test]
   public void OneBatchWindowsCheckThePartitionLimitAndSpillSmallerPartitions()
   {
     using var db = Open(0);

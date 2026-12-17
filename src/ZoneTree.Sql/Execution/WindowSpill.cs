@@ -197,6 +197,7 @@ internal sealed partial class WindowOp
         }
         part.Clear();
         s.Results = null;
+        ReleaseResults();
         s.Emitted = 0;
         s.Hold.Release();
       }
