@@ -356,6 +356,8 @@ internal sealed class VSubquery : VExpr
     // EXISTS needs one row: scans start with a batch of one.
     if (subquery.Kind == SubqueryKind.Exists)
       op.SetLimitHint(1);
+    else if (subquery.Kind == SubqueryKind.Scalar)
+      ProjectOp.LimitScalar(op);
     return op;
   }
 

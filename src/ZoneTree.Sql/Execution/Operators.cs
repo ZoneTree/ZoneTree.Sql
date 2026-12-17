@@ -316,16 +316,33 @@ internal sealed class ProjectOp : Operator
   // During planning, put the limit below computed select items so skipped
   // rows cannot invoke callbacks or fail conversions. Stop at any operator
   // that may change the order or number of rows, including DISTINCT.
-  public static Operator WithLimit(Operator root, VExpr limit, VExpr offset)
+  static ProjectOp LastComputed(Operator root)
   {
     ProjectOp last = null;
     for (var node = root; node is ProjectOp project; node = project.input)
       if (Array.Exists(project.expressions, static e => e is not (VColumn or VConstant)))
         last = project;
+    return last;
+  }
+
+  public static Operator WithLimit(Operator root, VExpr limit, VExpr offset)
+  {
+    var last = LastComputed(root);
     if (last == null)
       return new LimitOp(root, limit, offset);
     last.input = new LimitOp(last.input, limit, offset);
     return root;
+  }
+
+  // The scalar reader takes one row itself. A hint alone cannot prevent
+  // a filter or join from returning a larger batch to a computed projection.
+  public static void LimitScalar(Operator root)
+  {
+    var last = LastComputed(root);
+    if (last == null || last.input is ValuesOp { Rows.Length: 1 })
+      root.SetLimitHint(1);
+    else
+      last.input = new LimitOp(last.input, new VConstant(SqlValue.Integer(1), SqlType.Integer), null);
   }
 
   /// <summary>Maps a projected column to a scan only when skipping a row skips no expressions.</summary>
@@ -443,10 +460,10 @@ internal sealed class LimitOp : Operator
   {
     if (e == null)
       return fallback;
-    var v = e.Evaluate(DataChunk.OneRow, context);
-    if (v.IsNull(0))
+    var v = e.EvaluateRow(DataChunk.OneRow, 0, context);
+    if (v.IsNull)
       throw ZoneTreeSqlException.Error("datatype mismatch");
-    return v.I64[0];
+    return v.Int64;
   }
 
   protected override void OpenCore(ExecContext context)

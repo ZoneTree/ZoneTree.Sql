@@ -178,6 +178,37 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ScalarSubqueriesEvaluateOnlyTheFirstResultExpression()
+  {
+    Assert.That(Query("""
+        SELECT (SELECT CASE WHEN value>5 THEN abs(-9223372036854775808) ELSE value END
+                FROM generate_series(1,100) WHERE value>=5)
+        """), Is.EqualTo("5"));
+    Assert.That(Query("""
+        SELECT (SELECT CASE WHEN value>5 THEN abs(-9223372036854775808) ELSE value END
+                FROM generate_series(1,100) LIMIT 12 OFFSET 4)
+        """), Is.EqualTo("5"));
+    Assert.That(Query("SELECT (SELECT value FROM generate_series(1,5) ORDER BY value DESC)"), Is.EqualTo("5"));
+    Assert.That(Query("SELECT (SELECT 1 LIMIT 0)"), Is.EqualTo("NULL"));
+  }
+
+  [Test]
+  public void CorrelatedScalarSubqueriesStopAtTheFirstMatchForEachOuterRow()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    Assert.That(Query("""
+        SELECT (SELECT observe(g.value) FROM generate_series(1,5) g WHERE g.value>=s.value)
+        FROM generate_series(1,6) s
+        """), Is.EqualTo("1\n2\n3\n4\n5\nNULL"));
+    Assert.That(calls, Is.EqualTo(5));
+  }
+
+  [Test]
   public void LimitEvaluatesOnlyTheRequestedProjectionAfterFiltering()
   {
     Assert.That(Query("""
