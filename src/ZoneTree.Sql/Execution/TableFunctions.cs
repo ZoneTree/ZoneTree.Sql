@@ -316,10 +316,19 @@ internal sealed class ApplyOp : Operator
   {
     var matched = false;
     batch ??= NewChunk(Types);
+    // Only the table function's arguments bind against the extra left row.
+    // Filters on its output and the ON condition see the enclosing query.
     context.PushOuter(chunk, r);
     try
     {
       right.Open(context);
+    }
+    finally
+    {
+      context.PopOuter();
+    }
+    try
+    {
       DataChunk rc;
       while ((rc = right.Next(context)) != null)
       {
@@ -343,11 +352,10 @@ internal sealed class ApplyOp : Operator
           Emit(batch, i);
         }
       }
-      right.Close();
     }
     finally
     {
-      context.PopOuter();
+      right.Close();
     }
     if (matched || kind != Parsing.JoinKind.Left)
       return;

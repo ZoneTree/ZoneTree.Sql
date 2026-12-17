@@ -880,6 +880,35 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(calls, Is.EqualTo(3));
   }
 
+  [TestCase("ON g.value=o.x")]
+  [TestCase("ON g.value+limits.n=o.x+limits.n")]
+  [TestCase("ON g.value=(SELECT o.x)")]
+  [TestCase("ON TRUE WHERE g.value=o.x")]
+  public void LateralJoinPredicatesReadTheEnclosingQuery(string predicate)
+  {
+    Exec("""
+        CREATE TABLE offsets(x INTEGER); INSERT INTO offsets VALUES(1),(2),(3),(NULL);
+        CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(2);
+        """);
+    Assert.That(Query($"""
+        SELECT (SELECT sum(g.value) FROM limits JOIN generate_series(1,limits.n) g {predicate})
+        FROM offsets o ORDER BY o.rowid
+        """), Is.EqualTo("1\n2\nNULL\nNULL"));
+  }
+
+  [Test]
+  public void LateralLeftJoinKeepsArgumentAndPredicateScopesSeparate()
+  {
+    Exec("""
+        CREATE TABLE offsets(x INTEGER); INSERT INTO offsets VALUES(1),(2),(3);
+        CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(1),(2);
+        """);
+    Assert.That(Query("""
+        SELECT (SELECT count(*) FROM limits LEFT JOIN generate_series(o.x,limits.n) g ON g.value>=o.x)
+        FROM offsets o ORDER BY o.rowid
+        """), Is.EqualTo("3\n2\n2"));
+  }
+
   [TestCase("RIGHT")]
   [TestCase("FULL")]
   public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)
