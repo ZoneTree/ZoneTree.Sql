@@ -18,6 +18,7 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
     Exec("BEGIN; INSERT INTO t VALUES(10)");
     var sql = trigger ? "INSERT INTO t VALUES(1),(2)" : $"INSERT OR {action} INTO t VALUES(1),(1)";
     Assert.Catch<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Session.Changes, Is.EqualTo(action == "FAIL" ? 1 : 0));
     Assert.That(Session.InTransaction, Is.EqualTo(action != "ROLLBACK"));
     if (Session.InTransaction)
       Exec("COMMIT");
@@ -33,6 +34,17 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec($"INSERT OR FAIL INTO t VALUES(1),({bad}),(2)"));
     Assert.That(Session.Changes, Is.EqualTo(1));
     Assert.That(Query("SELECT x FROM t"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void AbortedWriteClearsThePreviousChangeCount()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1),(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(3),(2)"));
+    Assert.That(Query("SELECT changes(),total_changes()"), Is.EqualTo("0|2"));
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("1\n2"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT OR FAIL INTO t VALUES(3),(2)"));
+    Assert.That(Query("SELECT changes(),total_changes()"), Is.EqualTo("1|3"));
   }
 
   [Test]
