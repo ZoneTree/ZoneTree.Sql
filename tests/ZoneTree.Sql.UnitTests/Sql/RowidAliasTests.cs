@@ -21,6 +21,25 @@ public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void DescendingTableConstraintStillNamesTheRowid([Values("", "AUTOINCREMENT")] string increment)
+  {
+    Exec($"CREATE TABLE t(v TEXT, id INTEGER, PRIMARY KEY(id DESC {increment}))");
+    Assert.That(Query("INSERT INTO t(v) VALUES('a') RETURNING id,rowid"), Is.EqualTo("1|1"));
+    Assert.That(Query("INSERT INTO t(oid,v) VALUES(20,'b') RETURNING id,rowid"), Is.EqualTo("20|20"));
+    Assert.That(Query("UPDATE t SET rowid=5 WHERE id=1 RETURNING id,rowid"), Is.EqualTo("5|5"));
+    Assert.That(Query("SELECT id,v FROM t ORDER BY id DESC"), Is.EqualTo("20|b\n5|a"));
+  }
+
+  [TestCase("CREATE TABLE t(id INTEGER PRIMARY KEY DESC DEFAULT 9)")]
+  [TestCase("CREATE TABLE t(id INTEGER DEFAULT 9, PRIMARY KEY(id DESC)) WITHOUT ROWID")]
+  public void DescendingExplicitKeysKeepTheirDefault(string sql)
+  {
+    Exec(sql);
+    Assert.That(Query("INSERT INTO t DEFAULT VALUES RETURNING id"), Is.EqualTo("9"));
+    Assert.That(Query("SELECT last_insert_rowid()"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void ExplicitIntegerPrimaryKeyKeepsItsDefaultWithoutRowid()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY DEFAULT 99) WITHOUT ROWID");

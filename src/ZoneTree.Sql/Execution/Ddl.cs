@@ -267,7 +267,7 @@ internal sealed class DdlExecutor
     var primaryAutoIncrement = false;
     var uniqueSets = new List<(List<KeyColumn> Columns, ConflictAction Action)>();
     var primaryDeclared = false;
-    var primaryIsDescending = false;
+    var inlinePrimaryDesc = false;
     var primaryTypeName = (string)null;
     foreach (var cd in s.Columns)
     {
@@ -286,7 +286,7 @@ internal sealed class DdlExecutor
             table.PrimaryKeyAction = cc.OnConflict;
             primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.KeyCollation));
             primaryAutoIncrement = cc.AutoIncrement;
-            primaryIsDescending = cc.Descending;
+            inlinePrimaryDesc = cc.Descending;
             primaryTypeName = cd.Type?.Name;
             break;
           case ColumnConstraintKind.Unique:
@@ -314,10 +314,7 @@ internal sealed class DdlExecutor
           primaryKey = tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList();
           primaryAutoIncrement = tc.AutoIncrement;
           if (primaryKey.Count == 1)
-          {
-            primaryIsDescending = primaryKey[0].Descending;
             primaryTypeName = s.Columns[primaryKey[0].Ordinal].Type?.Name;
-          }
           break;
         case TableConstraintKind.Unique:
           uniqueSets.Add((tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList(), tc.OnConflict));
@@ -335,10 +332,11 @@ internal sealed class DdlExecutor
     foreach (var key in primaryKey)
       if (table.Columns[key.Ordinal].Generated != null)
         throw ZoneTreeSqlException.Error("generated columns cannot be part of the PRIMARY KEY");
-    // INTEGER PRIMARY KEY, exactly that type name and ascending, is the rowid, as in SQLite.
+    // SQLite's DESC exception applies only to the inline declaration
+    // "id INTEGER PRIMARY KEY DESC". A table constraint can use either order.
     var isRowidAlias = !s.WithoutRowid && primaryKey.Count == 1 &&
         string.Equals(primaryTypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) &&
-        !primaryIsDescending;
+        !inlinePrimaryDesc;
     if (primaryAutoIncrement && !isRowidAlias)
       throw ZoneTreeSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
     if (primaryKey.Count == 0 || isRowidAlias)
