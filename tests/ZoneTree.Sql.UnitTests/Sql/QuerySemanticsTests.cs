@@ -994,6 +994,29 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query("SELECT r.id FROM l LEFT JOIN r ON l.k=r.k LIMIT 3 OFFSET 4999"), Is.EqualTo("1\n5000\n4999"));
   }
 
+  [TestCase(0)]
+  [TestCase(1048576)]
+  public void HashJoinResumesAtAndWithinCompositeKeyChains(int limit)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(id INTEGER, k TEXT COLLATE NOCASE, g INTEGER);
+        INSERT INTO l VALUES (1,'A',1),(2,'a',2),(3,NULL,2),(4,'B',1),(5,'b',2);
+        CREATE TABLE r(k TEXT COLLATE NOCASE, g INTEGER, id INTEGER);
+        INSERT INTO r SELECT 'a',1,value FROM generate_series(1,2048);
+        INSERT INTO r SELECT 'A',2,value FROM generate_series(1,2049);
+        INSERT INTO r VALUES ('B',2,42),(NULL,2,43)
+        """);
+    Session.QueryMemoryLimit = limit;
+    // The first chain ends exactly at a batch boundary. The second crosses
+    // one and is followed by null and missing keys before the last match.
+    Assert.That(Query("""
+        SELECT l.id,count(*),count(r.id),sum(r.id)
+        FROM l LEFT JOIN r ON l.k=r.k AND l.g=r.g
+        GROUP BY l.id ORDER BY l.id
+        """), Is.EqualTo("1|2048|2048|2098176\n2|2049|2049|2100225\n3|1|0|NULL\n4|1|0|NULL\n5|1|1|42"));
+  }
+
   [Test]
   public void NestedLoopStopsTestingPairsAtTheRequestedMatch()
   {

@@ -134,13 +134,10 @@ internal sealed partial class HashJoinOp
 
     int n;
 
-    int r;
+    int probeRow;
 
-    int m;
-
-    bool started;
-
-    bool pairsDone;
+    // A nonnegative index resumes a chain that crossed a batch boundary.
+    int nextMatch;
 
     int unmatchedCursor;
 
@@ -176,18 +173,44 @@ internal sealed partial class HashJoinOp
       Array.Clear(keys);
     }
 
-    int Head(int row)
+    int FillPairs(int target)
     {
-      if (op.singleInt64)
+      var next = table.Next;
+      var longKey = op.singleInt64 ? keys[0] : null;
+      var heads = table.LongHeads;
+      var lookup = longKey == null ? table.ByteHeads.GetAlternateLookup<ReadOnlySpan<byte>>() : default;
+      var count = 0;
+      var match = nextMatch;
+      var rows = n;
+      for (var row = probeRow; row < rows; ++row)
       {
-        var v = keys[0];
-        if (v.IsNull(row) || !table.LongHeads.TryGetValue(v.I64[v.IsConstant ? 0 : row], out var head))
-          return -1;
-        return head;
+        if (match < 0)
+        {
+          int head;
+          if (longKey != null)
+          {
+            if (longKey.IsNull(row) || !heads.TryGetValue(longKey.I64[longKey.IsConstant ? 0 : row], out head))
+              continue;
+          }
+          else if (!op.EncodeKey(keys, row) || !lookup.TryGetValue(op.builder.Span, out head))
+            continue;
+          match = head;
+        }
+        do
+        {
+          pairLeft[count] = row;
+          pairRight[count] = match;
+          match = next[match];
+          if (++count == target)
+          {
+            probeRow = match < 0 ? row + 1 : row;
+            nextMatch = match;
+            return count;
+          }
+        } while (match >= 0);
       }
-      if (!op.EncodeKey(keys, row) || !table.ByteHeads.GetAlternateLookup<ReadOnlySpan<byte>>().TryGetValue(op.builder.Span, out var h))
-        return -1;
-      return h;
+      probeRow = rows;
+      return count;
     }
 
     public DataChunk Next(ExecContext context)
@@ -213,9 +236,8 @@ internal sealed partial class HashJoinOp
           }
           for (var k = 0; k < keys.Length; ++k)
             keys[k] = blocks == null ? op.leftKeys[k].Evaluate(chunk, context) : chunk.Columns[op.leftWidth + k];
-          r = 0;
-          started = false;
-          pairsDone = false;
+          probeRow = 0;
+          nextMatch = -1;
           unmatchedCursor = 0;
           if (outerLeft && bitmap == null)
           {
@@ -225,32 +247,9 @@ internal sealed partial class HashJoinOp
               Array.Clear(leftMatched, 0, n);
           }
         }
-        if (!pairsDone)
+        if (probeRow < n)
         {
-          var count = 0;
-          var next = table.Next;
-          while (r < n && count < target)
-          {
-            if (!started)
-            {
-              m = Head(r);
-              started = true;
-            }
-            while (m >= 0 && count < target)
-            {
-              pairLeft[count] = r;
-              pairRight[count] = m;
-              ++count;
-              m = next[m];
-            }
-            if (m < 0)
-            {
-              ++r;
-              started = false;
-            }
-          }
-          if (r >= n)
-            pairsDone = true;
+          var count = FillPairs(target);
           if (count > 0)
           {
             var output = Emit(count, context);
