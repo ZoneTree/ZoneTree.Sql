@@ -211,6 +211,8 @@ internal sealed class IndexDef
   /// <summary>True when a UNIQUE or PRIMARY KEY constraint created the index.</summary>
   public bool IsAutoIndex { get; set; }
 
+  public static string AutoName(string table, int number) => $"sqlite_autoindex_{table}_{number}";
+
   /// <summary>The partial-index predicate, or null.</summary>
   public Expr Where { get; set; }
 

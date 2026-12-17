@@ -118,6 +118,15 @@ internal sealed class DdlExecutor
   bool NameTaken(string name) =>
       catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name) || catalog.Triggers.ContainsKey(name);
 
+  string AutoIndexName(string table, ref int number)
+  {
+    string name;
+    do
+      name = IndexDef.AutoName(table, ++number);
+    while (NameTaken(name));
+    return name;
+  }
+
   CatalogStore.DatabaseRecord record;
 
   CatalogStore.DatabaseRecord Record => record ??= CatalogStore.ReadDatabaseRecord(tx, forUpdate: true);
@@ -370,7 +379,7 @@ internal sealed class DdlExecutor
       }
       table.Indexes.Add(new IndexDef
       {
-        Name = $"sqlite_autoindex_{table.Name}_{++autoIndexNumber}",
+        Name = AutoIndexName(table.Name, ref autoIndexNumber),
         Columns = [.. keyColumns],
         Unique = true,
         IsAutoIndex = true,
@@ -1712,6 +1721,17 @@ internal sealed class DdlExecutor
     table.Name = newName;
     table.Sql = ColumnRenamer.RenameTable(table.Sql, old, newName);
     catalog.Tables[table.Name] = table;
+    // Free generated names before another table can take the old name.
+    // RewriteRowExpressions persists the new names with the table reference.
+    var autoIndexNumber = 0;
+    foreach (var index in table.Indexes)
+    {
+      if (!index.IsAutoIndex)
+        continue;
+      catalog.Indexes.Remove(index.Name);
+      index.Name = AutoIndexName(newName, ref autoIndexNumber);
+      catalog.Indexes.Add(index.Name, index);
+    }
     RewriteRowExpressions(table, old, newName, renameTable: true);
     // REFERENCES clauses, of this table too.
     foreach (var other in catalog.Tables.Values.ToList())

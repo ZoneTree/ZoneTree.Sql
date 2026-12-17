@@ -57,6 +57,28 @@ public sealed class SingleFileDatabaseTests
   }
 
   [Test]
+  public void ReopenResolvesDuplicateConstraintIndexNamesFromEarlierRenames()
+  {
+    var path = Path.Combine(root, "legacy.ztdb");
+    using (var db = Open(path))
+    using (var s = db.OpenSession())
+    {
+      s.Execute("CREATE TABLE archive(k INTEGER UNIQUE); CREATE TABLE t(v TEXT UNIQUE)");
+      // Earlier renames updated the owning table but left its generated index name unchanged.
+      var index = db.Catalog.Tables["archive"].Indexes[0].CopyMembers();
+      index.Name = db.Catalog.Tables["t"].Indexes[0].Name;
+      using var tx = new Transactions.Transaction(db.Store, readOnly: false, snapshotIsolation: false, recordUndo: false);
+      Catalog.CatalogStore.WriteIndex(tx, index);
+      Assert.That(tx.TryCommit(false), Is.True);
+    }
+    using var reopened = Open(path);
+    using var session = reopened.OpenSession();
+    Assert.That(Scalar(session, "SELECT count(DISTINCT name) FROM sqlite_schema WHERE type='index'"), Is.EqualTo(2L));
+    session.Execute("REINDEX; DROP TABLE t; REINDEX sqlite_autoindex_archive_1");
+    Assert.That(Scalar(session, "PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void ALargeLoadWithMergesReopensIntact()
   {
     var path = Path.Combine(root, "load.ztdb");

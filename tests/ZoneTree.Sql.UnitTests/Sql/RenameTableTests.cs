@@ -12,6 +12,41 @@ public sealed class RenameTableTests : SqlTestBase
   }
 
   [Test]
+  public void UniqueIndexesRemainAddressableWhenTheOldTableNameIsReused()
+  {
+    Exec("""
+        CREATE TABLE t(k INTEGER UNIQUE);
+        INSERT INTO t VALUES(1);
+        BEGIN;
+        ALTER TABLE t RENAME TO archive;
+        CREATE TABLE t(v TEXT UNIQUE);
+        INSERT INTO t VALUES('new');
+        COMMIT;
+        """);
+    if (Database.Options.SingleFile)
+    {
+      var options = Database.Options;
+      Session.Dispose();
+      Database.Dispose();
+      Database = ZoneTreeSqlDatabase.Open(options);
+      Session = Database.OpenSession();
+    }
+    Assert.That(Query("SELECT count(DISTINCT name) FROM sqlite_schema WHERE type='index'"), Is.EqualTo("2"));
+    Exec("DROP TABLE t; REINDEX sqlite_autoindex_archive_1");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO archive VALUES(1)"));
+    Assert.That(Query("SELECT k FROM archive"), Is.EqualTo("1"));
+  }
+
+  [Test]
+  public void AutoIndexCannotHideAnExistingNamedIndex()
+  {
+    Exec("CREATE TABLE u(x INTEGER); CREATE INDEX sqlite_autoindex_t_1 ON u(x); CREATE TABLE t(k INTEGER UNIQUE)");
+    Exec("DROP INDEX sqlite_autoindex_t_1");
+    Assert.That(Query("PRAGMA index_list(u)"), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(1),(1)"));
+  }
+
+  [Test]
   public void RewritesReferences()
   {
     Exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)");

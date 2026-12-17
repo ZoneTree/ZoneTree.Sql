@@ -448,7 +448,20 @@ internal static class CatalogStore
         continue;
       index.Table = table;
       table.Indexes.Add(index);
-      indexes[index.Name] = index;
+      if (indexes.TryAdd(index.Name, index))
+        continue;
+      // Older renames could leave the same generated name on two tables.
+      // Preserve explicit names and resolve the collision without writing on open.
+      var previous = indexes[index.Name];
+      var generated = previous.IsAutoIndex ? previous : index;
+      if (!generated.IsAutoIndex)
+        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Corrupt, $"duplicate index name: {index.Name}");
+      if (previous.IsAutoIndex)
+        indexes[index.Name] = index;
+      var number = 0;
+      do
+        generated.Name = IndexDef.AutoName(generated.Table.Name, ++number);
+      while (tables.ContainsKey(generated.Name) || views.ContainsKey(generated.Name) || !indexes.TryAdd(generated.Name, generated));
     }
     foreach (var t in tables.Values)
       t.Indexes.Sort((a, b) => a.ObjectId.CompareTo(b.ObjectId));
