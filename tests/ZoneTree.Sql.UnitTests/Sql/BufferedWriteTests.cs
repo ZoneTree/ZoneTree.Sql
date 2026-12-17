@@ -6,6 +6,38 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
 {
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE); INSERT INTO t VALUES(1,10),(2,20);";
 
+  [TestCase("id", 1, 2)]
+  [TestCase("k", 10, 20)]
+  public void ReusedPointUpdateReadsTheOriginalRowAndMaintainsIndexes(string key, int first, int second)
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER NOT NULL UNIQUE, v INTEGER, note TEXT);
+        CREATE INDEX ix ON t(v);
+        INSERT INTO t VALUES (1,10,11,repeat('a',8192)),(2,20,21,NULL);
+        """);
+    using var update = Session.Prepare($"UPDATE t SET k=v, v=k WHERE {key}=? RETURNING id,k,v,length(note)");
+    update.Bind(1, first);
+    Assert.That(update.Step(), Is.True);
+    Assert.That(update.GetInt64(3), Is.EqualTo(8192));
+    update.Reset();
+    update.Bind(1, 99);
+    Assert.That(update.Execute(), Is.Zero);
+    update.Bind(1, second);
+    Assert.That(update.Step(), Is.True);
+    Assert.That(update.GetValue(3).IsNull, Is.True);
+    update.Reset();
+    Assert.That(Query("SELECT id,k,v,length(note) FROM t WHERE v IN (10,20) ORDER BY v"),
+        Is.EqualTo("1|11|10|8192\n2|21|20|NULL"));
+  }
+
+  [Test]
+  public void MultiKeyUpdateStillBuffersEveryIndexedTarget()
+  {
+    Exec(Seed);
+    Assert.That(Exec("UPDATE t SET k=k+1 WHERE id IN (1,2)"), Is.EqualTo(2));
+    Assert.That(Query("SELECT id,k FROM t ORDER BY k"), Is.EqualTo("1|11\n2|21"));
+  }
+
   [TestCase(0)]
   [TestCase(8192)]
   public void VolatileSetRunsOnceForEachCurrentTarget(int bytes)

@@ -1004,6 +1004,11 @@ internal sealed class DmlExecutor
     var triggers = UpdateTriggers(plan, context);
     var hasTriggers = triggers.Any;
     var revisit = hasTriggers || mayReplace || HasReferentialActions(context, table, TriggerEvent.Update);
+    if (!revisit && context.Memory == null && plan.Source is PointGetOp { SingleWriteTarget: true } point)
+    {
+      UpdatePoint(plan, point, context, result, cascadeKey);
+      return result;
+    }
     // A trigger can insert a row ahead of a live scan even if SET leaves all keys alone.
     // Finish selecting targets before any trigger runs, including across chunk boundaries.
     var materialize = plan.Materialize || hasTriggers;
@@ -1080,6 +1085,32 @@ internal sealed class DmlExecutor
       foreach (var (key, value, old, updated) in targets)
         ApplyUpdate(plan, context, key, value, old, updated, result, triggers, revisit, replaced, cascadeKey);
     return result;
+  }
+
+  // One exact lookup has no live iterator or later targets for a key change
+  // to disturb. All assignments still read the same original row.
+  void UpdatePoint(UpdatePlan plan, PointGetOp point, ExecContext context, DmlResult result, ForeignKeyDef cascadeKey)
+  {
+    point.Open(context);
+    try
+    {
+      var chunk = point.Next(context);
+      if (chunk == null)
+        return;
+      plan.SetVirtuals?.Evaluate(chunk, context);
+      TableCodec.ReadRow(chunk, 0, oldRow);
+      oldRow.CopyTo(row, 0);
+      foreach (var (ordinal, expression) in plan.Sets)
+        row[ordinal] = expression.EvaluateRow(chunk, 0, context);
+      ApplyUpdate(plan, context, chunk.RowKeys[0], chunk.RowValues[0], oldRow, row, result,
+          RowTriggers.None, revisit: false, cascadeKey: cascadeKey);
+    }
+    finally
+    {
+      point.Close();
+      Array.Clear(oldRow);
+      Array.Clear(row);
+    }
   }
 
   /// <summary>

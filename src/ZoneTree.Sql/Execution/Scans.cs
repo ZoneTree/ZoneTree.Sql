@@ -1216,6 +1216,10 @@ internal sealed class PointGetOp : Operator
 
   readonly bool singleKey;
 
+  // A direct write can use the fetched key and value without buffering a
+  // target list. An IN seek can return many rows even from a unique index.
+  public bool SingleWriteTarget => singleKey && emitRowRefs;
+
   StoreKey single;
 
   bool hasSingle;
