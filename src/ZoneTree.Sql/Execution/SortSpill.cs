@@ -205,7 +205,15 @@ internal sealed partial class ParallelSortOp
     {
       var writer = new SpillWriter(memory, partitionRuns[0].Store.Types);
       (owned ??= new Disposables()).Add(writer);
-      sources = RunMerger.Reduce(sources, order, writer, RunMerger.FanIn(memory, writer), context);
+      try
+      {
+        sources = RunMerger.Reduce(sources, order, writer, RunMerger.FanIn(memory, writer), context);
+      }
+      catch
+      {
+        writer.Dispose();
+        throw;
+      }
     }
     return new MergedOutput(new RunMerger(sources, order), Types.Length, Types, owned);
   }

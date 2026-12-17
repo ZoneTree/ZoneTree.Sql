@@ -621,20 +621,26 @@ internal sealed partial class SortOp : Operator
   /// One partition's rows in sort order: the first count slots of order in store, after the
   /// runs in Spill when the sort spilled to disk.
   /// </summary>
-  internal readonly record struct Run(ColumnStore Store, int[] Order, int Count, SortSpill Spill = null);
+  internal readonly record struct Run(ColumnStore Store, int[] Order, int Count, SortSpill Spill, long Reserved);
 
   /// <summary>Sorts the input, opened for one range, keeping its first keep rows.</summary>
   public Run SortRun(ExecContext context, long keep)
   {
     var start = Stopwatch.GetTimestamp();
-    input.Open(context);
     try
     {
-      store = NewStore(keep);
-      ResetSpill();
-      Fill(context, keep);
+      input.Open(context);
+      try
+      {
+        store = NewStore(keep);
+        Fill(context, keep);
+      }
+      finally
+      {
+        input.Close();
+      }
       // The run, its spill and what it reserved belong to the caller now.
-      var run = new Run(store, order, (int)Math.Min(keep, order.Length), runs);
+      var run = new Run(store, order, (int)Math.Min(keep, order.Length), runs, charged);
       runs = null;
       chargedMemory = null;
       charged = 0;
@@ -643,7 +649,7 @@ internal sealed partial class SortOp : Operator
     }
     finally
     {
-      input.Close();
+      ResetSpill();
       store = null;
       order = null;
     }

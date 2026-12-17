@@ -451,6 +451,21 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void ParallelSortReleasesEveryRunBeforeTheNextBranch([Values] bool top)
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY,n INTEGER); INSERT INTO t SELECT value,141-value FROM generate_series(1,140)");
+    var sql = $"""
+        SELECT n FROM (SELECT n FROM t ORDER BY n {(top ? "LIMIT 20" : "")})
+        UNION ALL SELECT n FROM (SELECT n FROM t ORDER BY n DESC LIMIT 20)
+        """;
+    var expected = Rows(s, sql, sort: false);
+    s.QueryMemoryLimit = 6000;
+    Assert.That(Rows(s, sql, sort: false), Is.EqualTo(expected));
+  }
+
+  [Test]
   public void ParallelSortsMatchSerial() => Compare(SortQueries, sort: false, parallel: true);
 
   [Test]

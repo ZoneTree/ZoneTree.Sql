@@ -675,6 +675,9 @@ internal sealed partial class ParallelSortOp : Operator
 
   MergedOutput merge;
 
+  QueryMemory runMemory;
+  long reserved;
+
   readonly List<Expressions.VSubquery> sharedSubqueries;
 
   public ParallelSortOp(Func<SortOp> factory, List<Expressions.VSubquery> sharedSubqueries)
@@ -689,6 +692,7 @@ internal sealed partial class ParallelSortOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    Close();
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
     useSerial = partitions == null;
     if (useSerial)
@@ -700,8 +704,6 @@ internal sealed partial class ParallelSortOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    merge?.Dispose();
-    merge = null;
     if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
     {
       useSerial = true;
@@ -716,27 +718,59 @@ internal sealed partial class ParallelSortOp : Operator
       serial.Open(context);
       return;
     }
-    var (take, skip) = serial.Bounds(context);
+    long take, skip;
+    try
+    {
+      (take, skip) = serial.Bounds(context);
+    }
+    catch
+    {
+      // The worker loop has not taken ownership of its snapshots yet.
+      foreach (var transaction in transactions)
+        transaction.Rollback();
+      unshare();
+      throw;
+    }
     var keep = LimitOp.End(take, skip);
     var runs = new SortOp.Run[partitions.Count];
     try
     {
-      ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+      try
       {
-        var op = pipelines[w];
-        ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-        runs[p] = op.SortRun(worker, keep);
-      }, sharedSubqueries);
+        ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+        {
+          var op = pipelines[w];
+          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+          runs[p] = op.SortRun(worker, keep);
+        }, sharedSubqueries);
+      }
+      finally
+      {
+        unshare();
+        ParallelScan.MergeProfiles(context, serial, used);
+      }
+      // Merge directly from the runs. In particular a small LIMIT only copies the
+      // requested rows, even if every partition filled its own top-N heap.
+      merge = MergeRuns(context, runs);
+      merge.Bound(skip, take);
     }
     finally
     {
-      unshare();
-      ParallelScan.MergeProfiles(context, serial, used);
+      // A worker can hand over several runs before another worker fails.
+      // On success the merge keeps them all alive until Close.
+      if (context.Memory != null)
+      {
+        runMemory = context.Memory;
+        foreach (var run in runs)
+        {
+          reserved += run.Reserved;
+          if (merge == null)
+            run.Spill?.Dispose();
+        }
+        if (merge == null)
+          Close();
+      }
     }
-    // Merge directly from the runs. In particular a small LIMIT only copies the
-    // requested rows, even if every partition filled its own top-N heap.
-    merge = MergeRuns(context, runs);
-    merge.Bound(skip, take);
   }
 
   protected override DataChunk NextCore(ExecContext context) =>
@@ -748,6 +782,9 @@ internal sealed partial class ParallelSortOp : Operator
       serial.Close();
     merge?.Dispose();
     merge = null;
+    runMemory?.Release(reserved);
+    runMemory = null;
+    reserved = 0;
   }
 
   public override string Describe() => serial.Describe();
