@@ -1197,6 +1197,14 @@ internal sealed class PointGetOp : Operator
       builder.WriteInt64(seek.StorageId);
       prefix = builder.ToKey();
     }
+    else if (singleKey && !emitRowRefs && seek.Columns is [{ Type: SqlType.Text, Values: [VParameter { Type: SqlType.Text } text] }] &&
+        UniqueRowidHints.Column(table, index) is >= 0 and var ordinal)
+    {
+      textParameter = text.Index;
+      textSlot = table.LayoutPositionOfOrdinal[ordinal];
+      builder.WriteInt64(table.StorageId);
+      prefix = builder.ToKey();
+    }
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
@@ -1208,6 +1216,10 @@ internal sealed class PointGetOp : Operator
   readonly bool singleKey;
 
   readonly int integerParameter = -1;
+
+  readonly int textParameter = -1;
+
+  readonly int textSlot;
 
   readonly StoreKey prefix;
 
@@ -1279,24 +1291,73 @@ internal sealed class PointGetOp : Operator
     activeReferences = references?.For(context.Transaction);
     if (singleKey)
     {
-      hasSingle = BuildSingleKey(context);
+      // The text parameter can go straight to the row. Encode its index
+      // key only when the hint cannot answer this lookup.
+      hasSingle = textParameter >= 0 || BuildSingleKey(context);
     }
     else
       keys = seek.Ranges(context, codec, builder, keys ?? [], points: true);
     done = false;
   }
 
-  bool Fetch(Transactions.Transaction tx, in StoreKey lower, int n)
+  bool Fetch(ExecContext context, in StoreKey key, int n)
   {
-    var rowKey = lower;
     if (index != null)
+      return FetchIndex(context, key, n);
+    var tx = context.Transaction;
+    return tx.TryGet(in key, out var value, probe) && Emit(tx, in key, value, n);
+  }
+
+  bool FetchIndex(ExecContext context, StoreKey key, int n)
+  {
+    var tx = context.Transaction;
+    UniqueRowidHints hints = null;
+    uint hash = 0;
+    if (textParameter >= 0)
     {
-      if (!tx.TryGet(in lower, out var entry))
+      ref readonly var text = ref context.Parameters[textParameter];
+      if (text.IsNull)
         return false;
-      rowKey = codec.RowKeyFromIndexEntry(index, in lower, entry, builder);
+      // Writers need the index in their read set and can see intermediate
+      // states of a statement. Only a read-only snapshot can use uniqueness here.
+      if (tx.IsReadOnly && text.Type == SqlType.Text &&
+          !RowLayout.IsOutOfRow(text.Bytes, context.Database.Options.OutOfRowThreshold))
+        hints = context.Database.Store.RowCache?.UniqueRowids;
+      if (hints != null)
+      {
+        hash = UniqueRowidHints.Hash(index.StorageId, text.Span);
+        var id = hints.Find(hash);
+        if (id != 0)
+        {
+          if (!prefix.TryAppendInteger(id, out key))
+            key = TableCodec.RowidKey(builder, table.StorageId, id);
+          if (tx.TryGet(in key, out var row, probe) && MatchesText(row, text.Span))
+            return Emit(tx, in key, row, n);
+        }
+      }
+      if (!seek.TryBuildKey(context, codec, builder, out key))
+        return false;
     }
+    if (!tx.TryGet(in key, out var entry))
+      return false;
+    var rowKey = codec.RowKeyFromIndexEntry(index, in key, entry, builder);
     if (!tx.TryGet(in rowKey, out var value, probe))
       return false;
+    hints?.Add(hash, codec.LeadingInteger(in rowKey));
+    return Emit(tx, in rowKey, value, n);
+  }
+
+  bool MatchesText(byte[] value, ReadOnlySpan<byte> text)
+  {
+    if (RowLayout.ReadVersion(value, out var header) != table.Layout.Version)
+      return false;
+    var row = new RowReader(value, table.Layout, header);
+    return !row.IsNull(textSlot) && (!row.HasOutOfRow || !row.IsOutOfRow(textSlot)) &&
+        row.GetBytes(textSlot).Span.SequenceEqual(text);
+  }
+
+  bool Emit(Transactions.Transaction tx, in StoreKey rowKey, byte[] value, int n)
+  {
     if (projection != null)
     {
       var layout = table.Layout;
@@ -1332,7 +1393,7 @@ internal sealed class PointGetOp : Operator
       return null;
     done = true;
     if (projection != null)
-      return hasSingle && Fetch(context.Transaction, in single, 0) ? output : null;
+      return hasSingle && Fetch(context, in single, 0) ? output : null;
     var count = keys?.Count ?? 1;
     if (output == null)
     {
@@ -1350,18 +1411,17 @@ internal sealed class PointGetOp : Operator
       output.RowKeys = new StoreKey[Math.Max(count, 1)];
       output.RowValues = new byte[Math.Max(count, 1)][];
     }
-    var tx = context.Transaction;
     var n = 0;
     if (keys == null)
     {
-      if (hasSingle && Fetch(tx, in single, 0))
+      if (hasSingle && Fetch(context, in single, 0))
         n = 1;
     }
     else
     {
       foreach (var (lower, _) in keys)
       {
-        if (Fetch(tx, in lower, n))
+        if (Fetch(context, in lower, n))
           ++n;
       }
     }

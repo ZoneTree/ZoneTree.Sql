@@ -414,9 +414,11 @@ internal sealed class TableWriter
       WriteOutOfRow(tx, in rowKey, row);
     for (var i = 0; i < Table.Indexes.Count; ++i)
     {
+      var index = Table.Indexes[i];
+      if (index.Unique)
+        database.Store.RowCache?.UniqueRowids.Remember(Table, index, row, threshold);
       if (i == entryAdded)
         continue;
-      var index = Table.Indexes[i];
       if (index.Where != null && !index.Partial.PrepareEntry(database, row))
         continue;
       Codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
@@ -805,7 +807,11 @@ internal sealed class TableWriter
       if (oldIn)
         Codec.IndexEntry(index, oldRow, oldSuffix, out oldEntryKey, out oldEntryValue);
       if (newIn)
+      {
         Codec.IndexEntry(index, newRow, newSuffix, out newEntryKey, out newEntryValue);
+        if (index.Unique)
+          database.Store.RowCache?.UniqueRowids.Remember(Table, index, newRow, threshold);
+      }
       if (oldIn && newIn && StoreKey.Compare(in oldEntryKey, in newEntryKey) == 0)
       {
         if (!oldEntryValue.AsSpan().SequenceEqual(newEntryValue))

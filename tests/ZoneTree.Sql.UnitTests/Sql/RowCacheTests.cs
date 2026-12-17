@@ -3,6 +3,119 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class RowCacheTests : SqlTestBase
 {
   [Test]
+  public void UniqueTextHintsMustMatchTheFullStoredValue()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT)");
+    var email = "test\0ñ@example.org";
+    Exec("INSERT INTO t VALUES (1, ?, 'first'), (2, ?, 'second')", email, "test\0x@example.org");
+    var hints = Database.Store.RowCache.UniqueRowids;
+    var index = Database.Catalog.Tables["t"].Indexes.Single();
+    var hash = Storage.UniqueRowidHints.Hash(index.StorageId, System.Text.Encoding.UTF8.GetBytes(email));
+    Assert.That(hints.Find(hash), Is.EqualTo(1));
+    using var get = Session.Prepare("SELECT id, name FROM t WHERE email = ?1");
+    foreach (var id in new[] { 2, 99, 1 })
+    {
+      // Simulate a collision, a deleted row and a hit on the same statement.
+      hints.Add(hash, id);
+      get.Bind(1, email);
+      Assert.That(get.Step(), Is.True);
+      Assert.That(get.GetInt64(0), Is.EqualTo(1));
+      Assert.That(get.GetString(1), Is.EqualTo("first"));
+      Assert.That(get.Step(), Is.False);
+      Assert.That(hints.Find(hash), Is.EqualTo(1));
+      get.Reset();
+    }
+    get.BindNull(1);
+    Assert.That(get.Step(), Is.False);
+    get.Reset();
+    get.Bind(1, "test");
+    Assert.That(get.Step(), Is.False);
+  }
+
+  [Test]
+  public void UniqueIndexBackfillPopulatesRowidHints()
+  {
+    Exec("CREATE TABLE t(email TEXT NOT NULL, name TEXT)");
+    Exec("INSERT INTO t VALUES('abc', 'first'), ('def', 'second')");
+    Exec("CREATE UNIQUE INDEX ix ON t(email)");
+    var index = Database.Catalog.Tables["t"].Indexes.Single();
+    var hash = Storage.UniqueRowidHints.Hash(index.StorageId, "def"u8);
+    Assert.That(Database.Store.RowCache.UniqueRowids.Find(hash), Is.EqualTo(2));
+    Assert.That(Query("SELECT name FROM t WHERE email = ?", "def"), Is.EqualTo("second"));
+  }
+
+  [TestCase(0)]
+  [TestCase(1)]
+  [TestCase(64)]
+  public void ConcurrentUniqueTextReadsSurviveDisabledGrowingAndFullCaches(int capacity)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, RowCacheSize = capacity });
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, email TEXT NOT NULL, n INTEGER);
+        INSERT INTO t SELECT value, 'mail' || value, 2 * value FROM generate_series(1, 1024);
+        CREATE UNIQUE INDEX ix ON t(email);
+        """);
+    Parallel.For(0, 4, worker =>
+    {
+      using var reader = db.OpenSession();
+      using var get = reader.Prepare("SELECT id, n FROM t WHERE email = ?");
+      for (var i = 0; i < 1024; ++i)
+      {
+        var id = 1 + (i * 43 + worker * 257) % 1024;
+        get.Bind(1, "mail" + id);
+        Assert.That(get.Step(), Is.True);
+        Assert.That(get.GetInt64(0), Is.EqualTo(id));
+        Assert.That(get.GetInt64(1), Is.EqualTo(id * 2));
+        get.Reset();
+      }
+    });
+  }
+
+  [Test]
+  public void ReassignedUniqueTextRespectsSnapshotsAndRollbacks()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT)");
+    Exec("INSERT INTO t VALUES(1, 'a', 'old'), (2, 'b', 'new')");
+    const string sql = "SELECT id, name FROM t WHERE email = ?";
+    using var other = Database.OpenSession();
+    Exec("BEGIN READ ONLY");
+    Assert.That(Query(sql, "a"), Is.EqualTo("1|old"));
+    other.Execute("BEGIN; UPDATE t SET email='c' WHERE id=1; UPDATE t SET email='a' WHERE id=2; COMMIT");
+    Assert.That(Query(sql, "a"), Is.EqualTo("1|old"));
+    Assert.That(Query(sql, "c"), Is.Empty);
+    Exec("COMMIT");
+    Assert.That(Query(sql, "a"), Is.EqualTo("2|new"));
+    Exec("BEGIN; UPDATE t SET email='b' WHERE id=2; UPDATE t SET email='a' WHERE id=1");
+    Assert.That(Query(sql, "a"), Is.EqualTo("1|old"));
+    Assert.That(other.ExecuteScalar(sql, "a"), Is.EqualTo(2L));
+    Exec("ROLLBACK");
+    Assert.That(Query(sql, "a"), Is.EqualTo("2|new"));
+    Exec("DELETE FROM t WHERE id=2; INSERT INTO t VALUES (2,'d','reused')");
+    Assert.That(Query(sql, "a"), Is.Empty);
+    Assert.That(Query(sql, "d"), Is.EqualTo("2|reused"));
+  }
+
+  [Test]
+  public void UniqueTextLookupFallsBackForOverflowOlderLayoutsAndWideRowids()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE)");
+    Exec("INSERT INTO t VALUES(1,'old')");
+    Exec("ALTER TABLE t ADD COLUMN v TEXT DEFAULT 'default'");
+    var large = new string('a', 8192);
+    Exec("INSERT INTO t VALUES(2, ?, 'overflow'), (3,'', 'empty')", large);
+    const string sql = "SELECT id, v FROM t WHERE email = ?";
+    foreach (var id in new long[] { long.MinValue, -1, 0, uint.MaxValue, (long)uint.MaxValue + 1, long.MaxValue })
+    {
+      Exec("INSERT INTO t VALUES(?, ?, 'value')", id, id.ToString());
+      Assert.That(Query(sql, id.ToString()), Is.EqualTo($"{id}|value"));
+    }
+    Assert.That(Query(sql, "old"), Is.EqualTo("1|default"));
+    Assert.That(Query(sql, large), Is.EqualTo("2|overflow"));
+    Assert.That(Query(sql, ""), Is.EqualTo("3|empty"));
+  }
+
+  [Test]
   public void ConcurrentSamplesRespectBothCacheBypassThresholds()
   {
     var cache = new Storage.RowCache(128);

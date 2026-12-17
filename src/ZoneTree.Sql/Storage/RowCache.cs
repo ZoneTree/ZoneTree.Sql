@@ -64,6 +64,8 @@ internal sealed class RowCache
 
   readonly Bucket[] buckets;
 
+  public readonly UniqueRowidHints UniqueRowids;
+
   readonly int shift;
 
   int allWriters;
@@ -124,6 +126,7 @@ internal sealed class RowCache
 
   public RowCache(int capacity)
   {
+    UniqueRowids = new UniqueRowidHints(capacity);
     var count = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(capacity / 2, 16));
     buckets = new Bucket[count];
     shift = 64 - BitOperations.Log2((uint)count);

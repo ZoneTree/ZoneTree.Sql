@@ -1049,6 +1049,7 @@ internal sealed class DdlExecutor
     if (needed == null && index.Table.HasVirtualColumns)
       needed = TableCodec.IndexedOrdinalsOf(index.Table, index);
     var virtuals = VirtualColumns.ForRead(index.Table, database.Catalog, needed);
+    var hints = index.Unique ? database.Store.RowCache?.UniqueRowids : null;
     var count = 0;
     it.Seek(from);
     while (it.Next())
@@ -1064,6 +1065,7 @@ internal sealed class DdlExecutor
         continue;
       var bytes = codec.KeyBytes(in key, out var length);
       codec.IndexEntry(index, row, bytes.AsSpan(prefixLength, length - prefixLength), out var entryKey, out var entryValue);
+      hints?.Remember(index.Table, index, row, database.Options.OutOfRowThreshold);
       entries.Add(entryKey, entryValue);
     }
   }
