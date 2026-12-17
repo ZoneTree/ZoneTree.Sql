@@ -486,6 +486,26 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void RecursiveStepsCheckTheBudgetBeforeReadingAnotherBatch()
+  {
+    Session.QueryMemoryLimit = 4096;
+    Exec("CREATE TABLE target(x INTEGER)");
+    foreach (var operation in new[] { "UNION", "UNION ALL" })
+    {
+      var error = Assert.Throws<ZoneTreeSqlException>(() => Exec($"""
+          WITH RECURSIVE c(x) AS (
+            SELECT 5000
+            {operation} SELECT CASE WHEN value>3000 THEN abs(-9223372036854775808) ELSE value END
+              FROM c,generate_series(1,c.x)
+          ) INSERT INTO target SELECT x FROM c
+          """));
+      // The first recursive batch already exceeds the budget. The next one would overflow.
+      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+      Assert.That(Query("SELECT count(*) FROM target"), Is.EqualTo("0"));
+    }
+  }
+
+  [Test]
   public void RecursiveDistinctLimitCountsNewKeysAcrossChunksUnderTheirCollation()
   {
     Session.QueryMemoryLimit = 4096;

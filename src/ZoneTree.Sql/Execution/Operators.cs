@@ -2441,22 +2441,15 @@ internal sealed class RecursiveCteOp : Operator
     producedEnd = 0;
   }
 
-  /// <summary>
-  /// Reserves a step's rows, and for UNION the distinct rows seen, which the recursion holds;
-  /// the step before is given back. Past the limit the statement fails cleanly.
-  /// </summary>
-  void Charge(ExecContext context, ColumnStore step, int seenBefore)
+  // Charge each batch before asking for another. UNION retains one key
+  // for every row added to the step, with the same variable-width values.
+  void Charge(QueryMemory memory, ColumnStore step, int before)
   {
-    if (context.Memory is not { } memory)
-      return;
-    var rowBytes = MemoryEstimate.RowBytes(Types);
-    var bytes = MemoryEstimate.Rows(step.Columns, 0, step.Count, rowBytes, MemoryEstimate.HasBytes(Types));
-    var seenBytes = seen == null ? 0 : (seen.Count - seenBefore) * (rowBytes + 56) +
-        MemoryEstimate.VariableBytes(seen.Keys.Columns, seenBefore, seen.Count - seenBefore);
-    stepMemory.Release();
+    var count = step.Count - before;
+    var bytes = count * MemoryEstimate.RowBytes(Types) + MemoryEstimate.VariableBytes(step.Columns, before, count);
     stepMemory.Add(memory, bytes);
-    if (seenBytes != 0)
-      seenMemory.Add(memory, seenBytes);
+    if (seen != null)
+      seenMemory.Add(memory, bytes + 56L * count);
   }
 
   void Add(DataChunk chunk, ColumnStore target, long end)
@@ -2509,10 +2502,11 @@ internal sealed class RecursiveCteOp : Operator
         return null;
       context.CheckCancellation();
       var step = new ColumnStore(Types, Math.Clamp(produced?.Count ?? 1, 1, DataChunk.DefaultCapacity));
-      var seenBefore = seen?.Count ?? 0;
       var input = produced == null ? initial : recursive;
       var end = LimitOp.End(remaining, toSkip);
-      // Only a running recursive step needs the previous step's rows.
+      // The previous step remains live until its consumer closes.
+      var previousMemory = stepMemory;
+      stepMemory = default;
       if (produced != null)
         context.WorkingTables[cte] = produced;
       try
@@ -2522,16 +2516,22 @@ internal sealed class RecursiveCteOp : Operator
         input.Open(context);
         DataChunk chunk;
         while (step.Count < end && (chunk = input.Next(context)) != null)
-          if (chunk.Count > 0)
-            Add(chunk, step, end);
+        {
+          if (chunk.Count == 0)
+            continue;
+          var before = step.Count;
+          Add(chunk, step, end);
+          if (context.Memory is { } memory && step.Count != before)
+            Charge(memory, step, before);
+        }
       }
       finally
       {
         if (produced != null)
           context.WorkingTables.Remove(cte);
+        previousMemory.Release();
         input.Close();
       }
-      Charge(context, step, seenBefore);
       if (step.Count == 0)
       {
         remaining = 0;

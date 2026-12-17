@@ -117,6 +117,24 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void ARecursiveStepSharesTheBudgetWithTheWorkingRowsItStillReads()
+  {
+    // One integer row costs nine bytes. Each step fits by itself.
+    using var memory = new QueryMemory(12, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var definition = new CteDefinition { Columns = [new OutputColumn("x", SqlType.Integer)], Recursive = true };
+    var next = new Input(2);
+    var cte = new RecursiveCteOp(definition, new Input(1), next);
+    cte.Open(context);
+    Assert.That(cte.Next(context).Count, Is.EqualTo(1));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => cte.Next(context)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    cte.Close();
+    Assert.That(next.Closed, Is.EqualTo(1));
+    Assert.That(context.WorkingTables, Is.Empty);
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [Test]
   public void RecursiveLimitZeroLeavesTheAnchorUnopened()
   {
     var context = new ExecContext();
