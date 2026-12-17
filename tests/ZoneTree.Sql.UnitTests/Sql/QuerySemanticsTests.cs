@@ -909,6 +909,28 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """), Is.EqualTo("3\n2\n2"));
   }
 
+  [TestCase("NULL,2")]
+  [TestCase("-2,NULL")]
+  [TestCase("2,NULL,-1")]
+  [TestCase("1,2,NULL")]
+  public void ExplicitNullSeriesArgumentProducesNoRows(string arguments)
+  {
+    Assert.That(Query($"SELECT value FROM generate_series({arguments})"), Is.Empty);
+  }
+
+  [Test]
+  public void LateralSeriesCannotReuseThePreviousStopOrStepForNull()
+  {
+    Exec("""
+        CREATE TABLE ranges(lo INTEGER, hi INTEGER, stride INTEGER);
+        INSERT INTO ranges VALUES(1,3,1),(1,NULL,1),(1,3,NULL),(3,1,-1),(NULL,1,-1);
+        """);
+    Assert.That(Query("""
+        SELECT r.rowid, count(g.value) FROM ranges r LEFT JOIN generate_series(r.lo,r.hi,r.stride) g
+        GROUP BY r.rowid ORDER BY r.rowid
+        """), Is.EqualTo("1|3\n2|0\n3|0\n4|3\n5|0"));
+  }
+
   [TestCase("RIGHT")]
   [TestCase("FULL")]
   public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)

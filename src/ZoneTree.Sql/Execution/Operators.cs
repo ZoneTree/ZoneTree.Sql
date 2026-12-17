@@ -2571,10 +2571,16 @@ internal sealed class GenerateSeriesOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     var start = arguments[0].Evaluate(DataChunk.OneRow, context);
-    current = start.IsNull(0) ? 0 : start.I64[0];
-    stop = arguments.Length > 1 ? arguments[1].Evaluate(DataChunk.OneRow, context).I64[0] : long.MaxValue;
-    step = arguments.Length > 2 ? arguments[2].Evaluate(DataChunk.OneRow, context).I64[0] : 1;
-    done = step == 0 || start.IsNull(0);
+    var end = arguments.Length > 1 ? arguments[1].Evaluate(DataChunk.OneRow, context) : null;
+    var stride = arguments.Length > 2 ? arguments[2].Evaluate(DataChunk.OneRow, context) : null;
+    // A NULL slot can still contain the previous lateral row's integer.
+    done = start.IsNull(0) || end?.IsNull(0) == true || stride?.IsNull(0) == true;
+    if (done)
+      return;
+    current = start.I64[0];
+    stop = end?.I64[0] ?? long.MaxValue;
+    step = stride?.I64[0] ?? 1;
+    done = step == 0;
   }
 
   protected override DataChunk NextCore(ExecContext context)
