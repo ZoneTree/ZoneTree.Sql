@@ -1895,7 +1895,10 @@ internal sealed partial class Planner
       BoundExprs.Conjuncts(branch, terms);
       var own = terms.Where(t =>
       {
-        if (BoundExprs.Any(t, x => x is BoundSubquery or BoundOuterColumn))
+        // The original OR still runs after the join. A second evaluation
+        // of a volatile term can discard rows that satisfy the original.
+        if (BoundExprs.Any(t, static x => x is BoundSubquery or BoundOuterColumn or
+            BoundFunction { Function.Deterministic: false, Function.Stable: false }))
           return false;
         var columns = new HashSet<int>();
         BoundExprs.Columns(t, columns);

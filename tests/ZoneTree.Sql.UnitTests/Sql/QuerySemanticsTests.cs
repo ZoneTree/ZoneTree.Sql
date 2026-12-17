@@ -825,6 +825,19 @@ public sealed class QuerySemanticsTests : SqlTestBase
         Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("aggregate"));
   }
 
+  [Test]
+  public void ImpliedJoinFiltersCannotRepeatAVolatilePredicate()
+  {
+    Exec(JoinTables);
+    var calls = 0;
+    Database.CreateFunction("first_call", 1, SqlType.Boolean, _ => SqlValue.Boolean(++calls == 1), deterministic: false);
+    Assert.That(Query("""
+        SELECT l.k,r.k FROM l JOIN r ON 1
+        WHERE (first_call(l.k) AND r.k=2) OR (l.k=0 AND r.k=0)
+        """), Is.EqualTo("1|2"));
+    Assert.That(calls, Is.EqualTo(1));
+  }
+
   [TestCase("(SELECT b.j) = c.k")]
   [TestCase("EXISTS (SELECT 1 WHERE b.j = c.k)")]
   public void CorrelatedJoinConditionReadsItsOwnInputs(string condition)
