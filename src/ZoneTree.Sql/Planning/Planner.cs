@@ -634,7 +634,7 @@ internal sealed partial class Planner
             return BuildSort(sort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
           if (l.Input is LogicalTrim { Input: LogicalSort trimmedSort } trim && l.Limit != null)
             return new TrimOp(BuildSort(trimmedSort, Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset)), trim.Count);
-          return new LimitOp(BuildOperator(l.Input, singlePass), l.Limit == null ? null : Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
+          return ProjectOp.WithLimit(BuildOperator(l.Input, singlePass), l.Limit == null ? null : Compile(l.Limit), l.Offset == null ? null : Compile(l.Offset));
         }
       case LogicalDistinct d:
         return new DistinctOp(BuildOperator(d.Input, singlePass), d.Columns.Select(c => c.Collation).ToArray());
@@ -956,7 +956,7 @@ internal sealed partial class Planner
     {
       if (limit == null)
         return input;
-      return new LimitOp(input, limit, offset);
+      return ProjectOp.WithLimit(input, limit, offset);
     }
     if (!buildingPartition && CanSortInParallel(s))
     {

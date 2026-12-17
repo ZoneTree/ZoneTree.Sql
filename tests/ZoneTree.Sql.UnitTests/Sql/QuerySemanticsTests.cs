@@ -169,6 +169,40 @@ public sealed class QuerySemanticsTests : SqlTestBase
       INSERT INTO readings VALUES(1,'-9223372036854775808'),(2,'2');
       """;
 
+  [TestCase("")]
+  [TestCase("ORDER BY id")]
+  public void OffsetSkipsTheExpressionsOfDiscardedRows(string order)
+  {
+    Exec(Readings);
+    Assert.That(Query($"SELECT abs(CAST(raw AS INTEGER)) FROM readings {order} LIMIT 1 OFFSET 1"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void LimitEvaluatesOnlyTheRequestedProjectionAfterFiltering()
+  {
+    Assert.That(Query("""
+        SELECT CASE WHEN value>5 THEN abs(-9223372036854775808) ELSE value END
+        FROM generate_series(1,100) WHERE value>3 LIMIT 2
+        """), Is.EqualTo("4\n5"));
+  }
+
+  [Test]
+  public void LimitAndOffsetCallUserFunctionsOnlyForReturnedRows()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    Assert.That(Query("""
+        SELECT observe(value) FROM generate_series(1,5000) WHERE value%2=0 LIMIT 2 OFFSET 1024
+        """), Is.EqualTo("2050\n2052"));
+    Assert.That(calls, Is.EqualTo(2));
+    Assert.That(Query("SELECT DISTINCT observe(value%2) FROM generate_series(1,5) ORDER BY 1 LIMIT 1 OFFSET 1"), Is.EqualTo("1"));
+    Assert.That(calls, Is.EqualTo(7));
+  }
+
   [TestCase("SELECT count(*) FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings)", "2")]
   [TestCase("SELECT count(*) FROM (SELECT * FROM (SELECT abs(CAST(raw AS INTEGER)) AS v FROM readings) q) r", "2")]
   [TestCase("SELECT id FROM (SELECT * FROM (SELECT id,abs(CAST(raw AS INTEGER)) AS v FROM readings) q) r ORDER BY id", "1\n2")]

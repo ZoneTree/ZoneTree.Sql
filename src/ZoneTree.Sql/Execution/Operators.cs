@@ -285,7 +285,7 @@ internal sealed class FilterOp : Operator
 
 internal sealed class ProjectOp : Operator
 {
-  readonly Operator input;
+  Operator input;
 
   readonly VExpr[] expressions;
 
@@ -312,6 +312,21 @@ internal sealed class ProjectOp : Operator
 
   /// <summary>A projection of column references can be skipped when only the row count matters.</summary>
   public Operator ColumnSource => expressions.All(e => e is VColumn) ? input : null;
+
+  // During planning, put the limit below computed select items so skipped
+  // rows cannot invoke callbacks or fail conversions. Stop at any operator
+  // that may change the order or number of rows, including DISTINCT.
+  public static Operator WithLimit(Operator root, VExpr limit, VExpr offset)
+  {
+    ProjectOp last = null;
+    for (var node = root; node is ProjectOp project; node = project.input)
+      if (Array.Exists(project.expressions, static e => e is not (VColumn or VConstant)))
+        last = project;
+    if (last == null)
+      return new LimitOp(root, limit, offset);
+    last.input = new LimitOp(last.input, limit, offset);
+    return root;
+  }
 
   /// <summary>Maps a projected column to a scan only when skipping a row skips no expressions.</summary>
   public TableScanOp DirectScan(ref int column)
@@ -408,6 +423,7 @@ internal sealed class LimitOp : Operator
   long toSkip;
 
   DataChunk output;
+  DataChunk prefix;
 
   public LimitOp(Operator input, VExpr limit, VExpr offset)
   {
@@ -467,15 +483,23 @@ internal sealed class LimitOp : Operator
       }
       var take = (int)Math.Min(remaining, n - start);
       remaining -= take;
-      if (start == 0 && take == n)
-        return chunk;
-      output ??= NewChunk(Types);
+      if (start == 0)
+      {
+        if (take == n)
+          return chunk;
+        // A prefix can borrow all vectors, even from a wide input below a projection.
+        prefix ??= new DataChunk(chunk.Columns, take);
+        prefix.Columns = chunk.Columns;
+        prefix.Count = take;
+        prefix.RowKeys = chunk.RowKeys;
+        prefix.RowValues = chunk.RowValues;
+        return prefix;
+      }
+      output ??= new DataChunk(new Vector[Types.Length], 0);
       Span<int> selection = take <= 2048 ? stackalloc int[take] : new int[take];
       for (var i = 0; i < take; ++i)
         selection[i] = start + i;
-      for (var c = 0; c < chunk.Columns.Length; ++c)
-        output.Columns[c].Gather(chunk.Columns[c], selection);
-      output.Count = take;
+      output.Gather(chunk, selection);
       FilterOp.GatherRowRefs(chunk, output, selection);
       return output;
     }
