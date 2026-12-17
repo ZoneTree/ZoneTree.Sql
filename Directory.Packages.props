@@ -6,7 +6,7 @@
 
   <!-- The library: ZoneTree only. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree" Version="2.2.4" />
+    <PackageVersion Include="ZoneTree" Version="2.2.5" />
   </ItemGroup>
 
   <!-- The mapper release targets published SQL packages, even if the checkout is ahead. -->

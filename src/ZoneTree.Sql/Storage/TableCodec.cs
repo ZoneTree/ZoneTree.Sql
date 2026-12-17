@@ -39,8 +39,12 @@ internal sealed class TableCodec
   /// <summary>For each stored layout version, its position for each ordinal, or -1.</summary>
   readonly Dictionary<int, int[]> layoutMaps = [];
 
-  /// <summary>The value of an index entry whose row key is in the entry's key.</summary>
-  public static readonly byte[] PlainIndexValue = [1];
+  /// <summary>
+  /// The value of an index entry whose row key is in the entry's key: no bytes.
+  /// ZoneTree reads an empty value from disk as the shared empty array, so
+  /// scanning these entries allocates no value arrays.
+  /// </summary>
+  public static readonly byte[] PlainIndexValue = [];
 
   public TableCodec(TableDef table)
   {

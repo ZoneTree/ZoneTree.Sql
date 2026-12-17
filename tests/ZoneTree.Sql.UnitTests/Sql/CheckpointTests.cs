@@ -224,6 +224,55 @@ public sealed class CheckpointTests
   }
 
   [Test]
+  public void PlainIndexEntriesReadFromDiskShareTheEmptyValue()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, label TEXT);
+        CREATE INDEX ix ON t(n);
+        CREATE UNIQUE INDEX ux ON t(label);
+        INSERT INTO t VALUES (1, 10, 'a'), (2, 10, NULL), (3, 30, 'c');
+        """);
+    db.Checkpoint();
+    var table = db.Catalog.Tables["t"];
+    var codec = new TableCodec(table);
+    long plain = table.Indexes.Single(i => i.Name == "ix").StorageId;
+    long unique = table.Indexes.Single(i => i.Name == "ux").StorageId;
+    var storage = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
+    Assert.That(storage.InMemoryRecordCount, Is.Zero);
+    var segment = storage.DiskSegment;
+    var values = new Dictionary<long, List<byte[]>> { [plain] = [], [unique] = [] };
+    segment.AttachIterator();
+    try
+    {
+      for (var position = 0L; position < segment.Length; ++position)
+      {
+        segment.GetEntry(position, out var key, out var record);
+        if (key.Kind != VersionedKeyKind.Data || record.Kind != VersionedValueKind.Value)
+          continue;
+        var bytes = codec.KeyBytes(in key.Key, out var length);
+        var reader = new KeyReader(bytes, 0, length);
+        if (values.TryGetValue(reader.ReadInt64(), out var list))
+          list.Add(record.Value);
+      }
+    }
+    finally
+    {
+      segment.DetachIterator();
+    }
+    // Plain entries, including a unique index's entry with a NULL, read back as
+    // the shared empty array. Other unique entries keep the row key.
+    Assert.That(values[plain], Has.Count.EqualTo(3));
+    Assert.That(values[plain], Has.All.SameAs(Array.Empty<byte>()));
+    Assert.That(values[unique].Count(v => ReferenceEquals(v, Array.Empty<byte>())), Is.EqualTo(1));
+    Assert.That(values[unique].Count(v => v.Length > 1 && v[0] == 1), Is.EqualTo(2));
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t INDEXED BY ix WHERE n = 10"), Is.EqualTo(2L));
+    Assert.That(s.ExecuteScalar("SELECT id FROM t WHERE label = 'c'"), Is.EqualTo(3L));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void RowidPositionsAreOnlyHintsForTheCommittedWriter()
   {
     using var db = Open(TimeSpan.Zero);

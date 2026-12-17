@@ -177,9 +177,13 @@ bound on the bytes. Until engine ask E2 lands, the scan checks its upper bound w
 
 | Index | Key | Value |
 | --- | --- | --- |
-| Non-unique | `(indexId, c1..cn, pk1..pkm)` | Header, then any `INCLUDE` columns |
-| Unique, no NULL among `c1..cn` | `(indexId, c1..cn)` | Header, the primary-key elements, then `INCLUDE` columns |
-| Unique, some `ci` NULL | `(indexId, c1..cn, pk1..pkm)`: NULLs are distinct, as in SQLite | As above |
+| Non-unique | `(indexId, c1..cn, pk1..pkm)` | Empty |
+| Unique, no NULL among `c1..cn` | `(indexId, c1..cn)` | The byte `1`, then the primary-key elements |
+| Unique, some `ci` NULL | `(indexId, c1..cn, pk1..pkm)`: NULLs are distinct, as in SQLite | Empty, as non-unique |
+
+- **Empty values** cost no allocation: ZoneTree reads a zero-length value from disk as the shared empty
+  array. A value longer than one byte holds the row key.
+- **`INCLUDE` columns** are recorded in the catalog. Entries do not store their values yet.
 
 - **Lookups:** equality on every column of a unique index is one `TryGet`, with no iterator. Everything else
   scans a prefix range.
