@@ -79,6 +79,25 @@ public sealed class JoinOrderTests
   }
 
   [Test]
+  public void CompositeIndexJoinCanProbeTheHiddenRowid()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = Digits(db);
+    s.Execute("""
+        CREATE TABLE items(digit INTEGER, payload INTEGER);
+        CREATE INDEX item_key ON items(digit, rowid DESC);
+        INSERT INTO items(rowid,digit,payload) SELECT value,value%10,value*2 FROM generate_series(1,1000);
+        ANALYZE;
+        """);
+    const string join = " FROM digits d JOIN items i ON d.n=i.digit AND d.n=i.rowid";
+    var plan = Leaves(s, "SELECT sum(i.rowid)" + join);
+    Assert.That(plan, Has.Some.StartsWith("INDEX JOIN items USING COVERING INDEX item_key"), string.Join("\n", plan));
+    Assert.That(s.ExecuteScalar("SELECT sum(i.rowid)" + join), Is.EqualTo(45L));
+    Assert.That(s.ExecuteScalar("SELECT sum(i.payload)" + join), Is.EqualTo(90L));
+    Assert.That(s.ExecuteScalar("SELECT count(*)" + join), Is.EqualTo(9L));
+  }
+
+  [Test]
   public void ChainedIndexJoinsPreserveSparseColumnsAsBatchesGrow()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();

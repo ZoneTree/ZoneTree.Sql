@@ -282,7 +282,8 @@ internal sealed class IndexJoinOp : Operator
         continue;
       }
       var column = keyColumns[k];
-      codec.WriteKeyValue(builder, in value, table.Columns[column.Ordinal].Type, column.Descending, column.Collation);
+      // Secondary indexes can include the hidden rowid after the declared columns.
+      codec.WriteKeyValue(builder, in value, innerTypes[column.Ordinal], column.Descending, column.Collation);
     }
     return true;
   }
