@@ -920,16 +920,18 @@ Index union for `OR` and skip-scan come in phase 5.
 
 ### 8.5 Halloween protection
 
-A write can insert keys ahead of the scan that drives it. In those statements the planner puts a spool (a
-materialization of the target keys) between the scan and the write:
+An `UPDATE` can move a key ahead of its own scan. A replacement can also delete a later target or
+fire a cascade that inserts a new matching row. With `LIMIT`, losing a target mid-scan could pull an
+extra row into the update.
 
-- an `UPDATE` that changes the columns of the key it scans: the primary key when it scans the table, or the
-  index columns when it scans an index;
-- an `INSERT ... SELECT` that reads its target table.
+The engine collects the targets before the first write when an `UPDATE` can change a primary or
+secondary key, has a matching trigger, uses `FROM`, or has a subquery in its source or assignments.
+For `UPDATE OR REPLACE`, the planner also tracks the predicate and virtual key inputs of partial
+unique indexes. A row can enter the index even when its key stays the same.
 
-Other statements need no spool. ZoneTree's forward transaction iterator resolves a key's versions once, so
-rewriting the current key does not bring it back. Phase 4 tests this in both scan directions. Until the
-reverse direction is verified, a write driven by a reverse scan always spools.
+If a trigger, cascade or replacement can affect a queued row, the writer reads it again and skips
+missing targets. `DELETE` also collects its targets first, and `INSERT ... SELECT` reads its entire
+source before inserting. These buffers count toward the query memory limit (§9.5).
 
 ### 8.6 Plan cache
 

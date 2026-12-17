@@ -64,6 +64,41 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(3,20)"));
   }
 
+  [Test]
+  public void PartialIndexReplacementCannotUpdateRowsInsertedByACascade()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY, k INTEGER, active INTEGER);
+        CREATE UNIQUE INDEX uk ON p(k) WHERE active=1;
+        CREATE TABLE c(pid INTEGER REFERENCES p(id) ON DELETE CASCADE);
+        INSERT INTO p SELECT value,value,0 FROM generate_series(1,6000);
+        INSERT INTO p VALUES(6001,1,1);
+        INSERT INTO c VALUES(6001);
+        CREATE TRIGGER refill AFTER DELETE ON c BEGIN INSERT INTO p VALUES(7000,7000,0); END;
+        """);
+    // Only the partial index predicate changes. Row 1 displaces 6001 and
+    // the cascade inserts a new row beyond the first batch of targets.
+    Assert.That(Exec("UPDATE OR REPLACE p SET active=1 WHERE active=0"), Is.EqualTo(6_000));
+    Assert.That(Query("SELECT id,active FROM p WHERE id>6000"), Is.EqualTo("7000|0"));
+    Assert.That(Query("SELECT pid FROM c"), Is.Empty);
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+  }
+
+  [Test]
+  public void ReplacingALaterVirtualKeyCannotExtendTheUpdateLimit()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER, k INTEGER AS(abs(x)));
+        CREATE UNIQUE INDEX uk ON t(k) WHERE id>0;
+        INSERT INTO t SELECT value,value FROM generate_series(1,6001);
+        """);
+    // Row 1 displaces the last target before the scan reaches it. Row 6001
+    // was outside the original LIMIT and must not take its place.
+    Assert.That(Exec("UPDATE OR REPLACE t SET x=CASE WHEN id=1 THEN -6000 ELSE -x END ORDER BY id LIMIT 6000"),
+        Is.EqualTo(5_999));
+    Assert.That(Query("SELECT id,x FROM t WHERE id=1 OR id>=6000 ORDER BY id"), Is.EqualTo("1|-6000\n6001|6001"));
+  }
+
   [TestCase("DELETE FROM t WHERE id=2", "1|11")]
   [TestCase("UPDATE t SET k=30 WHERE id=2", "1|11\n2|31")]
   public void UpdateRefreshesTargetsChangedByATrigger(string change, string expected)

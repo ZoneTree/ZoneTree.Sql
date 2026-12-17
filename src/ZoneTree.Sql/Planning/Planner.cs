@@ -131,7 +131,7 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   public ConflictAction Action { get; init; }
 
-  /// <summary>Collect every target row before writing: the scan's key is updated.</summary>
+  /// <summary>Collect every target before writes can change the rows selected by the scan.</summary>
   public bool Materialize { get; init; }
 
   public VExpr[] Checks { get; init; }
@@ -2740,6 +2740,10 @@ internal sealed partial class Planner
     {
       foreach (var c in index.Columns)
         keyOrdinals.Add(c.Ordinal);
+      // Entering a partial unique index or changing a virtual key computed only
+      // for members can displace a later target or insert rows through a cascade.
+      if (index.Where != null && index.Unique && u.Action == ConflictAction.Replace)
+        keyOrdinals.UnionWith(index.Partial.Inputs);
       // An expression column's key changes with the columns it reads.
       if (index.HasExpressions)
       {
