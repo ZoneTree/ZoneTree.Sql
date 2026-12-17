@@ -355,6 +355,9 @@ public sealed class OutOfRowTests : SqlTestBase
       tx.Put(b.ToKey(), [1, 2, 3], null);
       Assert.That(tx.TryCommit(false), Is.True);
     }
+    // A temporary table with the same name must not hide a damaged main table.
+    s.Execute("CREATE TEMP TABLE t(k INTEGER)");
+    Assert.That(s.ExecuteScalar("PRAGMA temp.integrity_check"), Is.EqualTo("ok"));
     problems = FirstColumn(s, "PRAGMA integrity_check");
     Assert.That(problems, Does.Contain("1 out-of-row chunks of t belong to no value"));
   }

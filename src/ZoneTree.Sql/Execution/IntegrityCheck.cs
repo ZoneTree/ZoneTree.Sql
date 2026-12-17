@@ -31,7 +31,7 @@ internal static class IntegrityCheck
   static List<string> Check(ZoneTreeSqlDatabase database, CatalogSnapshot catalog, Transaction tx)
   {
     var problems = new List<string>();
-    foreach (var table in catalog.Tables.Values)
+    foreach (var table in catalog.AllTables)
     {
       table.RequireVisible(tx.SnapshotTimestamp);
       var codec = new TableCodec(table);
