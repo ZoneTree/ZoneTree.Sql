@@ -81,6 +81,13 @@ internal sealed partial class WindowOp : Operator
         MergeRuns(context, context.Memory);
         return;
       }
+      position = 0;
+      if (store.Count == 0)
+      {
+        // Frame offsets are runtime expressions. No partition needs them.
+        outputOrder = [];
+        return;
+      }
       // A single window reserved its results with the input rows.
       if (context.Memory != null && windows.Length != 1)
         held.Add(context.Memory, store.Count * (32L * windows.Length + 8));
@@ -92,7 +99,6 @@ internal sealed partial class WindowOp : Operator
           outputOrder = order;
       }
       outputOrder ??= Enumerable.Range(0, store.Count).ToArray();
-      position = 0;
     }
     catch
     {

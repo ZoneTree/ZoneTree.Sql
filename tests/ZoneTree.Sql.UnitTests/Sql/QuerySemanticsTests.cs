@@ -779,6 +779,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void EmptyWindowInputDoesNotEvaluateFrameOffsets()
+  {
+    Exec(Seed);
+    const string sql = """
+        SELECT sum(id) OVER (ORDER BY id ROWS ?1 PRECEDING),
+               first_value(id) OVER (ORDER BY id RANGE BETWEEN CURRENT ROW AND ?2 FOLLOWING)
+        FROM t WHERE id=?3
+        """;
+    Assert.That(Query(sql, -1, -2, 0), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Query(sql, -1, 0, 1));
+    Assert.Throws<ZoneTreeSqlException>(() => Query(sql, 0, -2, 1));
+    Assert.That(Query(sql, 0, 0, 1), Is.EqualTo("1|1"));
+  }
+
+  [Test]
   public void BoundsInTheSameCategoryCanDefineAnEmptyFrame()
   {
     Exec(Seed);
