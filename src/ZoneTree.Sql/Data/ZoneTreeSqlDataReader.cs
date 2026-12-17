@@ -759,9 +759,9 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
     current = null;
     if (command.ActiveReader == this)
       command.ActiveReader = null;
-    if ((behavior & CommandBehavior.CloseConnection) != 0 &&
-        (statements.Count == 0 || statements[0].Session == command.Connection?.Session))
-      command.Connection?.Close();
+    // The command remembers its session even for empty or comment-only SQL.
+    if ((behavior & CommandBehavior.CloseConnection) != 0 && command.HasOriginalSession)
+      command.Connection.Close();
   }
 
   /// <inheritdoc/>

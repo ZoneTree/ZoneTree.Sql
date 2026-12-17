@@ -273,6 +273,8 @@ public sealed class ZoneTreeSqlCommand : DbCommand
 
   ZoneTreeSqlSession statementsSession;
 
+  internal bool HasOriginalSession => statementsSession != null && statementsSession == connection?.Session;
+
   string statementsText;
 
   internal ZoneTreeSqlDataReader ActiveReader { get; set; }

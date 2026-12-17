@@ -354,16 +354,21 @@ public sealed class MainstreamCorrectnessTests
     Assert.That(Attempts(db), Is.EqualTo(3));
   }
 
-  [Test]
-  public void ClosingAnOldReaderCannotCloseAReopenedConnection()
+  [TestCase(PendingWrite)]
+  [TestCase("-- no statements")]
+  public void ClosingAnOldReaderCannotCloseAReopenedConnection(string sql)
   {
     using var db = Open();
-    using var cmd = new ZoneTreeSqlCommand(PendingWrite, db);
+    using var cmd = new ZoneTreeSqlCommand(sql, db);
     using var reader = cmd.ExecuteReader(System.Data.CommandBehavior.CloseConnection);
     db.Close();
     db.Open();
+    using var tx = db.BeginTransaction();
+    db.NativeSession.Execute("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1)");
     reader.Dispose();
     Assert.That(db.State, Is.EqualTo(System.Data.ConnectionState.Open));
+    tx.Commit();
+    Assert.That(db.NativeSession.ExecuteScalar("SELECT k FROM t"), Is.EqualTo(1));
   }
 
   [Test]
