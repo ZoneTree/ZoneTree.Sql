@@ -469,7 +469,7 @@ internal sealed class LimitOp : Operator
   internal static long End(long take, long skip) =>
       take >= long.MaxValue - skip ? long.MaxValue : take + skip;
 
-  public static long Evaluate(VExpr e, ExecContext context, long fallback)
+  static long Evaluate(VExpr e, ExecContext context, long fallback)
   {
     if (e == null)
       return fallback;
@@ -625,14 +625,17 @@ internal sealed partial class SortOp : Operator
       new([.. Types, .. keys.Select(k => k.Type)], (int)Math.Clamp(keep, 1, 1024));
 
   /// <summary>The rows LIMIT returns and OFFSET skips; take is long.MaxValue without a limit.</summary>
-  public (long Take, long Skip) Bounds(ExecContext context)
+  public (long Take, long Skip) Bounds(ExecContext context) => LimitOp.Bounds(limit, offset, context);
+
+  (long Take, long Skip)? suppliedBounds;
+
+  // The parallel wrapper evaluates LIMIT before planning scan ranges.
+  // Reuse it if this execution falls back to the serial pipeline.
+  public void OpenWithBounds(ExecContext context, (long Take, long Skip) bounds)
   {
-    if (limit == null)
-      return (long.MaxValue, 0);
-    var take = LimitOp.Evaluate(limit, context, long.MaxValue);
-    if (take < 0)
-      take = long.MaxValue;
-    return (take, Math.Max(0, LimitOp.Evaluate(offset, context, 0)));
+    suppliedBounds = bounds;
+    try { Open(context); }
+    finally { suppliedBounds = null; }
   }
 
   /// <summary>
@@ -676,14 +679,19 @@ internal sealed partial class SortOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     Close();
+    var (take, skip) = suppliedBounds ?? Bounds(context);
+    if (take == 0)
+    {
+      position = end = 0;
+      order = [];
+      return;
+    }
+    var keep = LimitOp.End(take, skip);
     try
     {
-      long take, skip, keep;
       input.Open(context);
       try
       {
-        (take, skip) = Bounds(context);
-        keep = LimitOp.End(take, skip);
         store ??= NewStore(keep);
         Fill(context, keep);
       }
@@ -760,8 +768,6 @@ internal sealed partial class SortOp : Operator
         keyVectors[k] = keys[k].Evaluate(chunk, context);
       for (var r = 0; r < chunk.Count; ++r)
       {
-        if (n == 0)
-          break;
         if (heap.Count < n)
         {
           var slot = store.Count;
@@ -786,7 +792,7 @@ internal sealed partial class SortOp : Operator
           SiftDown(heap, 0, compare);
         }
       }
-      if (topScan != null && n > 0 && heap.Count == n)
+      if (topScan != null && heap.Count == n)
       {
         var firstKey = store.Columns[Types.Length];
         if (!firstKey.IsNull(heap[0]))

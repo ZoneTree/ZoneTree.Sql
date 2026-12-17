@@ -702,11 +702,13 @@ internal sealed partial class ParallelSortOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     Close();
-    var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
+    var bounds = serial.Bounds(context);
+    var degree = 1;
+    var partitions = bounds.Take == 0 ? null : ParallelScan.Partitions(context, serial.Input, out degree);
     useSerial = partitions == null;
     if (useSerial)
     {
-      serial.Open(context);
+      serial.OpenWithBounds(context, bounds);
       return;
     }
     var workers = Math.Min(degree, partitions.Count);
@@ -716,7 +718,7 @@ internal sealed partial class ParallelSortOp : Operator
     if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
     {
       useSerial = true;
-      serial.Open(context);
+      serial.OpenWithBounds(context, bounds);
       return;
     }
     var transactions = ParallelScan.Snapshots(context, workers);
@@ -724,23 +726,10 @@ internal sealed partial class ParallelSortOp : Operator
     {
       unshare();
       useSerial = true;
-      serial.Open(context);
+      serial.OpenWithBounds(context, bounds);
       return;
     }
-    long take, skip;
-    try
-    {
-      (take, skip) = serial.Bounds(context);
-    }
-    catch
-    {
-      // The worker loop has not taken ownership of its snapshots yet.
-      foreach (var transaction in transactions)
-        transaction.Rollback();
-      unshare();
-      throw;
-    }
-    var keep = LimitOp.End(take, skip);
+    var keep = LimitOp.End(bounds.Take, bounds.Skip);
     var runs = new SortOp.Run[partitions.Count];
     try
     {
@@ -761,7 +750,7 @@ internal sealed partial class ParallelSortOp : Operator
       // Merge directly from the runs. In particular a small LIMIT only copies the
       // requested rows, even if every partition filled its own top-N heap.
       merge = MergeRuns(context, runs);
-      merge.Bound(skip, take);
+      merge.Bound(bounds.Skip, bounds.Take);
     }
     finally
     {

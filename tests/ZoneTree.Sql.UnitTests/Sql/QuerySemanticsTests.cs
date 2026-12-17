@@ -270,6 +270,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void SortedLimitZeroSkipsInputKeysAndOffset()
+  {
+    Assert.That(Query("""
+        SELECT value FROM generate_series(1,5)
+        ORDER BY abs(-9223372036854775808) LIMIT 0
+        """), Is.Empty);
+    Assert.That(Query("""
+        SELECT value FROM generate_series(1,5) ORDER BY value DESC LIMIT 0 OFFSET NULL
+        """), Is.Empty);
+    Assert.That(Query("""
+        SELECT sum(abs(-9223372036854775808)) AS n FROM generate_series(1,5) ORDER BY n LIMIT 0
+        """), Is.Empty);
+  }
+
+  [Test]
   public void RecursiveLimitZeroDoesNotReadTheOffset()
   {
     Assert.That(Query("""

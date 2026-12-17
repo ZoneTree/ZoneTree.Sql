@@ -504,6 +504,40 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void SortedLimitRunsOnceAndCanSkipSerialOrParallelWork([Values] bool parallel)
+  {
+    using var db = Open(0, parallel);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,n INTEGER);
+        INSERT INTO t SELECT value,value FROM generate_series(1,100);
+        INSERT INTO t VALUES (101,-9223372036854775808)
+        """);
+    var calls = 0;
+    db.CreateFunction("take_rows", 1, Types.SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    using var query = s.Prepare("SELECT n FROM t ORDER BY n DESC LIMIT take_rows(?1) OFFSET ?2");
+    foreach (var take in new[] { 0, 1, 0, 2 })
+    {
+      query.Bind(1, take);
+      query.Bind(2, take == 0 ? null : 1);
+      for (var i = 0; i < take; ++i)
+      {
+        Assert.That(query.Step(), Is.True);
+        Assert.That(query.GetValue(0).Int64, Is.EqualTo(99 - i));
+      }
+      Assert.That(query.Step(), Is.False);
+      query.Reset();
+    }
+    Assert.That(calls, Is.EqualTo(4));
+    Assert.That(Rows(s, "SELECT n FROM t ORDER BY abs(n) LIMIT 0", sort: false), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Rows(s, "SELECT n FROM t ORDER BY abs(n) LIMIT 1", sort: false));
+  }
+
+  [Test]
   public void ParallelSortReleasesEveryRunBeforeTheNextBranch([Values] bool top)
   {
     using var db = Open(0, parallel: true);
