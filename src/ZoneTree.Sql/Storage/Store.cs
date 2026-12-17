@@ -248,7 +248,7 @@ internal sealed class Store : IDisposable
 
   public void Dispose()
   {
-    RowCache?.Inserts.Clear();
+    RowCache?.Commits.Clear();
     treeMaintainer.Dispose();
     systemMaintainer.Dispose();
     Tree.Dispose();
@@ -309,6 +309,7 @@ internal sealed class Store : IDisposable
   {
     Settle(treeMaintainer, Tree.Maintenance.ZoneTree.Maintenance);
     Settle(systemMaintainer, System.Maintenance);
+    RowCache?.Commits.Checkpoint(Tree, RowCache.LastBulkCommit);
   }
 
   /// <summary>

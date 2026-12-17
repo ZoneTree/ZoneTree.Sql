@@ -73,6 +73,73 @@ public sealed class CheckpointTests
   }
 
   [Test]
+  public void PointWritesAfterCheckpointKeepLaterChangesAndNeverResurrectDeletedRows()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, label TEXT UNIQUE);
+        CREATE INDEX ix ON t(n);
+        INSERT INTO t SELECT value, value, 'k' || value FROM generate_series(1, 3000);
+        """);
+    db.Checkpoint();
+    var settled = db.Store.RowCache.Commits.Settled;
+    Assert.That(settled, Is.Not.Null);
+    var table = db.Catalog.Tables["t"];
+    var probe = new RowidProbe(new TableCodec(table));
+    var key = TableCodec.RowidKey(new KeyBuilder(), table.StorageId, 17);
+    var tree = db.Store.Tree;
+    bool CanRead() => settled.TryRead(tree, tree.Maintenance.LastCommitTimestamp, probe, in key, out _);
+    Assert.That(CanRead(), Is.True);
+    using var update = a.Prepare("UPDATE t SET n=? WHERE id=?");
+    long Set(long id, long value)
+    {
+      update.Bind(1, value);
+      update.Bind(2, id);
+      return update.Execute();
+    }
+
+    Assert.That(Set(17, 17), Is.EqualTo(1));
+    b.Execute("UPDATE t SET label='changed' WHERE id=17");
+    Assert.That(CanRead(), Is.False);
+    Assert.That(Set(17, -17), Is.EqualTo(1));
+    Assert.That(b.ExecuteScalar("SELECT label FROM t INDEXED BY ix WHERE n=-17"), Is.EqualTo("changed"));
+    b.Execute("DELETE FROM t WHERE id=18");
+    Assert.That(Set(18, -18), Is.Zero);
+    b.Execute("INSERT INTO t VALUES (18, 180, 'replacement')");
+    Assert.That(Set(18, -18), Is.EqualTo(1));
+    Assert.That(a.ExecuteScalar("SELECT label FROM t WHERE n=-18"), Is.EqualTo("replacement"));
+    b.Execute("BEGIN; UPDATE t SET n=400 WHERE id=19; ROLLBACK");
+    Assert.That(Set(19, -19), Is.EqualTo(1));
+    db.Checkpoint();
+    Assert.That(Set(20, -20), Is.EqualTo(1));
+    b.Execute("UPDATE t SET n=n+1 WHERE id>2000");
+    Assert.That(db.Store.RowCache.Commits.Settled, Is.Null);
+    Assert.That(Set(2100, -2100), Is.EqualTo(1));
+    Assert.That(a.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void AWriteUsingTheSettledRowStillConflictsWithAConcurrentChange()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var a = db.OpenSession();
+    Load(a, 2000);
+    db.Checkpoint();
+    var table = db.Catalog.Tables["t"];
+    var key = TableCodec.RowidKey(new KeyBuilder(), table.StorageId, 20);
+    var probe = new RowidProbe(new TableCodec(table));
+    using var tx = new Transactions.Transaction(db.Store, false, false, false);
+    Assert.That(tx.TryGetWriteTarget(in key, probe, out var stored), Is.True);
+    a.Execute("UPDATE t SET name='later' WHERE id=20");
+    var ex = Assert.Throws<ZoneTreeSqlException>(() => tx.Delete(in key, stored));
+    Assert.That(ex.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    tx.Rollback();
+    Assert.That(a.ExecuteScalar("SELECT name FROM t WHERE id=20"), Is.EqualTo("later"));
+  }
+
+  [Test]
   public void RowidPositionsAreOnlyHintsForTheCommittedWriter()
   {
     using var db = Open(TimeSpan.Zero);

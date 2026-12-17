@@ -9,7 +9,7 @@ public sealed class RowCacheTests : SqlTestBase
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT UNIQUE)");
     var tree = Database.Store.Tree;
     var id = Database.Catalog.Tables["t"].Indexes.Single().StorageId;
-    var cache = new Transactions.InsertFilterCache();
+    var cache = new Transactions.CommitCache();
     var builder = new Storage.KeyBuilder();
     builder.WriteInt64(id);
     var key = builder.ToKey();

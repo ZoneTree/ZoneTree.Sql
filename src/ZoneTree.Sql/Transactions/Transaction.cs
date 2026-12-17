@@ -55,7 +55,7 @@ internal sealed class Transaction : IDisposable
   /// <summary>A reader's snapshot, for the row cache.</summary>
   readonly long snapshot;
 
-  /// <summary>A writer's row-cache buckets, one per write, until it writes too many.</summary>
+  /// <summary>Hashes for cache invalidation, one per write until the whole cache is invalidated.</summary>
   int[] written;
 
   int writtenCount;
@@ -222,6 +222,17 @@ internal sealed class Transaction : IDisposable
     return reader.TryGet(in key, out value);
   }
 
+  // Only for the target of an unconditional write. The write protects
+  // this key against conflicts. An update that decides to skip the write
+  // must register the read instead.
+  public bool TryGetWriteTarget(in StoreKey key, RowidProbe probe, out byte[] value)
+  {
+    if (probe != null && !HasWrites && !RecordUndo && writer != null && cache?.Commits.Settled is { } rows &&
+        rows.TryRead(tree, writer.SnapshotTimestamp, probe, in key, out value))
+      return true;
+    return TryGet(in key, out value);
+  }
+
   bool TryGetCached(in StoreKey key, out byte[] value, RowidProbe probe)
   {
     var useCache = cache.ShouldUse(out var sample);
@@ -283,7 +294,7 @@ internal sealed class Transaction : IDisposable
     }
   }
 
-  /// <summary>Records a written key's row-cache bucket, for the commit.</summary>
+  /// <summary>Records a written key's hash for the commit.</summary>
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   void Track(in StoreKey key)
   {
@@ -297,7 +308,7 @@ internal sealed class Transaction : IDisposable
     written ??= new int[16];
     if (writtenCount == written.Length)
       Array.Resize(ref written, written.Length * 2);
-    written[writtenCount++] = cache.BucketOf(in key);
+    written[writtenCount++] = RowCache.WriteHash(in key);
   }
 
   void ReleaseFilter()
@@ -308,14 +319,15 @@ internal sealed class Transaction : IDisposable
 
   void BeginCacheCommit()
   {
-    cache?.BeginCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll);
-    cache?.Inserts.Begin(filter, tree, writer.SnapshotTimestamp);
+    var hashes = new ReadOnlySpan<int>(written, 0, writtenCount);
+    cache?.BeginCommit(hashes, writtenAll);
+    cache?.Commits.Begin(filter, tree, writer.SnapshotTimestamp, hashes, writtenAll);
   }
 
   void EndCacheCommit(bool committed)
   {
     var timestamp = committed ? writer.CommitTimestamp : 0;
-    cache?.Inserts.End(filter, timestamp);
+    cache?.Commits.End(filter, timestamp);
     filter = null;
     cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll, timestamp, writer.TransactionId);
   }
@@ -357,7 +369,7 @@ internal sealed class Transaction : IDisposable
   {
     EnsureWritable();
     if (!HasWrites && !RecordUndo && cache != null && filter == null)
-      filter = cache.Inserts.Take(tree, writer.SnapshotTimestamp, storageId, in key);
+      filter = cache.Commits.Take(tree, writer.SnapshotTimestamp, storageId, in key);
     if (behind is { CheckedFilter: false } && !ingesting && filter == null)
     {
       Drain();

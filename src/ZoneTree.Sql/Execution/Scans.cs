@@ -1269,7 +1269,7 @@ internal sealed class PointGetOp : Operator
   public byte[] ReadPrimaryTarget(ExecContext context, out StoreKey key)
   {
     key = single;
-    return hasSingle && context.Transaction.TryGet(in key, out var value) ? value : null;
+    return hasSingle && context.Transaction.TryGetWriteTarget(in key, probe, out var value) ? value : null;
   }
 
   StoreKey single;

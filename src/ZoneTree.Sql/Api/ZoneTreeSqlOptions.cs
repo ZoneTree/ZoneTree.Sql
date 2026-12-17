@@ -141,7 +141,8 @@ public sealed class ZoneTreeSqlOptions
   /// read: a hit costs a few nanoseconds where a point read of the tree costs about
   /// 500 ns. Unique text lookups also keep compact rowid hints, growing on demand
   /// to 8 MiB at the default size. Repeated inserts can retain one 2 MiB
-  /// uniqueness filter. 0 disables all three caches.
+  /// uniqueness filter. A checkpoint after a load can retain a 128 KiB
+  /// bitmap of changed keys. 0 disables these caches.
   /// </summary>
   public int RowCacheSize { get; set; } = 65_536;
 

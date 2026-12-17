@@ -8,9 +8,8 @@ namespace ZoneTree.Sql.Storage;
 /// A point operator keeps just the offset, never a segment or its buffers.
 /// </summary>
 /// <remarks>
-/// Only used for a read-only snapshot equal to the commit timestamp of a known
-/// writer. A value from that writer is necessarily visible and no later commit
-/// is visible. Check that the active disk segment was the newest source after
+/// Used at the commit timestamp of a known writer, or for a key proved
+/// unchanged since that commit. Check that the active disk segment was the newest source after
 /// the commit (no memory records), so even repeated writes of the same key by
 /// that writer have reached it. The segment is immutable. Check the entire
 /// versioned key on every read and leave all other cases to the MVCC reader.
@@ -22,12 +21,21 @@ internal sealed class RowidProbe(TableCodec codec)
   long offset;
   bool enabled;
 
+  public bool DisabledFor(long commitTimestamp) => timestamp == commitTimestamp && !enabled;
+
   public static IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> TryLease(
       IZoneTreeMaintenance<VersionedKey<StoreKey>, VersionedValue<byte[]>> storage)
   {
     var segment = storage.DiskSegment;
     if (segment.Length == 0 || storage.InMemoryRecordCount != 0 || !ReferenceEquals(segment, storage.DiskSegment))
       return null;
+    return TryAttach(storage, segment);
+  }
+
+  internal static IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> TryAttach(
+      IZoneTreeMaintenance<VersionedKey<StoreKey>, VersionedValue<byte[]>> storage,
+      IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> segment)
+  {
     try
     {
       segment.AttachIterator();
@@ -75,6 +83,55 @@ internal sealed class RowidProbe(TableCodec codec)
     }
     value = record.Value;
     return true;
+  }
+}
+
+/// <summary>
+/// A point write can fetch its original row from a settled load. Remember
+/// later writes in a 128 KiB bitmap, including deletes and writes still
+/// committing. A collision or a replaced segment costs an ordinary lookup.
+/// The weak reference holds neither a lease nor the old segment alive.
+/// </summary>
+internal sealed class SettledRows(RowCache.BulkCommit commit,
+    IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> segment)
+{
+  readonly WeakReference<IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>>> source = new(segment);
+  readonly int[] changed = new int[1 << 15];
+
+  public bool Matches(RowCache.BulkCommit load, IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> active) =>
+      ReferenceEquals(commit, load) && source.TryGetTarget(out var original) && ReferenceEquals(active, original);
+
+  // Writers are serialized by CommitCache for this short step before publication.
+  public void Mark(ReadOnlySpan<int> hashes)
+  {
+    foreach (var hash in hashes)
+    {
+      ref var word = ref changed[(hash >> 5) & (changed.Length - 1)];
+      Volatile.Write(ref word, word | (1 << hash));
+    }
+  }
+
+  public bool TryRead(ITransactionalZoneTree<StoreKey, byte[]> tree, long snapshot,
+      RowidProbe probe, in StoreKey key, out byte[] value)
+  {
+    value = null;
+    if (snapshot < commit.Timestamp || probe.DisabledFor(commit.Timestamp))
+      return false;
+    var hash = RowCache.WriteHash(in key);
+    if ((Volatile.Read(ref changed[(hash >> 5) & (changed.Length - 1)]) & (1 << hash)) != 0 ||
+        !source.TryGetTarget(out var current))
+      return false;
+    var storage = tree.Maintenance.ZoneTree.Maintenance;
+    if (!ReferenceEquals(current, storage.DiskSegment) || RowidProbe.TryAttach(storage, current) == null)
+      return false;
+    try
+    {
+      return probe.TryRead(current, commit, in key, out value);
+    }
+    finally
+    {
+      current.DetachIterator();
+    }
   }
 }
 

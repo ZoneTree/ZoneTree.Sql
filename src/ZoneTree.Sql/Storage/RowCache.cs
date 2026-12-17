@@ -65,7 +65,7 @@ internal sealed class RowCache
   readonly Bucket[] buckets;
 
   public readonly UniqueRowidHints UniqueRowids;
-  public readonly Transactions.InsertFilterCache Inserts = new();
+  public readonly Transactions.CommitCache Commits = new();
 
   readonly int shift;
 
@@ -150,7 +150,10 @@ internal sealed class RowCache
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  public int BucketOf(in StoreKey key) => (int)(Hash(in key) >> shift);
+  public static int WriteHash(in StoreKey key) => (int)(Hash(in key) >> 32);
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  int BucketOf(int hash) => (int)((uint)hash >> (shift - 32));
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   static uint Tag(ulong hash) => (uint)hash | 1;
@@ -228,7 +231,7 @@ internal sealed class RowCache
     Volatile.Write(ref bucket.FirstTag, tag);
   }
 
-  /// <summary>Called before a commit point, with the buckets of every key written.</summary>
+  /// <summary>Called before a commit point, with the hashes of keys needing invalidation.</summary>
   public void BeginCommit(ReadOnlySpan<int> written, bool all)
   {
     if (all)
@@ -236,8 +239,8 @@ internal sealed class RowCache
       Interlocked.Increment(ref allWriters);
       return;
     }
-    foreach (var b in written)
-      Interlocked.Increment(ref buckets[b].Writers);
+    foreach (var hash in written)
+      Interlocked.Increment(ref buckets[BucketOf(hash)].Writers);
   }
 
   /// <summary>Called after the commit, with its timestamp, or 0 if it did not commit.</summary>
@@ -252,9 +255,9 @@ internal sealed class RowCache
         bulk = new BulkCommit(writer, commitTimestamp);
       return;
     }
-    foreach (var b in written)
+    foreach (var hash in written)
     {
-      ref var bucket = ref buckets[b];
+      ref var bucket = ref buckets[BucketOf(hash)];
       if (commitTimestamp > 0)
         RaiseTo(ref bucket.LastCommit, commitTimestamp);
       Interlocked.Decrement(ref bucket.Writers);
