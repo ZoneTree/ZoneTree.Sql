@@ -1866,10 +1866,16 @@ internal sealed partial class HashJoinOp : Operator
           keyVectors[k] = rightKeys[k].Evaluate(chunk, context);
         var start = table.Rows.Count;
         table.Rows.Append(chunk, withKeys ? keyVectors : null);
-        Chain(table, keyVectors, start, n);
+        var encoded = Chain(table, keyVectors, start, n);
         if (memory == null)
           continue;
-        var bytes = MemoryEstimate.Rows(chunk.Columns, 0, n, rowBytes, hasBytes);
+        var bytes = encoded + MemoryEstimate.Rows(chunk.Columns, 0, n, rowBytes, hasBytes);
+        // A direct column's byte slices are already held by the input rows.
+        // Computed keys can retain new payloads in the extra spill columns.
+        if (withKeys && hasBytes)
+          for (var k = 0; k < keyVectors.Length; ++k)
+            if (rightKeys[k] is not VColumn && keyVectors[k].Type.Physical() == PhysicalType.Bytes)
+              bytes += MemoryEstimate.VariableBytes(keyVectors.AsSpan(k, 1), 0, n);
         if (memory.TryReserve(bytes))
         {
           reserved += bytes;

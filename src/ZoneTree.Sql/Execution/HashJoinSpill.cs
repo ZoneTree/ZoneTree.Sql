@@ -80,9 +80,10 @@ internal sealed partial class HashJoinOp
     return true;
   }
 
-  /// <summary>Links rows [start, start + n) of a table into its key chains, newest first, as Build does.</summary>
-  void Chain(Table table, Vector[] keys, int start, int n)
+  /// <summary>Links rows newest first and returns the encoded bytes copied for new dictionary keys.</summary>
+  long Chain(Table table, Vector[] keys, int start, int n)
   {
+    long encoded = 0;
     if (table.Next.Length < table.Rows.Count)
       Array.Resize(ref table.Next, Math.Max(table.Rows.Count, table.Next.Length * 2));
     var next = table.Next;
@@ -107,8 +108,11 @@ internal sealed partial class HashJoinOp
         continue;
       if (lookup.TryGetValue(builder.Span, out var h))
         next[row] = h;
+      else
+        encoded += builder.Length;
       lookup[builder.Span] = row;
     }
+    return encoded;
   }
 
   static Table NewTable(SqlType[] types) => new()
@@ -647,14 +651,18 @@ internal sealed partial class HashJoinOp
     int Load(Work w, int first, bool all)
     {
       var stream = w.Builds.Streams[w.Build];
-      table = NewTable(op.BuildTypes);
+      var types = w.Builds.Types;
+      var rowBytes = MemoryEstimate.RowBytes(types) + 44;
+      var hasBytes = MemoryEstimate.HasBytes(types);
+      table = NewTable(types);
       var rightWidth = op.right.Types.Length;
       var keys = new Vector[op.rightKeys.Length];
       var b = first;
-      for (; b < stream.Blocks.Count; ++b)
+      var end = stream.Blocks.Count;
+      while (b < end)
       {
         var block = w.Builds.Writer.Read(stream, b);
-        var bytes = (MemoryEstimate.RowBytes(op.BuildTypes) + 44) * block.Count + MemoryEstimate.VariableBytes(block.Columns, 0, block.Count);
+        var bytes = MemoryEstimate.Rows(block.Columns, 0, block.Count, rowBytes, hasBytes);
         if (b > first && !memory.TryReserve(bytes))
         {
           if (all)
@@ -670,7 +678,26 @@ internal sealed partial class HashJoinOp
         var start = table.Rows.Count;
         table.Rows.Append(block);
         Array.Copy(block.Columns, rightWidth, keys, 0, keys.Length);
-        op.Chain(table, keys, start, block.Count);
+        var encoded = op.Chain(table, keys, start, block.Count);
+        if (encoded > 0)
+        {
+          if (b == first)
+            memory.ForceReserve(encoded);
+          else if (!memory.TryReserve(encoded))
+          {
+            // Only after chaining do we know which keys were new. Split a
+            // partition or reload just the fitting prefix of a block join.
+            DropTable();
+            if (all)
+              return -1;
+            end = b;
+            b = first;
+            table = NewTable(types);
+            continue;
+          }
+          tableReserved += encoded;
+        }
+        ++b;
       }
       rightMatched = outerRight ? new bool[table.Rows.Count] : null;
       return b;

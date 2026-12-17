@@ -258,6 +258,40 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void ReloadedHashPartitionChargesTheKeyColumnAndItsDictionaryCopy()
+  {
+    using var memory = new QueryMemory(4096, 1024, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = memory };
+    var key = new VConstant(SqlValue.Text(new string('x', 2048)), SqlType.Text);
+    var join = new HashJoinOp(new Input(1), new Input(1), [key], [key], [Collation.Binary], null, JoinKind.Inner);
+    join.Open(context);
+    Assert.That(join.Next(context).Count, Is.EqualTo(1));
+    Assert.That(memory.Used, Is.GreaterThanOrEqualTo(4096));
+    join.Close();
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [TestCase(1024, false)]
+  [TestCase(4096, true)]
+  public void SharedHashBuildChargesOneEncodedCopyPerDistinctKey(int limit, bool fits)
+  {
+    using var memory = new QueryMemory(limit, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var key = new VConstant(SqlValue.Text(new string('x', 2048)), SqlType.Text);
+    var join = new HashJoinOp(new Input(1), new Input(1) { Batches = 10 },
+        [key], [key], [Collation.Binary], null, JoinKind.Inner);
+    var table = join.BuildTable(context);
+    Assert.That(table != null, Is.EqualTo(fits));
+    if (fits)
+    {
+      Assert.That(memory.Used, Is.GreaterThan(2048));
+      long remaining = 0;
+      join.ReturnTable(table, ref remaining);
+    }
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [Test]
   public void SharedHashBuildRemainsChargedUntilTheOwnerReturnsIt()
   {
     using var memory = new QueryMemory(4096, 0, null, null);

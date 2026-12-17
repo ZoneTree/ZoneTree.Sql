@@ -178,6 +178,25 @@ public sealed class SpillTests
   [Test]
   public void JoinsMatchInMemory() => Compare(JoinQueries, sort: true);
 
+  [TestCase(12000, true)]
+  [TestCase(25000, false)]
+  public void HashJoinChargesComputedTextAndItsEncodedLookupKeys(long limit, bool spills)
+  {
+    using var db = Open(limit);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER)");
+    s.Execute("INSERT INTO l SELECT value FROM generate_series(1,11)");
+    s.Execute("INSERT INTO r SELECT value FROM generate_series(1,10)");
+    // Both the stored key vectors and the distinct dictionary keys hold
+    // about 10 KB. Neither input contains a text column.
+    Assert.That(s.ExecuteScalar("""
+        SELECT sum(coalesce(r.k,-1)) FROM l LEFT JOIN r
+        ON repeat('x',1000+l.k)=repeat('x',1000+r.k)
+        """), Is.EqualTo(54));
+    Assert.That(db.SpillFiles > 0, Is.EqualTo(spills));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
   static readonly string[] DistinctAndSetQueries =
   [
     "SELECT DISTINCT g, s FROM t",
