@@ -319,7 +319,7 @@ internal sealed class Transaction : IDisposable
   /// Direct writes check and write in one call of the ZoneTree transaction. Once the background
   /// workers write for the transaction, the write goes to them like any other, after the check.
   /// </remarks>
-  public bool TryAdd(int storageId, in StoreKey key, byte[] value, out byte[] existing)
+  public bool TryAdd(int storageId, in StoreKey key, byte[] value, out byte[] existing, ulong hint = 0)
   {
     EnsureWritable();
     // A table with only a composite primary key can use TryAdd for every row, without a Put.
@@ -334,11 +334,13 @@ internal sealed class Transaction : IDisposable
       existing = null;
       if ((behind.Filter == null || behind.Filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing))
         return false;
-      PutCore(in key, value, null, trackCache: true, filtered: true);
+      PutCore(in key, value, null, trackCache: true, filtered: true, hint);
       return true;
     }
     if (!writer.TryAdd(in key, in value, out existing))
       return false;
+    if (hint != 0)
+      cache?.UniqueRowids.Add(hint);
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, null));
     HasWrites = true;
@@ -390,10 +392,10 @@ internal sealed class Transaction : IDisposable
   public void Put(in StoreKey key, byte[] value, byte[] before, bool trackCache = true)
   {
     EnsureWritable();
-    PutCore(in key, value, before, trackCache, filtered: false);
+    PutCore(in key, value, before, trackCache, filtered: false, 0);
   }
 
-  void PutCore(in StoreKey key, byte[] value, byte[] before, bool trackCache, bool filtered)
+  void PutCore(in StoreKey key, byte[] value, byte[] before, bool trackCache, bool filtered, ulong hint)
   {
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
@@ -405,7 +407,7 @@ internal sealed class Transaction : IDisposable
     {
       if (!filtered)
         behind.Filter?.Record(in key);
-      behind.Put(in key, value);
+      behind.Put(in key, value, hint);
     }
     else
       writer.Upsert(in key, in value);
@@ -415,7 +417,7 @@ internal sealed class Transaction : IDisposable
 
   bool StartWriteBehind()
   {
-    behind = new WriteBehind(writer);
+    behind = new WriteBehind(writer, cache?.UniqueRowids);
     return true;
   }
 

@@ -41,12 +41,16 @@ internal sealed class UniqueRowidHints(int capacity)
     return (uint)code.ToHashCode();
   }
 
-  public void Remember(TableDef table, IndexDef index, SqlValue[] row, int threshold)
+  public static ulong ForRow(TableDef table, IndexDef index, SqlValue[] row, int threshold)
   {
     var ordinal = Column(table, index);
     if (ordinal >= 0 && !row[ordinal].IsNull && !RowLayout.IsOutOfRow(row[ordinal].Bytes, threshold))
-      Add(Hash(index.StorageId, row[ordinal].Span), row[table.Columns.Length].Int64);
+      return Pack(Hash(index.StorageId, row[ordinal].Span), row[table.Columns.Length].Int64);
+    return 0;
   }
+
+  public void Remember(TableDef table, IndexDef index, SqlValue[] row, int threshold) =>
+      Add(ForRow(table, index, row, threshold));
 
   static int First(uint hash, int mask) => (int)hash & mask;
 
@@ -78,15 +82,20 @@ internal sealed class UniqueRowidHints(int capacity)
     return -1;
   }
 
-  public void Add(uint hash, long rowid)
+  // Reserve zero for misses and keep the hash and rowid in one atomic word.
+  static ulong Pack(uint hash, long rowid) =>
+      rowid is > 0 and <= uint.MaxValue ? ((ulong)hash << 32) | (uint)rowid : 0;
+
+  public void Add(uint hash, long rowid) => Add(Pack(hash, rowid));
+
+  public void Add(ulong word)
   {
-    // Reserve zero for misses and keep the hash and rowid in one atomic word.
-    if (rowid <= 0 || rowid > uint.MaxValue)
+    if (word == 0)
       return;
     var entries = slots;
     if (entries.Length == 0)
       entries = Grow(entries);
-    if (Put(entries, ((ulong)hash << 32) | (uint)rowid) && entries.Length < limit &&
+    if (Put(entries, word) && entries.Length < limit &&
         Interlocked.Increment(ref used) >= entries.Length / 2)
       Grow(entries);
   }

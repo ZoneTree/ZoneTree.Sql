@@ -35,10 +35,10 @@ internal sealed class WriteBehind
     public int Outstanding;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Add(int i, int hash, in StoreKey key, byte[] value)
+    public void Add(int i, int hash, in StoreKey key, byte[] value, ulong hint)
     {
       ref var head = ref heads[hash & (heads.Length - 1)];
-      Items[i] = new Write(key, value, head);
+      Items[i] = new Write(key, value, head, hint);
       head = i + 1;
     }
 
@@ -66,11 +66,12 @@ internal sealed class WriteBehind
     }
   }
 
-  readonly struct Write(StoreKey key, byte[] value, int previous)
+  readonly struct Write(StoreKey key, byte[] value, int previous, ulong hint)
   {
     public readonly StoreKey Key = key;
     public readonly byte[] Value = value;
     public readonly int Previous = previous;
+    public readonly ulong Hint = hint;
   }
 
   readonly struct Batch(WriteBehind owner, Generation generation, int start, int count)
@@ -122,6 +123,8 @@ internal sealed class WriteBehind
 
   readonly ITransaction<StoreKey, byte[]> writer;
 
+  readonly UniqueRowidHints hints;
+
   readonly int[] starts = new int[workers];
 
   readonly int[] fill = new int[workers];
@@ -158,7 +161,11 @@ internal sealed class WriteBehind
     }
   }
 
-  public WriteBehind(ITransaction<StoreKey, byte[]> writer) => this.writer = writer;
+  public WriteBehind(ITransaction<StoreKey, byte[]> writer, UniqueRowidHints hints)
+  {
+    this.writer = writer;
+    this.hints = hints;
+  }
 
   static void Work(Worker worker)
   {
@@ -213,6 +220,10 @@ internal sealed class WriteBehind
           if (i + 1 < count && StoreKey.Compare(in sortKeys[order[i]], in sortKeys[order[i + 1]]) == 0)
             continue;
           ref readonly var item = ref items[order[i]];
+          // A hint is never authoritative. Keep its random cache writes and
+          // occasional resizes off the thread building the next row.
+          if (item.Hint != 0)
+            owner.hints?.Add(item.Hint);
           if (item.Value == null)
             deleted[deletes++] = item.Key;
           else
@@ -246,7 +257,7 @@ internal sealed class WriteBehind
   }
 
   /// <summary>Null deletes the key. An empty array is a value, including a pending DROP record.</summary>
-  public void Put(in StoreKey key, byte[] value)
+  public void Put(in StoreKey key, byte[] value, ulong hint = 0)
   {
     if (failure != null)
       Rethrow();
@@ -259,7 +270,7 @@ internal sealed class WriteBehind
       starts[w] = reserved;
       reserved += BatchSize;
     }
-    current.Add(starts[w] + fill[w]++, hash, in key, value);
+    current.Add(starts[w] + fill[w]++, hash, in key, value, hint);
     if (fill[w] == BatchSize)
       Flush(w);
   }
