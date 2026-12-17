@@ -248,6 +248,11 @@ internal static class Json
 
     public bool IsObject => kind == JsonValueKind.Object;
 
+    // Plain text is decoded to a string. Estimate the storage of a parsed
+    // document by its input bytes without serializing the element again.
+    public long PayloadBytes(in SqlValue source) => text != null ? 2L * text.Length
+        : source.Type == SqlType.Text && !source.IsNull ? source.Span.Length : 0;
+
     public List<(string Key, Node Value)> Children
     {
       get

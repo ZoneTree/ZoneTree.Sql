@@ -262,6 +262,26 @@ public sealed class JsonTests : SqlTestBase
   }
 
   [Test]
+  public void SkippedNullObjectKeysDoNotReserveJsonNodes()
+  {
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("SELECT json_group_object(NULL,value) FROM generate_series(1,100)"), Is.EqualTo("{}"));
+  }
+
+  [TestCase("json_group_array(repeat('x',600))")]
+  [TestCase("json_group_array(json_array(repeat('x',1200)))")]
+  [TestCase("json_group_object(repeat('k',600),1)")]
+  [TestCase("json_group_object('key',repeat('x',600))")]
+  public void JsonAggregatesReserveRetainedKeysAndValues(string aggregate)
+  {
+    Session.QueryMemoryLimit = 1024;
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT {aggregate}"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Query($"SELECT {aggregate}").Length, Is.GreaterThan(600));
+  }
+
+  [Test]
   public void Aggregates()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT, x INTEGER)");

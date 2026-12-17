@@ -1038,8 +1038,7 @@ sealed class JsonGroupState(bool isObject, JsonArgument[] json) : AggregateState
 
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
-    // A JSON node per value, about.
-    held += 96L * count;
+    var index = isObject ? 1 : 0;
     for (var i = 0; i < count; ++i)
     {
       var g = groups[i];
@@ -1047,8 +1046,10 @@ sealed class JsonGroupState(bool isObject, JsonArgument[] json) : AggregateState
         continue;
       var container = values[g] ??= new Json.Node(isObject);
       var key = isObject ? arguments[0].Get(i).ToString() : null;
-      var index = isObject ? 1 : 0;
-      container.Children.Add((key, Json.FromSql(arguments[index].Get(i), json[index])));
+      var value = arguments[index].Get(i);
+      var node = Json.FromSql(value, json[index]);
+      container.Children.Add((key, node));
+      held += 96L + 2L * (key?.Length ?? 0) + node.PayloadBytes(in value);
     }
   }
 
