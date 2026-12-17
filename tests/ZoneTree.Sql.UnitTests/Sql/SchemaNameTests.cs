@@ -18,6 +18,21 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("PRAGMA temp.table_info(t)"), Does.Contain("|y|"));
   }
 
+  [Test]
+  public void TableListReportsBothSchemasAndResolvesEachViewsColumns()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE VIEW v AS SELECT * FROM t; " +
+         "CREATE TEMP TABLE t(y TEXT, z INTEGER); CREATE TEMP VIEW v AS SELECT * FROM t");
+    const string tables = "main|t|table|1|0|1\ntemp|t|table|2|0|1";
+    const string views = "main|v|view|1|0|0\ntemp|v|view|2|0|0";
+    Assert.That(Query("PRAGMA table_list"), Is.EqualTo(tables + "\n" + views));
+    Assert.That(Query("PRAGMA table_list(T)"), Is.EqualTo(tables));
+    Assert.That(Query("PRAGMA table_list(v)"), Is.EqualTo(views));
+    Assert.That(Query("PRAGMA temp.table_list"), Is.EqualTo("temp|t|table|2|0|1\ntemp|v|view|2|0|0"));
+    Assert.That(Query("PRAGMA main.table_list(v)"), Is.EqualTo("main|v|view|1|0|0"));
+    Assert.That(Query("PRAGMA table_list(missing)"), Is.Empty);
+  }
+
   [TestCase("SELECT * FROM temp.t")]
   [TestCase("DELETE FROM temp.t")]
   [TestCase("UPDATE wrong.t SET k=9")]

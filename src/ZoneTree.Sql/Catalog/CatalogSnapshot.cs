@@ -32,6 +32,9 @@ internal sealed class CatalogSnapshot
   public IEnumerable<TableDef> AllTables =>
       Main == null ? Tables.Values : Main.Tables.Values.Concat(Temp.Tables.Values);
 
+  public IEnumerable<ViewDef> AllViews =>
+      Main == null ? Views.Values : Main.Views.Values.Concat(Temp.Views.Values);
+
   public static bool IsSchemaTable(string name) =>
       name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master";
 

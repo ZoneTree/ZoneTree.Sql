@@ -158,11 +158,29 @@ internal static class Pragmas
     return (r.Columns, r.Rows);
   }
 
+  static int ViewColumnCount(CatalogSnapshot catalog, ViewDef view, bool caseSensitiveLike)
+  {
+    if (view.Columns != null)
+      return view.Columns.Count;
+    try
+    {
+      // SELECT * follows the current schema. Bind without executing the view.
+      var binder = new Binding.Binder(catalog, view.Sql, null, caseSensitiveLike);
+      return binder.BindViewQuery(view).Columns.Count(c => !c.Hidden);
+    }
+    catch (ZoneTreeSqlException)
+    {
+      // A dropped dependency must not prevent listing the rest of the catalog.
+      return 0;
+    }
+  }
+
   public static (List<OutputColumn>, ColumnStore) Execute(ZoneTreeSqlSession session, PragmaStatement pragma, string sql, Interruption interruption)
   {
     var name = pragma.Name.Name.ToLowerInvariant();
     var argument = Argument(pragma);
-    var catalog = session.Catalog.ForSchema(pragma.Name.Schema);
+    var sessionCatalog = session.Catalog;
+    var catalog = sessionCatalog.ForSchema(pragma.Name.Schema);
     switch (name)
     {
       case "table_info":
@@ -299,10 +317,14 @@ internal static class Pragmas
       case "table_list":
         {
           var r = new Result(("schema", SqlType.Text), ("name", SqlType.Text), ("type", SqlType.Text), ("ncol", SqlType.Integer), ("wr", SqlType.Integer), ("strict", SqlType.Integer));
-          foreach (var t in catalog.Tables.Values.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
-            r.Add(SqlValue.Text("main"), SqlValue.Text(t.Name), SqlValue.Text("table"), SqlValue.Integer(t.Columns.Length), SqlValue.Integer(t.IsRowidTable ? 0 : 1), SqlValue.Integer(1));
-          foreach (var v in catalog.Views.Values.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase))
-            r.Add(SqlValue.Text("main"), SqlValue.Text(v.Name), SqlValue.Text("view"), SqlValue.Integer(0), SqlValue.Integer(0), SqlValue.Integer(0));
+          foreach (var t in catalog.AllTables.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
+            if (argument == null || t.Name.Equals(argument, StringComparison.OrdinalIgnoreCase))
+              r.Add(SqlValue.Text(t.Temporary ? "temp" : "main"), SqlValue.Text(t.Name), SqlValue.Text("table"),
+                  SqlValue.Integer(t.Columns.Length), SqlValue.Integer(t.IsRowidTable ? 0 : 1), SqlValue.Integer(1));
+          foreach (var v in catalog.AllViews.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase))
+            if (argument == null || v.Name.Equals(argument, StringComparison.OrdinalIgnoreCase))
+              r.Add(SqlValue.Text(v.Temporary ? "temp" : "main"), SqlValue.Text(v.Name), SqlValue.Text("view"),
+                  SqlValue.Integer(ViewColumnCount(sessionCatalog, v, session.CaseSensitiveLike)), SqlValue.Integer(0), SqlValue.Integer(0));
           return (r.Columns, r.Rows);
         }
       case "synchronous":

@@ -3822,7 +3822,7 @@ internal sealed class Binder
     return table;
   }
 
-  (LogicalNode Plan, List<OutputColumn> Columns) BindViewQuery(ViewDef view)
+  internal (LogicalNode Plan, List<OutputColumn> Columns) BindViewQuery(ViewDef view)
   {
     // A view can change independently of every table in its expanded plan.
     if (!view.Temporary)
