@@ -929,6 +929,20 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ClosedNestedLoopLeavesTheBudgetForTheNextUnionBranch()
+  {
+    Exec("CREATE TABLE t(n INTEGER); INSERT INTO t SELECT value FROM generate_series(1,64)");
+    // The build holds n and the hidden rowid. Both branches fit individually.
+    Session.QueryMemoryLimit = 1400;
+    Assert.That(Query("SELECT sum(t.n) FROM (SELECT 0 AS i) a LEFT JOIN t ON t.n>a.i"), Is.EqualTo("2080"));
+    Assert.That(Query("""
+        SELECT sum(n) FROM (
+          SELECT t.n FROM (SELECT 0 AS i) a LEFT JOIN t ON t.n>a.i
+          UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,20) ORDER BY value DESC LIMIT 20))
+        """), Is.EqualTo("2290"));
+  }
+
+  [Test]
   public void ClosedSortLeavesTheBudgetForTheNextUnionBranch()
   {
     Session.MaxDegreeOfParallelism = 1;

@@ -2092,6 +2092,8 @@ internal sealed class NestedLoopJoinOp : Operator
   /// <summary>What the materialized right side reserved from a memory limit.</summary>
   MemoryHold held;
 
+  bool leftOpen;
+
   public NestedLoopJoinOp(Operator left, Operator right, VExpr condition, Parsing.JoinKind kind)
   {
     this.left = left;
@@ -2106,24 +2108,39 @@ internal sealed class NestedLoopJoinOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    right.Open(context);
-    build ??= new ColumnStore(right.Types);
-    build.Clear();
-    held.Release();
-    var memory = context.Memory;
-    DataChunk chunk;
-    while ((chunk = right.Next(context)) != null)
+    Close();
+    try
     {
-      if (memory != null)
-        held.Add(memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, MemoryEstimate.RowBytes(right.Types), MemoryEstimate.HasBytes(right.Types)));
-      build.Append(chunk);
+      right.Open(context);
+      try
+      {
+        build ??= new ColumnStore(right.Types);
+        var memory = context.Memory;
+        var width = memory == null ? 0 : MemoryEstimate.RowBytes(right.Types);
+        var hasBytes = memory != null && MemoryEstimate.HasBytes(right.Types);
+        DataChunk chunk;
+        while ((chunk = right.Next(context)) != null)
+        {
+          if (memory != null)
+            held.Add(memory, MemoryEstimate.Rows(chunk.Columns, 0, chunk.Count, width, hasBytes));
+          build.Append(chunk);
+        }
+      }
+      finally
+      {
+        right.Close();
+      }
+      rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+      leftOpen = true;
+      left.Open(context);
+      leftDone = false;
+      unmatchedEmitted = false;
     }
-    right.Close();
-    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
-    left.Open(context);
-    leftDone = false;
-    unmatchedEmitted = false;
-    pending.Clear();
+    catch
+    {
+      Close();
+      throw;
+    }
   }
 
   DataChunk Rent()
@@ -2283,7 +2300,24 @@ internal sealed class NestedLoopJoinOp : Operator
     }
   }
 
-  public override void Close() => left.Close();
+  public override void Close()
+  {
+    try
+    {
+      if (leftOpen)
+      {
+        leftOpen = false;
+        left.Close();
+      }
+    }
+    finally
+    {
+      pending.Clear();
+      rightMatched = null;
+      build?.Clear(clearReferences: true);
+      held.Release();
+    }
+  }
 
   public override string Describe() => $"NESTED LOOP JOIN {kind.ToString().ToUpperInvariant()}";
 }

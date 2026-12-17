@@ -187,6 +187,28 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void NestedLoopReleasesTheBuildAndClosesOnlyOpenedInputs()
+  {
+    using var memory = new QueryMemory(4096, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var left = new Input(1);
+    var right = new Input(2) { Batches = 5 };
+    var join = new NestedLoopJoinOp(left, right, null, JoinKind.Left);
+    join.Open(context);
+    Assert.That(join.Next(context).Count, Is.EqualTo(5));
+    Assert.That(memory.Used, Is.Positive);
+    join.Close();
+    join.Close();
+    Assert.That(memory.Used, Is.Zero);
+    right.FailAtEnd = true;
+    Assert.Throws<InvalidOperationException>(() => join.Open(context));
+    Assert.That(memory.Used, Is.Zero);
+    join.Close();
+    Assert.That(left.Closed, Is.EqualTo(left.Opened));
+    Assert.That(right.Closed, Is.EqualTo(right.Opened));
+  }
+
+  [Test]
   public void WindowReleasesItsInputAndBudgetOnEarlyExitAndFailure([Values] bool multiple)
   {
     using var memory = new QueryMemory(4096, 0, null, null);
