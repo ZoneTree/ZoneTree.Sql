@@ -365,6 +365,20 @@ internal sealed class Transaction : IDisposable
       FailWithConflict();
   }
 
+  /// <summary>Deletes a row and its indexes in one autocommit write.</summary>
+  public void DeleteRow(ReadOnlySpan<StoreKey> keys)
+  {
+    EnsureWritable();
+    System.Diagnostics.Debug.Assert(!RecordUndo && !HasWrites && behind == null);
+    HasWrites = true;
+    ++WriteVersion;
+    foreach (ref readonly var key in keys)
+      Track(in key);
+    writer.DeleteMany(keys);
+    if (writer.HasConflict)
+      FailWithConflict();
+  }
+
   /// <summary>
   /// Writes keys that were absent, in one batch of the ZoneTree transaction: ascending keys
   /// write whole B+tree leaves at a time, and keep the transaction's written keys ordered.

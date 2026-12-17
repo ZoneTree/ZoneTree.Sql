@@ -192,6 +192,8 @@ internal sealed class TableWriter
 
   readonly bool replacesKeys;
 
+  public bool HasSimpleIndexes { get; }
+
   readonly bool groupIndexes;
   StoreKey[] rowKeys;
   byte[][] rowValues;
@@ -209,14 +211,15 @@ internal sealed class TableWriter
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
     replacesKeys = table.PrimaryKeyAction == ConflictAction.Replace;
-    groupIndexes = table.Indexes.Count is >= 2 and <= 32;
+    HasSimpleIndexes = !table.HasVirtualColumns;
     foreach (var index in table.Indexes)
     {
-      groupIndexes &= index.Where == null && !index.HasExpressions;
+      HasSimpleIndexes &= index.Where == null && !index.HasExpressions;
       if (table.HasVirtualColumns)
         VirtualColumns.RequireCurrentIndex(index, database.Catalog);
       replacesKeys |= index.UniqueAction == ConflictAction.Replace;
     }
+    groupIndexes = HasSimpleIndexes && table.Indexes.Count is >= 2 and <= 32;
     preparedNumbers = table.Columns.Where(static c => c.Generated == null &&
         (DecimalScale.Of(c) >= 0 || c.IsPrimaryKey && c.Type is SqlType.Real or SqlType.Decimal)).ToArray();
     threshold = database.Options.OutOfRowThreshold;
@@ -712,6 +715,36 @@ internal sealed class TableWriter
     if (Overflow.IsReference(in x))
       return false;
     return x.Span.SequenceEqual(value.Span);
+  }
+
+  /// <summary>A primary-key deletion needs just the columns of the indexes.</summary>
+  public void DeletePoint(Transaction tx, in StoreKey key, byte[] value, SqlValue[] row)
+  {
+    if (Table.Indexes.Count != 0)
+      Codec.DecodeRow(in key, value, row, tx, needed: Codec.IndexedOrdinals);
+    if (!groupIndexes || tx.RecordUndo || tx.HasWrites)
+    {
+      Delete(tx, in key, value, row);
+      return;
+    }
+    rowKeys ??= new StoreKey[Table.Indexes.Count + 1];
+    try
+    {
+      rowKeys[0] = key;
+      var bytes = Codec.KeyBytes(in key, out var length);
+      var cursor = new KeyReader(bytes, 0, length);
+      cursor.Skip();
+      var suffix = bytes.AsSpan(cursor.Position, length - cursor.Position);
+      for (var i = 0; i < Table.Indexes.Count; ++i)
+        rowKeys[i + 1] = Codec.IndexKey(Table.Indexes[i], row, suffix, out _);
+      tx.DeleteRow(rowKeys);
+    }
+    finally
+    {
+      Array.Clear(rowKeys);
+    }
+    if (TableCodec.HasOutOfRow(value))
+      DeleteOutOfRow(tx, in key, value);
   }
 
   /// <summary>Deletes a row and its index entries. row holds its values by ordinal.</summary>

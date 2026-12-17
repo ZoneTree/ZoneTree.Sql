@@ -7,6 +7,50 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE); INSERT INTO t VALUES(1,10),(2,20);";
 
   [Test]
+  public void ReusedPointDeleteMaintainsNullableAndCompositeIndexesAndOverflow()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k TEXT UNIQUE, n INTEGER, data TEXT);
+        CREATE INDEX ix ON t(n DESC,k);
+        INSERT INTO t VALUES (1,NULL,4,repeat('a',8192)),(2,NULL,4,'b'),(3,'key',5,'c');
+        ALTER TABLE t ADD COLUMN extra INTEGER DEFAULT 6;
+        """);
+    using var delete = Session.Prepare("DELETE FROM t WHERE id=?");
+    long Remove(long id)
+    {
+      delete.Bind(1, id);
+      return delete.Execute();
+    }
+
+    Assert.That(Remove(9), Is.Zero);
+    Exec("BEGIN; SAVEPOINT keep");
+    Assert.That(Remove(1), Is.EqualTo(1));
+    Assert.That(Query("SELECT id FROM t INDEXED BY ix WHERE n=4"), Is.EqualTo("2"));
+    Exec("ROLLBACK TO keep; RELEASE keep; COMMIT");
+    Assert.That(Query("SELECT length(data) FROM t WHERE id=1"), Is.EqualTo("8192"));
+    Assert.That(Remove(1), Is.EqualTo(1));
+    Assert.That(Remove(1), Is.Zero);
+    Assert.That(Remove(3), Is.EqualTo(1));
+    Assert.That(Query("SELECT id FROM t WHERE k='key'"), Is.Empty);
+    Assert.That(Query("SELECT id FROM t INDEXED BY ix WHERE n=4"), Is.EqualTo("2"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
+  public void PointDeleteUsesTheStoredCompositeKeySuffix()
+  {
+    Exec("""
+        CREATE TABLE t(k TEXT COLLATE NOCASE, n INTEGER, v TEXT UNIQUE,
+          PRIMARY KEY(k,n)) WITHOUT ROWID;
+        CREATE INDEX ix ON t(n DESC);
+        INSERT INTO t VALUES('A long composite key',-99,'mail'),('B',-99,'other');
+        """);
+    Assert.That(Exec("DELETE FROM t WHERE k=? AND n=?", "A LONG COMPOSITE KEY", -99), Is.EqualTo(1));
+    Assert.That(Query("SELECT k FROM t INDEXED BY ix WHERE n=-99"), Is.EqualTo("B"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void IntegerPointUpdatesPreserveOverflowAndMaintainBothIndexOrders()
   {
     Exec("""

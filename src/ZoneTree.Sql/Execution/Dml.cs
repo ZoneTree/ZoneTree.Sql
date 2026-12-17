@@ -1330,6 +1330,29 @@ internal sealed class DmlExecutor
     var dropping = context.DroppingTableId == table.ObjectId;
     var before = dropping ? [] : Triggers(context, table, TriggerTime.Before, TriggerEvent.Delete);
     var after = dropping ? [] : Triggers(context, table, TriggerTime.After, TriggerEvent.Delete);
+    if (plan.Source is PointGetOp { PrimaryWriteTarget: true } point && plan.Returning == null &&
+        !dropping && context.Memory == null && !context.Profiling && before.Length == 0 && after.Length == 0 &&
+        w.HasSimpleIndexes && Keys(context, table)?.Referencing(table).Count is not > 0)
+    {
+      // One exact key, with no callbacks that could change the target.
+      // There is no iterator to protect from the deletion.
+      point.Open(context);
+      try
+      {
+        var stored = point.ReadPrimaryTarget(context, out var key);
+        if (stored != null)
+        {
+          w.DeletePoint(tx, in key, stored, oldRow);
+          ++result.Changes;
+        }
+      }
+      finally
+      {
+        point.Close();
+        Array.Clear(oldRow);
+      }
+      return result;
+    }
     var targets = new List<(StoreKey Key, byte[] Value, SqlValue[] Old)>();
     plan.Source.Open(context);
     try

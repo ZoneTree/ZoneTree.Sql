@@ -154,19 +154,25 @@ internal sealed class TableCodec
   /// </summary>
   public void IndexEntry(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix, out StoreKey key, out byte[] value)
   {
-    var b = entryKeys;
-    var hasNull = WriteIndexColumns(index, row);
-    if (index.Unique && !hasNull)
+    key = IndexKey(index, row, rowKeySuffix, out var unique);
+    if (unique)
     {
-      key = b.ToKey();
       value = new byte[1 + rowKeySuffix.Length];
       value[0] = 1;
       rowKeySuffix.CopyTo(value.AsSpan(1));
       return;
     }
-    b.AppendRaw(rowKeySuffix);
-    key = b.ToKey();
     value = PlainIndexValue;
+  }
+
+  public StoreKey IndexKey(IndexDef index, ReadOnlySpan<SqlValue> row, ReadOnlySpan<byte> rowKeySuffix,
+      out bool unique)
+  {
+    var hasNull = WriteIndexColumns(index, row);
+    unique = index.Unique && !hasNull;
+    if (!unique)
+      entryKeys.AppendRaw(rowKeySuffix);
+    return entryKeys.ToKey();
   }
 
   /// <summary>True when a unique index entry exists for these values (no NULL), with its value.</summary>
