@@ -79,9 +79,10 @@ internal sealed class RowCache
 
   volatile bool bypass;
 
-  int sampledLookups;
-
-  int sampledHits;
+  // High 32 bits count hits, low 32 bits count lookups. A reader records
+  // both at once, so a reset cannot separate a hit from its lookup.
+  const long SampleHit = 1L << 32;
+  long samples;
 
   /// <summary>
   /// Decides how a read uses the cache: false skips it; sample tells whether the read
@@ -97,15 +98,13 @@ internal sealed class RowCache
   /// <summary>Records a sampled lookup.</summary>
   public void Record(bool hit)
   {
-    if (hit)
-      Interlocked.Increment(ref sampledHits);
-    if (Interlocked.Increment(ref sampledLookups) < SamplesPerDecision)
+    var counts = Interlocked.Add(ref samples, hit ? SampleHit + 1 : 1);
+    if ((uint)counts != SamplesPerDecision)
       return;
-    var lookups = Interlocked.Exchange(ref sampledLookups, 0);
-    var hits = Interlocked.Exchange(ref sampledHits, 0);
-    if (lookups < SamplesPerDecision)
-      return;
-    var rate = (double)hits / lookups;
+    // Only the reader crossing the threshold resets the counters. Include
+    // any further samples that arrived before the exchange.
+    counts = Interlocked.Exchange(ref samples, 0);
+    var rate = (double)(counts >> 32) / (uint)counts;
     if (rate < 0.10)
       bypass = true;
     else if (rate > 0.20)
@@ -145,9 +144,9 @@ internal sealed class RowCache
   static uint Tag(ulong hash) => (uint)hash | 1;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  public bool TryGet(in StoreKey key, long snapshot, out byte[] value)
+  public bool TryGet(in StoreKey key, long snapshot, out byte[] value, out ulong hash)
   {
-    var hash = Hash(in key);
+    hash = Hash(in key);
     ref var bucket = ref buckets[(int)(hash >> shift)];
     var tag = Tag(hash);
     // A tag can be stale against its entry while another thread replaces the way: the
@@ -179,10 +178,9 @@ internal sealed class RowCache
     return true;
   }
 
-  /// <summary>Offers a value read at a snapshot.</summary>
-  public void Add(in StoreKey key, byte[] value, long snapshot)
+  /// <summary>Offers a value read after a miss, using the hash from that lookup.</summary>
+  public void Add(in StoreKey key, byte[] value, long snapshot, ulong hash)
   {
-    var hash = Hash(in key);
     ref var bucket = ref buckets[(int)(hash >> shift)];
     if (snapshot < Volatile.Read(ref bucket.LastCommit) || snapshot < Volatile.Read(ref allLastCommit))
       return;

@@ -2,6 +2,25 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 
 public sealed class RowCacheTests : SqlTestBase
 {
+  [Test]
+  public void ConcurrentSamplesRespectBothCacheBypassThresholds()
+  {
+    var cache = new Storage.RowCache(128);
+    void Sample(int hits)
+    {
+      Parallel.For(0, 1024, i => cache.Record(i < hits));
+    }
+
+    Sample(103);
+    Assert.That(cache.IsBypassed, Is.False);
+    Sample(102);
+    Assert.That(cache.IsBypassed, Is.True);
+    Sample(204);
+    Assert.That(cache.IsBypassed, Is.True);
+    Sample(205);
+    Assert.That(cache.IsBypassed, Is.False);
+  }
+
   void CreateAndFill()
   {
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, k TEXT UNIQUE)");

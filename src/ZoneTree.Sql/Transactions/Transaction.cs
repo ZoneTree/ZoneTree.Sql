@@ -196,14 +196,14 @@ internal sealed class Transaction : IDisposable
   {
     if (!cache.ShouldUse(out var sample))
       return reader.TryGet(in key, out value);
-    var hit = cache.TryGet(in key, snapshot, out value);
+    var hit = cache.TryGet(in key, snapshot, out value, out var hash);
     if (sample)
       cache.Record(hit);
     if (hit)
       return true;
     if (!reader.TryGet(in key, out value))
       return false;
-    cache.Add(in key, value, snapshot);
+    cache.Add(in key, value, snapshot, hash);
     return true;
   }
 
