@@ -212,8 +212,7 @@ internal sealed class Transaction : IDisposable
   }
 
   /// <summary>
-  /// Reads a key past the row cache: out-of-row chunks, which would push hot rows out of it and
-  /// are read once per value.
+  /// Reads past the row cache for out-of-row chunks and integrity checks.
   /// </summary>
   public bool TryGetUncached(in StoreKey key, out byte[] value)
   {
@@ -404,14 +403,20 @@ internal sealed class Transaction : IDisposable
   }
 
   /// <summary>Deletes a row and its indexes in one autocommit write.</summary>
-  public void DeleteRow(ReadOnlySpan<StoreKey> keys)
+  public void DeleteRow(ReadOnlySpan<StoreKey> keys, uint uniqueIndexes)
   {
     EnsureWritable();
     System.Diagnostics.Debug.Assert(!RecordUndo && !HasWrites && behind == null);
     HasWrites = true;
     ++WriteVersion;
-    foreach (ref readonly var key in keys)
-      Track(in key);
+    // Only the row and unique indexes support cached point reads.
+    Track(in keys[0]);
+    while (uniqueIndexes != 0)
+    {
+      var index = System.Numerics.BitOperations.TrailingZeroCount(uniqueIndexes);
+      Track(in keys[index + 1]);
+      uniqueIndexes &= uniqueIndexes - 1;
+    }
     writer.DeleteMany(keys);
     if (writer.HasConflict)
       FailWithConflict();
@@ -451,7 +456,7 @@ internal sealed class Transaction : IDisposable
 
   /// <summary>
   /// Writes a key. before is the value this write replaces, or null if the key was absent.
-  /// trackCache false leaves the row cache alone: for out-of-row chunks, which it never holds.
+  /// Skip cache tracking for keys that cannot have a cached value, such as chunks and nonunique entries.
   /// </summary>
   public void Put(in StoreKey key, byte[] value, byte[] before, bool trackCache = true)
   {

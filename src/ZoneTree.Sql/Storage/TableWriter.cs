@@ -195,6 +195,7 @@ internal sealed class TableWriter
   public bool HasSimpleIndexes { get; }
 
   readonly bool groupIndexes;
+  readonly uint uniqueIndexes;
   StoreKey[] rowKeys;
   byte[][] rowValues;
 
@@ -219,7 +220,11 @@ internal sealed class TableWriter
         VirtualColumns.RequireCurrentIndex(index, database.Catalog);
       replacesKeys |= index.UniqueAction == ConflictAction.Replace;
     }
-    groupIndexes = HasSimpleIndexes && table.Indexes.Count is >= 2 and <= 32;
+    groupIndexes = HasSimpleIndexes && table.Indexes.Count is >= 1 and <= 32;
+    if (groupIndexes)
+      for (var i = 0; i < table.Indexes.Count; ++i)
+        if (table.Indexes[i].Unique)
+          uniqueIndexes |= 1u << i;
     preparedNumbers = table.Columns.Where(static c => c.Generated == null &&
         (DecimalScale.Of(c) >= 0 || c.IsPrimaryKey && c.Type is SqlType.Real or SqlType.Decimal)).ToArray();
     threshold = database.Options.OutOfRowThreshold;
@@ -737,7 +742,7 @@ internal sealed class TableWriter
       var suffix = bytes.AsSpan(cursor.Position, length - cursor.Position);
       for (var i = 0; i < Table.Indexes.Count; ++i)
         rowKeys[i + 1] = Codec.IndexKey(Table.Indexes[i], row, suffix, out _);
-      tx.DeleteRow(rowKeys);
+      tx.DeleteRow(rowKeys, uniqueIndexes);
     }
     finally
     {
@@ -937,8 +942,9 @@ internal sealed class TableWriter
     {
       Codec.IndexEntry(index, oldRow, suffix, out var previous, out var previousValue);
       Codec.IndexEntry(index, newRow, suffix, out var next, out var nextValue);
-      tx.Delete(in previous, previousValue);
-      tx.Put(in next, nextValue, null);
+      // These indexes are nonunique. Reads use an iterator, bypassing the row cache.
+      tx.Delete(in previous, previousValue, trackCache: false);
+      tx.Put(in next, nextValue, null, trackCache: false);
     }
     return true;
   }

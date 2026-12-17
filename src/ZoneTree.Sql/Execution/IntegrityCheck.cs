@@ -98,7 +98,9 @@ internal static class IntegrityCheck
               continue;
             ++expected[index];
             codec.IndexEntry(index, row, suffix, out var entryKey, out var entryValue);
-            if (!tx.TryGet(in entryKey, out var actual))
+            // Check storage directly. Nonunique entries are otherwise read
+            // by range scans and never participate in row-cache invalidation.
+            if (!tx.TryGetUncached(in entryKey, out var actual))
               problems.Add($"row {key} missing from index {index.Name}");
             else if (!actual.AsSpan().SequenceEqual(entryValue))
               problems.Add($"index {index.Name} entry {entryKey} has a wrong value");

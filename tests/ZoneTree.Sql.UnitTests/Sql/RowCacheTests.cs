@@ -201,6 +201,33 @@ public sealed class RowCacheTests : SqlTestBase
     Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
   }
 
+  [TestCase(0)]
+  [TestCase(1)]
+  [TestCase(31)]
+  public void PointDeletesInvalidateUniqueKeysAmongNonuniqueIndexes(int otherIndexes)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code INTEGER, n INTEGER)");
+    for (var i = 0; i < otherIndexes; ++i)
+      Exec($"CREATE INDEX ix{i} ON t(n)");
+    Exec("CREATE UNIQUE INDEX ux ON t(code)");
+    Exec("INSERT INTO t VALUES(1,10,7)");
+    const string byCode = "SELECT id FROM t WHERE code=10";
+    for (var i = 0; i < 4; ++i)
+    {
+      Assert.That(Query(byCode), Is.EqualTo("1"));
+      Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    }
+    Exec("UPDATE t SET n=8 WHERE id=1");
+    Assert.That(Query("SELECT id FROM t WHERE n=7"), Is.Empty);
+    Assert.That(Query("SELECT id FROM t WHERE n=8"), Is.EqualTo("1"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+    Exec("DELETE FROM t WHERE id=1");
+    Exec("INSERT INTO t VALUES(2,10,9)");
+    Assert.That(Query(byCode), Is.EqualTo("2"));
+    Assert.That(Query("SELECT id FROM t WHERE n=8"), Is.Empty);
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [Test]
   public void WritesInvalidateCachedRows()
   {
