@@ -258,6 +258,33 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void SpilledOuterJoinKeepsItsMatchBitmapChargedUntilUnmatchedRowsFinish([Values] bool drain)
+  {
+    using var memory = new QueryMemory(4096, 100, Path.GetTempPath(), null);
+    var context = new ExecContext { Memory = memory };
+    var key = new VConstant(SqlValue.Integer(1), SqlType.Integer);
+    var reject = new VConstant(SqlValue.Boolean(false), SqlType.Boolean);
+    // A single key across several blocks forces a block join. Its bitmap
+    // tracks the left rows that matched any of the build blocks.
+    const int count = DataChunk.DefaultCapacity + 2;
+    var join = new HashJoinOp(new Input(1) { Batches = count }, new Input(1) { Batches = 40 },
+        [key], [key], [Collation.Binary], reject, JoinKind.Left);
+    join.Open(context);
+    var rows = join.Next(context);
+    Assert.That(rows.Count, Is.EqualTo(DataChunk.DefaultCapacity));
+    Assert.That(rows.Columns[1].IsNull(0), Is.True);
+    Assert.That(memory.Used, Is.EqualTo(count));
+    if (drain)
+    {
+      Assert.That(join.Next(context).Count, Is.EqualTo(2));
+      Assert.That(join.Next(context), Is.Null);
+      Assert.That(memory.Used, Is.Zero);
+    }
+    join.Close();
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [Test]
   public void ReloadedHashPartitionChargesTheKeyColumnAndItsDictionaryCopy()
   {
     using var memory = new QueryMemory(4096, 1024, Path.GetTempPath(), null);

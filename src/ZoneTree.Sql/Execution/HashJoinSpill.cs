@@ -821,6 +821,13 @@ internal sealed partial class HashJoinOp
           if (chunk != null)
             return chunk;
           unmatched = null;
+          // A block join still needs its probe bitmap while emitting
+          // unmatched left rows, even after the last build table is gone.
+          if (blockWork == null && bitmapReserved != 0)
+          {
+            memory.Release(bitmapReserved);
+            bitmapReserved = 0;
+          }
         }
         if (blockWork != null)
         {
@@ -834,8 +841,6 @@ internal sealed partial class HashJoinOp
           {
             unmatched = new UnmatchedRows(op, Blocks(w.Probes, w.Probe), bitmap, true);
             bitmap = null;
-            memory.Release(bitmapReserved);
-            bitmapReserved = 0;
           }
           continue;
         }
