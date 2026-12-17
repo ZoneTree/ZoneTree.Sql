@@ -790,6 +790,7 @@ sealed class GroupConcatState : AggregateState
         continue;
       var g = groups[i];
       var list = values[g];
+      var before = list?.Count ?? 0;
       if (list == null)
         values[g] = list = [];
       else
@@ -801,7 +802,7 @@ sealed class GroupConcatState : AggregateState
       }
       var value = v.Bytes[v.IsConstant ? 0 : i];
       list.AddRange(value.Span);
-      held += value.Length + 1;
+      held += list.Count - before;
     }
   }
 

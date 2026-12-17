@@ -8,6 +8,21 @@ public sealed class QuerySemanticsTests : SqlTestBase
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER); INSERT INTO t VALUES (1,10),(2,10),(3,20)";
   const string JoinTables = "CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER); INSERT INTO l VALUES (1); INSERT INTO r VALUES (2)";
 
+  [TestCase("group_concat")]
+  [TestCase("string_agg")]
+  public void ConcatenationChargesOnlySeparatorsItAppends(string function)
+  {
+    Session.QueryMemoryLimit = 1024;
+    var error = Assert.Throws<ZoneTreeSqlException>(() =>
+        Query($"SELECT length({function}('x',repeat('s',600))) FROM generate_series(1,3)"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query($"""
+        SELECT length({function}('x',CASE WHEN value=1 THEN repeat('s',2000) ELSE '' END))
+        FROM generate_series(1,800)
+        """), Is.EqualTo("800"));
+    Assert.That(Query($"SELECT length({function}('x',NULL)) FROM generate_series(1,800)"), Is.EqualTo("800"));
+  }
+
   [TestCase("value%3", "2", "1")]
   [TestCase("NULL", "2", "NULL")]
   [TestCase("CASE WHEN value=4096 THEN NULL ELSE 1 END", "2", "NULL")]
