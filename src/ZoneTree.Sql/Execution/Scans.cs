@@ -979,7 +979,9 @@ internal sealed class IndexScanOp : Operator
 
   readonly bool reverse;
 
-  readonly bool[] needed;
+  bool[] needed;
+
+  (int Ordinal, int Slot)[] inlineColumns;
 
   readonly bool covering;
 
@@ -1008,8 +1010,6 @@ internal sealed class IndexScanOp : Operator
 
   readonly KeyBuilder builder = new();
 
-  readonly bool anyStoredNeeded;
-
   readonly OutOfRowReferences references;
 
   bool[] activeReferences;
@@ -1034,12 +1034,35 @@ internal sealed class IndexScanOp : Operator
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
     Types = [.. types];
-    anyStoredNeeded = true;
   }
 
   public IndexDef Index => index;
 
   public override bool[] Needed => needed;
+
+  public void SetColumns(bool[] projected)
+  {
+    if (emitRowRefs)
+      return;
+    needed = projected;
+    if (covering || !table.IsRowidTable)
+      return;
+    // Bind plain projected fields to their stored positions once. A
+    // rowid (including an INTEGER PRIMARY KEY alias) is in the key.
+    var columns = new (int, int)[projected.Count(p => p)];
+    var count = 0;
+    for (var i = 0; i < projected.Length; ++i)
+    {
+      if (!projected[i])
+        continue;
+      var rowid = i == table.Columns.Length || i == table.RowidColumn;
+      var slot = rowid ? -1 : table.LayoutPositionOfOrdinal[i];
+      if (!rowid && slot < 0)
+        return;
+      columns[count++] = (i, slot);
+    }
+    inlineColumns = columns;
+  }
 
   protected override void OpenCore(ExecContext context)
   {
@@ -1114,7 +1137,21 @@ internal sealed class IndexScanOp : Operator
         var rowKey = codec.RowKeyFromIndexEntry(index, in key, entryValue, builder);
         if (!tx.TryGet(in rowKey, out var rowValue, probe))
           continue;
-        codec.DecodeInto(in rowKey, rowValue, output, n, needed, anyStoredNeeded, tx, activeReferences);
+        if (inlineColumns != null && !TableCodec.HasOutOfRow(rowValue) &&
+            RowLayout.ReadVersion(rowValue, out var header) == table.Layout.Version)
+        {
+          var row = new RowReader(rowValue, table.Layout, header);
+          foreach (var (ordinal, slot) in inlineColumns)
+          {
+            var vector = output.Columns[ordinal];
+            if (slot < 0)
+              vector.I64[n] = codec.LeadingInteger(in rowKey);
+            else
+              TableCodec.ReadInline(in row, slot, vector, n);
+          }
+        }
+        else
+          codec.DecodeInto(in rowKey, rowValue, output, n, needed, true, tx, activeReferences);
         if (emitRowRefs)
         {
           output.RowKeys[n] = rowKey;

@@ -9,6 +9,50 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 public sealed class KeyPrefixTests : SqlTestBase
 {
   [Test]
+  public void RangeProjectionRebindsWithNullsOverflowAndDifferentLayouts()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, category TEXT, flag INTEGER, note TEXT, amount DECIMAL(8,2));
+        CREATE INDEX ix ON t(category,flag);
+        INSERT INTO t VALUES(-1,'a',1,'old',2.50);
+        ALTER TABLE t ADD COLUMN extra INTEGER DEFAULT 8;
+        INSERT INTO t VALUES(2,'a',1,NULL,NULL,NULL),(3,'a',1,'new',4.50,9),
+            (4,'b',2,repeat('z',8192),8,3),(5,'b',2,'last',1.25,4);
+        """);
+    const string sql = """
+        SELECT id, note, rowid, extra, amount, id FROM t INDEXED BY ix
+        WHERE category=? AND flag=? ORDER BY id LIMIT ?
+        """;
+    using var q = Session.Prepare(sql);
+    for (var i = 0; i < 3; ++i)
+    {
+      q.Bind(1, i == 1 ? "b" : "a");
+      q.Bind(2, i == 1 ? 2 : 1);
+      q.Bind(3, i == 0 ? 1 : 10);
+      var ids = new List<long>();
+      while (q.Step())
+      {
+        var id = q.GetInt64(0);
+        ids.Add(id);
+        Assert.That(q.GetInt64(2), Is.EqualTo(id));
+        Assert.That(q.GetInt64(5), Is.EqualTo(id));
+        if (id == 2)
+        {
+          for (var c = 1; c < 5; ++c)
+            if (c != 2)
+              Assert.That(q.GetValue(c).IsNull, Is.True);
+          continue;
+        }
+        Assert.That(q.GetInt64(3), Is.EqualTo(id switch { -1 => 8, 3 => 9, 4 => 3, _ => 4 }));
+        Assert.That(q.GetString(1), Is.EqualTo(id switch { -1 => "old", 3 => "new", 4 => new string('z', 8192), _ => "last" }));
+        Assert.That(q.GetValue(4).DecimalValue, Is.EqualTo(id switch { -1 => 2.50m, 3 => 4.50m, 4 => 8m, _ => 1.25m }));
+      }
+      Assert.That(ids, Is.EqualTo(i switch { 0 => new[] { -1L }, 1 => new[] { 4L, 5L }, _ => new[] { -1L, 2L, 3L } }));
+      q.Reset();
+    }
+  }
+
+  [Test]
   public void InlineIntegerSeeksMatchTheStoredEncoding()
   {
     var builder = new KeyBuilder();

@@ -327,14 +327,17 @@ internal sealed class ProjectOp : Operator
     output = new DataChunk(new Vector[expressions.Length], 0);
     if (input is PointGetOp point)
       pointProjection = point.BindProjection(expressions, output.Columns);
-    // The scan reads its predicates directly from storage. For a plain projection
-    // it need only decode the returned columns. This operator just aliases them.
-    if (input is TableScanOp { Comparisons: not null } scan && expressions.All(e => e is VColumn))
+    // A scan immediately below a plain projection has already applied
+    // its seek bounds and any storage predicates. Skip their columns.
+    if (input is TableScanOp or IndexScanOp && expressions.All(e => e is VColumn))
     {
-      var projected = new bool[scan.Types.Length];
+      var projected = new bool[input.Types.Length];
       foreach (VColumn column in expressions)
         projected[column.Index] = true;
-      scan.SetColumns(projected);
+      if (input is TableScanOp scan)
+        scan.SetColumns(projected);
+      else
+        ((IndexScanOp)input).SetColumns(projected);
     }
   }
 
