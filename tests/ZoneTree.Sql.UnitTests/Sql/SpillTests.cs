@@ -249,7 +249,9 @@ public sealed class SpillTests
   [
     "SELECT id, (SELECT count(*) FROM (SELECT DISTINCT t2.g, t2.s FROM t t2 WHERE t2.v > t.v)) FROM t WHERE id % 250 = 0",
     "SELECT id, (SELECT group_concat(g) FROM (SELECT g FROM t t2 WHERE t2.v < t.v ORDER BY big LIMIT 150000)) FROM t WHERE id % 400 = 0",
-    "SELECT id FROM t WHERE v IN (SELECT u.x FROM u JOIN t t3 ON t3.g = u.k WHERE t3.id % 50 = t.id % 50) AND id % 100 = 0",
+    // Keep enough build rows for the join itself to spill. A correlated
+    // IN no longer holds the preceding outer row's keys during the build.
+    "SELECT id FROM t WHERE v IN (SELECT u.x FROM u JOIN t t3 ON t3.g = u.k WHERE t3.id % 11 = t.id % 11) AND id % 100 = 0",
   ], sort: false);
 
   [Test]

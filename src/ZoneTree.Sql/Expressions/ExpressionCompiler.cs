@@ -327,7 +327,7 @@ internal sealed class VSubquery : VExpr
   List<SqlValue> seekValues;
   byte[] scratch;
 
-  /// <summary>What the IN set reserved from a memory limit; a correlated run gives it back first.</summary>
+  /// <summary>What the uncorrelated IN set reserved from a memory limit.</summary>
   MemoryHold held;
 
   readonly Storage.KeyBuilder builder;
@@ -337,7 +337,7 @@ internal sealed class VSubquery : VExpr
     this.subquery = subquery;
     this.planner = planner;
     this.operand = operand;
-    if (subquery.Kind == SubqueryKind.In)
+    if (subquery.Kind == SubqueryKind.In && !subquery.Correlated)
     {
       setType = subquery.Plan.Columns[0].Type;
       builder = new();
@@ -432,6 +432,11 @@ internal sealed class VSubquery : VExpr
         context.PushOuter(input, i);
         try
         {
+          if (subquery.Kind == SubqueryKind.In)
+          {
+            o.Set(i, Probe(context, operandVector.Get(i)));
+            continue;
+          }
           Run(context);
         }
         finally
@@ -478,6 +483,45 @@ internal sealed class VSubquery : VExpr
       }
     }
     return o;
+  }
+
+  // A correlated IN has just one probe per run. Compare as the input
+  // arrives so no set or reservation survives into the next outer row.
+  SqlValue Probe(ExecContext context, in SqlValue probe)
+  {
+    SqlDepth.EnsureStack();
+    var op = Plan;
+    op.Open(context);
+    try
+    {
+      var unknown = false;
+      var found = false;
+      DataChunk chunk;
+      while ((chunk = op.Next(context)) != null)
+      {
+        // Finish evaluating the subquery even after a match, as for a cached set.
+        if (found)
+          continue;
+        var values = chunk.Columns[0];
+        for (var r = 0; r < chunk.Count; ++r)
+        {
+          // NeverMatches has a placeholder NULL operand. Only an actual
+          // NULL in the results makes that comparison unknown.
+          if (values.IsNull(r) || probe.IsNull && !subquery.NeverMatches)
+            unknown = true;
+          else if (!subquery.NeverMatches && Comparison.Compare(probe, values.Get(r), subquery.Collation) == 0)
+          {
+            found = true;
+            break;
+          }
+        }
+      }
+      return !found && unknown ? SqlValue.NullOf(SqlType.Boolean) : SqlValue.Boolean(found != subquery.Not);
+    }
+    finally
+    {
+      op.Close();
+    }
   }
 
   void Encode(in SqlValue value)

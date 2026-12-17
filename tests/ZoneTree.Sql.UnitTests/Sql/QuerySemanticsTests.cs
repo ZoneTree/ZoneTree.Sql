@@ -21,6 +21,41 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void CorrelatedInSubqueriesReleaseThePreviousProbesKeys()
+  {
+    Session.QueryMemoryLimit = 800;
+    Assert.That(Query("""
+        SELECT g.value IN (SELECT value FROM generate_series(g.value,10)),
+               g.value NOT IN (SELECT value FROM generate_series(g.value+1,10))
+        FROM generate_series(1,3) AS g
+        """), Is.EqualTo("1|1\n1|1\n1|1"));
+  }
+
+  [Test]
+  public void CorrelatedInCanCompareOneProbeAgainstAnEntireStream()
+  {
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("""
+        SELECT g.value IN (SELECT value FROM generate_series(1,g.value)),
+               g.value NOT IN (SELECT value FROM generate_series(1,g.value-1)),
+               g.value NOT IN (SELECT value FROM generate_series(1,g.value-1) UNION ALL SELECT NULL)
+        FROM generate_series(4999,5001) AS g
+        """), Is.EqualTo("1|1|NULL\n1|1|NULL\n1|1|NULL"));
+  }
+
+  [Test]
+  public void CorrelatedMembershipDistinguishesEmptyMissingNullAndMatchingRows()
+  {
+    Exec("CREATE TABLE probe(n INTEGER, s TEXT); INSERT INTO probe VALUES(0,NULL),(1,NULL),(2,'X'),(3,'X'),(4,'z')");
+    Assert.That(Query("""
+        SELECT s COLLATE NOCASE IN (SELECT CASE WHEN value=1 THEN NULL ELSE 'x' END FROM generate_series(1,p.n)),
+               s NOT IN (SELECT 'x' FROM generate_series(1,p.n)),
+               'bad' IN (SELECT CASE WHEN value=2 THEN NULL ELSE value END FROM generate_series(1,p.n))
+        FROM probe p ORDER BY n
+        """), Is.EqualTo("0|1|0\nNULL|NULL|0\n1|1|NULL\n1|1|NULL\nNULL|1|NULL"));
+  }
+
+  [Test]
   public void InSubqueriesStillChargeDistinctKeysAndTheirBytes()
   {
     Session.QueryMemoryLimit = 1024;
