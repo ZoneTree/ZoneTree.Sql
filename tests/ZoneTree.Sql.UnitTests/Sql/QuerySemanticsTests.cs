@@ -258,6 +258,27 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void LimitZeroDoesNotOpenBlockingInputsOrReadTheOffset()
+  {
+    Exec(Seed);
+    Assert.That(Query("SELECT id FROM t LIMIT 0 OFFSET NULL"), Is.Empty);
+    Assert.That(Query("SELECT sum(abs(-9223372036854775808)) FROM t LIMIT 0"), Is.Empty);
+    Assert.That(Query("SELECT count(*) OVER (ORDER BY id ROWS -1 PRECEDING) FROM t LIMIT 0"), Is.Empty);
+    Assert.That(Query("SELECT id FROM t UNION ALL SELECT id FROM t LIMIT 0 OFFSET abs(-9223372036854775808)"), Is.Empty);
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t LIMIT 1 OFFSET NULL"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT id FROM t LIMIT NULL"));
+  }
+
+  [Test]
+  public void RecursiveLimitZeroDoesNotReadTheOffset()
+  {
+    Assert.That(Query("""
+        WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c LIMIT 0 OFFSET NULL)
+        SELECT count(*) FROM c
+        """), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void LimitEvaluatesOnlyTheRequestedProjectionAfterFiltering()
   {
     Assert.That(Query("""

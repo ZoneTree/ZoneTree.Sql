@@ -442,6 +442,8 @@ internal sealed class LimitOp : Operator
 {
   readonly Operator input;
 
+  bool inputOpen;
+
   readonly VExpr limit;
 
   readonly VExpr offset;
@@ -477,14 +479,24 @@ internal sealed class LimitOp : Operator
     return v.Int64;
   }
 
+  internal static (long Take, long Skip) Bounds(VExpr limit, VExpr offset, ExecContext context)
+  {
+    var take = Evaluate(limit, context, long.MaxValue);
+    // LIMIT 0 ends the query before even the OFFSET expression runs.
+    if (take == 0)
+      return (0, 0);
+    return (take < 0 ? long.MaxValue : take, Math.Max(0, Evaluate(offset, context, 0)));
+  }
+
   protected override void OpenCore(ExecContext context)
   {
-    remaining = Evaluate(limit, context, long.MaxValue);
-    if (remaining < 0)
-      remaining = long.MaxValue;
-    toSkip = Math.Max(0, Evaluate(offset, context, 0));
+    Close();
+    (remaining, toSkip) = Bounds(limit, offset, context);
+    if (remaining == 0)
+      return;
     if (remaining != long.MaxValue)
       input.SetLimitHint(End(remaining, toSkip));
+    inputOpen = true;
     input.Open(context);
     if (toSkip > 0 && input is ValuesOp values)
     {
@@ -493,7 +505,13 @@ internal sealed class LimitOp : Operator
     }
   }
 
-  public override void Close() => input.Close();
+  public override void Close()
+  {
+    if (!inputOpen)
+      return;
+    inputOpen = false;
+    input.Close();
+  }
 
   protected override DataChunk NextCore(ExecContext context)
   {
@@ -2602,10 +2620,7 @@ internal sealed class RecursiveCteOp : Operator
     if (previous != null || step != null)
       Close();
     remainingHint = limitHint;
-    remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
-    if (remaining < 0)
-      remaining = long.MaxValue;
-    toSkip = Math.Max(0, LimitOp.Evaluate(offset, context, 0));
+    (remaining, toSkip) = LimitOp.Bounds(limit, offset, context);
     if (remaining > 0 && cte.RecursiveCollations != null)
       seen ??= new GroupTable(Types, cte.RecursiveCollations);
     position = 0;

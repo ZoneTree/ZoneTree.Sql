@@ -292,6 +292,19 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void ZeroLimitNeitherOpensNorClosesItsInput()
+  {
+    var input = new Input(1);
+    var context = new ExecContext();
+    var limit = new LimitOp(input, new VConstant(SqlValue.Integer(0), SqlType.Integer), null);
+    limit.Open(context);
+    Assert.That(limit.Next(context), Is.Null);
+    limit.Close();
+    Assert.That(input.Opened, Is.Zero);
+    Assert.That(input.Closed, Is.Zero);
+  }
+
+  [Test]
   public void RecursiveLimitZeroLeavesTheAnchorUnopened()
   {
     var context = new ExecContext();
