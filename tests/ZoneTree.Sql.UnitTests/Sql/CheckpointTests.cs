@@ -181,6 +181,49 @@ public sealed class CheckpointTests
   }
 
   [Test]
+  public void IndexRangesAfterSmallCommitsReadEachRowsVisibleVersion()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var reader = db.OpenSession();
+    using var writer = db.OpenSession();
+    writer.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, grp INTEGER, payload INTEGER);
+        CREATE INDEX ix ON t(grp);
+        INSERT INTO t SELECT value, value%3, value*7 FROM generate_series(1,3000);
+        """);
+    db.Checkpoint();
+    writer.Execute("UPDATE t SET payload=-10 WHERE id=10");
+    Assert.That(db.Store.RowCache.Commits.Settled, Is.Not.Null);
+    reader.Execute("BEGIN READ ONLY");
+    const string sql = "SELECT id,payload FROM t INDEXED BY ix WHERE grp=1 AND id BETWEEN 7 AND 22 ORDER BY id";
+    static List<(long, long)> Rows(ZoneTreeSqlSession session)
+    {
+      using var q = session.Prepare(sql);
+      var rows = new List<(long, long)>();
+      while (q.Step())
+        rows.Add((q.GetInt64(0), q.GetInt64(1)));
+      return rows;
+    }
+    (long, long)[] original = [(7, 49), (10, -10), (13, 91), (16, 112), (19, 133), (22, 154)];
+    Assert.That(Rows(reader), Is.EqualTo(original));
+    writer.Execute("""
+        UPDATE t SET payload=-7 WHERE id=7;
+        DELETE FROM t WHERE id IN (13,16);
+        INSERT INTO t VALUES(16,1,1600);
+        UPDATE t SET grp=1 WHERE id=17;
+        UPDATE t SET grp=2 WHERE id=19;
+        """);
+    Assert.That(db.Store.RowCache.Commits.Settled, Is.Not.Null);
+    (long, long)[] updated = [(7, -7), (10, -10), (16, 1600), (17, 119), (22, 154)];
+    Assert.That(Rows(writer), Is.EqualTo(updated));
+    Assert.That(Rows(reader), Is.EqualTo(original));
+    reader.Execute("COMMIT");
+    Assert.That(Rows(reader), Is.EqualTo(updated));
+    db.Checkpoint();
+    Assert.That(Rows(reader), Is.EqualTo(updated));
+  }
+
+  [Test]
   public void RowidPositionsAreOnlyHintsForTheCommittedWriter()
   {
     using var db = Open(TimeSpan.Zero);

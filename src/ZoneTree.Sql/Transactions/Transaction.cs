@@ -263,8 +263,17 @@ internal sealed class Transaction : IDisposable
 
   bool ReadAtSnapshot(in StoreKey key, RowidProbe probe, out byte[] value)
   {
-    if (probe == null || cache.LastBulkCommit is not { } commit || commit.Timestamp != snapshot)
+    if (probe == null || cache.LastBulkCommit is not { } commit)
       return reader.TryGet(in key, out value);
+    if (commit.Timestamp != snapshot)
+    {
+      // A newer snapshot may still use the checkpoint for this key.
+      // The write bitmap covers every change since that load, including
+      // commits in progress. A possible change requires a normal MVCC read.
+      if (cache.Commits.Settled is { } rows && rows.TryRead(tree, snapshot, probe, in key, out value))
+        return true;
+      return reader.TryGet(in key, out value);
+    }
     lock (iteratorGate)
     {
       if (!IsEnded)

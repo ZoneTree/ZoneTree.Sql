@@ -87,7 +87,7 @@ internal sealed class RowidProbe(TableCodec codec)
 }
 
 /// <summary>
-/// A point write can fetch its original row from a settled load. Remember
+/// A point read or write can fetch an unchanged row from a settled load. Remember
 /// later writes in a 128 KiB bitmap, including deletes and writes still
 /// committing. A collision or a replaced segment costs an ordinary lookup.
 /// The weak reference holds neither a lease nor the old segment alive.
