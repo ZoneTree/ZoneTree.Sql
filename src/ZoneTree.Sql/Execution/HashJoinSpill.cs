@@ -34,8 +34,7 @@ internal sealed partial class HashJoinOp
 
   QueryMemory buildMemory;
 
-  /// <summary>Whether the table built in this execution was given up to partitions, so it cannot be reused.</summary>
-  bool builtSpilled;
+  bool cachedBuild;
 
   SqlType[] BuildTypes => [.. right.Types, .. rightKeys.Select(k => k.Type)];
 
@@ -49,11 +48,18 @@ internal sealed partial class HashJoinOp
     unmatched = null;
   }
 
-  void ReleaseBuild()
+  internal void ReleaseBuild()
   {
-    buildMemory?.Release(buildReserved);
+    if (buildMemory == null)
+      return;
+    buildMemory.Release(buildReserved);
     buildMemory = null;
     buildReserved = 0;
+    cachedBuild = false;
+    build = null;
+    longHeads = null;
+    byteHeads = null;
+    next = [];
   }
 
   /// <summary>A hash of row's key that picks its partition, or false when the key holds a NULL and matches nothing.</summary>
@@ -171,7 +177,6 @@ internal sealed partial class HashJoinOp
   void OpenBudgeted(ExecContext context, QueryMemory memory)
   {
     budgeted = true;
-    ResetSpill();
     if (shared != null)
     {
       build = shared.Rows;
@@ -180,9 +185,8 @@ internal sealed partial class HashJoinOp
       next = shared.Next;
       ownsTable = false;
     }
-    else if (InvariantBuild && ownsTable && build != null && !builtSpilled && builtExecution == context.ExecutionId &&
-        ReferenceEquals(builtTransaction, context.Transaction) && builtVersion == (context.Transaction?.WriteVersion ?? 0) &&
-        build.Columns.Length == right.Types.Length + rightKeys.Length)
+    else if (cachedBuild && buildMemory == memory && builtExecution == context.ExecutionId &&
+        ReferenceEquals(builtTransaction, context.Transaction) && builtVersion == (context.Transaction?.WriteVersion ?? 0))
     {
       // The table built earlier in this execution is still valid.
     }
@@ -194,7 +198,6 @@ internal sealed partial class HashJoinOp
       longHeads = table.LongHeads;
       byteHeads = table.ByteHeads;
       ownsTable = true;
-      builtSpilled = false;
       long reserved = 0;
       var fits = BuildBudgeted(context, memory, table, true, ref reserved);
       next = table.Next;
@@ -205,19 +208,16 @@ internal sealed partial class HashJoinOp
       builtVersion = context.Transaction?.WriteVersion ?? 0;
       if (!fits)
       {
-        builtSpilled = true;
         grace = new GraceJoin(this, memory);
         grace.Partition(context, table);
-        build = null;
-        longHeads = [];
-        byteHeads = new(ByteKeyComparer.Instance);
-        next = [];
         ReleaseBuild();
         return;
       }
+      cachedBuild = InvariantBuild && context.CacheBuild(this);
     }
     var current = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
     rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+    leftOpen = true;
     left.Open(context);
     prober = new Prober(this, current, rightMatched, c => left.Next(c), -1, null);
   }
@@ -637,6 +637,7 @@ internal sealed partial class HashJoinOp
         nullLefts = new SpillPartitions(memory, op.ProbeTypes, 1);
         owned.Add(nullLefts);
       }
+      op.leftOpen = true;
       op.left.Open(context);
       var probeRow = new Vector[leftWidth + keyCount];
       while ((chunk = op.left.Next(context)) != null)

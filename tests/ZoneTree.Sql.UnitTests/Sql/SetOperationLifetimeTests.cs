@@ -186,6 +186,52 @@ public sealed class SetOperationLifetimeTests
     Assert.That(memory.Used, Is.Zero);
   }
 
+  static HashJoinOp HashJoin(Input left, Input right) => new(left, right,
+      [new VColumn(0) { Type = SqlType.Integer }], [new VColumn(0) { Type = SqlType.Integer }],
+      [Collation.Binary], null, JoinKind.Left);
+
+  [TestCase(0)]
+  [TestCase(100)]
+  public void HashJoinClosesEachInputOnceAndReleasesEvenAPartiallyReadPartition(int spillLimit)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var left = new Input(1) { Batches = 5 };
+    var right = new Input(1) { Batches = 5 };
+    var join = HashJoin(left, right);
+    foreach (var budget in new[] { memory, null, memory })
+    {
+      var context = new ExecContext { Memory = budget };
+      join.Open(context);
+      Assert.That(join.Next(context), Is.Not.Null);
+      if (budget != null)
+        Assert.That(memory.Used, Is.Positive);
+      join.Close();
+      join.Close();
+      Assert.That(memory.Used, Is.Zero);
+      Assert.That(left.Closed, Is.EqualTo(left.Opened));
+      Assert.That(right.Closed, Is.EqualTo(right.Opened));
+    }
+  }
+
+  [Test]
+  public void SharedHashBuildRemainsChargedUntilTheOwnerReturnsIt()
+  {
+    using var memory = new QueryMemory(4096, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var owner = HashJoin(new Input(1), new Input(1));
+    var table = owner.BuildTable(context);
+    var probe = HashJoin(new Input(1), new Input(2));
+    probe.Share(table);
+    probe.Open(context);
+    Assert.That(probe.Next(context).Columns[1].I64[0], Is.EqualTo(1));
+    probe.Close();
+    probe.Unshare();
+    Assert.That(memory.Used, Is.Positive);
+    long remaining = 0;
+    owner.ReturnTable(table, ref remaining);
+    Assert.That(memory.Used, Is.Zero);
+  }
+
   [Test]
   public void NestedLoopReleasesTheBuildAndClosesOnlyOpenedInputs()
   {

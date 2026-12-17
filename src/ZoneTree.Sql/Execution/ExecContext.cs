@@ -64,6 +64,44 @@ internal sealed class ExecContext
   /// </summary>
   public QueryMemory Memory { get; set; }
 
+  List<HashJoinOp> cachedBuilds;
+  int buildScopes;
+
+  /// <summary>Under a budget, keep invariant builds only across rows of the current correlated batch.</summary>
+  public readonly struct BuildScope : IDisposable
+  {
+    readonly ExecContext context;
+    readonly int start;
+
+    public BuildScope(ExecContext context)
+    {
+      this.context = context;
+      start = context.cachedBuilds?.Count ?? 0;
+      ++context.buildScopes;
+    }
+
+    public void Dispose()
+    {
+      if (context == null)
+        return;
+      --context.buildScopes;
+      var builds = context.cachedBuilds;
+      if (builds == null)
+        return;
+      for (var i = start; i < builds.Count; ++i)
+        builds[i].ReleaseBuild();
+      builds.RemoveRange(start, builds.Count - start);
+    }
+  }
+
+  public bool CacheBuild(HashJoinOp join)
+  {
+    if (buildScopes == 0)
+      return false;
+    (cachedBuilds ??= []).Add(join);
+    return true;
+  }
+
   /// <summary>
   /// In a parallel query's workers: the results of uncorrelated subqueries, computed once
   /// by the first worker that needs one and read by the others.

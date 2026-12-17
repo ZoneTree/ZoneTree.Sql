@@ -427,6 +427,8 @@ internal sealed class VSubquery : VExpr
       }
     }
     var count = operandVector != null && operandVector.IsConstant && !subquery.Correlated ? 1 : Math.Max(input.Count, 1);
+    using var builds = subquery.Correlated && context.Memory != null && count > 1
+        ? new ExecContext.BuildScope(context) : default;
     var o = count == 1 && (operandVector?.IsConstant ?? false) ? ConstantResult() : Result(count);
     for (var i = 0; i < count; ++i)
     {

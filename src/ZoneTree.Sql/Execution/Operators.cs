@@ -1732,6 +1732,8 @@ internal sealed partial class HashJoinOp : Operator
 
   bool unmatchedEmitted;
 
+  bool leftOpen;
+
   public HashJoinOp(Operator left, Operator right, VExpr[] leftKeys, VExpr[] rightKeys, Collation[] keyCollations, VExpr residual, Parsing.JoinKind kind,
       BuildProjection projection = null)
   {
@@ -1768,13 +1770,13 @@ internal sealed partial class HashJoinOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    Close();
     if (context.Memory is { } memory)
     {
       OpenBudgeted(context, memory);
       return;
     }
     budgeted = false;
-    ResetSpill();
     if (shared != null)
     {
       build = shared.Rows;
@@ -1809,6 +1811,7 @@ internal sealed partial class HashJoinOp : Operator
       builtVersion = context.Transaction?.WriteVersion ?? 0;
     }
     rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
+    leftOpen = true;
     left.Open(context);
     leftDone = false;
     unmatchedEmitted = false;
@@ -2055,7 +2058,21 @@ internal sealed partial class HashJoinOp : Operator
     Flush(ref current);
   }
 
-  public override void Close() => left.Close();
+  public override void Close()
+  {
+    if (leftOpen)
+    {
+      leftOpen = false;
+      left.Close();
+    }
+    rightMatched = null;
+    if (budgeted)
+    {
+      ResetSpill();
+      if (!cachedBuild)
+        ReleaseBuild();
+    }
+  }
 
   public override string Describe() => $"HASH JOIN {kind.ToString().ToUpperInvariant()} ({leftKeys.Length} keys)";
 }

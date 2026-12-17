@@ -978,6 +978,49 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void CorrelatedHashBuildIsReusedWithinTheBatchThenReleased()
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER);
+        INSERT INTO l SELECT value FROM generate_series(1,10);
+        INSERT INTO r SELECT value FROM generate_series(1,10)
+        """);
+    var calls = 0;
+    Database.CreateFunction("build_key", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    }, deterministic: true);
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("""
+        SELECT sum(n) FROM (
+          SELECT (SELECT count(*) FROM l JOIN r ON l.k+o.value=build_key(r.k)) AS n
+          FROM generate_series(1,3) o
+          UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,20) ORDER BY value DESC LIMIT 20))
+        """), Is.EqualTo("234"));
+    Assert.That(calls, Is.EqualTo(10));
+  }
+
+  [TestCase("LEFT JOIN")]
+  [TestCase("JOIN")]
+  public void ClosedHashJoinLeavesTheBudgetForTheNextUnionBranch(string join)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(k INTEGER); CREATE TABLE r(k INTEGER);
+        INSERT INTO l SELECT value FROM generate_series(1,10);
+        INSERT INTO r SELECT value FROM generate_series(1,10)
+        """);
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query($"""
+        SELECT sum(k) FROM (
+          SELECT l.k FROM l {join} r ON l.k=r.k
+          UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,20) ORDER BY value DESC LIMIT 20))
+        """), Is.EqualTo("265"));
+  }
+
+  [Test]
   public void ClosedNestedLoopLeavesTheBudgetForTheNextUnionBranch()
   {
     Exec("CREATE TABLE t(n INTEGER); INSERT INTO t SELECT value FROM generate_series(1,64)");
