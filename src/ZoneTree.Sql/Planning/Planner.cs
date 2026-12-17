@@ -170,6 +170,9 @@ internal sealed partial class Planner
 
   readonly Dictionary<LogicalScan, bool[]> needed = [];
 
+  // Cleared if the INSERT source's required-column walk reaches its target.
+  TableDef insertTarget;
+
   Dictionary<LogicalProject, bool[]> unusedOutputs;
 
   // Columns read above a left join, before adding the ON predicate's inputs.
@@ -286,6 +289,8 @@ internal sealed partial class Planner
     {
       case LogicalScan scan:
         {
+          if (scan.Table == insertTarget)
+            insertTarget = null;
           if (!needed.TryGetValue(scan, out var flags))
             needed[scan] = flags = new bool[scan.Columns.Count];
           foreach (var i in required)
@@ -2456,7 +2461,10 @@ internal sealed partial class Planner
 
   InsertPlan BuildInsert(BoundInsert i)
   {
+    insertTarget = i.Table;
     Require(i.Source, AllColumns(i.Source));
+    var readsTarget = insertTarget == null;
+    insertTarget = null;
     var required = WriteColumns(i.Table);
     var (checks, names) = CompileChecks(i.Table, required);
     var generated = CompileGenerated(i.Table, required: required);
@@ -2513,7 +2521,9 @@ internal sealed partial class Planner
       Table = i.Table,
       Targets = i.TargetOrdinals,
       Targeted = targeted,
-      ValuesRows = (source as ValuesOp)?.Rows,
+      // Self-reading VALUES must take the same snapshot as INSERT SELECT.
+      // A single row already evaluates every expression before its write.
+      ValuesRows = source is ValuesOp values && (!readsTarget || values.Rows.Length == 1) ? values.Rows : null,
       Source = source,
       Defaults = defaults,
       ReplaceDefaults = CompileReplaceDefaults(i.Table, i.Action, defaults),

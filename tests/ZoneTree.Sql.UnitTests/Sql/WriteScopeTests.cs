@@ -8,6 +8,40 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   const string Setup = "CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); INSERT INTO t VALUES(1,1),(2,2),(3,3); " +
       "CREATE TABLE u(k INTEGER,y INTEGER); INSERT INTO u VALUES(1,10),(2,20),(3,30); ";
 
+  [TestCase("t", "")]
+  [TestCase("v", "")]
+  [TestCase("src", "WITH src AS (SELECT x FROM t)")]
+  public void MultiRowValuesReadsTheOriginalTargetBeforeWriting(string source, string prefix)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(10); CREATE VIEW v AS SELECT x FROM t");
+    Assert.That(Exec($"""
+        {prefix} INSERT INTO t VALUES(9),((SELECT count(*) FROM {source})),
+          ((SELECT sum(x) FROM {source})),(last_insert_rowid())
+        """), Is.EqualTo(4));
+    Assert.That(Query("SELECT x FROM t ORDER BY rowid"), Is.EqualTo("10\n9\n1\n10\n1"));
+    Assert.That(Query("SELECT changes(),last_insert_rowid()"), Is.EqualTo("4|5"));
+  }
+
+  [Test]
+  public void AnUnrelatedReadKeepsTheRowByRowValuesSemantics()
+  {
+    Exec("CREATE TABLE t(x INTEGER); CREATE TABLE u(n INTEGER); INSERT INTO u VALUES(10)");
+    Exec("INSERT INTO t VALUES(9),((SELECT count(*) FROM u)),(last_insert_rowid())");
+    Assert.That(Query("SELECT x FROM t ORDER BY rowid"), Is.EqualTo("9\n1\n2"));
+  }
+
+  [Test]
+  public void BufferedValuesChargeTheSourceBeforeWritingTheFirstRow()
+  {
+    Exec("CREATE TABLE t(s TEXT); INSERT INTO t VALUES('start')");
+    Session.QueryMemoryLimit = 1024;
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(
+        "INSERT INTO t VALUES(repeat('a',1500)),((SELECT s FROM t LIMIT 1))"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT s FROM t"), Is.EqualTo("start"));
+    Assert.That(Exec("INSERT INTO t VALUES('a'),('b')"), Is.EqualTo(2));
+  }
+
   [Test]
   public void WithShadowsPhysicalTableInUpdateAndDelete()
   {
