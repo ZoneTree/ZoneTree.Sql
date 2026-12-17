@@ -16,8 +16,8 @@
 
   <!-- Released client and server for ztsql and the mapper tests without a ZoneTree.Sql.Server checkout. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.7" />
-    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.7" />
+    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.8" />
+    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.8" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->
