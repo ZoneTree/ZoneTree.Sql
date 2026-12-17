@@ -214,6 +214,34 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReplacementCannotHideAnErrorComputingTheCandidateRow(
+      [Values("VIRTUAL NOT NULL", "STORED")] string kind, [Values] bool update)
+  {
+    Exec($"""
+        CREATE TABLE t(x INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT 1,
+          y INTEGER AS (CASE WHEN x IS NULL THEN abs(-9223372036854775808) ELSE x END) {kind});
+        INSERT INTO t(x) VALUES(2)
+        """);
+    var sql = update ? "UPDATE t SET x=NULL" : "INSERT INTO t(x) VALUES(NULL)";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Message, Does.Contain("overflow"));
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("2|2"));
+  }
+
+  [TestCase("STORED")]
+  [TestCase("VIRTUAL")]
+  public void ReplacementRecomputesGeneratedValuesBeforeCheckingAndIndexingThem(string kind)
+  {
+    Exec($"""
+        CREATE TABLE t(x INTEGER NOT NULL DEFAULT 3, y INTEGER AS (x*2) {kind} NOT NULL CHECK(y>0));
+        CREATE INDEX ix ON t(y)
+        """);
+    Assert.That(Query("INSERT OR REPLACE INTO t(x) VALUES(NULL) RETURNING x,y"), Is.EqualTo("3|6"));
+    Exec("UPDATE t SET x=5");
+    Assert.That(Query("UPDATE OR REPLACE t SET x=NULL RETURNING x,y"), Is.EqualTo("3|6"));
+    Assert.That(Query("SELECT x FROM t INDEXED BY ix WHERE y=6"), Is.EqualTo("3"));
+  }
+
+  [Test]
   public void BeforeUpdateCanIgnoreANullBeforeItsReplacementDefaultRuns()
   {
     Exec("""

@@ -467,9 +467,12 @@ internal sealed class DmlExecutor
     }
   }
 
-  bool ValidateRow(SqlValue[] values, VExpr[] checks, string[] names, ConflictAction action, ExecContext context)
+  bool ValidateRow(SqlValue[] values, VExpr[] checks, string[] names, ConflictAction action, ExecContext context,
+      (int Ordinal, VExpr Value)[] defaults = null, (ColumnDef Column, VExpr Value)[] generated = null)
   {
-    if (!writer.CheckNotNull(values, action))
+    var valid = defaults == null ? writer.CheckNotNull(values, action)
+        : CheckWithReplaceDefaults(defaults, generated, values, action, context);
+    if (!valid)
       return false;
     if (checks.Length == 0)
       return true;
@@ -810,17 +813,16 @@ internal sealed class DmlExecutor
     }
   }
 
-  bool ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ConflictAction action,
-      ExecContext context, out bool changed)
+  bool CheckWithReplaceDefaults((int Ordinal, VExpr Value)[] defaults, (ColumnDef Column, VExpr Value)[] generated,
+      SqlValue[] values, ConflictAction action, ExecContext context)
   {
     // Both lists are in column order. An earlier IGNORE or error can
-    // stop the row before a later default runs. Leave generated values
-    // and defaults that produced NULL to the final validation pass.
-    changed = false;
+    // stop the row before a later default runs.
+    var changed = false;
     var next = 0;
     foreach (var column in writer.Table.NotNullColumns)
     {
-      if (column.Generated != null)
+      if (changed && column.Generated != null)
         break;
       var ordinal = column.Ordinal;
       if (!values[ordinal].IsNull)
@@ -832,7 +834,13 @@ internal sealed class DmlExecutor
       values[ordinal] = defaults[next++].Value.EvaluateRow(DataChunk.OneRow, 0, context);
       changed = true;
     }
-    return true;
+    if (!changed)
+      return true;
+    // Only substituted rows need a second computation. A replacement
+    // can itself be NULL, so check the final row without retrying defaults.
+    writer.PrepareValues(values);
+    ComputeGenerated(generated, values, context);
+    return writer.CheckNotNull(values, action);
   }
 
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
@@ -865,11 +873,9 @@ internal sealed class DmlExecutor
       if (!Fire(context, before, null, preview))
         return;
     }
-    if (plan.ReplaceDefaults != null && !ApplyReplaceDefaults(plan.ReplaceDefaults, values, action, context, out _))
-      return;
     var fresh = w.PrepareInsert(tx, values);
     ComputeGenerated(plan.Generated, values, context);
-    if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
+    if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context, plan.ReplaceDefaults, plan.Generated))
       return;
     if (plan.Upserts != null)
       for (var i = 0; i < plan.Upserts.Length; ++i)
@@ -1199,11 +1205,6 @@ internal sealed class DmlExecutor
     // NULL assignment before IGNORE or a trigger can bypass the writer.
     if (table.IsRowidTable && updated[table.RowidColumn >= 0 ? table.RowidColumn : writer.Codec.RowidSlot].IsNull)
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
-    // BEFORE UPDATE sees the proposed NULL and may skip the row. Without
-    // a trigger, compute generated columns only for the final values.
-    if (before.Length == 0 && plan.ReplaceDefaults != null &&
-        !ApplyReplaceDefaults(plan.ReplaceDefaults, updated, plan.Action, context, out _))
-      return;
     writer.PrepareValues(updated);
     ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
@@ -1216,20 +1217,10 @@ internal sealed class DmlExecutor
         return;
       if (changed)
         CopyUnassigned(plan, old, updated);
-      if (plan.ReplaceDefaults != null)
-      {
-        if (!ApplyReplaceDefaults(plan.ReplaceDefaults, updated, action, context, out var substituted))
-          return;
-        if (substituted)
-        {
-          writer.PrepareValues(updated);
-          changed = true;
-        }
-      }
       if (changed)
         ComputeUpdateValues(plan, updated, context);
     }
-    if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context))
+    if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context, plan.ReplaceDefaults, plan.Generated))
       return;
     var keys = Keys(context, table);
     if (keys != null && keys.Referencing(table).Count > 0 && (HasReferences(old) || HasReferences(updated)))
