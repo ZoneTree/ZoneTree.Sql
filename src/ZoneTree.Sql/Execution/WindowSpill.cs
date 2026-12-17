@@ -118,6 +118,9 @@ internal sealed partial class WindowOp
       spillReserved += bytes;
       return;
     }
+    // Without partition keys the rows must fit together even after a merge.
+    if (windows[0].Partition.Length == 0 && memory.Limit > 0 && spillReserved + bytes > memory.Limit)
+      throw memory.Exceeded();
     if (store.Count > 0)
     {
       WriteRun(context, memory);
@@ -127,6 +130,9 @@ internal sealed partial class WindowOp
         return;
       }
     }
+    // The chunk itself is over budget. Even if it is the entire input,
+    // send it through the merge so each partition is checked separately.
+    spill ??= new WindowSpill(new SpillWriter(memory, store.Types));
     memory.ForceReserve(bytes);
     spillReserved += bytes;
   }

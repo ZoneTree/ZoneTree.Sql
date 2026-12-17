@@ -235,6 +235,35 @@ public sealed class SpillTests
   ];
 
   [Test]
+  public void OneBatchWindowsCheckThePartitionLimitAndSpillSmallerPartitions()
+  {
+    using var db = Open(0);
+    using var s = db.OpenSession();
+    const string sql = "SELECT value,row_number() OVER (PARTITION BY value%16 ORDER BY value DESC) FROM generate_series(1,128)";
+    var expected = Rows(s, sql, sort: false);
+    s.QueryMemoryLimit = 1024;
+    var before = db.SpillFiles;
+    Assert.That(Rows(s, sql, sort: false), Is.EqualTo(expected));
+    Assert.That(db.SpillFiles, Is.GreaterThan(before));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [TestCase("")]
+  [TestCase("PARTITION BY value%1")]
+  public void OneBatchCannotBypassTheWindowPartitionLimit(string partition)
+  {
+    using var db = Open(0);
+    using var s = db.OpenSession();
+    s.QueryMemoryLimit = 1024;
+    var sql = $"SELECT row_number() OVER ({partition} ORDER BY value) FROM generate_series(1,128)";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Rows(s, sql, sort: false)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+    s.QueryMemoryLimit = 0;
+    Assert.That(Rows(s, sql, sort: false), Has.Count.EqualTo(128));
+  }
+
+  [Test]
   public void WindowsSpillAndMatchInMemory() => Compare(WindowQueries, sort: false);
 
   [Test]
