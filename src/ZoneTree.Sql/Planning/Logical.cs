@@ -265,6 +265,8 @@ internal sealed class CteDefinition
 
   public bool Recursive { get; set; }
 
+  public bool Materialized { get; set; }
+
   /// <summary>Duplicate keys for recursive UNION. UNION ALL needs no set.</summary>
   public Collation[] RecursiveCollations { get; set; }
 

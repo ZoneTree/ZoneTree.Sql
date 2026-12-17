@@ -2427,6 +2427,8 @@ internal sealed class RecursiveCteOp : Operator
   public static ColumnStore WorkingTable(ExecContext context, CteDefinition cte) =>
       context.WorkingTables.TryGetValue(cte, out var rows) ? rows : null;
 
+  public override IEnumerable<Operator> Children => [initial, recursive];
+
   protected override void OpenCore(ExecContext context)
   {
     if (produced != null)

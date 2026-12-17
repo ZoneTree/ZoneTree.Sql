@@ -670,7 +670,7 @@ internal sealed class Binder
   {
     var outer = scope.Outer;
     var previous = scope.Binding;
-    var definition = scope.Binding = new CteDefinition { Name = cte.Name };
+    var definition = scope.Binding = new CteDefinition { Name = cte.Name, Materialized = cte.Materialized == true };
     scope[cte.Name] = (cte, definition);
     // How deeply the CTE's binding nested, the CTEs it reads included: a query that reads it nests as deeply.
     var outerDeepest = deepest;
@@ -737,7 +737,7 @@ internal sealed class Binder
     definition.Plan = plan;
     // Expose the same slots as a derived table. Keep the reference until all
     // readers are known, so a shared definition still executes only once.
-    if (cte.Materialized != true && plan is LogicalProject project && ForwardedScan(project) is { } scan &&
+    if (!definition.Materialized && plan is LogicalProject project && ForwardedScan(project) is { } scan &&
         (project.Input is not LogicalFilter filter || !BoundExprs.Any(filter.Predicate, static e =>
             e is BoundOuterColumn or BoundSubquery or BoundFunction { Function.Deterministic: false } or
                 BoundFunction { Function.Registered: true })))

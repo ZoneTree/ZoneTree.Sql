@@ -1,3 +1,5 @@
+using ZoneTree.Sql.Types;
+
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <remarks>Runs on an in-memory database and on a single-file database.</remarks>
@@ -446,6 +448,75 @@ public sealed class BasicSqlTests : SqlTestBase
         Is.EqualTo("1|real\n1.5|real\n2|real\n2.5|real"));
     var e = Assert.Throws<ZoneTreeSqlException>(() => Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3 ORDER BY 1) SELECT x FROM c"));
     Assert.That(e.Message, Does.Contain("ORDER BY in the recursive CTE c is not supported"));
+  }
+
+  [Test]
+  public void OuterLimitStopsRecursionAfterFilteringAndSkippingRows()
+  {
+    foreach (var operation in new[] { "UNION", "UNION ALL" })
+      Assert.That(Query($"""
+          WITH RECURSIVE c(x) AS (
+            SELECT 1 {operation}
+            SELECT CASE WHEN x>=6 THEN abs(-9223372036854775808) ELSE x+1 END FROM c WHERE x<10
+          ) SELECT x FROM c WHERE x%2=0 LIMIT 2 OFFSET 1
+          """), Is.EqualTo("4\n6"));
+  }
+
+  [Test]
+  public void ARecursiveStreamKeepsOnlyTheWorkingStepsAndReopensCleanly()
+  {
+    Session.QueryMemoryLimit = 4096;
+    using var q = Session.Prepare("""
+        WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<2000)
+        SELECT x FROM c LIMIT ?1 OFFSET ?2
+        """);
+    q.Bind(1, 2);
+    q.Bind(2, 1000);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(1001));
+    q.Reset();
+    q.Bind(1, 0);
+    Assert.That(q.Step(), Is.False);
+    q.Reset();
+    q.Bind(1, 1);
+    q.Bind(2, 0);
+    Assert.That(q.Step(), Is.True);
+    Assert.That(q.GetInt64(0), Is.EqualTo(1));
+    Assert.That(q.Step(), Is.False);
+  }
+
+  [TestCase("SELECT DISTINCT x FROM c LIMIT 2")]
+  [TestCase("SELECT x FROM c UNION ALL SELECT 5 LIMIT 2")]
+  public void ASinglePassOverRecursiveRowsStopsBeforeTheNextStep(string consumer)
+  {
+    Assert.That(Query($"""
+        WITH RECURSIVE c(x) AS (
+          SELECT 1 UNION ALL SELECT CASE WHEN x=2 THEN abs(-9223372036854775808) ELSE x+1 END FROM c
+        ) {consumer}
+        """), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
+  public void ARecursiveConsumerStillHonorsMaterializationAndOrdering()
+  {
+    var calls = 0;
+    Database.CreateFunction("observe", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    });
+    const string body = "(SELECT observe(1) UNION ALL SELECT observe(x+1) FROM c WHERE x<4)";
+    Assert.That(Query($"WITH RECURSIVE c(x) AS MATERIALIZED {body} SELECT x FROM c LIMIT 1"), Is.EqualTo("1"));
+    Assert.That(calls, Is.EqualTo(4));
+    Assert.That(Query($"WITH RECURSIVE c(x) AS {body} SELECT x FROM c ORDER BY x DESC LIMIT 1"), Is.EqualTo("4"));
+    Assert.That(calls, Is.EqualTo(8));
+    Assert.That(Query($"WITH RECURSIVE c(x) AS {body} SELECT x,(SELECT max(x) FROM c) FROM c LIMIT 1"), Is.EqualTo("1|4"));
+    Assert.That(calls, Is.EqualTo(12));
+    Assert.That(Query($"""
+        WITH RECURSIVE c(x) AS {body}
+        SELECT (SELECT max(x) FROM c WHERE x<=g.value) FROM generate_series(1,3) AS g
+        """), Is.EqualTo("1\n2\n3"));
+    Assert.That(calls, Is.EqualTo(16));
   }
 
   [Test]
