@@ -52,6 +52,18 @@ public sealed class SchemaNameTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void StoredRelationsCannotBeHiddenByBuiltInNames()
+  {
+    Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(41)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t RENAME TO SQLite_Schema"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t RENAME TO sqlite_sequence"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE VIEW sqlite_master AS SELECT k FROM t"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("CREATE TEMP VIEW sqlite_temp_schema AS SELECT 1"));
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo("41"));
+    Assert.That(Query("SELECT name FROM sqlite_schema"), Is.EqualTo("t"));
+  }
+
+  [Test]
   public void StoredViewKeepsItsMainBindingsWithoutChangingOuterResolution()
   {
     Exec("CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(3); CREATE VIEW v AS SELECT * FROM t; " +

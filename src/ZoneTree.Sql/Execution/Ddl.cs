@@ -118,6 +118,12 @@ internal sealed class DdlExecutor
   bool NameTaken(string name) =>
       catalog.Tables.ContainsKey(name) || catalog.Views.ContainsKey(name) || catalog.Indexes.ContainsKey(name) || catalog.Triggers.ContainsKey(name);
 
+  static void RequireTableName(string name)
+  {
+    if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
+      throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
+  }
+
   string AutoIndexName(string table, ref int number)
   {
     string name;
@@ -194,8 +200,7 @@ internal sealed class DdlExecutor
         return;
       throw ZoneTreeSqlException.Error(catalog.Tables.ContainsKey(name) ? $"table {name} already exists" : $"there is already another table or index with this name: {name}");
     }
-    if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
-      throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
+    RequireTableName(name);
     TableDef table;
     QueryPlan source = null;
     SqlValue[] parameters = null;
@@ -1137,6 +1142,9 @@ internal sealed class DdlExecutor
         return;
       throw ZoneTreeSqlException.Error($"view {name} already exists");
     }
+    // Built-in relations are resolved before user views.
+    if (CatalogSnapshot.IsSchemaTable(name) || name.Equals("sqlite_sequence", StringComparison.OrdinalIgnoreCase))
+      throw ZoneTreeSqlException.Error($"object name reserved for internal use: {name}");
     // Bind once to validate the query.
     var binder = new Binder(visible ?? catalog.Build(), sql, null, false);
     binder.Bind(new SelectStatement { Query = s.Query, Start = s.Query.Start, End = s.Query.End });
@@ -1380,6 +1388,7 @@ internal sealed class DdlExecutor
         {
           if (NameTaken(s.NewName))
             throw ZoneTreeSqlException.Error($"there is already another table or index with this name: {s.NewName}");
+          RequireTableName(s.NewName);
           RenameTable(original, s.NewName);
           break;
         }

@@ -1749,7 +1749,7 @@ internal sealed class Binder
     }
     var schema = t.Name.Schema;
     var source = catalog.ForSchema(schema);
-    if (name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master")
+    if (CatalogSnapshot.IsSchemaTable(name))
     {
       var temp = name.Contains("temp", StringComparison.OrdinalIgnoreCase) || schema != null && CatalogSnapshot.IsTemporarySchema(schema);
       return AddDerived(SchemaTable(temp), SchemaColumns(alias), alias, scope, temp);

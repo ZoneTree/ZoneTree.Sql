@@ -28,6 +28,9 @@ internal sealed class CatalogSnapshot
 
   public CatalogSnapshot Temp { get; }
 
+  public static bool IsSchemaTable(string name) =>
+      name.ToLowerInvariant() is "sqlite_schema" or "sqlite_master" or "sqlite_temp_schema" or "sqlite_temp_master";
+
   public CatalogSnapshot ForSchema(string schema)
   {
     if (schema == null)
