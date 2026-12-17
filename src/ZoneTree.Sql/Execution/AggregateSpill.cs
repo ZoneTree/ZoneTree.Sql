@@ -65,7 +65,7 @@ internal sealed partial class GroupTable
 /// order an in-memory aggregate gives. DISTINCT and set operations use the same machinery
 /// with no aggregates.
 /// </remarks>
-internal sealed class SpillingAggregator
+internal sealed class SpillingAggregator : IDisposable
 {
   readonly HashAggregateOp.AggregateSpec[] specs;
 
@@ -528,10 +528,19 @@ internal sealed class SpillingAggregator
     }
   }
 
-  /// <summary>Returns the table's reservation and drops it.</summary>
-  public void Release()
+  /// <summary>Transfers the remaining partitions to their next reader.</summary>
+  public SpillPartitions TakeSpill()
   {
-    memory.Release(reserved + stateBytes);
+    var result = Spill;
+    Spill = null;
+    return result;
+  }
+
+  public void Dispose()
+  {
+    TakeSpill()?.Dispose();
+    if (Reserved > 0)
+      memory.Release(Reserved);
     reserved = 0;
     stateBytes = 0;
     Table = null;
@@ -554,15 +563,17 @@ internal sealed class SpillingAggregator
         if (spill.Streams[p].Rows == 0)
           continue;
         context.CheckCancellation();
-        var aggregator = create(level + 1);
-        foreach (var block in spill.Read(p))
-          aggregator.AddBlock(block);
-        aggregator.Finish(context);
-        var stream = results.NewStream();
-        aggregator.WriteResults(results, stream, resultTypes);
-        streams.Add(stream);
-        var sub = aggregator.Spill;
-        aggregator.Release();
+        SpillPartitions sub;
+        using (var aggregator = create(level + 1))
+        {
+          foreach (var block in spill.Read(p))
+            aggregator.AddBlock(block);
+          aggregator.Finish(context);
+          var stream = results.NewStream();
+          aggregator.WriteResults(results, stream, resultTypes);
+          streams.Add(stream);
+          sub = aggregator.TakeSpill();
+        }
         if (sub != null)
           Drain(sub, level + 1, create, results, resultTypes, streams, context);
       }
@@ -583,13 +594,25 @@ internal sealed class SpillingAggregator
   }
 
   /// <summary>The distinct rows of a spill, each partition deduplicated, in first-seen order.</summary>
-  public static MergedOutput DrainDistinct(SpillPartitions spill, int level, SqlType[] types, Collation[] collations, QueryMemory memory, ExecContext context)
+  public static MergedOutput DrainDistinct(SpillPartitions spill, int level, SqlType[] types, Collation[] collations, QueryMemory memory, ExecContext context) =>
+      DrainToOutput(spill, level, l => new SpillingAggregator(types, collations, [], memory, l, true, null, null), types, memory, context);
+
+  public static MergedOutput DrainToOutput(SpillPartitions spill, int level, Func<int, SpillingAggregator> create,
+      SqlType[] types, QueryMemory memory, ExecContext context)
   {
     SqlType[] resultTypes = [.. types, SqlType.Integer];
     var writer = new SpillWriter(memory, resultTypes);
-    var streams = new List<SpillStream>();
-    Drain(spill, level, l => new SpillingAggregator(types, collations, [], memory, l, true, null, null), writer, resultTypes, streams, context);
-    return MergeBySequence(writer, streams, types, memory, context);
+    try
+    {
+      var streams = new List<SpillStream>();
+      Drain(spill, level, create, writer, resultTypes, streams, context);
+      return MergeBySequence(writer, streams, types, memory, context);
+    }
+    catch
+    {
+      writer.Dispose();
+      throw;
+    }
   }
 
   /// <summary>Numbers rows [0, n) from first into a vector, for the spilled rows' sequence.</summary>
@@ -672,20 +695,11 @@ internal sealed partial class HashAggregateOp
   /// <summary>Consume under a budget: the groups that fit stay in the table, the rows of the others spill.</summary>
   void ConsumeBudgeted(ExecContext context, QueryMemory memory)
   {
-    var aggregator = NewAggregator(memory, 0, false, groups, states);
-    try
-    {
-      AddInput(context, aggregator);
-      aggregator.Finish(context);
-      aggregator.Spill?.Finish();
-    }
-    catch
-    {
-      aggregator.Spill?.Dispose();
-      aggregator.Release();
-      throw;
-    }
-    spill = aggregator.Spill;
+    using var aggregator = NewAggregator(memory, 0, false, groups, states);
+    AddInput(context, aggregator);
+    aggregator.Finish(context);
+    aggregator.Spill?.Finish();
+    spill = aggregator.TakeSpill();
     chargedMemory = memory;
     charged = aggregator.Reserved;
     aggregator.HandOver();
@@ -733,13 +747,9 @@ internal sealed partial class HashAggregateOp
       chargedMemory?.Release(charged);
       chargedMemory = null;
       charged = 0;
-      var resultTypes = ResultTypes;
-      var writer = new SpillWriter(memory, resultTypes);
-      var streams = new List<SpillStream>();
       var partitions = spill;
       spill = null;
-      SpillingAggregator.Drain(partitions, 0, level => NewAggregator(memory, level, true), writer, resultTypes, streams, context);
-      spilledOutput = SpillingAggregator.MergeBySequence(writer, streams, Types, memory, context);
+      spilledOutput = SpillingAggregator.DrainToOutput(partitions, 0, level => NewAggregator(memory, level, true), Types, memory, context);
     }
     return spilledOutput.Next(context);
   }
@@ -854,8 +864,7 @@ internal sealed partial class ParallelAggregateOp
         }
         if (aggregator.Spill == null)
           return;
-        var sub = aggregator.Spill;
-        aggregator.Spill = null;
+        var sub = aggregator.TakeSpill();
         writers[b] = new SpillWriter(memory, resultTypes);
         streams[b] = [];
         SpillingAggregator.Drain(sub, 1, level => serial.NewAggregator(memory, level, true), writers[b], resultTypes, streams[b], context);
@@ -885,10 +894,7 @@ internal sealed partial class ParallelAggregateOp
     finally
     {
       foreach (var aggregator in aggregators)
-      {
-        aggregator.Spill?.Dispose();
-        aggregator.Release();
-      }
+        aggregator.Dispose();
     }
   }
 }
@@ -908,12 +914,8 @@ internal sealed partial class DistinctOp
   {
     spilledOutput?.Dispose();
     spilledOutput = null;
-    if (distinct != null)
-    {
-      distinct.Spill?.Dispose();
-      distinct.Release();
-      distinct = null;
-    }
+    distinct?.Dispose();
+    distinct = null;
     sequence = 0;
   }
 
@@ -934,8 +936,7 @@ internal sealed partial class DistinctOp
       {
         if (distinct.Spill == null)
           return null;
-        var partitions = distinct.Spill;
-        distinct.Spill = null;
+        var partitions = distinct.TakeSpill();
         // All resident keys have been emitted. The remaining partitions
         // contain only new keys and can use the input and table's budget.
         Close();
@@ -996,12 +997,8 @@ internal sealed partial class SetOperationOp
     rightMemory?.Release(rightReserved);
     rightMemory = null;
     rightReserved = 0;
-    if (distinct != null)
-    {
-      distinct.Spill?.Dispose();
-      distinct.Release();
-      distinct = null;
-    }
+    distinct?.Dispose();
+    distinct = null;
     sequence = 0;
   }
 
@@ -1104,8 +1101,7 @@ internal sealed partial class SetOperationOp
       {
         if (distinct.Spill == null)
           return null;
-        var partitions = distinct.Spill;
-        distinct.Spill = null;
+        var partitions = distinct.TakeSpill();
         spilledOutput = SpillingAggregator.DrainDistinct(partitions, 0, Types, collations, memory, context);
         return spilledOutput.Next(context);
       }
@@ -1280,8 +1276,8 @@ internal sealed partial class SetOperationOp
     var stream = writer.NewStream();
     aggregator.WriteResults(writer, stream, LeftSpillTypes);
     streams.Add(stream);
-    var sub = aggregator.Spill;
-    aggregator.Release();
+    var sub = aggregator.TakeSpill();
+    aggregator.Dispose();
     if (sub != null)
       SpillingAggregator.Drain(sub, level, l => new SpillingAggregator(Types, collations, [], memory, l, true, null, null), writer, LeftSpillTypes, streams, context);
   }

@@ -156,6 +156,37 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void FailedSpillDrainReleasesTheCurrentTableAndAnyNestedSpill([Values] bool nested)
+  {
+    using var memory = new QueryMemory(4096, nested ? 50 : 0, Path.GetTempPath(), null);
+    SqlType[] types = [SqlType.Integer, SqlType.Integer, SqlType.Integer];
+    using var spill = new SpillPartitions(memory, types, 1);
+    var row = new DataChunk(types, 1) { Count = 1 };
+    // Two complete blocks precede the overflow. With the smaller limit
+    // the second group starts a nested spill before the first group fails.
+    var size = spill.Writer.BlockRows;
+    for (var i = 0; i <= 2 * size; ++i)
+    {
+      row.Columns[0].I64[0] = i >= size && i < 2 * size ? 2 : 1;
+      row.Columns[1].I64[0] = i == 0 ? long.MaxValue : i == 2 * size ? 1 : 0;
+      row.Columns[2].I64[0] = i;
+      spill.Add(0, row.Columns, 0);
+    }
+    var sum = new HashAggregateOp.AggregateSpec
+    {
+      Function = Aggregates.Resolve("sum", [SqlType.Integer]),
+      Arguments = [new VColumn(0) { Type = SqlType.Integer }],
+    };
+    var aggregate = new HashAggregateOp(new Input(1), [new VColumn(0) { Type = SqlType.Integer }], [sum],
+        [SqlType.Integer, SqlType.Integer], [Collation.Binary]);
+    using var writer = new SpillWriter(memory, types);
+    var error = Assert.Throws<ZoneTreeSqlException>(() => SpillingAggregator.Drain(spill, 0,
+        level => aggregate.NewAggregator(memory, level, true), writer, types, [], new ExecContext { Memory = memory }));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [Test]
   public void WindowReleasesItsInputAndBudgetOnEarlyExitAndFailure([Values] bool multiple)
   {
     using var memory = new QueryMemory(4096, 0, null, null);
