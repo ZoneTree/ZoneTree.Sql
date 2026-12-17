@@ -102,6 +102,30 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void IgnoreDoesNotHideANullUpdateRowidBehindACheckViolation()
+  {
+    Exec("CREATE TABLE t(x INTEGER CHECK(x>0)); INSERT INTO t VALUES(2)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE OR IGNORE t SET rowid=NULL,x=-1"));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT rowid,x FROM t"), Is.EqualTo("1|2"));
+  }
+
+  [TestCase("UPDATE t SET id=NULL")]
+  [TestCase("UPDATE OR IGNORE t SET oid=NULL")]
+  [TestCase("INSERT INTO t VALUES(1,3) ON CONFLICT(id) DO UPDATE SET id=NULL")]
+  public void InvalidUpdateRowidFailsBeforeTheTriggerCanSkipIt(string sql)
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER);
+        INSERT INTO t VALUES(1,2);
+        CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN SELECT RAISE(IGNORE); END
+        """);
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(error.Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
+    Assert.That(Query("SELECT id,x FROM t"), Is.EqualTo("1|2"));
+  }
+
+  [Test]
   public void BeforeUpdateCanIgnoreANullBeforeItsReplacementDefaultRuns()
   {
     Exec("""

@@ -1184,6 +1184,10 @@ internal sealed class DmlExecutor
         CopyUnassigned(plan, old, updated);
     }
     var (before, after) = triggers;
+    // Unlike INSERT, UPDATE cannot allocate a replacement rowid. Reject a
+    // NULL assignment before IGNORE or a trigger can bypass the writer.
+    if (table.IsRowidTable && updated[table.RowidColumn >= 0 ? table.RowidColumn : writer.Codec.RowidSlot].IsNull)
+      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
     // BEFORE UPDATE sees the proposed NULL and may skip the row. Without
     // a trigger, compute generated columns only for the final values.
     if (before.Length == 0 && plan.ReplaceDefaults != null)
