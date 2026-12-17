@@ -1266,10 +1266,11 @@ internal sealed class PointGetOp : Operator
 
   // Open has built the exact key and registered the read dependency. A direct
   // update can use the same transaction read without decoding a chunk.
-  public byte[] ReadPrimaryTarget(ExecContext context, out StoreKey key)
+  public byte[] ReadPrimaryTarget(ExecContext context, out StoreKey key, out bool fromCheckpoint)
   {
     key = single;
-    return hasSingle && context.Transaction.TryGetWriteTarget(in key, probe, out var value) ? value : null;
+    fromCheckpoint = false;
+    return hasSingle && context.Transaction.TryGetWriteTarget(in key, probe, out var value, out fromCheckpoint) ? value : null;
   }
 
   StoreKey single;

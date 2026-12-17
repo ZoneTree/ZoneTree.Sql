@@ -103,6 +103,7 @@ public sealed class CheckpointTests
     Assert.That(Set(17, 17), Is.EqualTo(1));
     b.Execute("UPDATE t SET label='changed' WHERE id=17");
     Assert.That(CanRead(), Is.False);
+    Assert.That(Set(17, 17), Is.EqualTo(1));
     Assert.That(Set(17, -17), Is.EqualTo(1));
     Assert.That(b.ExecuteScalar("SELECT label FROM t INDEXED BY ix WHERE n=-17"), Is.EqualTo("changed"));
     b.Execute("DELETE FROM t WHERE id=18");
@@ -131,11 +132,15 @@ public sealed class CheckpointTests
     var key = TableCodec.RowidKey(new KeyBuilder(), table.StorageId, 20);
     var probe = new RowidProbe(new TableCodec(table));
     using var tx = new Transactions.Transaction(db.Store, false, false, false);
-    Assert.That(tx.TryGetWriteTarget(in key, probe, out var stored), Is.True);
+    Assert.That(tx.TryGetWriteTarget(in key, probe, out var stored, out var fromCheckpoint), Is.True);
+    Assert.That(fromCheckpoint, Is.True);
     a.Execute("UPDATE t SET name='later' WHERE id=20");
     var ex = Assert.Throws<ZoneTreeSqlException>(() => tx.Delete(in key, stored));
     Assert.That(ex.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
     tx.Rollback();
+    using var next = new Transactions.Transaction(db.Store, false, false, false);
+    Assert.That(next.TryGetWriteTarget(in key, probe, out _, out fromCheckpoint), Is.True);
+    Assert.That(fromCheckpoint, Is.False);
     Assert.That(a.ExecuteScalar("SELECT name FROM t WHERE id=20"), Is.EqualTo("later"));
   }
 

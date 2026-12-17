@@ -224,11 +224,15 @@ internal sealed class Transaction : IDisposable
   // Only for the target of an unconditional write. The write protects
   // this key against conflicts. An update that decides to skip the write
   // must register the read instead.
-  public bool TryGetWriteTarget(in StoreKey key, RowidProbe probe, out byte[] value)
+  public bool TryGetWriteTarget(in StoreKey key, RowidProbe probe, out byte[] value, out bool fromCheckpoint)
   {
+    fromCheckpoint = false;
     if (probe != null && !HasWrites && !RecordUndo && writer != null && cache?.Commits.Settled is { } rows &&
         rows.TryRead(tree, writer.SnapshotTimestamp, probe, in key, out value))
+    {
+      fromCheckpoint = true;
       return true;
+    }
     return TryGet(in key, out value);
   }
 

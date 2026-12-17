@@ -924,11 +924,7 @@ internal sealed class TableWriter
       return false;
     var old = reader.GetInt64(slot);
     if (old == value.Int64)
-    {
-      // There is no write to protect the read of a settled row.
-      tx.TryGet(in key, out _);
       return true;
-    }
     tx.Put(in key, reader.WithInteger(slot, value.Int64), stored);
     if (indexes.Length == 0)
       return true;

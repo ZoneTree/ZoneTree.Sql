@@ -1106,7 +1106,7 @@ internal sealed class DmlExecutor
       if (plan.IntegerIndexes != null && !context.Profiling && cascadeKey == null &&
           Keys(context, plan.Table)?.Referencing(plan.Table).Count is not > 0)
       {
-        var stored = point.ReadPrimaryTarget(context, out var key);
+        var stored = point.ReadPrimaryTarget(context, out var key, out var fromCheckpoint);
         if (stored == null)
           return;
         var (ordinal, expression) = plan.Sets[0];
@@ -1114,6 +1114,9 @@ internal sealed class DmlExecutor
         if (!value.IsNull && value.Type == SqlType.Integer &&
             writer.TryUpdateInteger(context.Transaction, in key, stored, ordinal, in value, plan.IntegerIndexes, oldRow, row))
         {
+          // A no-op needs a read dependency only if the probe bypassed MVCC.
+          if (fromCheckpoint && !context.Transaction.HasWrites)
+            context.Transaction.TryGet(in key, out _);
           ++result.Changes;
           return;
         }
@@ -1339,7 +1342,7 @@ internal sealed class DmlExecutor
       point.Open(context);
       try
       {
-        var stored = point.ReadPrimaryTarget(context, out var key);
+        var stored = point.ReadPrimaryTarget(context, out var key, out _);
         if (stored != null)
         {
           w.DeletePoint(tx, in key, stored, oldRow);
