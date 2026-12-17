@@ -2318,6 +2318,17 @@ internal sealed partial class Planner
         RequireInputs(child);
     }
 
+    // Recomputing a stored value can use a newer implementation of a function,
+    // even through a virtual dependency. Check the syntax so folded calls count.
+    bool CallsRegisteredFunction(Expr expression)
+    {
+      if (functions is { IsEmpty: false })
+        foreach (var node in SqlNodes.Descendants(expression))
+          if (node is FunctionExpr call && functions.HasScalar(call.Name))
+            return true;
+      return false;
+    }
+
     void Bind(ColumnDef column)
     {
       var i = column.Ordinal;
@@ -2341,7 +2352,7 @@ internal sealed partial class Planner
         if (r < table.ColumnCount)
           Bind(table.Columns[r]);
       }
-      if (updated != null && reads.Overlaps(updated))
+      if (updated != null && (reads.Overlaps(updated) || CallsRegisteredFunction(column.Generated)))
         updated.Add(i);
       if (value.Type != column.Type && value.Type != SqlType.Null)
         value = new BoundCast { Operand = value, Type = column.Type, Implicit = true, Store = true };

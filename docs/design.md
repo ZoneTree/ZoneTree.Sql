@@ -927,7 +927,8 @@ extra row into the update.
 The engine collects the targets before the first write when an `UPDATE` can change a primary or
 secondary key, has a matching trigger, uses `FROM`, or has a subquery in its source or assignments.
 For `UPDATE OR REPLACE`, the planner also tracks the predicate and virtual key inputs of partial
-unique indexes. A row can enter the index even when its key stays the same.
+unique indexes. A row can enter the index even when its key stays the same. A stored generated key
+can change when recomputed with a newly registered function, even if its input columns are unchanged.
 
 If a trigger, cascade or replacement can affect a queued row, the writer reads it again and skips
 missing targets. `DELETE` also collects its targets first, and `INSERT ... SELECT` reads its entire

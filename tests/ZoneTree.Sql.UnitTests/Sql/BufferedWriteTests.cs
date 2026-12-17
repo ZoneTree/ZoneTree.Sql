@@ -99,6 +99,22 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT id,x FROM t WHERE id=1 OR id>=6000 ORDER BY id"), Is.EqualTo("1|-6000\n6001|6001"));
   }
 
+  [TestCase("remap(id)")]
+  [TestCase("CASE WHEN id=1 THEN v ELSE id END")]
+  public void RecomputedStoredKeyCannotExtendTheUpdateLimit(string key)
+  {
+    Database.CreateFunction("remap", 1, Types.SqlType.Integer, a => a[0]);
+    Exec($"""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, x INTEGER, v INTEGER AS(remap(1)),
+                       k INTEGER AS({key}) STORED UNIQUE ON CONFLICT REPLACE);
+        INSERT INTO t SELECT value,0 FROM generate_series(1,6001);
+        """);
+    // The stored key is recomputed even though SET leaves its input alone.
+    Database.CreateFunction("remap", 1, Types.SqlType.Integer, a => a[0].Int64 == 1 ? Types.SqlValue.Integer(6000) : a[0]);
+    Assert.That(Exec("UPDATE t SET x=1 ORDER BY id LIMIT 6000"), Is.EqualTo(5_999));
+    Assert.That(Query("SELECT id,x,k FROM t WHERE id=1 OR id>=6000 ORDER BY id"), Is.EqualTo("1|1|6000\n6001|0|6001"));
+  }
+
   [TestCase("DELETE FROM t WHERE id=2", "1|11")]
   [TestCase("UPDATE t SET k=30 WHERE id=2", "1|11\n2|31")]
   public void UpdateRefreshesTargetsChangedByATrigger(string change, string expected)
