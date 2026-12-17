@@ -929,6 +929,55 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void NestedLoopStopsTestingPairsAtTheRequestedMatch()
+  {
+    Exec("""
+        CREATE TABLE l(id INTEGER); INSERT INTO l VALUES (1),(2);
+        CREATE TABLE r(id INTEGER); INSERT INTO r SELECT value FROM generate_series(1,3000)
+        """);
+    var tested = 0;
+    Database.CreateFunction("keep_pair", 2, SqlType.Boolean, args =>
+    {
+      ++tested;
+      return SqlValue.Boolean(args[0].Int64 == 1 && args[1].Int64 % 2 == 0);
+    });
+    const string sql = "SELECT l.id,r.id FROM l LEFT JOIN r ON keep_pair(l.id,r.id) LIMIT 1 OFFSET 2";
+    Assert.That(Query(sql), Is.EqualTo("1|6"));
+    Assert.That(tested, Is.EqualTo(6));
+    using var scalar = Session.Prepare("SELECT (SELECT r.id FROM l LEFT JOIN r ON keep_pair(l.id,r.id))");
+    for (var i = 0; i < 2; ++i)
+    {
+      tested = 0;
+      Assert.That(scalar.Step(), Is.True);
+      Assert.That(scalar.GetValue(0).Int64, Is.EqualTo(2));
+      Assert.That(tested, Is.EqualTo(2));
+      scalar.Reset();
+    }
+    Assert.That(Query("""
+        SELECT l.id,r.id FROM l LEFT JOIN r ON
+          CASE WHEN r.id=1 THEN l.id>0 ELSE abs(-9223372036854775808)>0 END LIMIT 1
+        """), Is.EqualTo("1|1"));
+  }
+
+  [Test]
+  public void NestedLoopResumesPairsAndEmitsOnlyUnmatchedOuterRows()
+  {
+    Exec("""
+        CREATE TABLE l(id INTEGER); INSERT INTO l VALUES (1),(2),(3);
+        CREATE TABLE r(id INTEGER); INSERT INTO r SELECT value FROM generate_series(1,5000)
+        """);
+    Assert.That(Query("""
+        SELECT l.id,count(*),count(r.id),min(r.id),max(r.id)
+        FROM l FULL JOIN r ON r.id>(l.id-1)*2500 AND r.id<=l.id*2500 AND r.id<>4096
+        GROUP BY l.id ORDER BY l.id NULLS LAST
+        """), Is.EqualTo("1|2500|2500|1|2500\n2|2499|2499|2501|5000\n3|1|0|NULL|NULL\nNULL|1|1|4096|4096"));
+    Assert.That(Query("SELECT count(*) FROM l CROSS JOIN r"), Is.EqualTo("15000"));
+    Assert.That(Query("SELECT count(*) FROM l FULL JOIN r ON FALSE"), Is.EqualTo("5003"));
+    Exec("DELETE FROM r");
+    Assert.That(Query("SELECT l.id,r.id FROM l LEFT JOIN r ON TRUE ORDER BY l.id"), Is.EqualTo("1|NULL\n2|NULL\n3|NULL"));
+  }
+
+  [Test]
   public void ClosedNestedLoopLeavesTheBudgetForTheNextUnionBranch()
   {
     Exec("CREATE TABLE t(n INTEGER); INSERT INTO t SELECT value FROM generate_series(1,64)");

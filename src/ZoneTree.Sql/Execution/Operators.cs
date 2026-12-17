@@ -2079,15 +2079,19 @@ internal sealed class NestedLoopJoinOp : Operator
 
   bool[] rightMatched;
 
-  readonly Queue<DataChunk> pending = new();
+  bool[] leftMatched;
 
-  readonly Stack<DataChunk> free = new();
+  DataChunk probe;
+
+  int leftRow, rightRow, unmatchedRow;
+
+  long limitHint = long.MaxValue;
+
+  long remainingHint;
 
   DataChunk output;
 
   bool leftDone;
-
-  bool unmatchedEmitted;
 
   /// <summary>What the materialized right side reserved from a memory limit.</summary>
   MemoryHold held;
@@ -2134,7 +2138,8 @@ internal sealed class NestedLoopJoinOp : Operator
       leftOpen = true;
       left.Open(context);
       leftDone = false;
-      unmatchedEmitted = false;
+      // Scalar subqueries set the hint once when their plan is compiled.
+      remainingHint = limitHint;
     }
     catch
     {
@@ -2143,160 +2148,147 @@ internal sealed class NestedLoopJoinOp : Operator
     }
   }
 
-  DataChunk Rent()
-  {
-    var c = free.Count > 0 ? free.Pop() : NewChunk(Types);
-    ResetNulls(c);
-    c.Count = 0;
-    return c;
-  }
+  public override void SetLimitHint(long rows) => limitHint = Math.Max(1, rows);
 
   protected override DataChunk NextCore(ExecContext context)
   {
-    if (output != null)
+    var target = (int)Math.Min(remainingHint, DataChunk.DefaultCapacity);
+    while (true)
     {
-      free.Push(output);
-      output = null;
-    }
-    while (pending.Count == 0)
-    {
+      context.CheckCancellation();
       if (leftDone)
       {
-        if (rightMatched != null && !unmatchedEmitted)
+        if (rightMatched == null || unmatchedRow == build.Count)
+          return null;
+        EmitUnmatched(target, rightMatched, build.Count, false);
+        if (output.Count == 0)
+          return null;
+        break;
+      }
+      if (probe == null)
+      {
+        probe = left.Next(context);
+        unmatchedRow = 0;
+        if (probe == null)
         {
-          unmatchedEmitted = true;
-          DataChunk current = null;
-          for (var r = 0; r < build.Count; ++r)
-          {
-            if (rightMatched[r])
-              continue;
-            current ??= Rent();
-            var p = current.Count;
-            for (var col = 0; col < leftWidth; ++col)
-              current.Columns[col].SetNull(p);
-            build.CopyRowTo(r, current, p, leftWidth);
-            current.Count = p + 1;
-            if (current.Count == DataChunk.DefaultCapacity)
-            {
-              pending.Enqueue(current);
-              current = null;
-            }
-          }
-          if (current != null && current.Count > 0)
-            pending.Enqueue(current);
+          leftDone = true;
           continue;
         }
-        return null;
+        leftRow = rightRow = 0;
+        if (kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full)
+        {
+          if (leftMatched == null || leftMatched.Length < probe.Count)
+            leftMatched = new bool[probe.Count];
+          else
+            Array.Clear(leftMatched, 0, probe.Count);
+        }
       }
-      var chunk = left.Next(context);
-      if (chunk == null)
+      if (leftRow < probe.Count && build.Count > 0)
       {
-        leftDone = true;
+        EvaluatePairs(context, target);
+        if (output.Count > 0)
+          break;
         continue;
       }
-      if (chunk.Count > 0)
-        Process(chunk, context);
+      // Preserve the join's order: all matches of this input chunk, then
+      // its unmatched left rows. Unmatched right rows follow the last chunk.
+      if (leftMatched != null && unmatchedRow < probe.Count)
+      {
+        EmitUnmatched(target, leftMatched, probe.Count, true);
+        if (output.Count > 0)
+          break;
+      }
+      probe = null;
     }
-    output = pending.Dequeue();
+    remainingHint = remainingHint == output.Count ? long.MaxValue : remainingHint - output.Count;
     return output;
   }
 
-  void Process(DataChunk chunk, ExecContext context)
+  void PrepareOutput(int target)
   {
-    var n = chunk.Count;
-    var leftMatched = kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full ? new bool[n] : null;
-    var pairLeft = new List<int>();
-    var pairRight = new List<int>();
-    void Emit()
+    if (output == null)
+      output = NewChunk(Types, Math.Max(64, target));
+    else if (output.ColumnCount > 0 && output.Columns[0].Capacity < target)
+      output = NewChunk(Types, Math.Max(target, Math.Min(DataChunk.DefaultCapacity, output.Columns[0].Capacity * 2)));
+    else
     {
-      if (pairLeft.Count == 0)
-        return;
-      context.CheckCancellation();
-      var c = Rent();
-      for (var p = 0; p < pairLeft.Count; ++p)
-      {
-        for (var col = 0; col < leftWidth; ++col)
-          c.Columns[col].CopyRow(chunk.Columns[col], pairLeft[p], p);
-        build.CopyRowTo(pairRight[p], c, p, leftWidth);
-      }
-      c.Count = pairLeft.Count;
-      if (condition != null)
-      {
-        var mask = condition.Evaluate(c, context);
-        var selection = new List<int>();
-        for (var p = 0; p < c.Count; ++p)
-        {
-          if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
-            selection.Add(p);
-        }
-        var sel = selection.ToArray();
-        foreach (var p in sel)
-        {
-          if (leftMatched != null)
-            leftMatched[pairLeft[p]] = true;
-          if (rightMatched != null)
-            rightMatched[pairRight[p]] = true;
-        }
-        if (sel.Length < c.Count)
-        {
-          var filtered = Rent();
-          for (var col = 0; col < Types.Length; ++col)
-            filtered.Columns[col].Gather(c.Columns[col], sel);
-          filtered.Count = sel.Length;
-          free.Push(c);
-          c = filtered;
-        }
-      }
-      else
-      {
-        for (var p = 0; p < pairLeft.Count; ++p)
-        {
-          if (leftMatched != null)
-            leftMatched[pairLeft[p]] = true;
-          if (rightMatched != null)
-            rightMatched[pairRight[p]] = true;
-        }
-      }
-      if (c.Count > 0)
-        pending.Enqueue(c);
-      else
-        free.Push(c);
-      pairLeft.Clear();
-      pairRight.Clear();
+      output.ResetDeferred();
+      ResetNulls(output);
     }
-    for (var r = 0; r < n; ++r)
+    output.Count = 0;
+  }
+
+  void EvaluatePairs(ExecContext context, int target)
+  {
+    // Resume exactly where the last batch stopped, even within a single
+    // left row. The mask below walks the same positions without index lists.
+    var firstLeft = leftRow;
+    var firstRight = rightRow;
+    var count = (int)Math.Min(target, (long)(probe.Count - leftRow) * build.Count - rightRow);
+    PrepareOutput(count);
+    for (var p = 0; p < count; ++p)
     {
-      for (var m = 0; m < build.Count; ++m)
+      for (var col = 0; col < leftWidth; ++col)
+        output.Columns[col].CopyRow(probe.Columns[col], leftRow, p);
+      build.CopyRowTo(rightRow, output, p, leftWidth);
+      if (++rightRow == build.Count)
       {
-        pairLeft.Add(r);
-        pairRight.Add(m);
-        if (pairLeft.Count == DataChunk.DefaultCapacity)
-          Emit();
+        rightRow = 0;
+        ++leftRow;
       }
     }
-    Emit();
-    if (leftMatched != null)
+    output.Count = count;
+    if (condition == null && leftMatched == null && rightMatched == null)
+      return;
+    var mask = condition?.Evaluate(output, context);
+    var kept = 0;
+    for (var p = 0; p < count; ++p)
     {
-      DataChunk current = null;
-      for (var r = 0; r < n; ++r)
+      if (mask == null || !mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
       {
-        if (leftMatched[r])
-          continue;
-        current ??= Rent();
-        var p = current.Count;
+        if (leftMatched != null)
+          leftMatched[firstLeft] = true;
+        if (rightMatched != null)
+          rightMatched[firstRight] = true;
+        // Only overwrite earlier, already tested positions.
+        if (kept != p)
+          foreach (var column in output.Columns)
+            column.CopyRow(column, p, kept);
+        ++kept;
+      }
+      if (++firstRight == build.Count)
+      {
+        firstRight = 0;
+        ++firstLeft;
+      }
+    }
+    output.Count = kept;
+    if (kept != count)
+      output.ResetDeferred();
+  }
+
+  void EmitUnmatched(int target, bool[] matched, int count, bool fromLeft)
+  {
+    PrepareOutput(Math.Min(target, count - unmatchedRow));
+    while (unmatchedRow < count && output.Count < target)
+    {
+      var row = unmatchedRow++;
+      if (matched[row])
+        continue;
+      var p = output.Count++;
+      if (fromLeft)
+      {
         for (var col = 0; col < leftWidth; ++col)
-          current.Columns[col].CopyRow(chunk.Columns[col], r, p);
+          output.Columns[col].CopyRow(probe.Columns[col], row, p);
         for (var col = leftWidth; col < Types.Length; ++col)
-          current.Columns[col].SetNull(p);
-        current.Count = p + 1;
-        if (current.Count == DataChunk.DefaultCapacity)
-        {
-          pending.Enqueue(current);
-          current = null;
-        }
+          output.Columns[col].SetNull(p);
       }
-      if (current != null && current.Count > 0)
-        pending.Enqueue(current);
+      else
+      {
+        for (var col = 0; col < leftWidth; ++col)
+          output.Columns[col].SetNull(p);
+        build.CopyRowTo(row, output, p, leftWidth);
+      }
     }
   }
 
@@ -2312,7 +2304,7 @@ internal sealed class NestedLoopJoinOp : Operator
     }
     finally
     {
-      pending.Clear();
+      probe = null;
       rightMatched = null;
       build?.Clear(clearReferences: true);
       held.Release();
