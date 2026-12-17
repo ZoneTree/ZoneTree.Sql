@@ -583,6 +583,23 @@ internal sealed class TableCodec
     return true;
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static void ReadInline(in RowReader row, int slot, Vector vector, int n)
+  {
+    if (row.IsNull(slot))
+      vector.SetNull(n);
+    else if (vector.I64 != null)
+      vector.I64[n] = row.GetInt64(slot);
+    else if (vector.F64 != null)
+      vector.F64[n] = row.GetDouble(slot);
+    else if (vector.Bytes != null)
+      vector.Bytes[n] = row.GetBytes(slot);
+    else if (vector.Dec != null)
+      vector.Dec[n] = row.GetDecimal(slot);
+    else
+      vector.Guids[n] = row.GetGuid(slot);
+  }
+
   /// <summary>
   /// Decodes the needed output columns of a stored row into row `row` of the chunk:
   /// the table's columns by ordinal, then the rowid. An out-of-row value is read in tx, or,

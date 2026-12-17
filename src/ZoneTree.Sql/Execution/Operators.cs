@@ -315,6 +315,8 @@ internal sealed class ProjectOp : Operator
 
   readonly DataChunk output;
 
+  readonly bool pointProjection;
+
   Vector[] expandedConstants;
 
   public ProjectOp(Operator input, VExpr[] expressions, SqlType[] types)
@@ -323,6 +325,8 @@ internal sealed class ProjectOp : Operator
     this.expressions = expressions;
     Types = types;
     output = new DataChunk(new Vector[expressions.Length], 0);
+    if (input is PointGetOp point)
+      pointProjection = point.BindProjection(expressions, output.Columns);
     // The scan reads its predicates directly from storage. For a plain projection
     // it need only decode the returned columns. This operator just aliases them.
     if (input is TableScanOp { Comparisons: not null } scan && expressions.All(e => e is VColumn))
@@ -392,6 +396,11 @@ internal sealed class ProjectOp : Operator
     var chunk = input.Next(context);
     if (chunk == null)
       return null;
+    if (pointProjection)
+    {
+      output.Count = chunk.Count;
+      return output;
+    }
     for (var i = 0; i < expressions.Length; ++i)
     {
       var v = expressions[i].Evaluate(chunk, context);

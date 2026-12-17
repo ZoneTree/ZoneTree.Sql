@@ -506,23 +506,6 @@ internal sealed class TableScanOp : Operator
     return columns.Count == 0 ? null : [.. columns];
   }
 
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static void ReadInline(in RowReader row, int slot, Vector vector, int n)
-  {
-    if (row.IsNull(slot))
-      vector.SetNull(n);
-    else if (vector.I64 != null)
-      vector.I64[n] = row.GetInt64(slot);
-    else if (vector.F64 != null)
-      vector.F64[n] = row.GetDouble(slot);
-    else if (vector.Bytes != null)
-      vector.Bytes[n] = row.GetBytes(slot);
-    else if (vector.Dec != null)
-      vector.Dec[n] = row.GetDecimal(slot);
-    else
-      vector.Guids[n] = row.GetGuid(slot);
-  }
-
   public override bool[] Needed => needed;
 
   public TableDef Table => table;
@@ -857,11 +840,11 @@ internal sealed class TableScanOp : Operator
           if (leading != null)
             leading[n] = codec.LeadingInteger(in key);
           var row = new RowReader(value, table.Layout, header);
-          ReadInline(in row, firstSlot, firstVector, n);
+          TableCodec.ReadInline(in row, firstSlot, firstVector, n);
           for (var c = 1; c < inlineColumns.Length; ++c)
           {
             var (ordinal, slot) = inlineColumns[c];
-            ReadInline(in row, slot, output.Columns[ordinal], n);
+            TableCodec.ReadInline(in row, slot, output.Columns[ordinal], n);
           }
           ++n;
           continue;
@@ -937,7 +920,7 @@ internal sealed class TableScanOp : Operator
         // SelectInt64Range has already checked the single-byte schema version.
         var row = new RowReader(value, layout, RowLayout.ShortHeaderLength);
         foreach (var (ordinal, slot) in inlineColumns)
-          ReadInline(in row, slot, output.Columns[ordinal], n);
+          TableCodec.ReadInline(in row, slot, output.Columns[ordinal], n);
       }
       else
         codec.DecodeInto(in key, value, output, n, needed, anyStoredNeeded, context.Transaction, activeReferences);
@@ -1179,7 +1162,9 @@ internal sealed class PointGetOp : Operator
 
   readonly SeekSpec seek;
 
-  readonly bool[] needed;
+  bool[] needed;
+
+  (int Slot, Vector Vector)[] projection;
 
   readonly bool emitRowRefs;
 
@@ -1225,6 +1210,39 @@ internal sealed class PointGetOp : Operator
   readonly int integerParameter = -1;
 
   readonly StoreKey prefix;
+
+  // A single seek always returns the same vectors. Bind a plain SELECT list
+  // to them once and drop columns used only to construct the search key.
+  public bool BindProjection(VExpr[] expressions, Vector[] columns)
+  {
+    if (!singleKey || emitRowRefs)
+      return false;
+    foreach (var expression in expressions)
+    {
+      if (expression is not VColumn column)
+        return false;
+      var i = column.Index;
+      if (table.IsRowidTable && (i == table.Columns.Length || i == table.RowidColumn))
+        continue;
+      if (table.LayoutPositionOfOrdinal[i] < 0)
+        return false;
+    }
+
+    needed = new bool[Types.Length];
+    output = new DataChunk(new Vector[Types.Length], 1);
+    for (var c = 0; c < columns.Length; ++c)
+    {
+      var i = ((VColumn)expressions[c]).Index;
+      needed[i] = true;
+      columns[c] = output.Columns[i] ??= new Vector(Types[i], 1);
+    }
+    projection = new (int, Vector)[needed.Count(n => n)];
+    var p = 0;
+    for (var i = 0; i < needed.Length; ++i)
+      if (needed[i])
+        projection[p++] = (i == table.Columns.Length ? -1 : table.LayoutPositionOfOrdinal[i], output.Columns[i]);
+    return true;
+  }
 
   // A direct write can use the fetched key and value without buffering a
   // target list. An IN seek can return many rows even from a unique index.
@@ -1272,6 +1290,26 @@ internal sealed class PointGetOp : Operator
     }
     if (!tx.TryGet(in rowKey, out var value))
       return false;
+    if (projection != null)
+    {
+      var layout = table.Layout;
+      if ((value[0] & Overflow.RowFlag) == 0 && RowLayout.ReadVersion(value, out var header) == layout.Version)
+      {
+        var row = new RowReader(value, layout, header);
+        foreach (var (slot, vector) in projection)
+        {
+          vector.ResetNulls(1);
+          if (slot < 0)
+            vector.I64[0] = codec.LeadingInteger(in rowKey);
+          else
+            TableCodec.ReadInline(in row, slot, vector, 0);
+        }
+        return true;
+      }
+      // Older layouts and overflow descriptors need the full decoder.
+      foreach (var (_, vector) in projection)
+        vector.ResetNulls(1);
+    }
     codec.DecodeInto(in rowKey, value, output, n, needed, true, tx, activeReferences);
     if (emitRowRefs)
     {
@@ -1286,6 +1324,8 @@ internal sealed class PointGetOp : Operator
     if (done)
       return null;
     done = true;
+    if (projection != null)
+      return hasSingle && Fetch(context.Transaction, in single, 0) ? output : null;
     var count = keys?.Count ?? 1;
     if (output == null)
     {

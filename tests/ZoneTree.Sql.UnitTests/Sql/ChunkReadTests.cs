@@ -150,6 +150,54 @@ public sealed class ChunkReadTests : SqlTestBase
   }
 
   [Test]
+  public void ReboundPointProjectionsMatchScansForAllTypes()
+  {
+    CreateTypes();
+    var columns = string.Join(", ", Columns.Reverse()) + ", s, id, rowid";
+    using var point = Session.Prepare($"SELECT {columns} FROM t WHERE id = ?");
+    using var scan = Session.Prepare($"SELECT {columns} FROM t WHERE id + 0 = ?");
+    foreach (var id in new[] { 1, 120, 13, 4096, 12, 1 })
+    {
+      scan.Bind(1, id);
+      point.Bind(1, id);
+      Assert.That(scan.Step(), Is.True);
+      Assert.That(point.Step(), Is.True);
+      for (var c = 0; c < point.ColumnCount; ++c)
+        Assert.That(Describe(point.GetValue(c)), Is.EqualTo(Describe(scan.GetValue(c))));
+      Assert.That(point.Step(), Is.False);
+      point.Reset();
+      scan.Reset();
+    }
+  }
+
+  [TestCase("id")]
+  [TestCase("code")]
+  public void PlainPointProjectionsSwitchBetweenLayoutsOverflowAndNulls(string key)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code INTEGER NOT NULL UNIQUE, name TEXT)");
+    Exec("INSERT INTO t VALUES (1, 1, 'old')");
+    Exec("ALTER TABLE t ADD COLUMN n INTEGER DEFAULT 17");
+    var large = new string('x', 9000);
+    Exec("INSERT INTO t VALUES (2, 2, NULL, NULL), (3, 3, 'small', 30), (4, 4, ?, 40)", large);
+    using var point = Session.Prepare($"SELECT n, name, name FROM t WHERE {key} = ?");
+    foreach (var id in new[] { 2, 1, 3, 2, 4, 3, 1 })
+    {
+      point.Bind(1, id);
+      Assert.That(point.Step(), Is.True);
+      if (id == 2)
+        Assert.That(Enumerable.Range(0, 3).All(point.IsNull), Is.True);
+      else
+      {
+        Assert.That(point.GetInt64(0), Is.EqualTo(id == 1 ? 17 : 10 * id));
+        var name = id == 1 ? "old" : id == 3 ? "small" : large;
+        Assert.That(point.GetString(1), Is.EqualTo(name));
+        Assert.That(point.GetString(2), Is.EqualTo(name));
+      }
+      point.Reset();
+    }
+  }
+
+  [Test]
   public void ChunkColumnsHoldWhatTheGettersReadForEveryType()
   {
     CreateTypes();
