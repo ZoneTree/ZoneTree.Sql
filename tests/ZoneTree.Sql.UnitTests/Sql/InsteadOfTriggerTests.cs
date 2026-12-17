@@ -67,6 +67,29 @@ public sealed class InsteadOfTriggerTests : SqlTestBase
   }
 
   [Test]
+  public void ViewWritesReserveBufferedInputsAndAssignmentsBeforeFiringTriggers()
+  {
+    Exec("""
+        CREATE VIEW w AS SELECT id,a FROM t;
+        CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO log VALUES('insert'); END;
+        CREATE TRIGGER wu INSTEAD OF UPDATE ON w BEGIN INSERT INTO log VALUES('update'); END;
+        CREATE TRIGGER wd INSTEAD OF DELETE ON w BEGIN INSERT INTO log VALUES('delete'); END;
+        INSERT INTO t(id,a) VALUES(1,'x'),(2,repeat('y',8192));
+        """);
+    Session.QueryMemoryLimit = 4096;
+    foreach (var sql in new[]
+    {
+      "INSERT INTO w SELECT id,a FROM t",
+      "UPDATE w SET a=repeat(a,8192) WHERE id=1",
+      "DELETE FROM w",
+    })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql), sql).Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT msg FROM log"), Is.Empty);
+    Exec("UPDATE w SET a='small' WHERE id=1");
+    Assert.That(Query("SELECT msg FROM log"), Is.EqualTo("update"));
+  }
+
+  [Test]
   public void UpdateFrom()
   {
     Exec("INSERT INTO v VALUES (1, 'X', 10), (2, 'Y', 20)");

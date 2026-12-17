@@ -535,6 +535,7 @@ internal sealed class DmlExecutor
   static List<(SqlValue[] Row, SqlValue[] Sets)> ReadViewRows(Operator source, int width, (int Ordinal, VExpr Value)[] sets, ExecContext context)
   {
     var rows = new List<(SqlValue[], SqlValue[])>();
+    var vectors = sets == null ? null : new Vector[sets.Length];
     source.Open(context);
     try
     {
@@ -543,12 +544,28 @@ internal sealed class DmlExecutor
       {
         if (chunk.Count == 0)
           continue;
-        var vectors = sets?.Select(s => s.Value.Evaluate(chunk, context)).ToArray();
+        // Keep only the view columns and SET results, not the joined FROM columns.
+        context.Memory?.Reserve(chunk.Count * (32L * width + 24) +
+            MemoryEstimate.VariableBytes(chunk.Columns.AsSpan(0, width), 0, chunk.Count));
+        if (vectors != null)
+        {
+          for (var i = 0; i < vectors.Length; ++i)
+            vectors[i] = sets[i].Value.Evaluate(chunk, context);
+          context.Memory?.Reserve(chunk.Count * (32L * vectors.Length + 24) +
+              MemoryEstimate.VariableBytes(vectors, 0, chunk.Count));
+        }
         for (var r = 0; r < chunk.Count; ++r)
         {
           var row = new SqlValue[width];
           TableCodec.ReadRow(chunk, r, row);
-          rows.Add((row, vectors?.Select(v => v.Get(r)).ToArray()));
+          SqlValue[] values = null;
+          if (vectors != null)
+          {
+            values = new SqlValue[vectors.Length];
+            for (var i = 0; i < vectors.Length; ++i)
+              values[i] = vectors[i].Get(r);
+          }
+          rows.Add((row, values));
         }
       }
     }

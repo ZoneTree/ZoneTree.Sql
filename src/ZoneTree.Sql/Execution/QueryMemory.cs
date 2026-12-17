@@ -178,7 +178,7 @@ internal static class MemoryEstimate
 {
   /// <summary>
   /// The bytes of one value in a vector, its null flag included: text and blobs count their
-  /// reference here, and their bytes through <see cref="VariableBytes(Vector[], int, int)"/>.
+  /// reference here, and their bytes through <see cref="VariableBytes"/>.
   /// </summary>
   public static int Width(SqlType type) => type.Physical() switch
   {
@@ -205,7 +205,7 @@ internal static class MemoryEstimate
   }
 
   /// <summary>The text and blob bytes of rows [start, start + count) of the columns.</summary>
-  public static long VariableBytes(Vector[] columns, int start, int count)
+  public static long VariableBytes(ReadOnlySpan<Vector> columns, int start, int count)
   {
     long n = 0;
     foreach (var v in columns)
