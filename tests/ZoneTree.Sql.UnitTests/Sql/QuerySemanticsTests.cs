@@ -919,6 +919,30 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ASeriesLimitStopsEvaluationAtTheLastRequestedRow()
+  {
+    Assert.That(Query("""
+        SELECT abs(value) FROM generate_series(-9223372036854775807,-9223372036854775808,-1) LIMIT 1
+        """), Is.EqualTo("9223372036854775807"));
+    Assert.That(Query("""
+        SELECT CASE WHEN value>2049 THEN abs(-9223372036854775808) ELSE value END
+        FROM generate_series(1,5000) LIMIT 1 OFFSET 2048
+        """), Is.EqualTo("2049"));
+    // A selective consumer can request more rows after the initial hint.
+    Assert.That(Query("SELECT value FROM generate_series(1,5000) WHERE value>4000 LIMIT 2"), Is.EqualTo("4001\n4002"));
+  }
+
+  [TestCase("ON CASE WHEN g.value>1 THEN abs(-9223372036854775808) ELSE g.value END <= l.n")]
+  [TestCase("ON TRUE WHERE CASE WHEN g.value>1 THEN abs(-9223372036854775808) ELSE g.value END > 0")]
+  public void ALateralSeriesSizesTheRightBatchForTheRemainingMatches(string predicate)
+  {
+    Exec("CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(1),(2)");
+    Assert.That(Query($"""
+        SELECT g.value FROM limits l JOIN generate_series(1,l.n) g {predicate} LIMIT 2
+        """), Is.EqualTo("1\n1"));
+  }
+
+  [Test]
   public void LateralSeriesCannotReuseThePreviousStopOrStepForNull()
   {
     Exec("""

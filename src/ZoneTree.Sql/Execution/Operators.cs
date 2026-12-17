@@ -2565,6 +2565,10 @@ internal sealed class GenerateSeriesOp : Operator
 {
   readonly VExpr[] arguments;
 
+  long limitHint = long.MaxValue;
+
+  long remainingHint;
+
   long current;
 
   long stop;
@@ -2581,8 +2585,11 @@ internal sealed class GenerateSeriesOp : Operator
     Types = [SqlType.Integer];
   }
 
+  public override void SetLimitHint(long rows) => limitHint = Math.Max(1, rows);
+
   protected override void OpenCore(ExecContext context)
   {
+    remainingHint = limitHint;
     var start = arguments[0].Evaluate(DataChunk.OneRow, context);
     var end = arguments.Length > 1 ? arguments[1].Evaluate(DataChunk.OneRow, context) : null;
     var stride = arguments.Length > 2 ? arguments[2].Evaluate(DataChunk.OneRow, context) : null;
@@ -2601,10 +2608,12 @@ internal sealed class GenerateSeriesOp : Operator
     if (done)
       return null;
     context.CheckCancellation();
-    output ??= NewChunk(Types);
+    var target = (int)Math.Min(remainingHint, DataChunk.DefaultCapacity);
+    output ??= NewChunk(Types, Math.Max(64, target));
+    output.Columns[0].EnsureCapacity(target);
     var n = 0;
     var values = output.Columns[0].I64;
-    while (n < DataChunk.DefaultCapacity)
+    while (n < target)
     {
       if (step > 0 ? current > stop : current < stop)
       {
@@ -2620,6 +2629,8 @@ internal sealed class GenerateSeriesOp : Operator
       }
       current = nextValue;
     }
+    // A filter may need further batches even after we reach the hinted row.
+    remainingHint = remainingHint == n ? long.MaxValue : remainingHint - n;
     output.Count = n;
     return n == 0 ? null : output;
   }

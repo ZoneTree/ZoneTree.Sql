@@ -337,6 +337,8 @@ internal sealed class ApplyOp : Operator
     context.PushOuter(leftRows, leftRow);
     try
     {
+      if (limitHint != long.MaxValue)
+        right.SetLimitHint(remainingHint - output.Count);
       right.Open(context);
       rightOpen = true;
       matched = false;
