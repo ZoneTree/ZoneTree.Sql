@@ -96,13 +96,15 @@ internal sealed class ColumnStore
       Array.Clear(target.Nulls, Count, n);
   }
 
-  public void AppendRow(DataChunk chunk, int row, Vector[] extra = null)
+  public void AppendRow(DataChunk chunk, int row, Vector[] extra = null) => AppendRow(chunk.Columns, row, extra);
+
+  public void AppendRow(Vector[] columns, int row, Vector[] extra = null)
   {
     Ensure(Count + 1);
-    var width = chunk.Columns.Length;
+    var width = columns.Length;
     for (var c = 0; c < Columns.Length; ++c)
     {
-      var source = c < width ? chunk.Columns[c] : extra[c - width];
+      var source = c < width ? columns[c] : extra[c - width];
       Columns[c].CopyRow(source, row, Count);
     }
     ++Count;

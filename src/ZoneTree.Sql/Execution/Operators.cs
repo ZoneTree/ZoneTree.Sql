@@ -840,7 +840,10 @@ internal sealed partial class GroupTable
   }
 
   /// <summary>Fills groups[i] with the group id of each row.</summary>
-  public void Assign(Vector[] keyVectors, int count, int[] groups)
+  public void Assign(Vector[] keyVectors, int count, int[] groups) => Assign(keyVectors, 0, count, groups);
+
+  /// <summary>Assigns group ids for input rows in [start, end).</summary>
+  public void Assign(Vector[] keyVectors, int start, int end, int[] groups)
   {
     if (keyVectors.Length == 0)
     {
@@ -849,7 +852,7 @@ internal sealed partial class GroupTable
         Count = 1;
         Keys.Count = 1;
       }
-      Array.Clear(groups, 0, count);
+      Array.Clear(groups, start, end - start);
       return;
     }
     if (singleInt64)
@@ -859,7 +862,7 @@ internal sealed partial class GroupTable
       if (slots.Length == 0)
         GrowIndex();
       var flat = !v.HasNulls && !v.IsConstant;
-      for (var i = 0; i < count; ++i)
+      for (var i = start; i < end; ++i)
       {
         if (v.IsNull(i))
         {
@@ -892,22 +895,21 @@ internal sealed partial class GroupTable
         // Consecutive equal keys share the lookup even when the input as a
         // whole is unordered. The index still handles later runs.
         if (flat)
-          while (i + 1 < count && v.I64[i + 1] == key)
+          while (i + 1 < end && v.I64[i + 1] == key)
             groups[++i] = g;
       }
       Keys.Count = Count;
       return;
     }
-    var keyChunk = new DataChunk(keyVectors, count);
     var lookup = byteGroups.GetAlternateLookup<ReadOnlySpan<byte>>();
-    for (var i = 0; i < count; ++i)
+    for (var i = start; i < end; ++i)
     {
       EncodeKey(keyVectors, i);
       if (!lookup.TryGetValue(builder.Span, out var g))
       {
         g = Count++;
         lookup[builder.Span] = g;
-        Keys.AppendRow(keyChunk, i);
+        Keys.AppendRow(keyVectors, i);
       }
       groups[i] = g;
     }
@@ -2457,24 +2459,30 @@ internal sealed class RecursiveCteOp : Operator
       seenMemory.Add(memory, seenBytes);
   }
 
-  void Add(DataChunk chunk, ColumnStore target)
+  void Add(DataChunk chunk, ColumnStore target, long end)
   {
     if (seen == null)
     {
-      target.Append(chunk);
+      target.Append(chunk.Columns, (int)Math.Min(chunk.Count, end - target.Count));
       return;
     }
     if (groups.Length < chunk.Count)
       groups = new int[Math.Max(DataChunk.DefaultCapacity, chunk.Count)];
-    var before = seen.Count;
-    seen.Assign(chunk.Columns, chunk.Count, groups);
-    var nextNew = before;
-    for (var i = 0; i < chunk.Count; ++i)
+    // UNION counts only new keys. If duplicates leave room, continue
+    // in the same chunk without retaining keys past the limit.
+    var nextNew = seen.Count;
+    var i = 0;
+    while (i < chunk.Count && target.Count < end)
     {
-      if (groups[i] == nextNew)
+      var stop = i + (int)Math.Min(chunk.Count - i, end - target.Count);
+      seen.Assign(chunk.Columns, i, stop, groups);
+      for (; i < stop; ++i)
       {
-        target.AppendRow(chunk, i);
-        ++nextNew;
+        if (groups[i] == nextNew)
+        {
+          target.AppendRow(chunk, i);
+          ++nextNew;
+        }
       }
     }
   }
@@ -2503,16 +2511,19 @@ internal sealed class RecursiveCteOp : Operator
       var step = new ColumnStore(Types, Math.Clamp(produced?.Count ?? 1, 1, DataChunk.DefaultCapacity));
       var seenBefore = seen?.Count ?? 0;
       var input = produced == null ? initial : recursive;
+      var end = LimitOp.End(remaining, toSkip);
       // Only a running recursive step needs the previous step's rows.
       if (produced != null)
         context.WorkingTables[cte] = produced;
       try
       {
+        if (end < long.MaxValue)
+          input.SetLimitHint(end);
         input.Open(context);
         DataChunk chunk;
-        while ((chunk = input.Next(context)) != null)
+        while (step.Count < end && (chunk = input.Next(context)) != null)
           if (chunk.Count > 0)
-            Add(chunk, step);
+            Add(chunk, step, end);
       }
       finally
       {

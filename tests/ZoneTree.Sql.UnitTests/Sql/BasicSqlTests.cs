@@ -448,6 +448,56 @@ public sealed class BasicSqlTests : SqlTestBase
     Assert.That(e.Message, Does.Contain("ORDER BY in the recursive CTE c is not supported"));
   }
 
+  [Test]
+  public void RecursiveLimitBoundsBothTheAnchorAndTheLastWorkingSet()
+  {
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT value FROM generate_series(1,5000)
+          UNION ALL SELECT x+1 FROM c LIMIT 3 OFFSET 2
+        ) SELECT x FROM c
+        """), Is.EqualTo("3\n4\n5"));
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT 5000
+          UNION ALL SELECT value FROM c,generate_series(1,c.x) LIMIT 3 OFFSET 2
+        ) SELECT x FROM c
+        """), Is.EqualTo("2\n3\n4"));
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT 0
+          UNION SELECT value/3 FROM c,generate_series(c.x,5000) LIMIT 3 OFFSET 2
+        ) SELECT x FROM c
+        """), Is.EqualTo("2\n3\n4"));
+  }
+
+  [TestCase("UNION")]
+  [TestCase("UNION ALL")]
+  public void RecursiveLimitClosesTheInputOnceEnoughRowsHaveBeenAccepted(string operation)
+  {
+    Assert.That(Query($"""
+        WITH RECURSIVE c(x) AS (
+          SELECT CASE WHEN value>3000 THEN abs(-9223372036854775808) ELSE value END
+          FROM generate_series(1,5000)
+          {operation} SELECT x+1 FROM c LIMIT 2 OFFSET 3
+        ) SELECT x FROM c
+        """), Is.EqualTo("4\n5"));
+  }
+
+  [Test]
+  public void RecursiveDistinctLimitCountsNewKeysAcrossChunksUnderTheirCollation()
+  {
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT 'A' COLLATE NOCASE
+          UNION SELECT CASE WHEN value<=2050 THEN 'a' ELSE CAST(value AS TEXT) END
+            FROM c,generate_series(length(c.x),5000) LIMIT 2 OFFSET 1
+        ) SELECT x FROM c
+        """), Is.EqualTo("2051\n2052"));
+  }
+
   /// <summary>
   /// A recursive CTE's columns have the common type of its two parts, as UNION ALL's columns do: a recursive part
   /// that makes wider values widens them. Other conversions require an explicit CAST.
