@@ -58,6 +58,7 @@ internal sealed class ForeignKeyEnforcer
     public readonly int[] Columns;
     public bool CheckedAllRows;
     readonly IndexDef index;
+    readonly int rowidSource;
     TableCodec codec;
     SqlValue[] keyRow;
     long? trackedExecution;
@@ -66,6 +67,13 @@ internal sealed class ForeignKeyEnforcer
     {
       Parent = parent;
       Columns = ResolveColumns(child, fk, parent, out index);
+      // The named reference fills the declared column. A secondary index
+      // on rowid reads its value from the extra slot just like the row key.
+      rowidSource = index == null ? parent.RowidColumn : -1;
+      if (index != null && parent.RowidColumn >= 0)
+        foreach (var key in index.Columns)
+          if (key.Ordinal == parent.ColumnCount)
+            rowidSource = parent.RowidColumn;
       if (index != null && parent.HasVirtualColumns)
         VirtualColumns.RequireCurrentIndex(index, catalog);
     }
@@ -107,8 +115,8 @@ internal sealed class ForeignKeyEnforcer
             return false;
         }
       }
-      if (index == null && Parent.IsRowidTable)
-        keyRow[codec.RowidSlot] = keyRow[Parent.RowidColumn];
+      if (rowidSource >= 0)
+        keyRow[codec.RowidSlot] = keyRow[rowidSource];
       var key = index == null ? codec.RowKey(keyRow) : codec.UniqueLookupKey(index, keyRow);
       return !checking && tx.SnapshotIsolation ? tx.TryGetForUpdate(in key, out _) : tx.TryGet(in key, out _);
     }
@@ -185,9 +193,21 @@ internal sealed class ForeignKeyEnforcer
     }
 
     // A named parent key must be unique over all rows under the declared collations.
-    bool Matches(KeyColumn[] key) => key.Length == columns.Length &&
-        key.All(k => !k.IsExpression && columns.Contains(k.Ordinal) && parent.Columns[k.Ordinal].KeyCollation == k.Collation) &&
-        columns.All(c => key.Any(k => k.Ordinal == c));
+    bool Matches(KeyColumn[] key)
+    {
+      if (key.Length != columns.Length)
+        return false;
+      // The target columns are distinct, so each must match one key part.
+      foreach (var column in columns)
+      {
+        var i = 0;
+        while (i < key.Length && parent.ResolveRowidAlias(key[i].Ordinal) != column)
+          ++i;
+        if (i == key.Length || parent.Columns[column].KeyCollation != key[i].Collation)
+          return false;
+      }
+      return true;
+    }
     index = null;
     if (columns.Length != fk.Columns.Length || Repeats(columns) || Repeats(fk.Columns) ||
         (fk.ParentColumns != null && !Matches(parent.Key) &&

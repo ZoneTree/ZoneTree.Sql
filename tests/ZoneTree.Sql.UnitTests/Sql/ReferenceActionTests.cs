@@ -147,6 +147,38 @@ public sealed class ReferenceActionTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void CompositeParentKeyCanIndexTheIntegerPrimaryKeyByItsRowidAlias()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY, code TEXT COLLATE NOCASE);
+        CREATE UNIQUE INDEX uk ON p(code,oid DESC);
+        CREATE TABLE c(pid INTEGER, code TEXT,
+            FOREIGN KEY(pid,code) REFERENCES p(id,code) ON UPDATE CASCADE ON DELETE CASCADE);
+        INSERT INTO p VALUES(7,'abc'),(8,'xyz');
+        INSERT INTO c VALUES(7,'ABC');
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(8,'abc')")).Constraint,
+        Is.EqualTo(ZoneTreeSqlConstraint.ForeignKey));
+    Exec("UPDATE p SET rowid=9,code='new' WHERE id=7");
+    Assert.That(Query("SELECT * FROM c"), Is.EqualTo("9|new"));
+    Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
+    Exec("DELETE FROM p WHERE id=9");
+    Assert.That(Query("SELECT * FROM c"), Is.Empty);
+  }
+
+  [TestCase("code,oid")]
+  [TestCase("code,rowid+0")]
+  [TestCase("code COLLATE NOCASE,rowid")]
+  [TestCase("id,rowid")]
+  public void CompositeParentKeyNeedsEveryDeclaredColumnAndCollation(string key)
+  {
+    Exec($"CREATE TABLE p(id INTEGER PRIMARY KEY, code TEXT, oid INTEGER); CREATE UNIQUE INDEX uk ON p({key}); " +
+         "CREATE TABLE c(pid INTEGER, code TEXT, FOREIGN KEY(pid,code) REFERENCES p(id,code))");
+    Assert.That(() => Exec("INSERT INTO c VALUES(1,'x')"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("foreign key mismatch"));
+  }
+
+  [Test]
   public void UpdatingANullableKeyValidatesItsDefinitionEvenAfterALeadingNull()
   {
     Exec("CREATE TABLE p(k INTEGER PRIMARY KEY); " +

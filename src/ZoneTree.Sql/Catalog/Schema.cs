@@ -398,6 +398,9 @@ internal sealed class TableDef : RelationDef
 
   public int ColumnCount => Columns.Length;
 
+  /// <summary>For key comparisons, the rowid slot and its INTEGER PRIMARY KEY name the same column.</summary>
+  public int ResolveRowidAlias(int ordinal) => ordinal == ColumnCount && RowidColumn >= 0 ? RowidColumn : ordinal;
+
   public bool HasVirtualColumns { get; private set; }
 
   public ColumnDef FindColumn(string name)

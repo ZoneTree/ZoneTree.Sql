@@ -3996,13 +3996,9 @@ internal sealed class Binder
           var pos = 0;
           while (pos < key.Length)
           {
-            var ordinal = key[pos].Ordinal;
+            var ordinal = table.ResolveRowidAlias(key[pos].Ordinal);
             if (ordinal < 0 && key == table.Key)
               ordinal = table.Columns.Length;
-            // Secondary indexes retain the rowid slot even when the conflict
-            // target resolves the same key to its INTEGER PRIMARY KEY column.
-            else if (ordinal == table.Columns.Length && table.RowidColumn >= 0)
-              ordinal = table.RowidColumn;
             if (ordinal == ordinals[i])
               break;
             ++pos;
