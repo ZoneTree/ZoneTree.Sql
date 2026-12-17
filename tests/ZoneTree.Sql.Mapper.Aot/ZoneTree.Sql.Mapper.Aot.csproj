@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Consume the newly packed mapper with the released SQL client and server. -->
+  <!-- Consume the mapper, client and server packages packed for this release. -->
   <PropertyGroup>
     <TargetFrameworks></TargetFrameworks>
     <TargetFramework>net11.0</TargetFramework>
@@ -10,8 +10,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ZoneTree.Sql.Mapper" VersionOverride="[$(MapperVersion)]" />
-    <PackageReference Include="ZoneTree.Sql.Client" />
-    <PackageReference Include="ZoneTree.Sql.Server" />
+    <PackageReference Include="ZoneTree.Sql.Mapper" VersionOverride="[$(Version)]" />
+    <PackageReference Include="ZoneTree.Sql.Client" VersionOverride="[$(Version)]" />
+    <PackageReference Include="ZoneTree.Sql.Server" VersionOverride="[$(Version)]" />
   </ItemGroup>
 </Project>

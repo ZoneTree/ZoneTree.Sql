@@ -8,8 +8,7 @@
     <GeneratorProject>../ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj</GeneratorProject>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../ZoneTree.Sql/ZoneTree.Sql.csproj" Condition="'$(UsePackages)' != 'true'" />
-    <PackageReference Include="ZoneTree.Sql" Condition="'$(UsePackages)' == 'true'" />
+    <ProjectReference Include="../ZoneTree.Sql/ZoneTree.Sql.csproj" />
     <ProjectReference Include="$(GeneratorProject)" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <None Include="../../docs/mapper.md" Pack="true" PackagePath="README.md" />
   </ItemGroup>
