@@ -812,11 +812,16 @@ internal sealed class DmlExecutor
     }
   }
 
-  static void ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ExecContext context)
+  static bool ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ExecContext context)
   {
+    var changed = false;
     foreach (var (ordinal, expression) in defaults)
       if (values[ordinal].IsNull)
+      {
         values[ordinal] = expression.EvaluateRow(DataChunk.OneRow, 0, context);
+        changed = true;
+      }
+    return changed;
   }
 
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
@@ -1178,12 +1183,14 @@ internal sealed class DmlExecutor
       else if (changed)
         CopyUnassigned(plan, old, updated);
     }
-    if (plan.ReplaceDefaults != null)
+    var (before, after) = triggers;
+    // BEFORE UPDATE sees the proposed NULL and may skip the row. Without
+    // a trigger, compute generated columns only for the final values.
+    if (before.Length == 0 && plan.ReplaceDefaults != null)
       ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context);
     writer.PrepareValues(updated);
     ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
-    var (before, after) = triggers;
     if ((before.Length > 0 || after.Length > 0) && (HasReferences(old) || HasReferences(updated)))
       ResolveReferences(context.Transaction, old, updated, null);
     if (before.Length > 0)
@@ -1192,10 +1199,14 @@ internal sealed class DmlExecutor
           !Refresh(context, in key, ref value, old, out var changed))
         return;
       if (changed)
-      {
         CopyUnassigned(plan, old, updated);
-        ComputeUpdateValues(plan, updated, context);
+      if (plan.ReplaceDefaults != null && ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context))
+      {
+        writer.PrepareValues(updated);
+        changed = true;
       }
+      if (changed)
+        ComputeUpdateValues(plan, updated, context);
     }
     if (!ValidateRow(updated, plan.Checks, plan.CheckNames, action, context))
       return;

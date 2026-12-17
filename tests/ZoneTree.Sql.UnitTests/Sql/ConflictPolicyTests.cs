@@ -102,6 +102,33 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void BeforeUpdateCanIgnoreANullBeforeItsReplacementDefaultRuns()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER NOT NULL DEFAULT (abs(-9223372036854775808)));
+        INSERT INTO t VALUES(2);
+        CREATE TRIGGER bu BEFORE UPDATE ON t WHEN NEW.x IS NULL BEGIN SELECT RAISE(IGNORE); END
+        """);
+    Assert.That(Query("UPDATE OR REPLACE t SET x=NULL RETURNING x"), Is.Empty);
+    Assert.That(Query("SELECT x FROM t"), Is.EqualTo("2"));
+  }
+
+  [TestCase("OR REPLACE", "")]
+  [TestCase("", "ON CONFLICT REPLACE")]
+  public void BeforeUpdateSeesTheCandidateAndAfterUpdateSeesTheDefault(string action, string policy)
+  {
+    Exec($"""
+        CREATE TABLE t(x INTEGER NOT NULL {policy} DEFAULT 5, y INTEGER AS (x*2) STORED);
+        INSERT INTO t(x) VALUES(2);
+        CREATE TABLE log(x INTEGER, y INTEGER);
+        CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN INSERT INTO log VALUES(NEW.x, NEW.y); END;
+        CREATE TRIGGER au AFTER UPDATE ON t BEGIN INSERT INTO log VALUES(NEW.x, NEW.y); END;
+        """);
+    Assert.That(Query($"UPDATE {action} t SET x=NULL RETURNING x,y"), Is.EqualTo("5|10"));
+    Assert.That(Query("SELECT x,y FROM log ORDER BY rowid"), Is.EqualTo("NULL|NULL\n5|10"));
+  }
+
+  [Test]
   public void ReplaceUsesTheCompiledDefaultOnlyForTheConstrainedColumn()
   {
     Exec("CREATE TABLE t(x INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT (abs(-7)), y INTEGER DEFAULT 42)");
