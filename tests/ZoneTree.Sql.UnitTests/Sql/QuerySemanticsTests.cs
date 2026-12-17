@@ -178,6 +178,40 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ValuesStopsAtTheRequestedRowsInScalarAndLimitedQueries()
+  {
+    Assert.That(Query("SELECT (VALUES (7),(abs(-9223372036854775808)))"), Is.EqualTo("7"));
+    Assert.That(Query("SELECT * FROM (VALUES (1),(abs(-9223372036854775808))) LIMIT 1"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT * FROM (VALUES (abs(-9223372036854775808)),(4)) LIMIT 1 OFFSET 1"), Is.EqualTo("4"));
+    Assert.That(Query("VALUES (abs(-9223372036854775808)),(4),(abs(-9223372036854775808)) LIMIT 1 OFFSET 1"),
+        Is.EqualTo("4"));
+    Assert.That(Query("SELECT * FROM (VALUES (1),(2),(3)) WHERE column1>1 LIMIT 1"), Is.EqualTo("2"));
+  }
+
+  [Test]
+  public void ValuesResumesAcrossBatchesAndResetsAtADifferentOffset()
+  {
+    var rows = string.Join(',', Enumerable.Range(1, 4100).Select(i => i == 2049 ? "(NULL)" : $"({i})"));
+    using var q = Session.Prepare($"VALUES {rows} LIMIT ?1 OFFSET ?2");
+    foreach (var (take, skip) in new[] { (3, 2047), (0, 1000), (-1, 1), (2, 4099), (3, 0) })
+    {
+      q.Bind(1, take);
+      q.Bind(2, skip);
+      var end = take < 0 ? 4100 : Math.Min(4100, skip + take);
+      for (var i = skip + 1; i <= end; ++i)
+      {
+        Assert.That(q.Step(), Is.True);
+        if (i == 2049)
+          Assert.That(q.GetValue(0).IsNull, Is.True);
+        else
+          Assert.That(q.GetInt64(0), Is.EqualTo(i));
+      }
+      Assert.That(q.Step(), Is.False);
+      q.Reset();
+    }
+  }
+
+  [Test]
   public void ScalarSubqueriesEvaluateOnlyTheFirstResultExpression()
   {
     Assert.That(Query("""

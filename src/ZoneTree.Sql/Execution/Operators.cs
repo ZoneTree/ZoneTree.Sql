@@ -165,7 +165,9 @@ internal sealed class ValuesOp : Operator
 
   DataChunk chunk;
 
-  bool done;
+  int position;
+
+  int hint;
 
   public ValuesOp(VExpr[][] rows, SqlType[] types)
   {
@@ -173,26 +175,34 @@ internal sealed class ValuesOp : Operator
     Types = types;
   }
 
-  protected override void OpenCore(ExecContext context) => done = false;
+  public override void SetLimitHint(long count) => hint = (int)Math.Min(count, rows.Length);
+
+  protected override void OpenCore(ExecContext context) => position = 0;
+
+  // Only an adjacent LIMIT can skip rows without first evaluating them.
+  public void Skip(long count) => position = (int)Math.Min(count, rows.Length);
 
   protected override DataChunk NextCore(ExecContext context)
   {
-    if (done)
+    if (position == rows.Length)
       return null;
-    done = true;
-    chunk ??= NewChunk(Types, Math.Max(rows.Length, 1));
+    if (position > 0)
+      context.CheckCancellation();
+    // A filter above VALUES may ask for more rows after the initial hint.
+    var end = position < hint ? hint : rows.Length;
+    var count = Math.Min(end - position, DataChunk.DefaultCapacity);
+    chunk ??= NewChunk(Types, count);
     ResetNulls(chunk);
     foreach (var c in chunk.Columns)
-      c.EnsureCapacity(rows.Length);
-    for (var r = 0; r < rows.Length; ++r)
+      c.EnsureCapacity(count);
+    for (var r = 0; r < count; ++r)
     {
+      var row = rows[position + r];
       for (var c = 0; c < Types.Length; ++c)
-      {
-        var v = rows[r][c].Evaluate(DataChunk.OneRow, context);
-        chunk.Columns[c].CopyRow(v, 0, r);
-      }
+        chunk.Columns[c].Set(r, row[c].EvaluateRow(DataChunk.OneRow, 0, context));
     }
-    chunk.Count = rows.Length;
+    position += count;
+    chunk.Count = count;
     return chunk;
   }
 
@@ -316,18 +326,19 @@ internal sealed class ProjectOp : Operator
   // During planning, put the limit below computed select items so skipped
   // rows cannot invoke callbacks or fail conversions. Stop at any operator
   // that may change the order or number of rows, including DISTINCT.
-  static ProjectOp LastComputed(Operator root)
+  static ProjectOp LastProjectionToLimit(Operator root, bool skipValues = false)
   {
     ProjectOp last = null;
     for (var node = root; node is ProjectOp project; node = project.input)
-      if (Array.Exists(project.expressions, static e => e is not (VColumn or VConstant)))
+      if (skipValues && project.input is ValuesOp ||
+          Array.Exists(project.expressions, static e => e is not (VColumn or VConstant)))
         last = project;
     return last;
   }
 
   public static Operator WithLimit(Operator root, VExpr limit, VExpr offset)
   {
-    var last = LastComputed(root);
+    var last = LastProjectionToLimit(root, skipValues: offset != null);
     if (last == null)
       return new LimitOp(root, limit, offset);
     last.input = new LimitOp(last.input, limit, offset);
@@ -338,7 +349,7 @@ internal sealed class ProjectOp : Operator
   // a filter or join from returning a larger batch to a computed projection.
   public static void LimitScalar(Operator root)
   {
-    var last = LastComputed(root);
+    var last = LastProjectionToLimit(root);
     if (last == null || last.input is ValuesOp { Rows.Length: 1 })
       root.SetLimitHint(1);
     else
@@ -475,6 +486,11 @@ internal sealed class LimitOp : Operator
     if (remaining != long.MaxValue)
       input.SetLimitHint(End(remaining, toSkip));
     input.Open(context);
+    if (toSkip > 0 && input is ValuesOp values)
+    {
+      values.Skip(toSkip);
+      toSkip = 0;
+    }
   }
 
   public override void Close() => input.Close();
