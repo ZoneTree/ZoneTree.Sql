@@ -10,6 +10,11 @@ internal static class SqlNodes
   {
     if (column.MisplacedAutoIncrement)
       throw ZoneTreeSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+    // Key encoding fixes NULL placement by direction. Explicit placement
+    // belongs to ORDER BY and cannot be preserved in a key definition.
+    if (column.Nulls != NullsOrder.Default)
+      throw ZoneTreeSqlException.Error(column.Nulls == NullsOrder.First
+          ? "unsupported use of NULLS FIRST" : "unsupported use of NULLS LAST");
   }
 
   /// <summary>Stored row expressions have no query or parameter context.</summary>

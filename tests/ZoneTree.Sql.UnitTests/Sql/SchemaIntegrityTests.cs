@@ -4,6 +4,19 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("CREATE TABLE bad(x INTEGER, PRIMARY KEY(x NULLS FIRST))")]
+  [TestCase("CREATE TABLE bad(x INTEGER, UNIQUE(x NULLS LAST))")]
+  [TestCase("CREATE INDEX bad ON t(x DESC NULLS FIRST)")]
+  [TestCase("CREATE INDEX bad ON t(abs(x) NULLS LAST)")]
+  [TestCase("INSERT INTO t VALUES(2) ON CONFLICT(x NULLS FIRST) DO NOTHING")]
+  public void KeysCannotSilentlyDiscardNullOrdering(string sql)
+  {
+    Exec("CREATE TABLE t(x INTEGER UNIQUE); INSERT INTO t VALUES(NULL),(1)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Message, Does.Contain("NULLS"));
+    Assert.That(Query("SELECT name FROM sqlite_schema WHERE name='bad'"), Is.Empty);
+    Assert.That(Query("SELECT x FROM t ORDER BY x NULLS LAST"), Is.EqualTo("1\nNULL"));
+  }
+
   [TestCase("CREATE TABLE bad(x INTEGER, UNIQUE(x AUTOINCREMENT))")]
   [TestCase("CREATE INDEX bad ON t(x AUTOINCREMENT)")]
   [TestCase("CREATE UNIQUE INDEX bad ON t(abs(x) AUTOINCREMENT)")]
