@@ -1570,10 +1570,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         else
           result = session.RunAutocommit(RunPlan, ref retries);
       }
-      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Constraint)
+      catch (ZoneTreeSqlException e) when (e.Code is not (ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema))
       {
-        // Only FAIL keeps a prefix. A rolled-back write reports zero changes,
-        // even when the previous statement changed rows.
+        // A retry must still see the previous changes(). A failed write
+        // reports zero for runtime errors as well as constraints, except
+        // for the successful prefix kept by FAIL.
         session.Changes = e.CompletedChanges;
         session.TotalChanges += e.CompletedChanges;
         throw;

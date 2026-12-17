@@ -48,6 +48,34 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void FailedReadsAndBindingErrorsPreserveThePreviousChangeCount()
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1),(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT abs(-9223372036854775808)"));
+    Assert.That(Session.Changes, Is.EqualTo(2));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t SET missing=1"));
+    Assert.That(Session.Changes, Is.EqualTo(2));
+  }
+
+  [TestCase("INSERT INTO t VALUES(3),(abs(-9223372036854775808))")]
+  [TestCase("UPDATE t SET x=abs(CASE WHEN x=2 THEN -9223372036854775808 ELSE 3 END)")]
+  [TestCase("DELETE FROM t WHERE abs(-9223372036854775808)")]
+  [TestCase("UPDATE t SET x=x+1 RETURNING abs(-9223372036854775808)")]
+  public void RuntimeWriteErrorsClearThePreviousChangeCount(string sql)
+  {
+    Exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES(1),(2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Query("SELECT changes(),total_changes()"), Is.EqualTo("0|2"));
+    Assert.That(Query("SELECT x FROM t ORDER BY x"), Is.EqualTo("1\n2"));
+
+    Exec("BEGIN; UPDATE t SET x=x");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(sql));
+    Assert.That(Query("SELECT changes(),total_changes()"), Is.EqualTo("0|4"));
+    Assert.That(Query("SELECT x FROM t ORDER BY x"), Is.EqualTo("1\n2"));
+    Exec("COMMIT");
+  }
+
+  [Test]
   public void FailKeepsSavepointUndoAndForeignKeysStillAbortTheStatement()
   {
     Exec("CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid INTEGER REFERENCES p(id)); SAVEPOINT s");
