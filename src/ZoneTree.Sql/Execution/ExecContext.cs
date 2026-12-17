@@ -16,7 +16,19 @@ internal sealed class ExecContext
 
   KeyBuilder keys;
 
-  Dictionary<Planning.CteDefinition, ColumnStore> workingTables;
+  // Only recursive CTEs, RETURNING reads of the target and budgeted
+  // correlated batches need this state. Keep ordinary statements small.
+  sealed class SubqueryState
+  {
+    public Dictionary<Planning.CteDefinition, ColumnStore> WorkingTables;
+    public long ReturningExecutionId;
+    public List<HashJoinOp> CachedBuilds;
+    public int BuildScopes;
+  }
+
+  SubqueryState subqueries;
+
+  SubqueryState Subqueries => subqueries ??= new();
 
   public ZoneTreeSqlDatabase Database { get; init; }
 
@@ -64,28 +76,25 @@ internal sealed class ExecContext
   /// </summary>
   public QueryMemory Memory { get; set; }
 
-  List<HashJoinOp> cachedBuilds;
-  int buildScopes;
-
   /// <summary>Under a budget, keep invariant builds only across rows of the current correlated batch.</summary>
   public readonly struct BuildScope : IDisposable
   {
-    readonly ExecContext context;
+    readonly SubqueryState state;
     readonly int start;
 
     public BuildScope(ExecContext context)
     {
-      this.context = context;
-      start = context.cachedBuilds?.Count ?? 0;
-      ++context.buildScopes;
+      state = context.Subqueries;
+      start = state.CachedBuilds?.Count ?? 0;
+      ++state.BuildScopes;
     }
 
     public void Dispose()
     {
-      if (context == null)
+      if (state == null)
         return;
-      --context.buildScopes;
-      var builds = context.cachedBuilds;
+      --state.BuildScopes;
+      var builds = state.CachedBuilds;
       if (builds == null)
         return;
       for (var i = start; i < builds.Count; ++i)
@@ -96,9 +105,9 @@ internal sealed class ExecContext
 
   public bool CacheBuild(HashJoinOp join)
   {
-    if (buildScopes == 0)
+    if (subqueries is not { BuildScopes: > 0 } state)
       return false;
-    (cachedBuilds ??= []).Add(join);
+    (state.CachedBuilds ??= []).Add(join);
     return true;
   }
 
@@ -112,7 +121,16 @@ internal sealed class ExecContext
   public long ExecutionId { get; set; }
 
   /// <summary>Cache identity for subqueries that read the write target in RETURNING.</summary>
-  public long ReturningExecutionId;
+  public long ReturningExecutionId
+  {
+    get => subqueries?.ReturningExecutionId ?? 0;
+    set
+    {
+      // Parallel workers copy the default id even for ordinary reads.
+      if (value != 0 || subqueries != null)
+        Subqueries.ReturningExecutionId = value;
+    }
+  }
 
   /// <summary>How many triggers and foreign key actions run one inside another (DmlExecutor.EnterTrigger).</summary>
   public int TriggerDepth;
@@ -126,7 +144,7 @@ internal sealed class ExecContext
   public KeyBuilder Keys => keys ??= new();
 
   /// <summary>The working tables of the recursive CTEs being evaluated.</summary>
-  public Dictionary<Planning.CteDefinition, ColumnStore> WorkingTables => workingTables ??= [];
+  public Dictionary<Planning.CteDefinition, ColumnStore> WorkingTables => Subqueries.WorkingTables ??= [];
 
   public void PushOuter(DataChunk chunk, int row) => (outerRows ??= []).Add((chunk, row, ++nextOuterId));
 
