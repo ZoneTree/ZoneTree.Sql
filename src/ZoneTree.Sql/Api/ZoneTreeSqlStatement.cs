@@ -542,12 +542,15 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     return columns[column];
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   Vector Current(int column)
   {
     if (chunk == null || row < 0)
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "no current row");
+      throw NoCurrentRow();
     return chunk.Columns[column];
   }
+
+  static ZoneTreeSqlException NoCurrentRow() => new(ZoneTreeSqlErrorCode.Misuse, "no current row");
 
   /// <summary>The keys of out-of-row chunks this statement reads.</summary>
   Storage.KeyBuilder chunkKeys;
@@ -689,23 +692,23 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// TIMESTAMP give their 64-bit form (0 or 1, day number, ticks); other types convert their text's
   /// leading number, as SQLite does. NULL reads as 0.
   /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public long GetInt64(int column)
   {
     var v = Current(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return 0;
-    switch (v.Type.Physical())
-    {
-      case PhysicalType.Int64:
-        return v.I64[r];
-      case PhysicalType.Double:
-        return Conversions.RealToInteger(v.F64[r]);
-      case PhysicalType.Decimal:
-        return (long)v.Dec[r];
-      default:
-        return Value(column).Get(row).ToInt64();
-    }
+    return v.I64 != null ? v.I64[r] : ConvertToInt64(column, v, r);
+  }
+
+  long ConvertToInt64(int column, Vector v, int r)
+  {
+    if (v.F64 != null)
+      return Conversions.RealToInteger(v.F64[r]);
+    if (v.Dec != null)
+      return (long)v.Dec[r];
+    return Value(column).Get(row).ToInt64();
   }
 
   /// <summary>
@@ -746,12 +749,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>The text of a column as UTF-8, pointing into the stored row: no copy.</summary>
   public ReadOnlySpan<byte> GetUtf8(int column)
   {
-    var v = Value(column);
+    var v = Current(column);
     var r = v.IsConstant ? 0 : row;
     if (v.HasNulls && v.Nulls[r] != 0)
       return default;
-    if (v.Type.Physical() == PhysicalType.Bytes)
-      return v.Bytes[r].Span;
+    if (v.Bytes != null)
+      return Read(v, r);
     return Encoding.UTF8.GetBytes(v.Get(row).ToString());
   }
 
@@ -832,7 +835,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   public void Advance(int rows)
   {
     if (chunk == null || row < 0)
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "no current row");
+      throw NoCurrentRow();
     ArgumentOutOfRangeException.ThrowIfNegative(rows);
     ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(rows, chunk.Count - row);
     row += rows;
@@ -1055,7 +1058,21 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   }
 
   /// <summary>Advances to the next row. Returns false when there are no more rows.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool Step()
+  {
+    // Finish and Reset clear the chunk. Within it, stepping is just
+    // Advance(1), including invalidating part reads of the previous row.
+    if (chunk != null && row + 1 < chunk.Count)
+    {
+      ++row;
+      ++RowNumber;
+      return true;
+    }
+    return StepCore();
+  }
+
+  bool StepCore()
   {
     if (!started)
     {
