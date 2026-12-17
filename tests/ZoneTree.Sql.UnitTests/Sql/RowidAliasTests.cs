@@ -4,6 +4,28 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("DEFAULT 99")]
+  [TestCase("AUTOINCREMENT DEFAULT (abs(-9223372036854775808))")]
+  public void OmittedRowidAliasUsesTheAllocatorEvenWithADeclaredDefault(string declaration)
+  {
+    Exec($"""
+        CREATE TABLE t(id INTEGER PRIMARY KEY {declaration}, v INTEGER DEFAULT 7);
+        CREATE TABLE log(n INTEGER);
+        CREATE TRIGGER bi BEFORE INSERT ON t BEGIN INSERT INTO log VALUES(NEW.id); END
+        """);
+    Assert.That(Query("INSERT INTO t DEFAULT VALUES RETURNING id,v"), Is.EqualTo("1|7"));
+    Assert.That(Query("INSERT INTO t(v) SELECT 8 RETURNING id,v"), Is.EqualTo("2|8"));
+    Assert.That(Query("INSERT INTO t(v) VALUES(9),(10) RETURNING id,v"), Is.EqualTo("3|9\n4|10"));
+    Assert.That(Query("SELECT n FROM log ORDER BY rowid"), Is.EqualTo("-1\n-1\n-1\n-1"));
+    Assert.That(Query("SELECT last_insert_rowid()"), Is.EqualTo("4"));
+  }
+
+  [Test]
+  public void ExplicitIntegerPrimaryKeyKeepsItsDefaultWithoutRowid()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY DEFAULT 99) WITHOUT ROWID");
+    Assert.That(Query("INSERT INTO t DEFAULT VALUES RETURNING id"), Is.EqualTo("99"));
+  }
 
   [TestCase("UPDATE t SET id=10")]
   [TestCase("UPDATE t SET rowid=10")]

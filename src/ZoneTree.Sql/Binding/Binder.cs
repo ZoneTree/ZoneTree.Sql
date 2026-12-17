@@ -3946,7 +3946,9 @@ internal sealed class Binder
     var defaults = new BoundExpr[table.Columns.Length];
     foreach (var c in table.Columns)
     {
-      if (c.Default != null)
+      // An omitted INTEGER PRIMARY KEY alias receives an allocated rowid.
+      // Its declared default remains in the schema but never runs on INSERT.
+      if (c.Default != null && c.Ordinal != table.RowidColumn)
         defaults[c.Ordinal] = Coerce(BindExpr(c.Default, new Scope(null), ExprMode.Plain), c.Type);
     }
 
