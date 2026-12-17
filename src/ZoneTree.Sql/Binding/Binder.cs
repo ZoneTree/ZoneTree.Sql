@@ -4007,24 +4007,34 @@ internal sealed class Binder
       {
         if (key.Length != ordinals.Length)
           return false;
-        for (var i = 0; i < ordinals.Length; ++i)
+        // A unique index can repeat a column with different collations.
+        // Give each key part its own target, preferring explicit matches
+        // so an unqualified target can still cover another collation.
+        Span<bool> used = key.Length <= 256 ? stackalloc bool[key.Length] : new bool[key.Length];
+        used.Clear();
+        foreach (var part in key)
         {
           // Only the primary key uses -1 for a hidden rowid. In an index -1 means an expression.
-          var pos = 0;
-          while (pos < key.Length)
+          var ordinal = table.ResolveRowidAlias(part.Ordinal);
+          if (ordinal < 0 && key == table.Key)
+            ordinal = table.Columns.Length;
+          var match = -1;
+          for (var i = 0; i < ordinals.Length; ++i)
           {
-            var ordinal = table.ResolveRowidAlias(key[pos].Ordinal);
-            if (ordinal < 0 && key == table.Key)
-              ordinal = table.Columns.Length;
-            if (ordinal == ordinals[i])
+            if (used[i] || ordinal != ordinals[i])
+              continue;
+            var name = clause.Target[i].Collation;
+            if (name == null)
+              match = i;
+            else if (ParseCollation(name) == part.Collation)
+            {
+              match = i;
               break;
-            ++pos;
+            }
           }
-          if (pos == key.Length || Array.IndexOf(ordinals, ordinals[i], 0, i) >= 0)
+          if (match < 0)
             return false;
-          var name = clause.Target[i].Collation;
-          if (name != null && ParseCollation(name) != key[pos].Collation)
-            return false;
+          used[match] = true;
         }
         return true;
       }

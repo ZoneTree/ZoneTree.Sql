@@ -141,6 +141,31 @@ public sealed class UpsertIntegrityTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void RepeatedTargetColumnsMatchDistinctPartsOfTheSameUniqueIndex()
+  {
+    Exec("""
+        CREATE TABLE t(k TEXT,n INTEGER);
+        CREATE UNIQUE INDEX uk ON t(k COLLATE NOCASE,k COLLATE BINARY);
+        INSERT INTO t VALUES('a',1)
+        """);
+    foreach (var target in new[] { "k,k", "k COLLATE BINARY,k COLLATE NOCASE", "k,k COLLATE NOCASE" })
+      Exec($"INSERT INTO t VALUES('a',1) ON CONFLICT({target}) DO UPDATE SET n=n+1");
+    Assert.That(Query("SELECT k,n FROM t"), Is.EqualTo("a|4"));
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES('b',2) ON CONFLICT(k COLLATE NOCASE,k COLLATE NOCASE) DO NOTHING"));
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES('b',2) ON CONFLICT(k,n) DO NOTHING"));
+  }
+
+  [Test]
+  public void RepeatedConflictTargetCannotReuseOnePartOfACompositeIndex()
+  {
+    Exec("CREATE TABLE t(k INTEGER,n INTEGER,UNIQUE(k,n))");
+    Assert.Throws<ZoneTreeSqlException>(() =>
+        Exec("INSERT INTO t VALUES(1,2) ON CONFLICT(k,k) DO NOTHING"));
+  }
+
+  [Test]
   public void CompositeConflictTargetRecognizesAnIndexedRowidAlias()
   {
     Exec("""
