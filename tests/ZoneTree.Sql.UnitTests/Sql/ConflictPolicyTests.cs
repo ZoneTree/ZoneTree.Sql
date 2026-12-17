@@ -154,6 +154,28 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void NotNullChecksOrdinaryColumnsBeforeGeneratedColumns(
+      [Values("VIRTUAL", "STORED")] string kind, [Values] bool ignoreInput)
+  {
+    var inputAction = ignoreInput ? "IGNORE" : "ABORT";
+    var generatedAction = ignoreInput ? "ABORT" : "IGNORE";
+    Exec($"""
+        CREATE TABLE t(x INTEGER,
+          g INTEGER AS (x) {kind} NOT NULL ON CONFLICT {generatedAction},
+          y INTEGER NOT NULL ON CONFLICT {inputAction});
+        INSERT INTO t(x,y) VALUES(1,2)
+        """);
+    foreach (var sql in new[] { "INSERT INTO t(x,y) VALUES(NULL,NULL)", "UPDATE t SET x=NULL,y=NULL" })
+    {
+      if (ignoreInput)
+        Assert.That(Exec(sql), Is.Zero);
+      else
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Message, Does.Contain("t.y"));
+    }
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|1|2"));
+  }
+
+  [Test]
   public void BeforeUpdateCanIgnoreANullBeforeItsReplacementDefaultRuns()
   {
     Exec("""

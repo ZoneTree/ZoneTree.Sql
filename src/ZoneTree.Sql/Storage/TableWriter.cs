@@ -264,11 +264,9 @@ internal sealed class TableWriter
   /// <summary>Checks NOT NULL; returns false to skip the row under IGNORE.</summary>
   public bool CheckNotNull(SqlValue[] row, ConflictAction action)
   {
-    foreach (var c in Table.Columns)
+    foreach (var c in Table.NotNullColumns)
     {
-      if (!c.NotNull || !row[c.Ordinal].IsNull)
-        continue;
-      if (c.Ordinal == Table.RowidColumn)
+      if (!row[c.Ordinal].IsNull)
         continue;
       if (action == ConflictAction.Default)
         action = c.NotNullAction;

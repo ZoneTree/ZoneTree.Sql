@@ -403,6 +403,9 @@ internal sealed class TableDef : RelationDef
 
   public bool HasVirtualColumns { get; private set; }
 
+  /// <summary>NOT NULL checks in conflict resolution order, excluding the separately handled rowid.</summary>
+  public ColumnDef[] NotNullColumns { get; private set; } = [];
+
   public ColumnDef FindColumn(string name)
   {
     foreach (var c in Columns)
@@ -458,7 +461,30 @@ internal sealed class TableDef : RelationDef
   public void BuildDerived(int version)
   {
     Layout = Layouts[version];
-    HasVirtualColumns = Array.Exists(Columns, static c => c.IsVirtual);
+    HasVirtualColumns = false;
+    var inputs = 0;
+    var generated = 0;
+    foreach (var column in Columns)
+    {
+      HasVirtualColumns |= column.IsVirtual;
+      if (!column.NotNull || column.Ordinal == RowidColumn)
+        continue;
+      if (column.Generated == null)
+        ++inputs;
+      else
+        ++generated;
+    }
+    // Generated values depend on inputs that a NOT NULL policy can
+    // replace. Check inputs first, retaining declaration order in each group.
+    NotNullColumns = inputs + generated == 0 ? [] : new ColumnDef[inputs + generated];
+    if (NotNullColumns.Length != 0)
+    {
+      var next = 0;
+      var nextGenerated = inputs;
+      foreach (var column in Columns)
+        if (column.NotNull && column.Ordinal != RowidColumn)
+          NotNullColumns[column.Generated == null ? next++ : nextGenerated++] = column;
+    }
     KeyPositionOfOrdinal = KeyPositions();
     LayoutPositionOfOrdinal = new int[Columns.Length];
     Array.Fill(LayoutPositionOfOrdinal, -1);
