@@ -763,13 +763,16 @@ internal sealed class TableScanOp : Operator
     buffer.ResetPage();
     cachedBytes = 0;
     var contribute = cacheBudget > 0;
-    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch || contribute != iteratorContributes)
+    if (!ReferenceEquals(iteratorOwner, context.Transaction) || prefetch != iteratorPrefetch || contribute != iteratorContributes)
     {
       ReturnIterator();
       iteratorOwner = context.Transaction;
       iteratorPrefetch = prefetch;
       iteratorContributes = contribute;
-      iterator = iteratorOwner.RentIterator(reverse, prefetch, contribute);
+      // Writers drain pending changes at open. Readers may need only a
+      // cached batch, so defer renting their iterator until a miss or resume.
+      if (!iteratorOwner.IsReadOnly)
+        iterator = iteratorOwner.RentIterator(reverse, prefetch, contribute);
     }
     positioned = false;
     // As with an index lookup, start a single seek small. A reused scan already
@@ -825,7 +828,6 @@ internal sealed class TableScanOp : Operator
     var output = buffer.Output;
     ResetNulls(output);
     var n = 0;
-    var it = iterator;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
     var keys = buffer.Keys;
@@ -839,6 +841,7 @@ internal sealed class TableScanOp : Operator
         limitHint <= RangeCache.MaxRows && limit <= RangeCache.MaxRows &&
         buffer.TryReadPage(context, table, needed, reverse, ranges[0], limit, ref rangeIndex))
       return output;
+    var it = iterator ??= iteratorOwner.RentIterator(reverse, iteratorPrefetch, iteratorContributes);
     // A finite cache budget needs the per-row byte accounting in the regular loop.
     var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
@@ -1007,11 +1010,9 @@ internal sealed class TableScanOp : Operator
 
   void ReturnIterator(bool dispose = false)
   {
-    if (iterator == null)
-      return;
     if (dispose)
       iterator.Dispose();
-    else
+    else if (iterator != null)
       iteratorOwner.ReturnIterator(iterator, reverse, iteratorPrefetch, iteratorContributes);
     iterator = null;
     if (!dispose)
@@ -1146,11 +1147,12 @@ internal sealed class IndexScanOp : Operator
     ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
     rangeIndex = 0;
     buffer.ResetPage();
-    if (iterator == null || !ReferenceEquals(iteratorOwner, context.Transaction))
+    if (!ReferenceEquals(iteratorOwner, context.Transaction))
     {
       ReturnIterator();
       iteratorOwner = context.Transaction;
-      iterator = iteratorOwner.RentIterator(reverse, 0, true);
+      if (!iteratorOwner.IsReadOnly)
+        iterator = iteratorOwner.RentIterator(reverse, 0, true);
     }
     positioned = false;
     // Row fetches cost a point read each: start small and grow, so LIMIT stops early.
@@ -1165,13 +1167,13 @@ internal sealed class IndexScanOp : Operator
     var output = buffer.Output;
     ResetNulls(output);
     var n = 0;
-    var it = iterator;
     var tx = context.Transaction;
     var limit = batch;
     batch = Math.Min(batch * 4, DataChunk.DefaultCapacity);
     if (!positioned && !emitRowRefs && ranges.Count == 1 && limit <= RangeCache.MaxRows &&
         buffer.TryReadPage(context, table, needed, reverse, ranges[0], limit, ref rangeIndex))
       return output;
+    var it = iterator ??= tx.RentIterator(reverse, 0, true);
     var keys = buffer.Keys;
     var values = buffer.Values;
     while (n < limit && rangeIndex < ranges.Count)
@@ -1251,9 +1253,8 @@ internal sealed class IndexScanOp : Operator
 
   void ReturnIterator()
   {
-    if (iterator == null)
-      return;
-    iteratorOwner.ReturnIterator(iterator, reverse, 0, true);
+    if (iterator != null)
+      iteratorOwner.ReturnIterator(iterator, reverse, 0, true);
     iterator = null;
     iteratorOwner = null;
   }
