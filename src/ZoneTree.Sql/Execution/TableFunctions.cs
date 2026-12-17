@@ -235,15 +235,18 @@ internal sealed class ApplyOp : Operator
 
   readonly int leftWidth;
 
-  readonly Queue<DataChunk> pending = new();
-
-  readonly Stack<DataChunk> free = new();
-
-  DataChunk returned;
-
-  DataChunk current;
-
+  DataChunk leftRows;
+  DataChunk rightRows;
+  int leftRow;
+  int rightRow;
+  bool rightOpen;
+  bool matched;
+  bool done;
+  long limitHint = long.MaxValue;
+  long remainingHint;
+  DataChunk output;
   DataChunk batch;
+  Vector mask;
 
   public ApplyOp(Operator left, Operator right, Parsing.JoinKind kind, VExpr condition)
   {
@@ -257,118 +260,137 @@ internal sealed class ApplyOp : Operator
 
   public override IEnumerable<Operator> Children => [left, right];
 
+  public override void SetLimitHint(long rows) => limitHint = Math.Max(1, rows);
+
   protected override void OpenCore(ExecContext context)
   {
     left.Open(context);
-    pending.Clear();
-    current = null;
+    leftRows = rightRows = null;
+    rightOpen = done = false;
+    remainingHint = limitHint;
   }
 
-  DataChunk Rent()
-  {
-    var c = free.Count > 0 ? free.Pop() : NewChunk(Types);
-    ResetNulls(c);
-    c.Count = 0;
-    return c;
-  }
-
-  /// <summary>Copies a row of a combined batch into the output.</summary>
-  void Emit(DataChunk source, int row)
-  {
-    current ??= Rent();
-    var n = current.Count;
-    for (var c = 0; c < Types.Length; ++c)
-      current.Columns[c].CopyRow(source.Columns[c], row, n);
-    current.Count = n + 1;
-    if (current.Count == DataChunk.DefaultCapacity)
-    {
-      pending.Enqueue(current);
-      current = null;
-    }
-  }
-
+  // Keep the current pair of input batches across calls. A single left
+  // row can produce an entire series, including a series without a stop.
   protected override DataChunk NextCore(ExecContext context)
   {
-    if (returned != null)
+    if (done)
+      return null;
+    var target = (int)Math.Min(remainingHint, DataChunk.DefaultCapacity);
+    if (output == null || output.ColumnCount > 0 && output.Columns[0].Capacity < target)
+      output = NewChunk(Types, Math.Max(64, target));
+    ResetNulls(output);
+    output.Count = 0;
+    while (output.Count < target)
     {
-      free.Push(returned);
-      returned = null;
-    }
-    while (pending.Count == 0)
-    {
-      var chunk = left.Next(context);
-      if (chunk == null)
+      if (!rightOpen)
       {
-        if (current == null)
-          return null;
-        pending.Enqueue(current);
-        current = null;
-        break;
+        while (leftRows == null || leftRow == leftRows.Count)
+        {
+          leftRows = left.Next(context);
+          leftRow = 0;
+          if (leftRows == null)
+          {
+            done = true;
+            return output.Count == 0 ? null : output;
+          }
+        }
+        OpenRight(context);
       }
-      for (var r = 0; r < chunk.Count; ++r)
-        Join(chunk, r, context);
+      if (rightRows == null || rightRow == rightRows.Count)
+      {
+        rightRows = right.Next(context);
+        rightRow = 0;
+        if (rightRows == null)
+        {
+          right.Close();
+          rightOpen = false;
+          if (!matched && kind == Parsing.JoinKind.Left)
+            Emit();
+          ++leftRow;
+          continue;
+        }
+        if (rightRows.Count == 0)
+          continue;
+        if (condition != null)
+          mask = EvaluateCondition(context);
+      }
+      while (rightRow < rightRows.Count && output.Count < target)
+      {
+        if (mask == null || !mask.IsNull(rightRow) && mask.I64[mask.IsConstant ? 0 : rightRow] != 0)
+        {
+          matched = true;
+          Emit();
+        }
+        ++rightRow;
+      }
     }
-    returned = pending.Dequeue();
-    return returned;
+    // A filter above this join may still need more rows after the hint.
+    remainingHint = remainingHint == target ? long.MaxValue : remainingHint - target;
+    return output;
   }
 
-  void Join(DataChunk chunk, int r, ExecContext context)
+  void OpenRight(ExecContext context)
   {
-    var matched = false;
-    batch ??= NewChunk(Types);
     // Only the table function's arguments bind against the extra left row.
     // Filters on its output and the ON condition see the enclosing query.
-    context.PushOuter(chunk, r);
+    context.PushOuter(leftRows, leftRow);
     try
     {
       right.Open(context);
+      rightOpen = true;
+      matched = false;
     }
     finally
     {
       context.PopOuter();
     }
-    try
-    {
-      DataChunk rc;
-      while ((rc = right.Next(context)) != null)
-      {
-        if (rc.Count == 0)
-          continue;
-        ResetNulls(batch);
-        for (var i = 0; i < rc.Count; ++i)
-        {
-          for (var c = 0; c < leftWidth; ++c)
-            batch.Columns[c].CopyRow(chunk.Columns[c], r, i);
-          for (var c = 0; c < rc.Columns.Length; ++c)
-            batch.Columns[leftWidth + c].CopyRow(rc.Columns[c], i, i);
-        }
-        batch.Count = rc.Count;
-        var mask = condition?.Evaluate(batch, context);
-        for (var i = 0; i < batch.Count; ++i)
-        {
-          if (mask != null && (mask.IsNull(i) || mask.I64[mask.IsConstant ? 0 : i] == 0))
-            continue;
-          matched = true;
-          Emit(batch, i);
-        }
-      }
-    }
-    finally
-    {
-      right.Close();
-    }
-    if (matched || kind != Parsing.JoinKind.Left)
-      return;
-    ResetNulls(batch);
-    for (var c = 0; c < leftWidth; ++c)
-      batch.Columns[c].CopyRow(chunk.Columns[c], r, 0);
-    for (var c = leftWidth; c < Types.Length; ++c)
-      batch.Columns[c].SetNull(0);
-    batch.Count = 1;
-    Emit(batch, 0);
   }
 
-  public override void Close() => left.Close();
+  Vector EvaluateCondition(ExecContext context)
+  {
+    // The left row is constant across the batch. Borrow the right vectors
+    // until the next right.Next call instead of copying every candidate.
+    if (batch == null)
+    {
+      batch = new DataChunk(new Vector[Types.Length], 0);
+      for (var c = 0; c < leftWidth; ++c)
+        batch.Columns[c] = new Vector(Types[c], 1);
+    }
+    for (var c = 0; c < leftWidth; ++c)
+      batch.Columns[c].SetConstant(leftRows.Columns[c].Get(leftRow));
+    rightRows.Columns.CopyTo(batch.Columns, leftWidth);
+    batch.Count = rightRows.Count;
+    batch.ResetDeferred();
+    return condition.Evaluate(batch, context);
+  }
+
+  void Emit()
+  {
+    var n = output.Count++;
+    for (var c = 0; c < leftWidth; ++c)
+      output.Columns[c].CopyRow(leftRows.Columns[c], leftRow, n);
+    if (rightRows == null)
+    {
+      for (var c = leftWidth; c < Types.Length; ++c)
+        output.Columns[c].SetNull(n);
+    }
+    else
+      for (var c = 0; c < rightRows.Columns.Length; ++c)
+        output.Columns[leftWidth + c].CopyRow(rightRows.Columns[c], rightRow, n);
+  }
+
+  public override void Close()
+  {
+    if (rightOpen)
+    {
+      right.Close();
+      rightOpen = false;
+    }
+    left.Close();
+    leftRows = rightRows = null;
+    mask = null;
+  }
 
   public override string Describe() => kind == Parsing.JoinKind.Left ? "LEFT APPLY" : "APPLY";
 }

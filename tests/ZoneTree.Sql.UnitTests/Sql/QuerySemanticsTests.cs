@@ -931,6 +931,73 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """), Is.EqualTo("1|3\n2|0\n3|0\n4|3\n5|0"));
   }
 
+  [Test]
+  public void LimitedLateralJoinStopsBeforeReadingLaterBatches()
+  {
+    Exec("CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(5000)");
+    // A later batch would fail even though both consumers have enough rows.
+    const string source = """
+        FROM limits l JOIN generate_series(1,l.n) g ON TRUE
+        WHERE CASE WHEN g.value>3000 THEN abs(-9223372036854775808) ELSE g.value END > 0
+        """;
+    Assert.That(Query("SELECT g.value " + source + " LIMIT 2"), Is.EqualTo("1\n2"));
+    Assert.That(Query("SELECT EXISTS(SELECT 1 " + source + ")"), Is.EqualTo("1"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT count(*) " + source));
+  }
+
+  [Test]
+  public void LateralLimitStopsBeforeOpeningTheNextFunctionAfterSeveralBatches()
+  {
+    Exec("CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(2049),(-9223372036854775808)");
+    Assert.That(Query("""
+        SELECT g.value FROM limits l,generate_series(1,abs(l.n)) g LIMIT 1 OFFSET 2048
+        """), Is.EqualTo("2049"));
+  }
+
+  [Test]
+  public void LateralSeriesRestartsAfterAnEarlyResetAndStopsAtTheLimit()
+  {
+    Exec("CREATE TABLE starts(n INTEGER); INSERT INTO starts VALUES(5),(-9223372036854775808)");
+    // The series has no stop. Fail promptly if it reads past the needed batches.
+    using var q = Session.Prepare("""
+        SELECT g.value FROM starts s, generate_series(abs(s.n)) g
+        WHERE CASE WHEN g.value>5000 THEN abs(-9223372036854775808) ELSE 1 END
+        LIMIT ?1
+        """);
+    foreach (var take in new[] { 1, 3000, 3 })
+    {
+      q.Bind(1, take);
+      Assert.That(q.Step(), Is.True);
+      Assert.That(q.GetInt64(0), Is.EqualTo(5));
+      if (take != 1)
+      {
+        var count = 1;
+        while (q.Step())
+          ++count;
+        Assert.That(count, Is.EqualTo(take));
+      }
+      q.Reset();
+    }
+  }
+
+  [Test]
+  public void LateralLeftJoinResumesPartialMatchesAndNullExtendsOnlyEmptyInputs()
+  {
+    Exec("CREATE TABLE limits(n INTEGER); INSERT INTO limits VALUES(1),(5000),(0),(2)");
+    const string source = """
+        FROM limits l LEFT JOIN generate_series(1,l.n) g ON g.value+l.n>2
+        """;
+    Assert.That(Query("SELECT l.n,count(*),count(g.value),sum(g.value) " + source + " GROUP BY l.n ORDER BY l.n"),
+        Is.EqualTo("0|1|0|NULL\n1|1|0|NULL\n2|2|2|3\n5000|5000|5000|12502500"));
+    Assert.That(Query("SELECT l.n,g.value " + source + " LIMIT 5 OFFSET 4999"),
+        Is.EqualTo("5000|4999\n5000|5000\n0|NULL\n2|1\n2|2"));
+    Assert.That(Query("""
+        SELECT (SELECT g.value FROM limits l,generate_series(1,l.n) g
+                WHERE g.value>=o.n LIMIT 1)
+        FROM limits o ORDER BY o.rowid
+        """), Is.EqualTo("1\n5000\n1\n2"));
+  }
+
   [TestCase("RIGHT")]
   [TestCase("FULL")]
   public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)
