@@ -700,7 +700,6 @@ internal sealed class TableWriter
     }
     var prefix = Codec.WriteRowKey(keys, newRow);
     var newKey = keys.ToKey();
-    var newSuffix = keys.Span[prefix..].ToArray();
     var refresh = false;
     var keyChanged = StoreKey.Compare(in oldKey, in newKey) != 0;
     // The new key and the new entries are written below, which protects the keys found absent.
@@ -726,11 +725,8 @@ internal sealed class TableWriter
           throw PrimaryKeyViolation(policy);
       }
     }
-    byte[] oldSuffix = null;
     if (Table.Indexes.Count > 0)
     {
-      var oldPrefix = Codec.WriteRowKey(keys2, oldRow);
-      oldSuffix = keys2.Span[oldPrefix..].ToArray();
       for (var i = 0; i < Table.Indexes.Count; ++i)
       {
         var index = Table.Indexes[i];
@@ -792,6 +788,12 @@ internal sealed class TableWriter
     // conflict checks then see the row change too.
     else if (chunksChanged || !newValue.AsSpan().SequenceEqual(oldValue))
       tx.Put(in oldKey, newValue, oldValue);
+    if (Table.Indexes.Count == 0)
+      return UpdateResult.Applied;
+    // Both stored keys have the same table prefix. Derive their suffixes
+    // after conflict handling, which can reuse either key builder.
+    var newSuffix = KeySuffix(in newKey, prefix, stackalloc byte[StoreKey.InlineCapacity]);
+    var oldSuffix = keyChanged ? KeySuffix(in oldKey, prefix, stackalloc byte[StoreKey.InlineCapacity]) : newSuffix;
     foreach (var index in Table.Indexes)
     {
       if (!keyChanged && index.Where == null && !IndexColumnsChanged(index, oldRow, newRow))
@@ -817,6 +819,9 @@ internal sealed class TableWriter
     }
     return UpdateResult.Applied;
   }
+
+  static ReadOnlySpan<byte> KeySuffix(in StoreKey key, int prefix, Span<byte> scratch) =>
+      key.Long != null ? key.Long.AsSpan(prefix) : scratch[prefix..key.CopyTo(scratch)];
 
   static bool IndexColumnsChanged(IndexDef index, SqlValue[] oldRow, SqlValue[] newRow)
   {

@@ -38,6 +38,22 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT id,k FROM t ORDER BY k"), Is.EqualTo("1|11\n2|21"));
   }
 
+  [Test]
+  public void SecondaryIndexesFollowKeysMovingBetweenInlineAndLongStorage()
+  {
+    Exec("""
+        CREATE TABLE t(k TEXT PRIMARY KEY, code INTEGER NOT NULL UNIQUE, v INTEGER);
+        CREATE INDEX ix ON t(v);
+        INSERT INTO t VALUES ('a',1,10),('b',2,20);
+        UPDATE t SET k=repeat('x',100),code=3,v=30 WHERE code=1;
+        """);
+    Assert.That(Query("SELECT length(k) FROM t WHERE code=3"), Is.EqualTo("100"));
+    Assert.That(Query("SELECT code FROM t INDEXED BY ix WHERE v=30"), Is.EqualTo("3"));
+    Exec("UPDATE t SET k='c' WHERE code=3");
+    Assert.That(Query("SELECT k FROM t WHERE code=3"), Is.EqualTo("c"));
+    Assert.That(Query("SELECT code FROM t INDEXED BY ix WHERE v=30"), Is.EqualTo("3"));
+  }
+
   [TestCase(0)]
   [TestCase(8192)]
   public void VolatileSetRunsOnceForEachCurrentTarget(int bytes)
