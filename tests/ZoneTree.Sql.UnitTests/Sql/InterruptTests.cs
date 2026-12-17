@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.UnitTests.Sql;
 
@@ -82,6 +83,29 @@ public sealed class InterruptTests : SqlTestBase
     });
     Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
     Assert.That(rows, Is.LessThanOrEqualTo(2048), "the next chunk stops");
+  }
+
+  [TestCase("ROWS 512 PRECEDING", 512)]
+  [TestCase("ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW", 512)]
+  [TestCase("ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", 8192)]
+  [TestCase("ROWS CURRENT ROW", 1)]
+  public void WindowAggregateStopsDuringFrameEvaluation(string frame, int rows)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    var steps = 0;
+    Database.CreateAggregate<long>("interrupting_count", 1, SqlType.Integer, () => 0,
+        (n, _) =>
+        {
+          if (++steps == 1)
+            Session.Interrupt();
+          return n + 1;
+        }, SqlValue.Integer);
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query($"""
+        SELECT interrupting_count(value) OVER (ORDER BY value {frame}) FROM generate_series(1,{rows})
+        """));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    Assert.That(steps, Is.InRange(1, 2048));
+    Assert.That(Query("SELECT 1"), Is.EqualTo("1"));
   }
 
   [Test]

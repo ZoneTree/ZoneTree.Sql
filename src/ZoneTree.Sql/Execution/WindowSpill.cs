@@ -260,7 +260,7 @@ internal sealed partial class WindowOp
     var filter = spec.Filter == null ? null : part.Columns[width + p + o + a];
     var orderComparer = new RowComparer(orderVectors, spec.Descending, spec.NullsFirst, spec.Collations);
     s.Results = new SqlValue[count];
-    EvaluatePartition(spec, order, 0, count, orderComparer, args, filter, orderVectors, s.StartOffset, s.EndOffset, s.Results);
+    EvaluatePartition(context, spec, order, 0, count, orderComparer, args, filter, orderVectors, s.StartOffset, s.EndOffset, s.Results);
     return true;
   }
 }

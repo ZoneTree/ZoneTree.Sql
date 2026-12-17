@@ -259,9 +259,10 @@ internal sealed partial class WindowOp : Operator
     var orderComparer = new RowComparer(orderVectors, spec.Descending, spec.NullsFirst, spec.Collations);
     var startOffset = ReadOffset(spec.StartOffset, spec.Unit, context);
     var endOffset = ReadOffset(spec.EndOffset, spec.Unit, context);
+    context.CheckCancellation();
     var degree = ParallelScan.Degree(context);
     if (degree > 1 && (n >= ParallelRows || context.Database.Options.ForceParallelPartitions > 1))
-      return EvaluateInParallel(spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
+      return EvaluateInParallel(context, spec, partitionVectors, partitionComparer, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result, degree);
     var order = new int[n];
     for (var i = 0; i < n; ++i)
       order[i] = i;
@@ -279,7 +280,7 @@ internal sealed partial class WindowOp : Operator
       var end = start + 1;
       while (end < n && partitionComparer.Compare(order[start], order[end]) == 0)
         ++end;
-      EvaluatePartition(spec, order, start, end, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result);
+      EvaluatePartition(context, spec, order, start, end, orderComparer, argumentVectors, filterVector, orderVectors, startOffset, endOffset, result);
       start = end;
     }
     return order;
@@ -294,7 +295,7 @@ internal sealed partial class WindowOp : Operator
   /// own thread. The order is the serial one: partitions by key, rows by the window's
   /// order, then by input position.
   /// </summary>
-  int[] EvaluateInParallel(WindowSpecPlan spec, Vector[] partitionVectors, RowComparer partitionComparer, RowComparer orderComparer,
+  int[] EvaluateInParallel(ExecContext context, WindowSpecPlan spec, Vector[] partitionVectors, RowComparer partitionComparer, RowComparer orderComparer,
       Vector[] args, Vector filter, Vector[] orderVectors, FrameOffset startOffset, FrameOffset endOffset, SqlValue[] result, int degree)
   {
     var n = store.Count;
@@ -342,17 +343,19 @@ internal sealed partial class WindowOp : Operator
     }
     ParallelScan.ForEach(degree, partitions, q =>
     {
+      context.CheckCancellation();
       var ps = starts[q];
       var pe = starts[q + 1];
       ParallelSort.Sort(order, ps, pe - ps, Compare, Math.Max(1, degree / partitions));
-      EvaluatePartition(spec, order, ps, pe, orderComparer, args, filter, orderVectors, startOffset, endOffset, result);
+      EvaluatePartition(context, spec, order, ps, pe, orderComparer, args, filter, orderVectors, startOffset, endOffset, result);
     });
     return order;
   }
 
-  void EvaluatePartition(WindowSpecPlan spec, int[] order, int ps, int pe, RowComparer orderComparer, Vector[] args, Vector filter,
+  void EvaluatePartition(ExecContext context, WindowSpecPlan spec, int[] order, int ps, int pe, RowComparer orderComparer, Vector[] args, Vector filter,
       Vector[] orderVectors, FrameOffset startOffset, FrameOffset endOffset, SqlValue[] result)
   {
+    context.CheckCancellation();
     var count = pe - ps;
     switch (spec.Name)
     {
@@ -400,6 +403,8 @@ internal sealed partial class WindowOp : Operator
     var groupStart = new List<int>();
     for (var i = 0; i < count; ++i)
     {
+      if ((i + 1) % DataChunk.DefaultCapacity == 0)
+        context.CheckCancellation();
       if (i == 0 || orderComparer.Compare(order[ps + i - 1], order[ps + i]) != 0)
         groupStart.Add(i);
       groupOf[i] = groupStart.Count - 1;
@@ -434,6 +439,8 @@ internal sealed partial class WindowOp : Operator
       var nth = spec.Name == "nth_value";
       for (var i = 0; i < count; ++i)
       {
+        if ((i + 1) % DataChunk.DefaultCapacity == 0)
+          context.CheckCancellation();
         var (fs, fe) = Frame(spec, i, count, groupOf, groupStart, orderVectors, order, ps, startOffset, endOffset);
         var members = FrameMembers(exclude, i, fs, fe, PeerStart(i), PeerEnd(i));
         var row = order[ps + i];
@@ -461,6 +468,17 @@ internal sealed partial class WindowOp : Operator
     var trackBytes = resultMemory != null && spec.Type.Physical() == PhysicalType.Bytes;
     var usage = new PartitionMemory();
     AggregateState state = null;
+    // A single output row can visit the whole partition. Count input
+    // visits across frames as well as result callbacks on empty frames.
+    var pending = 0;
+    void CheckBatch()
+    {
+      context.CheckCancellation();
+      pending = 0;
+      if (trackBytes)
+        usage.Observe(this, state.HeldBytes);
+    }
+
     var previousStart = -1;
     var previousEnd = 0;
     for (var i = 0; i < count; ++i)
@@ -484,17 +502,27 @@ internal sealed partial class WindowOp : Operator
       if (exclude == FrameExclude.NoOthers)
       {
         for (var k = incremental ? previousEnd : fs; k < fe; ++k)
+        {
           Add(state, order[ps + k], args, vectors, filter, single);
+          if (++pending == DataChunk.DefaultCapacity)
+            CheckBatch();
+        }
       }
       else
       {
         var members = FrameMembers(exclude, i, fs, fe, PeerStart(i), PeerEnd(i));
         for (var k = 0; k < members.Count; ++k)
+        {
           Add(state, order[ps + members[k]], args, vectors, filter, single);
+          if (++pending == DataChunk.DefaultCapacity)
+            CheckBatch();
+        }
       }
       previousStart = fs;
       previousEnd = fe;
       result[row] = state.Result(0);
+      if (++pending == DataChunk.DefaultCapacity)
+        CheckBatch();
       // MIN, MAX and ANY_VALUE reference payloads already held by the input.
       if (trackBytes && state is not (MinMaxValueState or AnyValueState))
       {
@@ -503,6 +531,7 @@ internal sealed partial class WindowOp : Operator
         usage.Observe(this, state.HeldBytes);
       }
     }
+    context.CheckCancellation();
     if (trackBytes)
       usage.Finish(this);
   }

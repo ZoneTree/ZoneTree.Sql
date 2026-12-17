@@ -300,6 +300,31 @@ public sealed class SpillTests
   public void WindowsSpillAndMatchInMemory() => Compare(WindowQueries, sort: false);
 
   [Test]
+  public void InterruptedWindowReleasesRunsAndStopsItsPartition([Values] bool parallel)
+  {
+    using var db = Open(parallel ? 0 : Tiny, parallel);
+    using var s = db.OpenSession();
+    var steps = 0;
+    db.CreateAggregate<long>("stop_window", 1, Types.SqlType.Integer, () => 0, (n, _) =>
+    {
+      if (++steps == 1)
+        s.Interrupt();
+      return n + 1;
+    }, Types.SqlValue.Integer);
+    // One partition takes either the parallel or the spilled path.
+    const string sql = """
+        SELECT stop_window(value) OVER (PARTITION BY value%1 ORDER BY value ROWS 256 PRECEDING)
+        FROM generate_series(1,512)
+        """;
+    var error = Assert.Throws<ZoneTreeSqlException>(() => s.ExecuteScalar(sql));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Interrupt));
+    Assert.That(steps, Is.InRange(1, 2048));
+    Assert.That(db.SpillFiles > 0, Is.EqualTo(!parallel));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+    Assert.That(s.ExecuteScalar("SELECT 1"), Is.EqualTo(1));
+  }
+
+  [Test]
   public void SeveralWindowsOverSpilledInputsMatchInMemory() => Compare(
   [
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v), sum(v) OVER (ORDER BY id) FROM t",
