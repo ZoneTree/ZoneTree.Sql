@@ -520,6 +520,41 @@ public sealed class BasicSqlTests : SqlTestBase
   }
 
   [Test]
+  public void OuterLimitCanStopWithinARecursiveStep()
+  {
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT value FROM generate_series(1,5000) UNION ALL SELECT x+1 FROM c
+        ) SELECT x FROM c LIMIT 2 OFFSET 3
+        """), Is.EqualTo("4\n5"));
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT 5000 UNION SELECT value FROM c,generate_series(1,c.x) LIMIT 4000 OFFSET 1
+        ) SELECT x FROM c LIMIT 2 OFFSET 3
+        """), Is.EqualTo("4\n5"));
+  }
+
+  [Test]
+  public void RecursiveStepsResumeAcrossBatchesWhenAFilterNeedsMoreRows()
+  {
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT 5000 UNION ALL
+          SELECT CASE WHEN value>3000 THEN abs(-9223372036854775808) ELSE value END
+          FROM c,generate_series(1,c.x)
+        ) SELECT x FROM c WHERE x BETWEEN 100 AND 200 LIMIT 2
+        """), Is.EqualTo("100\n101"));
+    // Both batches must feed the following step, including rows skipped by the CTE.
+    Assert.That(Query("""
+        WITH RECURSIVE c(x) AS (
+          SELECT value FROM generate_series(1,2050) UNION SELECT x+10000 FROM c WHERE x<10000
+          LIMIT 4099 OFFSET 1
+        ) SELECT x FROM c LIMIT 3 OFFSET 4096
+        """), Is.EqualTo("12048\n12049\n12050"));
+  }
+
+  [Test]
   public void RecursiveLimitBoundsBothTheAnchorAndTheLastWorkingSet()
   {
     Session.QueryMemoryLimit = 4096;

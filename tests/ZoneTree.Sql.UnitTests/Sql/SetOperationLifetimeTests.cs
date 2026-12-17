@@ -117,6 +117,37 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void AnEarlyExitClosesTheActiveRecursiveInputAndReleasesBothSteps()
+  {
+    using var memory = new QueryMemory(4096, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var definition = new CteDefinition
+    {
+      Columns = [new OutputColumn("x", SqlType.Integer)],
+      Recursive = true,
+      RecursiveCollations = [Collation.Binary],
+    };
+    var first = new Input(1);
+    var next = new Input(2);
+    var cte = new RecursiveCteOp(definition, first, next);
+    foreach (var take in new[] { 1, 2, 1 })
+    {
+      cte.Open(context);
+      for (var row = 1; row <= take; ++row)
+      {
+        Assert.That(cte.Next(context).Columns[0].I64[0], Is.EqualTo(row));
+        Assert.That(context.WorkingTables, Is.Empty);
+      }
+      Assert.That(memory.Used, Is.Positive);
+      cte.Close();
+      cte.Close();
+      Assert.That(first.Closed, Is.EqualTo(first.Opened));
+      Assert.That(next.Closed, Is.EqualTo(next.Opened));
+      Assert.That(memory.Used, Is.Zero);
+    }
+  }
+
+  [Test]
   public void ARecursiveStepSharesTheBudgetWithTheWorkingRowsItStillReads()
   {
     // One integer row costs nine bytes. Each step fits by itself.

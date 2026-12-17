@@ -2398,12 +2398,15 @@ internal sealed class RecursiveCteOp : Operator
 
   long toSkip;
 
-  // The end of the produced step's rows that go to the result.
-  int producedEnd;
+  long remainingHint;
 
   GroupTable seen;
 
-  ColumnStore produced;
+  // The previous step feeds the active input. Its output can be read
+  // immediately, but only a complete step becomes the next working table.
+  ColumnStore previous;
+  ColumnStore step;
+  Operator input;
 
   int position;
 
@@ -2411,6 +2414,7 @@ internal sealed class RecursiveCteOp : Operator
 
   DataChunk output;
 
+  MemoryHold previousMemory;
   MemoryHold stepMemory;
   MemoryHold seenMemory;
 
@@ -2429,9 +2433,11 @@ internal sealed class RecursiveCteOp : Operator
 
   public override IEnumerable<Operator> Children => [initial, recursive];
 
+  public override void SetLimitHint(long rows) => remainingHint = rows;
+
   protected override void OpenCore(ExecContext context)
   {
-    if (produced != null)
+    if (previous != null || step != null)
       Close();
     remaining = LimitOp.Evaluate(limit, context, long.MaxValue);
     if (remaining < 0)
@@ -2440,12 +2446,11 @@ internal sealed class RecursiveCteOp : Operator
     if (remaining > 0 && cte.RecursiveCollations != null)
       seen ??= new GroupTable(Types, cte.RecursiveCollations);
     position = 0;
-    producedEnd = 0;
   }
 
   // Charge each batch before asking for another. UNION retains one key
   // for every row added to the step, with the same variable-width values.
-  void Charge(QueryMemory memory, ColumnStore step, int before)
+  void Charge(QueryMemory memory, int before)
   {
     var count = step.Count - before;
     var bytes = count * MemoryEstimate.RowBytes(Types) + MemoryEstimate.VariableBytes(step.Columns, before, count);
@@ -2454,108 +2459,133 @@ internal sealed class RecursiveCteOp : Operator
       seenMemory.Add(memory, bytes + 56L * count);
   }
 
-  void Add(DataChunk chunk, ColumnStore target, long end)
+  void Add(DataChunk chunk)
   {
+    var count = (int)Math.Min(chunk.Count, LimitOp.End(remaining, toSkip));
     if (seen == null)
     {
-      target.Append(chunk.Columns, (int)Math.Min(chunk.Count, end - target.Count));
+      step.Append(chunk.Columns, count);
       return;
     }
     if (groups.Length < chunk.Count)
       groups = new int[Math.Max(DataChunk.DefaultCapacity, chunk.Count)];
     // UNION counts only new keys. If duplicates leave room, continue
     // in the same chunk without retaining keys past the limit.
+    var end = step.Count + (long)count;
     var nextNew = seen.Count;
     var i = 0;
-    while (i < chunk.Count && target.Count < end)
+    while (i < chunk.Count && step.Count < end)
     {
-      var stop = i + (int)Math.Min(chunk.Count - i, end - target.Count);
+      var stop = i + (int)Math.Min(chunk.Count - i, end - step.Count);
       seen.Assign(chunk.Columns, i, stop, groups);
       for (; i < stop; ++i)
       {
         if (groups[i] == nextNew)
         {
-          target.AppendRow(chunk, i);
+          step.AppendRow(chunk, i);
           ++nextNew;
         }
       }
     }
   }
 
+  DataChunk ReadBatch(ExecContext context)
+  {
+    if (previous != null)
+      context.WorkingTables[cte] = previous;
+    try
+    {
+      if (input == null)
+      {
+        step ??= new ColumnStore(Types, Math.Clamp(previous?.Count ?? 1, 1, DataChunk.DefaultCapacity));
+        input = previous == null ? initial : recursive;
+        var hint = LimitOp.End(remainingHint > 0 ? Math.Min(remainingHint, remaining) : remaining, toSkip);
+        if (hint < long.MaxValue)
+          input.SetLimitHint(hint);
+        input.Open(context);
+      }
+      return input.Next(context);
+    }
+    finally
+    {
+      if (previous != null)
+        context.WorkingTables.Remove(cte);
+    }
+  }
+
+  void CloseInput()
+  {
+    var active = input;
+    input = null;
+    previous = null;
+    previousMemory.Release();
+    active?.Close();
+  }
+
   protected override DataChunk NextCore(ExecContext context)
   {
     while (true)
     {
-      if (position < producedEnd)
+      if (step != null && position < step.Count)
       {
-        var n = Math.Min(DataChunk.DefaultCapacity, producedEnd - position);
+        var n = Math.Min(DataChunk.DefaultCapacity, step.Count - position);
         output ??= NewChunk(Types);
-        // The group ids are no longer needed once the step is complete.
+        // The batch's group ids are no longer needed.
         if (groups.Length < n)
           groups = new int[Math.Max(n, groups.Length * 2)];
         for (var i = 0; i < n; ++i)
           groups[i] = position + i;
-        produced.Gather(groups.AsSpan(0, n), output, Types.Length);
+        step.Gather(groups.AsSpan(0, n), output, Types.Length);
         position += n;
         return output;
       }
-      // Everything produced so far was returned: produce the next step, unless the result is full.
       if (remaining == 0)
         return null;
       context.CheckCancellation();
-      var step = new ColumnStore(Types, Math.Clamp(produced?.Count ?? 1, 1, DataChunk.DefaultCapacity));
-      var input = produced == null ? initial : recursive;
-      var end = LimitOp.End(remaining, toSkip);
-      // The previous step remains live until its consumer closes.
-      var previousMemory = stepMemory;
-      stepMemory = default;
-      if (produced != null)
-        context.WorkingTables[cte] = produced;
-      try
+      var chunk = ReadBatch(context);
+      if (chunk == null)
       {
-        if (end < long.MaxValue)
-          input.SetLimitHint(end);
-        input.Open(context);
-        DataChunk chunk;
-        while (step.Count < end && (chunk = input.Next(context)) != null)
+        var buffer = previous;
+        CloseInput();
+        if (step.Count == 0)
         {
-          if (chunk.Count == 0)
-            continue;
-          var before = step.Count;
-          Add(chunk, step, end);
-          if (context.Memory is { } memory && step.Count != before)
-            Charge(memory, step, before);
+          remaining = 0;
+          return null;
         }
+        // Reuse the two buffers across steps without retaining old values.
+        buffer?.Clear(clearReferences: true);
+        previous = step;
+        step = buffer;
+        previousMemory = stepMemory;
+        stepMemory = default;
+        position = 0;
+        continue;
       }
-      finally
-      {
-        if (produced != null)
-          context.WorkingTables.Remove(cte);
-        previousMemory.Release();
-        input.Close();
-      }
-      if (step.Count == 0)
-      {
-        remaining = 0;
-        return null;
-      }
-      // The step recurs whole; the result takes its rows past those OFFSET still skips, up to LIMIT.
-      var skipped = (int)Math.Min(toSkip, step.Count);
+      if (chunk.Count == 0)
+        continue;
+      var before = step.Count;
+      Add(chunk);
+      if (context.Memory is { } memory && step.Count != before)
+        Charge(memory, before);
+      // OFFSET rows feed the next step even though the reader skips them.
+      var skipped = (int)Math.Min(toSkip, step.Count - before);
       toSkip -= skipped;
-      var taken = (int)Math.Min(remaining, step.Count - skipped);
+      position = before + skipped;
+      var taken = step.Count - position;
       remaining -= taken;
-      produced = step;
-      position = skipped;
-      producedEnd = skipped + taken;
+      remainingHint = Math.Max(0, remainingHint - taken);
+      if (remaining == 0)
+        CloseInput();
     }
   }
 
   public override void Close()
   {
-    produced = null;
+    step = null;
     seen?.Clear(clearReferences: true);
     stepMemory.Release();
     seenMemory.Release();
+    CloseInput();
   }
 
   public override string Describe() => $"RECURSIVE CTE {cte.Name}";
