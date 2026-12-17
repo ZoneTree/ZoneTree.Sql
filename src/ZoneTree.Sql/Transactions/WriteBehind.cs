@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using ZoneTree.Sql.Storage;
@@ -28,22 +27,57 @@ internal sealed class WriteBehind
 {
   sealed class Generation
   {
-    // Sized for a full generation: growing it would rehash on the statement thread.
-    public readonly Dictionary<StoreKey, byte[]> Values = new(GenerationSize, StoreKeyEquality.Instance);
+    // The pending map and the worker batches share the same append-only
+    // entries. Only the producer touches the hash chains. The newest write
+    // is always first, even when it and an older one are in different batches.
+    public readonly Write[] Items = new Write[GenerationSize];
+    readonly int[] heads = new int[GenerationSize * 2];
     public int Outstanding;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Add(int i, int hash, in StoreKey key, byte[] value)
+    {
+      ref var head = ref heads[hash & (heads.Length - 1)];
+      Items[i] = new Write(key, value, head);
+      head = i + 1;
+    }
+
+    public bool TryGet(int hash, in StoreKey key, out byte[] value)
+    {
+      var head = heads[hash & (heads.Length - 1)];
+      while (head != 0)
+      {
+        ref readonly var item = ref Items[head - 1];
+        if (StoreKey.Compare(in item.Key, in key) == 0)
+        {
+          value = item.Value;
+          return true;
+        }
+        head = item.Previous;
+      }
+      value = null;
+      return false;
+    }
+
+    public void Clear(int length)
+    {
+      Array.Clear(Items, 0, length);
+      Array.Clear(heads);
+    }
   }
 
-  readonly struct Write(StoreKey key, byte[] value, Generation generation)
+  readonly struct Write(StoreKey key, byte[] value, int previous)
   {
     public readonly StoreKey Key = key;
     public readonly byte[] Value = value;
-    public readonly Generation Generation = generation;
+    public readonly int Previous = previous;
   }
 
-  readonly struct Batch(WriteBehind owner, Write[] items, int count)
+  readonly struct Batch(WriteBehind owner, Generation generation, int start, int count)
   {
     public readonly WriteBehind Owner = owner;
-    public readonly Write[] Items = items;
+    public readonly Generation Generation = generation;
+    public readonly int Start = start;
     public readonly int Count = count;
   }
 
@@ -88,7 +122,7 @@ internal sealed class WriteBehind
 
   readonly ITransaction<StoreKey, byte[]> writer;
 
-  readonly Write[][] buffers = new Write[workers][];
+  readonly int[] starts = new int[workers];
 
   readonly int[] fill = new int[workers];
 
@@ -97,7 +131,7 @@ internal sealed class WriteBehind
 
   Generation current = new();
 
-  int outstanding;
+  int reserved;
 
   public InsertFilter Filter;
 
@@ -160,7 +194,7 @@ internal sealed class WriteBehind
     {
       try
       {
-        var items = batch.Items;
+        var items = batch.Generation.Items.AsSpan(batch.Start, count);
         var order = worker.Order.AsSpan(0, count);
         var sortKeys = worker.SortKeys;
         for (var i = 0; i < count; ++i)
@@ -208,31 +242,7 @@ internal sealed class WriteBehind
         Interlocked.CompareExchange(ref owner.failure, e, null);
       }
     }
-    // The writes of a batch are in the order of their generations.
-    var generation = batch.Items[0].Generation;
-    var applied = 0;
-    for (var i = 0; i < count; ++i)
-    {
-      var next = batch.Items[i].Generation;
-      if (next != generation)
-      {
-        Interlocked.Add(ref generation.Outstanding, -applied);
-        generation = next;
-        applied = 0;
-      }
-      ++applied;
-    }
-    Interlocked.Add(ref generation.Outstanding, -applied);
-    // The worker is the last reader, including when a previous batch failed.
-    ArrayPool<Write>.Shared.Return(batch.Items, clearArray: true);
-    Interlocked.Add(ref owner.outstanding, -count);
-  }
-
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static int Route(in StoreKey key)
-  {
-    var h = key.P0 * 0x9E3779B97F4A7C15UL ^ key.P1;
-    return (int)((h >> 32) % (uint)workers);
+    Interlocked.Decrement(ref batch.Generation.Outstanding);
   }
 
   /// <summary>Null deletes the key. An empty array is a value, including a pending DROP record.</summary>
@@ -240,15 +250,18 @@ internal sealed class WriteBehind
   {
     if (failure != null)
       Rethrow();
-    current.Values[key] = value;
-    Interlocked.Increment(ref current.Outstanding);
-    var w = Route(in key);
-    var buffer = buffers[w] ??= ArrayPool<Write>.Shared.Rent(BatchSize);
-    buffer[fill[w]++] = new Write(key, value, current);
+    var hash = StoreKeyHasher.Hash(in key);
+    var w = (int)((uint)hash % (uint)workers);
+    if (fill[w] == 0)
+    {
+      if (reserved == GenerationSize)
+        Seal();
+      starts[w] = reserved;
+      reserved += BatchSize;
+    }
+    current.Add(starts[w] + fill[w]++, hash, in key, value);
     if (fill[w] == BatchSize)
       Flush(w);
-    if (current.Values.Count >= GenerationSize)
-      Seal();
   }
 
   void Flush(int w)
@@ -256,10 +269,9 @@ internal sealed class WriteBehind
     var n = fill[w];
     if (n == 0)
       return;
-    Interlocked.Add(ref outstanding, n);
+    Interlocked.Increment(ref current.Outstanding);
     var worker = queues[w];
-    worker.Queue.Enqueue(new Batch(this, buffers[w], n));
-    buffers[w] = null;
+    worker.Queue.Enqueue(new Batch(this, current, starts[w], n));
     fill[w] = 0;
     if (Volatile.Read(ref worker.Sleeping) == 1 && Interlocked.Exchange(ref worker.Sleeping, 0) == 1)
       worker.Signal.Release();
@@ -267,19 +279,21 @@ internal sealed class WriteBehind
 
   void Seal()
   {
+    // No batch crosses a generation, including partially filled ones.
+    for (var w = 0; w < workers; ++w)
+      Flush(w);
     live.Add(current);
     Prune();
     // Backpressure: the workers are behind; wait for the oldest generation.
     while (live.Count > MaximumLiveGenerations)
     {
-      for (var w = 0; w < workers; ++w)
-        Flush(w);
       var spin = new SpinWait();
       while (Volatile.Read(ref live[0].Outstanding) > 0)
         spin.SpinOnce();
       Prune();
     }
     current = spare.TryPop(out var next) ? next : new Generation();
+    reserved = 0;
   }
 
   void Prune()
@@ -290,7 +304,7 @@ internal sealed class WriteBehind
       // cannot receive more writes, and every worker has finished with it.
       var generation = live[0];
       live.RemoveAt(0);
-      generation.Values.Clear();
+      generation.Clear(GenerationSize);
       spare.Push(generation);
     }
   }
@@ -301,7 +315,8 @@ internal sealed class WriteBehind
   /// </summary>
   public bool TryGetPending(in StoreKey key, out byte[] value, out bool found)
   {
-    if (current.Values.TryGetValue(key, out value) || TryLive(in key, out value))
+    var hash = StoreKeyHasher.Hash(in key);
+    if (current.TryGet(hash, in key, out value) || TryLive(hash, in key, out value))
     {
       found = value != null;
       return true;
@@ -310,11 +325,11 @@ internal sealed class WriteBehind
     return false;
   }
 
-  bool TryLive(in StoreKey key, out byte[] value)
+  bool TryLive(int hash, in StoreKey key, out byte[] value)
   {
     for (var i = live.Count - 1; i >= 0; --i)
     {
-      if (live[i].Values.TryGetValue(key, out value))
+      if (live[i].TryGet(hash, in key, out value))
         return true;
     }
     value = null;
@@ -327,32 +342,20 @@ internal sealed class WriteBehind
     for (var w = 0; w < workers; ++w)
       Flush(w);
     var spin = new SpinWait();
-    while (Volatile.Read(ref outstanding) > 0)
+    foreach (var generation in live)
+      while (Volatile.Read(ref generation.Outstanding) > 0)
+        spin.SpinOnce();
+    while (Volatile.Read(ref current.Outstanding) > 0)
       spin.SpinOnce();
     Prune();
     // No worker still owns a write. Reuse the pending map across scans and
     // index batches instead of allocating 16,384 slots on every drain.
-    current.Values.Clear();
+    if (reserved > 0)
+      current.Clear(reserved);
+    reserved = 0;
     if (failure != null)
       Rethrow();
   }
 
   void Rethrow() => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
-}
-
-/// <summary>Equality of store keys by their bytes.</summary>
-internal sealed class StoreKeyEquality : IEqualityComparer<StoreKey>
-{
-  public static readonly StoreKeyEquality Instance = new();
-
-  public bool Equals(StoreKey x, StoreKey y) => StoreKey.Compare(in x, in y) == 0;
-
-  public int GetHashCode(StoreKey key)
-  {
-    if (key.Long == null)
-      return HashCode.Combine(key.P0, key.P1);
-    var h = new HashCode();
-    h.AddBytes(key.Long);
-    return h.ToHashCode();
-  }
 }

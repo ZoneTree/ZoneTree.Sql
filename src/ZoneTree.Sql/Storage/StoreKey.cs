@@ -166,7 +166,9 @@ internal sealed class StoreKeyPrefixProvider : IKeyPrefixProvider<StoreKey>
 
 internal sealed class StoreKeyHasher : IKeyHasher<StoreKey>
 {
-  public int GetHashCode(in StoreKey key)
+  public int GetHashCode(in StoreKey key) => Hash(in key);
+
+  public static int Hash(in StoreKey key)
   {
     if (key.Long == null)
       return HashCode.Combine(key.P0, key.P1);

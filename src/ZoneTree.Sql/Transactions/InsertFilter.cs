@@ -74,7 +74,7 @@ internal sealed class InsertFilter
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   bool TestAndSet(in StoreKey key)
   {
-    var hash = (uint)StoreKeyEquality.Instance.GetHashCode(key) * 0x9E3779B97F4A7C15UL;
+    var hash = (uint)StoreKeyHasher.Hash(in key) * 0x9E3779B97F4A7C15UL;
     ref var word = ref bits[(int)hash & (Words - 1)];
     var probes = (1UL << (int)(hash >> 40)) | (1UL << (int)(hash >> 46)) |
         (1UL << (int)(hash >> 52)) | (1UL << (int)(hash >> 58));

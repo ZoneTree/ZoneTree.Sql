@@ -25,6 +25,28 @@ public sealed class BatchedWriteTests
   const int Rows = 30_000;
 
   [Test]
+  public void PendingUpsertsSeeTheLatestValueAcrossBatchesAndDrains()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(k TEXT PRIMARY KEY, n INTEGER); BEGIN");
+    using var upsert = s.Prepare("INSERT INTO t VALUES(?, 1) ON CONFLICT(k) DO UPDATE SET n=n+1");
+    const string key = "a long shared prefix for pending writes ";
+    for (var pass = 1; pass <= 2; ++pass)
+    {
+      for (var i = 0; i < Rows; ++i)
+      {
+        upsert.Bind(1, key + (i % 15));
+        upsert.Execute();
+      }
+      Assert.That(s.ExecuteScalar("SELECT n FROM t WHERE k=?", key + "14"), Is.EqualTo(pass * Rows / 15));
+      Assert.That(s.ExecuteScalar("SELECT sum(n) FROM t"), Is.EqualTo(pass * Rows));
+    }
+    s.Execute("COMMIT");
+    Assert.That(s.ExecuteScalar("SELECT min(n) FROM t"), Is.EqualTo(2 * Rows / 15));
+  }
+
+  [Test]
   public void UniqueInsertsCheckStoredDirectPendingAndRestoredKeys()
   {
     using var db = Open(SynchronousMode.Normal);
