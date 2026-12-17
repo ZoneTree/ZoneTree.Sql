@@ -637,7 +637,7 @@ internal sealed partial class SortOp : Operator
       var run = new Run(store, order, (int)Math.Min(keep, order.Length), runs);
       runs = null;
       chargedMemory = null;
-      topHold = default;
+      charged = 0;
       Measured(context, start, run.Count);
       return run;
     }
@@ -712,6 +712,10 @@ internal sealed partial class SortOp : Operator
 
   void TopN(ExecContext context, int n, Vector[] keyVectors, RowComparer comparer)
   {
+    chargedMemory = context.Memory;
+    var width = chargedMemory == null ? 0 : MemoryEstimate.RowBytes(store.Types) + 12;
+    var trackBytes = chargedMemory != null && MemoryEstimate.HasBytes(store.Types);
+    long payload = 0;
     // A max-heap over store slots by sort order: the worst kept row is at the top.
     // Sequence numbers keep the sort stable among rows admitted to the heap.
     var heap = new List<int>(n);
@@ -738,6 +742,8 @@ internal sealed partial class SortOp : Operator
         {
           var slot = store.Count;
           store.AppendRow(chunk, r, keyVectors);
+          if (trackBytes)
+            payload += SlotBytes(slot);
           sequence.Add(seq++);
           heap.Add(slot);
           SiftUp(heap, heap.Count - 1, compare);
@@ -747,7 +753,11 @@ internal sealed partial class SortOp : Operator
         var top = heap[0];
         if (comparer.Compare(keyVectors, r, top) < 0)
         {
+          if (trackBytes)
+            payload -= SlotBytes(top);
           store.SetRow(top, chunk, r, keyVectors);
+          if (trackBytes)
+            payload += SlotBytes(top);
           sequence[top] = seq++;
           SiftDown(heap, 0, compare);
         }
@@ -758,7 +768,8 @@ internal sealed partial class SortOp : Operator
         if (!firstKey.IsNull(heap[0]))
           topScan.SetTopBound(topSlot, firstKey.I64[heap[0]], descending[0]);
       }
-      ChargeTopN(context, chunk);
+      if (chargedMemory != null)
+        ChargeTopN(store.Count * width + payload);
     }
     order = heap.ToArray();
     Array.Sort(order, compare);

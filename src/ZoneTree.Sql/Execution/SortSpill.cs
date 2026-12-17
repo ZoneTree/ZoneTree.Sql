@@ -33,10 +33,6 @@ internal sealed partial class SortOp
 
   long charged;
 
-  MemoryHold topHold;
-
-  long topVariable;
-
   /// <summary>The order a merge of this sort's runs compares by: the key columns after the input's.</summary>
   public KeyOrder MergeOrder() => new(Types.Length, descending, nullsFirst, collations);
 
@@ -50,19 +46,33 @@ internal sealed partial class SortOp
     chargedMemory?.Release(charged);
     chargedMemory = null;
     charged = 0;
-    topHold.Release();
-    topVariable = 0;
   }
 
-  /// <summary>Reserves a top-N heap's rows after a chunk: it stays in memory, so past the limit the statement fails.</summary>
-  void ChargeTopN(ExecContext context, DataChunk chunk)
+  // The heap retains both the projected row and its sort keys. A NULL
+  // replacing a value must also drop the old reference in that slot.
+  long SlotBytes(int slot)
   {
-    if (context.Memory is not { } memory)
-      return;
-    var width = MemoryEstimate.RowBytes(store.Types) + 12;
-    if (MemoryEstimate.HasBytes(store.Types) && chunk.Count > 0)
-      topVariable = Math.Max(topVariable, MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count) / chunk.Count);
-    topHold.Grow(memory, store.Count * (width + topVariable));
+    long total = 0;
+    foreach (var column in store.Columns)
+    {
+      if (column.Bytes == null)
+        continue;
+      if (column.IsNull(slot))
+        column.Bytes[slot] = default;
+      else
+        total += column.Bytes[slot].Length;
+    }
+    return total;
+  }
+
+  /// <summary>Adjusts the reservation once per chunk, including shrinkage as rows leave the heap.</summary>
+  void ChargeTopN(long bytes)
+  {
+    if (bytes > charged)
+      chargedMemory.Reserve(bytes - charged);
+    else if (bytes < charged)
+      chargedMemory.Release(charged - bytes);
+    charged = bytes;
   }
 
   /// <summary>

@@ -815,6 +815,45 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """), Is.EqualTo(string.Join('\n', Enumerable.Repeat("2048", 16))));
   }
 
+  [TestCase("SELECT b FROM t ORDER BY n DESC LIMIT 1")]
+  [TestCase("SELECT n FROM t ORDER BY CASE WHEN n=100 THEN repeat('z',4096) ELSE 'a' END DESC LIMIT 1")]
+  public void TopNChargesRetainedPayloadsAndComputedSortKeys(string query)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE t(n INTEGER, b BLOB);
+        INSERT INTO t SELECT value, CASE WHEN value=100 THEN zeroblob(4096) ELSE NULL END
+        FROM generate_series(1,100);
+        """);
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(query)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT b FROM t ORDER BY n LIMIT 1"), Is.EqualTo("NULL"));
+  }
+
+  [Test]
+  public void TopNDoesNotChargeEvictedOrRejectedPayloads()
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE t(n INTEGER, s TEXT);
+        INSERT INTO t VALUES (1,repeat('a',4096)),(2,NULL),(3,'small'),(0,repeat('b',4096));
+        """);
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("SELECT s FROM t ORDER BY n DESC LIMIT 2"), Is.EqualTo("small\nNULL"));
+    Assert.That(Query("SELECT s FROM t ORDER BY n<>2,n LIMIT 1"), Is.EqualTo("NULL"));
+  }
+
+  [Test]
+  public void TopNShrinksItsReservationWhenALaterBatchReplacesTheHeap()
+  {
+    Session.QueryMemoryLimit = 1024;
+    Assert.That(Query("""
+        SELECT length(s), row_number() OVER (), count(*) OVER ()
+        FROM (SELECT repeat('x',CASE WHEN value=2049 THEN 400 ELSE 800 END) AS s
+              FROM generate_series(1,2049) ORDER BY value DESC LIMIT 1)
+        """), Is.EqualTo("400|1|1"));
+  }
+
   [Test]
   public void ClosedSortLeavesTheBudgetForTheNextUnionBranch()
   {
