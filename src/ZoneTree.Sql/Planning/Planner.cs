@@ -133,6 +133,9 @@ internal sealed class UpdatePlan : ExecutablePlan
 
   public (int Ordinal, VExpr Value)[] Sets { get; init; }
 
+  /// <summary>Indexes to maintain when replacing just one stored integer, or null for a full update.</summary>
+  public IndexDef[] IntegerIndexes { get; init; }
+
   // UPDATE OF matches names in the statement, including the particular rowid alias.
   public List<SetClause> Assignments { get; init; }
 
@@ -2796,6 +2799,28 @@ internal sealed partial class Planner
     }
   }
 
+  static IndexDef[] IntegerIndexes(TableDef table, int ordinal)
+  {
+    if (!table.IsRowidTable || (uint)ordinal >= (uint)table.Columns.Length || ordinal == table.RowidColumn ||
+        table.Columns[ordinal] is not { Type: SqlType.Integer, IsPrimaryKey: false } ||
+        table.ForeignKeys.Count != 0 || Array.Exists(table.Columns, static c => c.Generated != null))
+      return null;
+    List<IndexDef> affected = null;
+    foreach (var index in table.Indexes)
+    {
+      if (index.HasExpressions || index.Where != null || index.Include.Length != 0)
+        return null;
+      foreach (var c in index.Columns)
+        if (c.Ordinal == ordinal)
+        {
+          if (index.Unique || index.Columns.Length != 1)
+            return null;
+          (affected ??= []).Add(index);
+        }
+    }
+    return affected?.ToArray() ?? [];
+  }
+
   UpdatePlan BuildUpdate(BoundUpdate u)
   {
     var table = u.Table;
@@ -2845,13 +2870,17 @@ internal sealed partial class Planner
     if (limit != null)
       source = new LimitOp(source, limit.Limit == null ? null : Compile(limit.Limit),
           limit.Offset == null ? null : Compile(limit.Offset));
+    var sets = u.Sets.Select(s => (s.Ordinal, Value: Compile(s.Value))).ToArray();
     return new UpdatePlan
     {
       Bound = u,
       Table = table,
       Source = source,
       Assignments = u.Assignments,
-      Sets = u.Sets.Select(s => (s.Ordinal, Compile(s.Value))).ToArray(),
+      Sets = sets,
+      IntegerIndexes = source is PointGetOp { PrimaryWriteTarget: true } && u.Returning == null &&
+          checks.Length == 0 && sets is [(_, VParameter or VConstant)]
+          ? IntegerIndexes(table, sets[0].Ordinal) : null,
       Action = u.Action,
       ReplaceDefaults = CompileReplaceDefaults(table, u.Action),
       Materialize = materialize,

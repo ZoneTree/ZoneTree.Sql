@@ -1262,6 +1262,16 @@ internal sealed class PointGetOp : Operator
   // target list. An IN seek can return many rows even from a unique index.
   public bool SingleWriteTarget => singleKey && emitRowRefs;
 
+  public bool PrimaryWriteTarget => SingleWriteTarget && index == null;
+
+  // Open has built the exact key and registered the read dependency. A direct
+  // update can use the same transaction read without decoding a chunk.
+  public byte[] ReadPrimaryTarget(ExecContext context, out StoreKey key)
+  {
+    key = single;
+    return hasSingle && context.Transaction.TryGet(in key, out var value) ? value : null;
+  }
+
   StoreKey single;
 
   bool hasSingle;

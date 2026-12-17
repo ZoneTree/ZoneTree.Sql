@@ -1103,6 +1103,21 @@ internal sealed class DmlExecutor
     point.Open(context);
     try
     {
+      if (plan.IntegerIndexes != null && !context.Profiling && cascadeKey == null &&
+          Keys(context, plan.Table)?.Referencing(plan.Table).Count is not > 0)
+      {
+        var stored = point.ReadPrimaryTarget(context, out var key);
+        if (stored == null)
+          return;
+        var (ordinal, expression) = plan.Sets[0];
+        var value = expression.EvaluateRow(DataChunk.OneRow, 0, context);
+        if (!value.IsNull && value.Type == SqlType.Integer &&
+            writer.TryUpdateInteger(context.Transaction, in key, stored, ordinal, in value, plan.IntegerIndexes, oldRow, row))
+        {
+          ++result.Changes;
+          return;
+        }
+      }
       var chunk = point.Next(context);
       if (chunk == null)
         return;

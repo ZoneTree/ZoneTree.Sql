@@ -6,6 +6,45 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
 {
   const string Seed = "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE); INSERT INTO t VALUES(1,10),(2,20);";
 
+  [Test]
+  public void IntegerPointUpdatesPreserveOverflowAndMaintainBothIndexOrders()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k TEXT NOT NULL UNIQUE, v INTEGER, data TEXT);
+        CREATE INDEX ix ON t(v);
+        CREATE INDEX rev ON t(v DESC);
+        INSERT INTO t VALUES (1,'a',5,'first');
+        ALTER TABLE t ADD COLUMN extra INTEGER DEFAULT 6;
+        INSERT INTO t VALUES (2,'b',10,repeat('z',8192),8),(3,'c',NULL,NULL,9);
+        """);
+    using var update = Session.Prepare("UPDATE t SET v=?2 WHERE id=?1");
+    long Set(long id, long? v)
+    {
+      update.Bind(1, id);
+      if (v == null)
+        update.BindNull(2);
+      else
+        update.Bind(2, v.Value);
+      return update.Execute();
+    }
+
+    Assert.That(Set(9, 0), Is.Zero);
+    Assert.That(Set(1, 7), Is.EqualTo(1));
+    Assert.That(Set(3, 0), Is.EqualTo(1));
+    Exec("BEGIN; SAVEPOINT keep");
+    Assert.That(Set(2, long.MinValue), Is.EqualTo(1));
+    Assert.That(Set(2, long.MinValue), Is.EqualTo(1));
+    Assert.That(Query("SELECT k FROM t INDEXED BY rev WHERE v=?", long.MinValue), Is.EqualTo("b"));
+    Assert.That(Query("SELECT id FROM t INDEXED BY ix WHERE v=10"), Is.Empty);
+    Exec("ROLLBACK TO keep; RELEASE keep; COMMIT");
+    Assert.That(Query("SELECT k FROM t INDEXED BY ix WHERE v=10"), Is.EqualTo("b"));
+    Assert.That(Set(2, long.MaxValue), Is.EqualTo(1));
+    Assert.That(Set(3, null), Is.EqualTo(1));
+    Assert.That(Query("SELECT k,v,length(data),extra FROM t ORDER BY id"),
+        Is.EqualTo($"a|7|5|6\nb|{long.MaxValue}|8192|8\nc|NULL|NULL|9"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [TestCase("id", 1, 2)]
   [TestCase("k", 10, 20)]
   public void ReusedPointUpdateReadsTheOriginalRowAndMaintainsIndexes(string key, int first, int second)

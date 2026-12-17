@@ -402,6 +402,14 @@ internal readonly ref struct RowReader
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool IsNull(int position) => (row[header + (position >> 3)] & (1 << (position & 7))) != 0;
 
+  /// <summary>Replace a non-null integer in a new copy, retaining the original layout and chunk descriptors.</summary>
+  public byte[] WithInteger(int position, long value)
+  {
+    var copy = row.AsSpan().ToArray();
+    BinaryPrimitives.WriteInt64LittleEndian(copy.AsSpan(fixedStart + layout.Slots[position]), value);
+    return copy;
+  }
+
   /// <summary>True when some value of the row is out of row.</summary>
   public bool HasOutOfRow
   {

@@ -827,6 +827,40 @@ internal sealed class TableWriter
     return UpdateResult.Applied;
   }
 
+  // Only for a single integer assignment with no dependent checks, triggers
+  // or expressions. All affected indexes have this column as their sole key.
+  public bool TryUpdateInteger(Transaction tx, in StoreKey key, byte[] stored, int ordinal, in SqlValue value,
+      IndexDef[] indexes, SqlValue[] oldRow, SqlValue[] newRow)
+  {
+    var layout = Table.Layout;
+    if (RowLayout.ReadVersion(stored, out var header) != layout.Version)
+      return false;
+    var slot = Table.LayoutPositionOfOrdinal[ordinal];
+    var reader = new RowReader(stored, layout, header);
+    if (reader.IsNull(slot))
+      return false;
+    var old = reader.GetInt64(slot);
+    if (old == value.Int64)
+      return true;
+    tx.Put(in key, reader.WithInteger(slot, value.Int64), stored);
+    if (indexes.Length == 0)
+      return true;
+    oldRow[ordinal] = SqlValue.Integer(old);
+    newRow[ordinal] = value;
+    var bytes = Codec.KeyBytes(in key, out var length);
+    var cursor = new KeyReader(bytes, 0, length);
+    cursor.Skip();
+    var suffix = bytes.AsSpan(cursor.Position, length - cursor.Position);
+    foreach (var index in indexes)
+    {
+      Codec.IndexEntry(index, oldRow, suffix, out var previous, out var previousValue);
+      Codec.IndexEntry(index, newRow, suffix, out var next, out var nextValue);
+      tx.Delete(in previous, previousValue);
+      tx.Put(in next, nextValue, null);
+    }
+    return true;
+  }
+
   static ReadOnlySpan<byte> KeySuffix(in StoreKey key, int prefix, Span<byte> scratch) =>
       key.Long != null ? key.Long.AsSpan(prefix) : scratch[prefix..key.CopyTo(scratch)];
 
