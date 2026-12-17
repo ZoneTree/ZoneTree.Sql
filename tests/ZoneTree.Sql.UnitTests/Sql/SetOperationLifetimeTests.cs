@@ -109,6 +109,29 @@ public sealed class SetOperationLifetimeTests
     Assert.That(input.Closed, Is.EqualTo(input.Opened));
   }
 
+  [TestCase(0, 1)]
+  [TestCase(80, 2)]
+  [TestCase(80, 3)]
+  public void DistinctClosesOnlyTheActiveInputAndReleasesKeys(int spillLimit, int take)
+  {
+    using var memory = new QueryMemory(4096, spillLimit, Path.GetTempPath(), null);
+    var input = new Input(1) { Batches = 5 };
+    var distinct = new DistinctOp(input, [Collation.Binary]);
+    foreach (var budget in new[] { memory, null, memory })
+    {
+      var context = new ExecContext { Memory = budget };
+      distinct.Open(context);
+      for (var i = 1; i <= take; ++i)
+        Assert.That(distinct.Next(context).Columns[0].I64[0], Is.EqualTo(i));
+      if (budget != null && spillLimit == 80 && take == 3)
+        Assert.That(memory.Used, Is.Zero, "resident keys were emitted before the merge");
+      distinct.Close();
+      distinct.Close();
+      Assert.That(memory.Used, Is.Zero);
+      Assert.That(input.Closed, Is.EqualTo(input.Opened));
+    }
+  }
+
   [Test]
   public void WindowReleasesItsInputAndBudgetOnEarlyExitAndFailure([Values] bool multiple)
   {

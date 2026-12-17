@@ -855,6 +855,17 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ClosedDistinctLeavesTheBudgetForTheNextUnionBranch()
+  {
+    Session.QueryMemoryLimit = 900;
+    Assert.That(Query("""
+        SELECT sum(value) FROM (
+          SELECT DISTINCT value FROM generate_series(1,10)
+          UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,20) ORDER BY value DESC LIMIT 20))
+        """), Is.EqualTo("265"));
+  }
+
+  [Test]
   public void ClosedSortLeavesTheBudgetForTheNextUnionBranch()
   {
     Session.MaxDegreeOfParallelism = 1;

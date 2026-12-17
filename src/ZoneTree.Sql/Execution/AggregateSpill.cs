@@ -855,6 +855,9 @@ internal sealed partial class DistinctOp
           return null;
         var partitions = distinct.Spill;
         distinct.Spill = null;
+        // All resident keys have been emitted. The remaining partitions
+        // contain only new keys and can use the input and table's budget.
+        Close();
         spilledOutput = SpillingAggregator.DrainDistinct(partitions, 0, Types, collations, memory, context);
         return spilledOutput.Next(context);
       }
@@ -872,23 +875,7 @@ internal sealed partial class DistinctOp
       sequence += n;
       if (seen.Count == before)
         continue;
-      var ids = distinct.Ids;
-      var selection = new List<int>();
-      var next = before;
-      for (var i = 0; i < n; ++i)
-      {
-        if (ids[i] == next)
-        {
-          selection.Add(i);
-          ++next;
-        }
-      }
-      output ??= NewChunk(Types);
-      var sel = selection.ToArray();
-      for (var c = 0; c < Types.Length; ++c)
-        output.Columns[c].Gather(chunk.Columns[c], sel);
-      output.Count = sel.Length;
-      return output;
+      return FirstOccurrences(chunk, distinct.Ids, before);
     }
   }
 }

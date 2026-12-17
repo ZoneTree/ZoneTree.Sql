@@ -1425,6 +1425,8 @@ internal sealed partial class DistinctOp : Operator
 {
   readonly Operator input;
 
+  bool inputOpen;
+
   readonly Collation[] collations;
 
   GroupTable seen;
@@ -1444,10 +1446,10 @@ internal sealed partial class DistinctOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
+    Close();
+    inputOpen = true;
     input.Open(context);
-    ResetSpill();
     seen ??= new GroupTable(Types, collations);
-    seen.Clear();
   }
 
   protected override DataChunk NextCore(ExecContext context)
@@ -1468,26 +1470,45 @@ internal sealed partial class DistinctOp : Operator
       seen.Assign(chunk.Columns, n, groups);
       if (seen.Count == before)
         continue;
-      var selection = new List<int>();
-      var next = before;
-      for (var i = 0; i < n; ++i)
-      {
-        if (groups[i] == next)
-        {
-          selection.Add(i);
-          ++next;
-        }
-      }
-      output ??= NewChunk(Types);
-      var sel = selection.ToArray();
-      for (var c = 0; c < Types.Length; ++c)
-        output.Columns[c].Gather(chunk.Columns[c], sel);
-      output.Count = sel.Length;
-      return output;
+      return FirstOccurrences(chunk, groups, before);
     }
   }
 
-  public override void Close() => input.Close();
+  DataChunk FirstOccurrences(DataChunk chunk, int[] ids, int next)
+  {
+    // New groups are numbered in input order. Reuse the consumed id
+    // slots as the selection, including when later groups spilled.
+    var count = 0;
+    for (var i = 0; i < chunk.Count; ++i)
+    {
+      if (ids[i] == next)
+      {
+        ids[count++] = i;
+        ++next;
+      }
+    }
+    output ??= NewChunk(Types);
+    output.Gather(chunk, ids.AsSpan(0, count));
+    return output;
+  }
+
+  public override void Close()
+  {
+    try
+    {
+      if (inputOpen)
+      {
+        inputOpen = false;
+        input.Close();
+      }
+    }
+    finally
+    {
+      ResetSpill();
+      if (seen?.Count > 0)
+        seen.Clear(clearReferences: true);
+    }
+  }
 
   public override string Describe() => "DISTINCT";
 }
