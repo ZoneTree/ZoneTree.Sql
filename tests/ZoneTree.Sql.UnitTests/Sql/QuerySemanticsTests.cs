@@ -849,6 +849,37 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query($"SELECT count(*) FROM a JOIN (b JOIN c ON {condition}) ON 1"), Is.EqualTo("1"));
   }
 
+  [TestCase(0)]
+  [TestCase(1048576)]
+  public void CorrelatedHashJoinRecomputesBuildKeysForEachOuterRow(int limit)
+  {
+    Exec("""
+        CREATE TABLE offsets(x INTEGER);
+        INSERT INTO offsets VALUES(1),(2),(NULL),(0),(1);
+        CREATE TABLE a(k INTEGER); INSERT INTO a VALUES(1),(2),(3);
+        CREATE TABLE b(k INTEGER); INSERT INTO b VALUES(1),(2);
+        """);
+    Session.QueryMemoryLimit = limit;
+    const string sql = """
+        SELECT (SELECT count(*) FROM a JOIN b ON a.k = b.k + o.x)
+        FROM offsets o ORDER BY o.rowid
+        """;
+    Assert.That(Query(sql), Is.EqualTo("2\n1\n0\n2\n2"));
+  }
+
+  [Test]
+  public void CorrelatedHashJoinCannotCacheAVolatileBuildKey()
+  {
+    Exec(JoinTables + "; CREATE TABLE offsets(x INTEGER); INSERT INTO offsets VALUES(1),(1),(1)");
+    var calls = 0;
+    Database.CreateFunction("next_key", 1, SqlType.Integer, a => SqlValue.Integer(a[0].Int64 + calls++), deterministic: false);
+    Assert.That(Query("""
+        SELECT (SELECT count(*) FROM l JOIN r ON l.k + o.x = next_key(r.k))
+        FROM offsets o ORDER BY o.rowid
+        """), Is.EqualTo("1\n0\n0"));
+    Assert.That(calls, Is.EqualTo(3));
+  }
+
   [TestCase("RIGHT")]
   [TestCase("FULL")]
   public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)

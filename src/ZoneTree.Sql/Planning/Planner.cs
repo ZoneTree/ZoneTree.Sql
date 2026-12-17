@@ -1790,8 +1790,10 @@ internal sealed partial class Planner
             ? new HashJoinOp(current, right, CompileJoinKeys(leftKeys, rightKeys), CompileJoinKeys(rightKeys, leftKeys), [.. collations],
                 residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
             {
-              // Re-opened for each outer row of a correlated subquery, it builds once.
-              InvariantBuild = !Varies(rel.Node) && !rel.Local.Any(e => Varies(e, 0)),
+              // A correlated subquery can reuse the hash table only if both
+              // the rows and their computed keys stay the same across opens.
+              InvariantBuild = !Varies(rel.Node) && !rel.Local.Exists(static e => Varies(e, 0)) &&
+                  !rightKeys.Exists(static e => e is not BoundColumn && Varies(e, 0)),
             }
             : new NestedLoopJoinOp(current, right, residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner);
       currentRows = step != null ? (long)Math.Min(step.Rows, long.MaxValue / 2) : relRows < 0 || currentRows < 0 ? -1 : Math.Max(currentRows, relRows);
