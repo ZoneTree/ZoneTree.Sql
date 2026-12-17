@@ -548,7 +548,7 @@ internal sealed partial class ParallelAggregateOp : Operator
     // members[p][b]: the groups of partial p that fall in bucket b.
     var members = new int[partials.Length][][];
     ParallelScan.ForEach(workers, partials.Length, p =>
-        members[p] = partials[p].Groups.Buckets(buckets));
+        members[p] = partials[p].Groups.ConsumeBuckets(buckets));
     var merged = new (GroupTable, AggregateState[])[buckets];
     var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewPartitionGroups(), serial.NewStates())).ToArray();
     var keyTypes = serial.Types.Take(serial.GroupByCount).ToArray();

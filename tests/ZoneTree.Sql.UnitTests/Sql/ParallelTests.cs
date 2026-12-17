@@ -117,6 +117,29 @@ public sealed class ParallelAggregateTests
   }
 
   [Test]
+  public void ParallelDistinctRebuildsTheIntegerIndexAfterEachMerge()
+  {
+    using var db = Open(true);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER);
+        INSERT INTO t SELECT value, CASE WHEN value%5=0 THEN NULL ELSE (value-1)%4096 END
+        FROM generate_series(1,8192)
+        """);
+    // Each key occurs twice, with at least one non-null occurrence. Reuse
+    // the same partition tables for very different numbers of groups.
+    using var q = s.Prepare("SELECT count(DISTINCT k%?1) FROM t");
+    foreach (var modulus in new[] { 4096, 1, 73, 4096 })
+    {
+      q.Bind(1, modulus);
+      Assert.That(q.Step(), Is.True);
+      Assert.That(q.GetInt64(0), Is.EqualTo(modulus));
+      Assert.That(q.Step(), Is.False);
+      q.Reset();
+    }
+  }
+
+  [Test]
   public void CorrelatedReaderCannotMaterializeASharedCteOnWorkers()
   {
     using var db = Open(true);

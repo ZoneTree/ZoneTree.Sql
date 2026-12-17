@@ -891,9 +891,9 @@ internal sealed partial class GroupTable
 
   int nullGroup = -1;
 
-  readonly Dictionary<ByteKey, int> byteGroups = new(ByteKeyComparer.Instance);
+  readonly Dictionary<ByteKey, int> byteGroups;
 
-  readonly KeyBuilder builder = new();
+  readonly KeyBuilder builder;
 
   byte[] collateScratch;
 
@@ -906,6 +906,11 @@ internal sealed partial class GroupTable
     this.keyTypes = keyTypes;
     this.collations = collations;
     singleInt64 = keyTypes.Length == 1 && keyTypes[0].Physical() == PhysicalType.Int64;
+    if (!singleInt64 && keyTypes.Length != 0)
+    {
+      byteGroups = new(ByteKeyComparer.Instance);
+      builder = new();
+    }
     Keys = new ColumnStore(keyTypes, capacity);
   }
 
@@ -921,7 +926,7 @@ internal sealed partial class GroupTable
   public void Clear(bool clearReferences = false)
   {
     Array.Clear(slots);
-    byteGroups.Clear();
+    byteGroups?.Clear();
     nullGroup = -1;
     Count = 0;
     Keys.Clear(clearReferences);
@@ -1081,12 +1086,13 @@ internal sealed partial class GroupTable
 
   /// <summary>
   /// Splits the group ids among a power-of-two count of buckets by key hash. Groups
-  /// that are equal in two tables fall in the same bucket.
+  /// that are equal in two tables fall in the same bucket. Consumes the integer
+  /// index. Only the keys and aggregate states are read until the next reset.
   /// </summary>
-  public int[][] Buckets(int buckets)
+  public int[][] ConsumeBuckets(int buckets)
   {
     var counts = new int[buckets];
-    var bucketOf = new int[Count];
+    var bucketOf = slots.Length >= Count ? slots : new int[Count];
     var mask = (uint)buckets - 1;
     var keys = Keys.Columns;
     for (var g = 0; g < Count; ++g)
