@@ -1633,7 +1633,7 @@ internal sealed partial class Planner
     var pending = new List<BoundExpr>();
     foreach (var c in conjuncts)
     {
-      if (BoundExprs.Any(c, x => x is BoundSubquery { Correlated: true }))
+      if (HasCorrelatedSubquery(c))
       {
         pending.Add(c);
         masks.Add(ulong.MaxValue);
@@ -2001,10 +2001,15 @@ internal sealed partial class Planner
   static BoundExpr Remap(BoundExpr e, Dictionary<int, int> position) =>
       BoundExprs.MapColumns(e, x => new BoundColumn { Index = position[x.Index], Type = x.Type, Name = x.Name, Source = x.Source, Collation = x.Collation });
 
+  static bool HasCorrelatedSubquery(BoundExpr expression) =>
+      BoundExprs.Any(expression, static e => e is BoundSubquery { Correlated: true });
+
   static void Flatten(LogicalNode node, int offset, List<Relation> relations, List<BoundExpr> conjuncts)
   {
     SqlDepth.EnsureStack();
-    if (node is LogicalJoin { Kind: JoinKind.Inner } j)
+    // MapColumns shifts the ON expression, but outer references inside a
+    // subquery still address this join's local row. Keep that row layout.
+    if (node is LogicalJoin { Kind: JoinKind.Inner } j && (offset == 0 || !HasCorrelatedSubquery(j.Condition)))
     {
       Flatten(j.Left, offset, relations, conjuncts);
       Flatten(j.Right, offset + j.Left.Columns.Count, relations, conjuncts);
@@ -2157,7 +2162,7 @@ internal sealed partial class Planner
   {
     var columns = new HashSet<int>();
     BoundExprs.Columns(e, columns);
-    if (BoundExprs.Any(e, x => x is BoundSubquery { Correlated: true }))
+    if (HasCorrelatedSubquery(e))
       return 0;
     if (columns.Count == 0)
       return 0;

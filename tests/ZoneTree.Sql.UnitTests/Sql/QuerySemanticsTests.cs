@@ -825,6 +825,17 @@ public sealed class QuerySemanticsTests : SqlTestBase
         Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("aggregate"));
   }
 
+  [TestCase("(SELECT b.j) = c.k")]
+  [TestCase("EXISTS (SELECT 1 WHERE b.j = c.k)")]
+  public void CorrelatedJoinConditionReadsItsOwnInputs(string condition)
+  {
+    Exec("CREATE TABLE a(i INTEGER); CREATE TABLE b(j INTEGER); CREATE TABLE c(k INTEGER); " +
+         "INSERT INTO a VALUES(11); INSERT INTO b VALUES(22),(NULL); INSERT INTO c VALUES(11),(22)");
+    var sql = $"SELECT a.i,b.j,c.k FROM a JOIN (b JOIN c ON {condition}) ON 1";
+    Assert.That(Query(sql), Is.EqualTo("11|22|22"));
+    Assert.That(Query($"SELECT count(*) FROM a JOIN (b JOIN c ON {condition}) ON 1"), Is.EqualTo("1"));
+  }
+
   [TestCase("RIGHT")]
   [TestCase("FULL")]
   public void OuterJoinsRejectAmbiguousKeysButAllowAlreadyMergedOrDerivedInputs(string kind)
