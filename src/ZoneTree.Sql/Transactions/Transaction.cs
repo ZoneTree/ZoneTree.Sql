@@ -319,15 +319,22 @@ internal sealed class Transaction : IDisposable
   /// Direct writes check and write in one call of the ZoneTree transaction. Once the background
   /// workers write for the transaction, the write goes to them like any other, after the check.
   /// </remarks>
-  public bool TryAdd(in StoreKey key, byte[] value, out byte[] existing)
+  public bool TryAdd(int storageId, in StoreKey key, byte[] value, out byte[] existing)
   {
     EnsureWritable();
     // A table with only a composite primary key can use TryAdd for every row, without a Put.
     if (behind != null || (AllowWriteBehind && directWrites >= WriteBehindThreshold && StartWriteBehind()))
     {
-      if (TryGetForInsert(in key, out existing))
+      if (!behind.CheckedFilter && !ingesting)
+      {
+        Drain();
+        behind.CheckedFilter = true;
+        behind.Filter = InsertFilter.Create(tree, storageId);
+      }
+      existing = null;
+      if ((behind.Filter == null || behind.Filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing))
         return false;
-      Put(in key, value, null);
+      PutCore(in key, value, null, trackCache: true, filtered: true);
       return true;
     }
     if (!writer.TryAdd(in key, in value, out existing))
@@ -358,6 +365,7 @@ internal sealed class Transaction : IDisposable
     // The ordered batch ends the stream of individual writes. Start counting
     // again so a few catalog writes between indexes run directly, without
     // waking workers and immediately waiting for them at the next scan.
+    behind?.ReleaseFilter();
     behind = null;
     directWrites = 0;
     if (RecordUndo)
@@ -382,6 +390,11 @@ internal sealed class Transaction : IDisposable
   public void Put(in StoreKey key, byte[] value, byte[] before, bool trackCache = true)
   {
     EnsureWritable();
+    PutCore(in key, value, before, trackCache, filtered: false);
+  }
+
+  void PutCore(in StoreKey key, byte[] value, byte[] before, bool trackCache, bool filtered)
+  {
     if (RecordUndo)
       (undo ??= []).Add(new UndoEntry(key, before));
     HasWrites = true;
@@ -389,7 +402,11 @@ internal sealed class Transaction : IDisposable
     if (trackCache)
       Track(in key);
     if (behind != null || (AllowWriteBehind && ++directWrites > WriteBehindThreshold && StartWriteBehind()))
+    {
+      if (!filtered)
+        behind.Filter?.Record(in key);
       behind.Put(in key, value);
+    }
     else
       writer.Upsert(in key, in value);
     if (writer.HasConflict)
@@ -494,7 +511,10 @@ internal sealed class Transaction : IDisposable
       if (before == null)
         writer.Delete(in key);
       else
+      {
+        behind?.Filter?.Record(in key);
         writer.Upsert(in key, in before);
+      }
     }
     undo.RemoveRange(mark, undo.Count - mark);
     if (writer.HasConflict)
@@ -595,6 +615,7 @@ internal sealed class Transaction : IDisposable
     }
     if (behind != null)
     {
+      behind.ReleaseFilter();
       try
       {
         behind.Drain();
@@ -677,6 +698,7 @@ internal sealed class Transaction : IDisposable
     idleIterators = null;
     if (behind != null)
     {
+      behind.ReleaseFilter();
       // No background write may land after the rollback.
       try
       {

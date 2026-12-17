@@ -24,6 +24,61 @@ public sealed class BatchedWriteTests
 
   const int Rows = 30_000;
 
+  [Test]
+  public void UniqueInsertsCheckStoredDirectPendingAndRestoredKeys()
+  {
+    using var db = Open(SynchronousMode.Normal);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
+        INSERT INTO t VALUES (1, 'stored'), (2, 'restored');
+        PRAGMA wal_checkpoint(TRUNCATE);
+        BEGIN;
+        SAVEPOINT keep;
+        DELETE FROM t WHERE id=2;
+        INSERT INTO t SELECT value, 'code-' || value FROM generate_series(3, 9000);
+        UPDATE t SET code='changed' WHERE id=3;
+        INSERT INTO t VALUES (9001, 'last');
+        """);
+    void Duplicate(string code)
+    {
+      var e = Assert.Throws<ZoneTreeSqlException>(() => s.Execute("INSERT INTO t(code) VALUES(?)", code));
+      Assert.That(e.Message, Does.Contain("UNIQUE constraint failed"));
+    }
+
+    foreach (var code in new[] { "last", "stored", "code-4", "code-9000", "changed" })
+      Duplicate(code);
+    s.Execute("INSERT INTO t(code) VALUES ('code-3'), ('restored'); ROLLBACK TO keep; RELEASE keep");
+    Duplicate("restored");
+    s.Execute("INSERT INTO t(code) VALUES ('changed'), ('last'); COMMIT");
+    Assert.That(s.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(4L));
+    Assert.That(s.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void BulkUniqueChecksConflictOnlyWithOverlappingWrites(bool overlaps)
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT UNIQUE);
+        BEGIN;
+        INSERT INTO t SELECT value, 'k' || value FROM generate_series(1, 6000);
+        """);
+    b.Execute("INSERT INTO t VALUES (7000, ?)", overlaps ? "k5000" : "k5000b");
+    if (overlaps)
+    {
+      var e = Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT"));
+      Assert.That(e.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
+    }
+    else
+      a.Execute("COMMIT");
+    Assert.That(b.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(overlaps ? 1L : 6001L));
+    Assert.That(b.ExecuteScalar("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   static void Load(ZoneTreeSqlSession s)
   {
     using var insert = s.Prepare("INSERT INTO p VALUES (?1, ?2, ?3, ?4)");

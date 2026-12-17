@@ -99,6 +99,17 @@ internal sealed class WriteBehind
 
   int outstanding;
 
+  public InsertFilter Filter;
+
+  public bool CheckedFilter;
+
+  // The SQL thread is the only user, even while workers finish their batches.
+  public void ReleaseFilter()
+  {
+    Filter?.Release();
+    Filter = null;
+  }
+
   Exception failure;
 
   static WriteBehind()

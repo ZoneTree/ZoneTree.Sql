@@ -335,7 +335,7 @@ internal sealed class TableWriter
       if (lastCheck < 0)
       {
         encoded = Codec.EncodeRow(row, threshold, out outOfRow);
-        present = !tx.TryAdd(in rowKey, encoded, out current);
+        present = !tx.TryAdd(Table.StorageId, in rowKey, encoded, out current);
         rowAdded = !present;
       }
       else
@@ -373,7 +373,7 @@ internal sealed class TableWriter
       if (i == lastCheck)
       {
         Codec.IndexEntry(index, row, suffix, out entryKey, out var newEntryValue);
-        present = !tx.TryAdd(in entryKey, newEntryValue, out entryValue);
+        present = !tx.TryAdd(index.StorageId, in entryKey, newEntryValue, out entryValue);
         if (!present)
           entryAdded = i;
       }
