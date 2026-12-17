@@ -20,19 +20,13 @@ namespace ZoneTree.Sql.Execution;
 /// </remarks>
 internal sealed partial class HashJoinOp
 {
-  /// <summary>The prober of the in-memory table under a budget; null without one.</summary>
+  // One cursor and one set of scratch buffers serve the in-memory table
+  // and every partition or block of a spilled join, one at a time.
   Prober prober;
 
-  /// <summary>The partitioned join after the build side spilled.</summary>
   GraceJoin grace;
 
   UnmatchedRows unmatched;
-
-  bool budgeted;
-
-  long buildReserved;
-
-  QueryMemory buildMemory;
 
   bool cachedBuild;
 
@@ -40,26 +34,13 @@ internal sealed partial class HashJoinOp
 
   SqlType[] ProbeTypes => [.. left.Types, .. leftKeys.Select(k => k.Type)];
 
-  void ResetSpill()
-  {
-    grace?.Dispose();
-    grace = null;
-    prober = null;
-    unmatched = null;
-  }
-
   internal void ReleaseBuild()
   {
-    if (buildMemory == null)
+    if (owned?.Memory == null)
       return;
-    buildMemory.Release(buildReserved);
-    buildMemory = null;
-    buildReserved = 0;
+    owned.Memory.Release(owned.Charged);
+    owned = null;
     cachedBuild = false;
-    build = null;
-    longHeads = null;
-    byteHeads = null;
-    next = [];
   }
 
   /// <summary>A hash of row's key that picks its partition, or false when the key holds a NULL and matches nothing.</summary>
@@ -123,82 +104,23 @@ internal sealed partial class HashJoinOp
     Next = [],
   };
 
-  void OpenBudgeted(ExecContext context, QueryMemory memory)
-  {
-    budgeted = true;
-    if (shared != null)
-    {
-      build = shared.Rows;
-      longHeads = shared.LongHeads;
-      byteHeads = shared.ByteHeads;
-      next = shared.Next;
-      ownsTable = false;
-    }
-    else if (cachedBuild && buildMemory == memory && builtExecution == context.ExecutionId &&
-        ReferenceEquals(builtTransaction, context.Transaction) && builtVersion == (context.Transaction?.WriteVersion ?? 0))
-    {
-      // The table built earlier in this execution is still valid.
-    }
-    else
-    {
-      ReleaseBuild();
-      var table = NewTable(BuildTypes);
-      build = table.Rows;
-      longHeads = table.LongHeads;
-      byteHeads = table.ByteHeads;
-      ownsTable = true;
-      buildMemory = memory;
-      if (!Build(context, table, true, ref buildReserved))
-      {
-        ReleaseBuild();
-        grace.PartitionProbe(context);
-        return;
-      }
-      next = table.Next;
-      builtExecution = context.ExecutionId;
-      builtTransaction = context.Transaction;
-      builtVersion = context.Transaction?.WriteVersion ?? 0;
-      cachedBuild = InvariantBuild && context.CacheBuild(this);
-    }
-    var current = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
-    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
-    leftOpen = true;
-    left.Open(context);
-    prober = new Prober(this, current, rightMatched, c => left.Next(c), -1, null);
-  }
-
-  DataChunk NextBudgeted(ExecContext context)
-  {
-    if (grace != null)
-      return grace.Next(context);
-    var chunk = prober.Next(context);
-    if (chunk != null)
-      return chunk;
-    if (rightMatched == null)
-      return null;
-    unmatched ??= new UnmatchedRows(this, build, rightMatched);
-    return unmatched.Next();
-  }
-
   /// <summary>
   /// Probes a table with left rows a chunk of pairs at a time: per left chunk, its pairs in
-  /// row order and chain order, then its unmatched rows for LEFT and FULL joins, as Probe
-  /// emits them. With a bitmap, matches are marked there by probe row ordinal instead, and
+  /// row order and chain order, then its unmatched rows for LEFT and FULL joins.
+  /// With a bitmap, matches are marked there by probe row ordinal instead, and
   /// unmatched rows are left to the caller.
   /// </summary>
   sealed class Prober
   {
     readonly HashJoinOp op;
 
-    readonly Table table;
+    Table table;
 
-    readonly bool[] rightMatched;
+    bool[] rightMatched;
 
-    readonly Func<ExecContext, DataChunk> source;
+    Func<DataChunk> blocks;
 
-    readonly int keyOffset;
-
-    readonly bool[] bitmap;
+    bool[] bitmap;
 
     readonly bool outerLeft;
 
@@ -226,22 +148,32 @@ internal sealed partial class HashJoinOp
 
     long ordinal;
 
-    DataChunk pairs;
-
-    DataChunk filtered;
-
-    DataChunk lone;
-
-    public Prober(HashJoinOp op, Table table, bool[] rightMatched, Func<ExecContext, DataChunk> source, int keyOffset, bool[] bitmap)
+    public Prober(HashJoinOp op)
     {
       this.op = op;
-      this.table = table;
-      this.rightMatched = rightMatched;
-      this.source = source;
-      this.keyOffset = keyOffset;
-      this.bitmap = bitmap;
       outerLeft = op.kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full;
       keys = new Vector[op.leftKeys.Length];
+    }
+
+    public void Start(Table table, bool[] rightMatched, Func<DataChunk> blocks, bool[] bitmap)
+    {
+      this.table = table;
+      this.rightMatched = rightMatched;
+      this.blocks = blocks;
+      this.bitmap = bitmap;
+      ordinal = 0;
+    }
+
+    public void Clear()
+    {
+      if (table == null)
+        return;
+      table = null;
+      rightMatched = null;
+      blocks = null;
+      bitmap = null;
+      chunk = null;
+      Array.Clear(keys);
     }
 
     int Head(int row)
@@ -260,13 +192,19 @@ internal sealed partial class HashJoinOp
 
     public DataChunk Next(ExecContext context)
     {
+      if (table == null)
+        return null;
+      var target = op.Target;
       while (true)
       {
         if (chunk == null)
         {
-          chunk = source(context);
+          chunk = blocks == null ? op.left.Next(context) : blocks();
           if (chunk == null)
+          {
+            Clear();
             return null;
+          }
           n = chunk.Count;
           if (n == 0)
           {
@@ -274,7 +212,7 @@ internal sealed partial class HashJoinOp
             continue;
           }
           for (var k = 0; k < keys.Length; ++k)
-            keys[k] = keyOffset < 0 ? op.leftKeys[k].Evaluate(chunk, context) : chunk.Columns[keyOffset + k];
+            keys[k] = blocks == null ? op.leftKeys[k].Evaluate(chunk, context) : chunk.Columns[op.leftWidth + k];
           r = 0;
           started = false;
           pairsDone = false;
@@ -283,21 +221,22 @@ internal sealed partial class HashJoinOp
           {
             if (leftMatched.Length < n)
               leftMatched = new bool[Math.Max(n, DataChunk.DefaultCapacity)];
-            Array.Clear(leftMatched, 0, n);
+            else
+              Array.Clear(leftMatched, 0, n);
           }
         }
         if (!pairsDone)
         {
           var count = 0;
           var next = table.Next;
-          while (r < n && count < DataChunk.DefaultCapacity)
+          while (r < n && count < target)
           {
             if (!started)
             {
               m = Head(r);
               started = true;
             }
-            while (m >= 0 && count < DataChunk.DefaultCapacity)
+            while (m >= 0 && count < target)
             {
               pairLeft[count] = r;
               pairRight[count] = m;
@@ -347,51 +286,57 @@ internal sealed partial class HashJoinOp
     DataChunk Emit(int count, ExecContext context)
     {
       context.CheckCancellation();
-      var c = pairs ??= new DataChunk(op.Types);
-      RunMerger.ResetNulls(c);
+      var c = op.PrepareOutput(count);
       GatherMatches(op.left, chunk.Columns, pairLeft.AsSpan(0, count), c, 0);
       GatherMatches(op.right, table.Rows.Columns, pairRight.AsSpan(0, count), c, op.leftWidth, op.buildColumns);
       c.Count = count;
       if (op.residual == null)
       {
-        for (var p = 0; p < count; ++p)
-          Mark(p);
+        if (outerLeft || rightMatched != null)
+          for (var p = 0; p < count; ++p)
+            Mark(p);
         return c;
       }
       var mask = op.residual.Evaluate(c, context);
-      var selection = new List<int>();
+      var kept = 0;
       for (var p = 0; p < count; ++p)
       {
         if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
         {
-          selection.Add(p);
           Mark(p);
+          pairLeft[kept++] = p;
         }
       }
-      if (selection.Count == count)
-        return c;
-      if (selection.Count == 0)
+      if (kept == 0)
         return null;
-      var f = filtered ??= new DataChunk(op.Types);
-      RunMerger.ResetNulls(f);
-      var sel = selection.ToArray();
-      for (var col = 0; col < op.Types.Length; ++col)
-        f.Columns[col].Gather(c.Columns[col], sel);
-      f.Count = sel.Length;
-      return f;
+      if (kept == count)
+        return c;
+      // These indices are increasing. Compact into the consumed prefix,
+      // reusing the probe positions once their matches have been marked.
+      var selection = pairLeft.AsSpan(0, kept);
+      foreach (var column in c.Columns)
+      {
+        var hadNulls = column.HasNulls;
+        column.Gather(column, selection);
+        if (hadNulls && !column.HasNulls)
+          Array.Clear(column.Nulls, kept, count - kept);
+      }
+      c.Count = kept;
+      return c;
     }
 
     DataChunk Unmatched()
     {
-      var c = lone ??= new DataChunk(op.Types);
-      RunMerger.ResetNulls(c);
+      DataChunk c = null;
       var leftWidth = op.leftWidth;
+      var target = Math.Min(op.Target, n - unmatchedCursor);
       var k = 0;
-      while (unmatchedCursor < n && k < DataChunk.DefaultCapacity)
+      while (unmatchedCursor < n && k < target)
       {
         var row = unmatchedCursor++;
         if (leftMatched[row])
           continue;
+        c ??= op.PrepareOutput(target);
         for (var col = 0; col < leftWidth; ++col)
           c.Columns[col].CopyRow(chunk.Columns[col], row, k);
         for (var col = leftWidth; col < op.Types.Length; ++col)
@@ -416,8 +361,6 @@ internal sealed partial class HashJoinOp
 
     readonly Func<DataChunk> blocks;
 
-    readonly DataChunk output;
-
     Vector[] columns;
 
     int count;
@@ -434,7 +377,6 @@ internal sealed partial class HashJoinOp
       rightSide = true;
       columns = rows.Columns;
       count = rows.Count;
-      output = new DataChunk(op.Types);
     }
 
     /// <summary>
@@ -447,16 +389,16 @@ internal sealed partial class HashJoinOp
       this.blocks = blocks;
       this.matched = matched;
       rightSide = !leftSide;
-      output = new DataChunk(op.Types);
     }
 
     public DataChunk Next()
     {
-      RunMerger.ResetNulls(output);
+      DataChunk output = null;
+      var target = op.Target;
       var leftWidth = op.leftWidth;
       var rightWidth = op.right.Types.Length;
       var k = 0;
-      while (k < DataChunk.DefaultCapacity)
+      while (k < target)
       {
         if (cursor >= count)
         {
@@ -475,6 +417,7 @@ internal sealed partial class HashJoinOp
         var row = cursor++;
         if (matched != null && matched[ordinal + row])
           continue;
+        output ??= op.PrepareOutput(blocks == null ? Math.Min(target, count - row) : target);
         if (rightSide)
         {
           for (var col = 0; col < leftWidth; ++col)
@@ -764,17 +707,11 @@ internal sealed partial class HashJoinOp
           Split(w, context);
           continue;
         }
-        prober = new Prober(op, table, rightMatched, ProbeSource(w), op.leftWidth, null);
+        prober = op.StartProbe(table, rightMatched, Blocks(w.Probes, w.Probe), null);
         unmatched = null;
         return true;
       }
       return false;
-    }
-
-    static Func<ExecContext, DataChunk> ProbeSource(Work w)
-    {
-      var blocks = Blocks(w.Probes, w.Probe);
-      return _ => blocks();
     }
 
     void StartBlocks(Work w, ExecContext context)
@@ -797,7 +734,7 @@ internal sealed partial class HashJoinOp
       context.CheckCancellation();
       DropTable();
       nextBlock = Load(blockWork, nextBlock, false);
-      prober = new Prober(op, table, rightMatched, ProbeSource(blockWork), op.leftWidth, bitmap);
+      prober = op.StartProbe(table, rightMatched, Blocks(blockWork.Probes, blockWork.Probe), bitmap);
       unmatched = null;
       return true;
     }

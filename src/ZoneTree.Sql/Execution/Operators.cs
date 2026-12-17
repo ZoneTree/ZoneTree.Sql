@@ -143,6 +143,20 @@ internal abstract class Operator
     return chunk;
   }
 
+  protected void PrepareJoinOutput(ref DataChunk output, int target)
+  {
+    if (output == null)
+      output = NewChunk(Types, Math.Max(64, target));
+    else if (output.ColumnCount > 0 && output.Columns[0].Capacity < target)
+      output = NewChunk(Types, Math.Max(target, Math.Min(DataChunk.DefaultCapacity, output.Columns[0].Capacity * 2)));
+    else
+    {
+      output.ResetDeferred();
+      ResetNulls(output);
+    }
+    output.Count = 0;
+  }
+
   protected static void ResetNulls(DataChunk chunk)
   {
     foreach (var v in chunk.Columns)
@@ -1613,13 +1627,7 @@ internal sealed partial class HashJoinOp : Operator
     public Operator Apply(Operator input) => new ProjectOp(input, expressions, projected);
   }
 
-  ColumnStore build;
-
-  Dictionary<long, int> longHeads = [];
-
-  Dictionary<ByteKey, int> byteHeads = new(ByteKeyComparer.Instance);
-
-  int[] next = [];
+  Table owned;
 
   /// <summary>The right side's rows and their key chains, read-only once built.</summary>
   internal sealed class Table
@@ -1651,9 +1659,6 @@ internal sealed partial class HashJoinOp : Operator
   // Only the pipeline that builds a shared table may keep its empty buffers.
   Table reusable;
 
-  /// <summary>False while the fields hold a shared table, which this join must not change.</summary>
-  bool ownsTable;
-
   public Operator Left => left;
 
   public Parsing.JoinKind Kind => kind;
@@ -1661,17 +1666,7 @@ internal sealed partial class HashJoinOp : Operator
   /// <summary>Probes a table another join built, instead of building one: parallel probes share one.</summary>
   public void Share(Table table) => shared = table;
 
-  public void Unshare()
-  {
-    shared = null;
-    if (ownsTable)
-      return;
-    build = null;
-    longHeads = null;
-    byteHeads = null;
-    next = [];
-    prober = null;
-  }
+  public void Unshare() => shared = null;
 
   public void ReturnTable(Table table, ref long remaining)
   {
@@ -1710,7 +1705,7 @@ internal sealed partial class HashJoinOp : Operator
       table = NewTable(right.Types);
     try
     {
-      if (!Build(context, table, false, ref table.Charged))
+      if (!Build(context, table, false))
         return null;
       table.Memory = memory;
       return table;
@@ -1735,13 +1730,11 @@ internal sealed partial class HashJoinOp : Operator
 
   DataChunk output;
 
-  readonly Queue<DataChunk> pending = new();
+  long limitHint = long.MaxValue;
 
-  readonly Stack<DataChunk> free = new();
+  long remainingHint;
 
-  bool leftDone;
-
-  bool unmatchedEmitted;
+  int Target => (int)Math.Min(remainingHint, DataChunk.DefaultCapacity);
 
   bool leftOpen;
 
@@ -1779,15 +1772,46 @@ internal sealed partial class HashJoinOp : Operator
     return true;
   }
 
+  public override void SetLimitHint(long rows) => limitHint = Math.Max(1, rows);
+
   protected override void OpenCore(ExecContext context)
   {
     Close();
+    remainingHint = limitHint;
     try
     {
-      if (context.Memory is { } memory)
-        OpenBudgeted(context, memory);
-      else
-        OpenInMemory(context);
+      var table = shared;
+      if (table == null)
+      {
+        var memory = context.Memory;
+        if (!InvariantBuild || owned == null || owned.Memory != memory || builtExecution != context.ExecutionId ||
+            !ReferenceEquals(builtTransaction, context.Transaction) || builtVersion != (context.Transaction?.WriteVersion ?? 0))
+        {
+          ReleaseBuild();
+          if (memory != null)
+            owned = NewTable(BuildTypes);
+          else if (owned == null)
+            owned = NewTable(right.Types);
+          else
+            owned.Clear();
+          owned.Memory = memory;
+          if (!Build(context, owned, memory != null))
+          {
+            ReleaseBuild();
+            grace.PartitionProbe(context);
+            return;
+          }
+          builtExecution = context.ExecutionId;
+          builtTransaction = context.Transaction;
+          builtVersion = context.Transaction?.WriteVersion ?? 0;
+          cachedBuild = memory != null && InvariantBuild && context.CacheBuild(this);
+        }
+        table = owned;
+      }
+      rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[table.Rows.Count] : null;
+      leftOpen = true;
+      left.Open(context);
+      StartProbe(table, rightMatched, null, null);
     }
     catch
     {
@@ -1798,55 +1822,11 @@ internal sealed partial class HashJoinOp : Operator
     }
   }
 
-  void OpenInMemory(ExecContext context)
-  {
-    budgeted = false;
-    if (shared != null)
-    {
-      build = shared.Rows;
-      longHeads = shared.LongHeads;
-      byteHeads = shared.ByteHeads;
-      next = shared.Next;
-      ownsTable = false;
-    }
-    else if (InvariantBuild && ownsTable && build != null && builtExecution == context.ExecutionId &&
-        ReferenceEquals(builtTransaction, context.Transaction) && builtVersion == (context.Transaction?.WriteVersion ?? 0))
-    {
-      // The table built earlier in this execution is still valid.
-    }
-    else
-    {
-      if (build == null || !ownsTable || build.Columns.Length != right.Types.Length)
-      {
-        build = new ColumnStore(right.Types);
-        longHeads = [];
-        byteHeads = new(ByteKeyComparer.Instance);
-        next = [];
-        ownsTable = true;
-      }
-      build.Clear();
-      longHeads.Clear();
-      byteHeads.Clear();
-      var own = new Table { Rows = build, LongHeads = longHeads, ByteHeads = byteHeads, Next = next };
-      Build(context, own, false, ref buildReserved);
-      next = own.Next;
-      builtExecution = context.ExecutionId;
-      builtTransaction = context.Transaction;
-      builtVersion = context.Transaction?.WriteVersion ?? 0;
-    }
-    rightMatched = kind is Parsing.JoinKind.Right or Parsing.JoinKind.Full ? new bool[build.Count] : null;
-    leftOpen = true;
-    left.Open(context);
-    leftDone = false;
-    unmatchedEmitted = false;
-    pending.Clear();
-  }
-
   /// <summary>
   /// Reads the build input once. Store the keys as well for a serial join that
   /// may need to partition. A shared table that doesn't fit falls back to serial.
   /// </summary>
-  bool Build(ExecContext context, Table table, bool withKeys, ref long reserved)
+  bool Build(ExecContext context, Table table, bool withKeys)
   {
     var memory = context.Memory;
     var types = table.Rows.Types;
@@ -1878,13 +1858,13 @@ internal sealed partial class HashJoinOp : Operator
               bytes += MemoryEstimate.VariableBytes(keyVectors.AsSpan(k, 1), 0, n);
         if (memory.TryReserve(bytes))
         {
-          reserved += bytes;
+          table.Charged += bytes;
           continue;
         }
         if (withKeys)
         {
           memory.ForceReserve(bytes);
-          reserved += bytes;
+          table.Charged += bytes;
           grace = new GraceJoin(this, memory);
           grace.PartitionBuild(context, table);
         }
@@ -1898,56 +1878,38 @@ internal sealed partial class HashJoinOp : Operator
     }
   }
 
-  void Flush(ref DataChunk current)
+  Prober StartProbe(Table table, bool[] matched, Func<DataChunk> blocks, bool[] bitmap)
   {
-    if (current != null && current.Count > 0)
-    {
-      pending.Enqueue(current);
-      current = null;
-    }
+    prober ??= new Prober(this);
+    prober.Start(table, matched, blocks, bitmap);
+    return prober;
   }
 
   protected override DataChunk NextCore(ExecContext context)
   {
-    if (budgeted)
-      return NextBudgeted(context);
-    if (output != null)
+    DataChunk chunk;
+    if (grace != null)
+      chunk = grace.Next(context);
+    else
     {
-      free.Push(output);
-      output = null;
-    }
-    while (pending.Count == 0)
-    {
-      if (leftDone)
+      chunk = prober.Next(context);
+      if (chunk == null && rightMatched != null)
       {
-        if (rightMatched != null && !unmatchedEmitted)
-        {
-          unmatchedEmitted = true;
-          EmitUnmatchedRight();
-          continue;
-        }
-        return null;
+        unmatched ??= new UnmatchedRows(this, (shared ?? owned).Rows, rightMatched);
+        chunk = unmatched.Next();
       }
-      var chunk = left.Next(context);
-      if (chunk == null)
-      {
-        leftDone = true;
-        continue;
-      }
-      if (chunk.Count > 0)
-        Probe(chunk, context);
     }
-    output = pending.Dequeue();
-    return output;
+    // A filter above this join may request more rows after the initial hint.
+    if (chunk != null)
+      remainingHint = chunk.Count == remainingHint ? long.MaxValue : remainingHint - chunk.Count;
+    return chunk;
   }
 
-  // Only the output vectors escape Probe. Every batch can reuse the same
-  // row indices, including when a single probe has many batches of matches.
-  int[] pairLeft;
-
-  int[] pairRight;
-
-  int[] selection;
+  DataChunk PrepareOutput(int rows)
+  {
+    PrepareJoinOutput(ref output, rows);
+    return output;
+  }
 
   // Scans and index joins keep the original column numbering even when
   // they only populate a few columns.
@@ -1965,132 +1927,6 @@ internal sealed partial class HashJoinOp : Operator
         output.Columns[offset + col].Gather(columns[col], rows);
   }
 
-  void Probe(DataChunk chunk, ExecContext context)
-  {
-    var n = chunk.Count;
-    var keys = new Vector[leftKeys.Length];
-    for (var k = 0; k < leftKeys.Length; ++k)
-      keys[k] = leftKeys[k].Evaluate(chunk, context);
-    var lookup = byteHeads.GetAlternateLookup<ReadOnlySpan<byte>>();
-    var leftMatched = kind is Parsing.JoinKind.Left or Parsing.JoinKind.Full ? new bool[n] : null;
-    DataChunk current = null;
-    pairLeft ??= new int[DataChunk.DefaultCapacity];
-    pairRight ??= new int[DataChunk.DefaultCapacity];
-    var count = 0;
-    void EmitPairs()
-    {
-      if (count == 0)
-        return;
-      context.CheckCancellation();
-      var c = RentJoinOutput(free, count);
-      var leftRows = pairLeft.AsSpan(0, count);
-      var rightRows = pairRight.AsSpan(0, count);
-      GatherMatches(left, chunk.Columns, leftRows, c, 0);
-      GatherMatches(right, build.Columns, rightRows, c, leftWidth, buildColumns);
-      c.Count = count;
-      if (residual != null)
-      {
-        var mask = residual.Evaluate(c, context);
-        selection ??= new int[DataChunk.DefaultCapacity];
-        var kept = 0;
-        for (var p = 0; p < count; ++p)
-        {
-          if (!mask.IsNull(p) && mask.I64[mask.IsConstant ? 0 : p] != 0)
-          {
-            selection[kept++] = p;
-            Mark(p);
-          }
-        }
-        if (kept < count)
-        {
-          var filtered = RentJoinOutput(free, kept);
-          var sel = selection.AsSpan(0, kept);
-          for (var col = 0; col < Types.Length; ++col)
-            filtered.Columns[col].Gather(c.Columns[col], sel);
-          filtered.Count = kept;
-          free.Push(c);
-          c = filtered;
-        }
-      }
-      else if (leftMatched != null || rightMatched != null)
-        for (var p = 0; p < count; ++p)
-          Mark(p);
-      if (c.Count > 0)
-        pending.Enqueue(c);
-      else
-        free.Push(c);
-      count = 0;
-
-      void Mark(int p)
-      {
-        if (leftMatched != null)
-          leftMatched[pairLeft[p]] = true;
-        if (rightMatched != null)
-          rightMatched[pairRight[p]] = true;
-      }
-    }
-    for (var r = 0; r < n; ++r)
-    {
-      int head;
-      if (singleInt64)
-      {
-        var v = keys[0];
-        if (v.IsNull(r) || !longHeads.TryGetValue(v.I64[v.IsConstant ? 0 : r], out head))
-          continue;
-      }
-      else
-      {
-        if (!EncodeKey(keys, r) || !lookup.TryGetValue(builder.Span, out head))
-          continue;
-      }
-      for (var m = head; m >= 0; m = next[m])
-      {
-        pairLeft[count] = r;
-        pairRight[count] = m;
-        if (++count == DataChunk.DefaultCapacity)
-          EmitPairs();
-      }
-    }
-    EmitPairs();
-    if (leftMatched != null)
-    {
-      for (var r = 0; r < n; ++r)
-      {
-        if (leftMatched[r])
-          continue;
-        current ??= RentJoinOutput(free, Math.Min(n - r, DataChunk.DefaultCapacity));
-        var p = current.Count;
-        for (var col = 0; col < leftWidth; ++col)
-          current.Columns[col].CopyRow(chunk.Columns[col], r, p);
-        for (var col = leftWidth; col < Types.Length; ++col)
-          current.Columns[col].SetNull(p);
-        current.Count = p + 1;
-        if (current.Count == DataChunk.DefaultCapacity)
-          Flush(ref current);
-      }
-      Flush(ref current);
-    }
-  }
-
-  void EmitUnmatchedRight()
-  {
-    DataChunk current = null;
-    for (var r = 0; r < build.Count; ++r)
-    {
-      if (rightMatched[r])
-        continue;
-      current ??= RentJoinOutput(free, Math.Min(build.Count - r, DataChunk.DefaultCapacity));
-      var p = current.Count;
-      for (var col = 0; col < leftWidth; ++col)
-        current.Columns[col].SetNull(p);
-      build.CopyRowTo(r, current, p, leftWidth);
-      current.Count = p + 1;
-      if (current.Count == DataChunk.DefaultCapacity)
-        Flush(ref current);
-    }
-    Flush(ref current);
-  }
-
   public override void Close()
   {
     if (leftOpen)
@@ -2099,12 +1935,12 @@ internal sealed partial class HashJoinOp : Operator
       left.Close();
     }
     rightMatched = null;
-    if (budgeted)
-    {
-      ResetSpill();
-      if (!cachedBuild)
-        ReleaseBuild();
-    }
+    prober?.Clear();
+    unmatched = null;
+    grace?.Dispose();
+    grace = null;
+    if (!cachedBuild)
+      ReleaseBuild();
   }
 
   public override string Describe() => $"HASH JOIN {kind.ToString().ToUpperInvariant()} ({leftKeys.Length} keys)";
@@ -2254,20 +2090,6 @@ internal sealed class NestedLoopJoinOp : Operator
     return output;
   }
 
-  void PrepareOutput(int target)
-  {
-    if (output == null)
-      output = NewChunk(Types, Math.Max(64, target));
-    else if (output.ColumnCount > 0 && output.Columns[0].Capacity < target)
-      output = NewChunk(Types, Math.Max(target, Math.Min(DataChunk.DefaultCapacity, output.Columns[0].Capacity * 2)));
-    else
-    {
-      output.ResetDeferred();
-      ResetNulls(output);
-    }
-    output.Count = 0;
-  }
-
   void EvaluatePairs(ExecContext context, int target)
   {
     // Resume exactly where the last batch stopped, even within a single
@@ -2275,7 +2097,7 @@ internal sealed class NestedLoopJoinOp : Operator
     var firstLeft = leftRow;
     var firstRight = rightRow;
     var count = (int)Math.Min(target, (long)(probe.Count - leftRow) * build.Count - rightRow);
-    PrepareOutput(count);
+    PrepareJoinOutput(ref output, count);
     for (var p = 0; p < count; ++p)
     {
       for (var col = 0; col < leftWidth; ++col)
@@ -2319,7 +2141,7 @@ internal sealed class NestedLoopJoinOp : Operator
 
   void EmitUnmatched(int target, bool[] matched, int count, bool fromLeft)
   {
-    PrepareOutput(Math.Min(target, count - unmatchedRow));
+    PrepareJoinOutput(ref output, Math.Min(target, count - unmatchedRow));
     while (unmatchedRow < count && output.Count < target)
     {
       var row = unmatchedRow++;

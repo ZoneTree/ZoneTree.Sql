@@ -928,6 +928,72 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """), Is.EqualTo("265"));
   }
 
+  [TestCase(0)]
+  [TestCase(1048576)]
+  [TestCase(256)]
+  public void HashJoinStopsTestingPairsAtTheRequestedMatch(int limit)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(k INTEGER); INSERT INTO l VALUES (1);
+        CREATE TABLE r(k INTEGER, id INTEGER); INSERT INTO r SELECT 1,value FROM generate_series(1,3000)
+        """);
+    var tested = 0;
+    Database.CreateFunction("keep_pair", 2, SqlType.Boolean, args =>
+    {
+      ++tested;
+      return SqlValue.Boolean(args[0].Int64 == 1 && args[1].Int64 % 2 == 1);
+    });
+    Session.QueryMemoryLimit = limit;
+    const string from = "FROM l LEFT JOIN r ON l.k=r.k AND keep_pair(l.k,r.id)";
+    Assert.That(Query($"SELECT l.k,r.id%2 {from} LIMIT 1 OFFSET 2"), Is.EqualTo("1|1"));
+    Assert.That(tested, Is.EqualTo(6));
+    using var scalar = Session.Prepare($"SELECT (SELECT r.id%2 {from})");
+    for (var i = 0; i < 2; ++i)
+    {
+      tested = 0;
+      Assert.That(scalar.Step(), Is.True);
+      Assert.That(scalar.GetValue(0).Int64, Is.EqualTo(1));
+      Assert.That(tested, Is.EqualTo(2));
+      scalar.Reset();
+    }
+  }
+
+  [TestCase(0)]
+  [TestCase(1048576)]
+  public void HashJoinDoesNotEvaluateAnUnusedFailingPredicate(int limit)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(k INTEGER); INSERT INTO l VALUES (1);
+        CREATE TABLE r(k INTEGER,id INTEGER); INSERT INTO r VALUES (1,1),(1,2)
+        """);
+    Session.QueryMemoryLimit = limit;
+    Assert.That(Query("""
+        SELECT l.k,r.id FROM l LEFT JOIN r ON l.k=r.k AND
+          CASE WHEN r.id=2 THEN l.k>0 ELSE abs(-9223372036854775808)>0 END LIMIT 1
+        """), Is.EqualTo("1|2"));
+  }
+
+  [TestCase(0)]
+  [TestCase(1048576)]
+  public void HashJoinResumesWithinAChainAndMarksOnlyPassingPairs(int limit)
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Exec("""
+        CREATE TABLE l(k INTEGER, id INTEGER); INSERT INTO l VALUES (1,1),(1,2),(1,3),(NULL,4);
+        CREATE TABLE r(k INTEGER, id INTEGER); INSERT INTO r SELECT 1,value FROM generate_series(1,5000)
+        """);
+    Session.QueryMemoryLimit = limit;
+    Assert.That(Query("""
+        SELECT l.id,count(*),count(r.id),min(r.id),max(r.id)
+        FROM l FULL JOIN r ON l.k=r.k AND r.id>(l.id-1)*2500 AND r.id<=l.id*2500 AND r.id<>4096
+        GROUP BY l.id ORDER BY l.id NULLS LAST
+        """), Is.EqualTo("1|2500|2500|1|2500\n2|2499|2499|2501|5000\n3|1|0|NULL|NULL\n4|1|0|NULL|NULL\nNULL|1|1|4096|4096"));
+    Assert.That(Query("SELECT count(*) FROM l JOIN r ON l.k=r.k"), Is.EqualTo("15000"));
+    Assert.That(Query("SELECT r.id FROM l LEFT JOIN r ON l.k=r.k LIMIT 3 OFFSET 4999"), Is.EqualTo("1\n5000\n4999"));
+  }
+
   [Test]
   public void NestedLoopStopsTestingPairsAtTheRequestedMatch()
   {
