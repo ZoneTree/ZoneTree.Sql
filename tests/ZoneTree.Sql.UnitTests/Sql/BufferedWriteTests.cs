@@ -57,6 +57,20 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void UpdateFromReleasesDistinctKeysBeforeReturning()
+  {
+    Exec("CREATE TABLE t(k TEXT PRIMARY KEY, n INTEGER); INSERT INTO t VALUES(repeat('k',1500),0)");
+    const string update = "UPDATE t SET n=n+v FROM (SELECT 1 AS v UNION ALL SELECT 1)";
+    // Deduplication and the buffered target must fit together while reading.
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(update)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT n FROM t"), Is.EqualTo("0"));
+    // Only the buffered target is still needed when producing the result.
+    Session.QueryMemoryLimit = 8192;
+    Assert.That(Query(update + " RETURNING n,repeat('x',5000)"), Is.EqualTo("1|" + new string('x', 5000)));
+  }
+
+  [Test]
   public void RepeatedTriggerStepsReuseTheMemoryBudgetForBufferedRows()
   {
     Exec("""

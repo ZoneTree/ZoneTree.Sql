@@ -35,6 +35,7 @@ internal sealed class UpdateTargetsOp : Operator
   readonly SqlType[] types;
   readonly Collation[] collations;
   GroupTable seen;
+  MemoryHold seenMemory;
   int[] groups = [];
   DataChunk output;
 
@@ -80,8 +81,9 @@ internal sealed class UpdateTargetsOp : Operator
       var added = seen.Count - before;
       if (added == 0)
         continue;
-      context.Memory?.ReserveWriteRows(added * (MemoryEstimate.RowBytes(types) + 56) +
-          2 * MemoryEstimate.VariableBytes(seen.Keys.Columns, before, added));
+      if (context.Memory is { } memory)
+        seenMemory.Add(memory, added * (MemoryEstimate.RowBytes(types) + 56) +
+            2 * MemoryEstimate.VariableBytes(seen.Keys.Columns, before, added));
       if (added == n)
         return chunk;
       // Group IDs are consecutive in first-seen order. Reuse the consumed
@@ -103,6 +105,7 @@ internal sealed class UpdateTargetsOp : Operator
   public override void Close()
   {
     seen = null;
+    seenMemory.Release();
     Array.Clear(keys);
     input.Close();
   }
