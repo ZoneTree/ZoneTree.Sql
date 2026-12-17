@@ -1863,8 +1863,6 @@ public sealed class ZoneTreeSqlSession : IDisposable
       var w = 0;
       foreach (var key in index.Columns)
         w += key.IsExpression ? Width(SqlType.Text) : Width(table, key.Ordinal);
-      foreach (var ordinal in index.Include)
-        w += Width(table, ordinal);
       if (w < width)
       {
         width = w;

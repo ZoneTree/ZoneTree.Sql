@@ -330,8 +330,6 @@ internal sealed class TableCodec
     foreach (var column in index.Columns)
       if (!column.IsExpression)
         result[column.Ordinal] = true;
-    foreach (var ordinal in index.Include)
-      result[ordinal] = true;
     if (!includeExpressions || !index.HasExpressions)
       return;
     var read = new HashSet<int>();

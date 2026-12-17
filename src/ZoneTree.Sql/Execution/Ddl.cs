@@ -1043,8 +1043,6 @@ internal sealed class DdlExecutor
       needed = new bool[row.Length];
       foreach (var column in index.Columns)
         needed[column.Ordinal] = true;
-      foreach (var ordinal in index.Include)
-        needed[ordinal] = true;
     }
     if (needed == null && index.Table.HasVirtualColumns)
       needed = TableCodec.IndexedOrdinalsOf(index.Table, index);

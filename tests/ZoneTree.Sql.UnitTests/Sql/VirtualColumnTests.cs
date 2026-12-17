@@ -557,7 +557,8 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
     {
       Assert.That(Query("SELECT v FROM t WHERE k=1"), Is.EqualTo("-2"));
       Assert.That(Query("SELECT k FROM t WHERE v+1=-2"), Is.EqualTo("2"));
-      Exec("REINDEX inc; REINDEX ex");
+      // Entries do not store INCLUDE columns, so inc needs no REINDEX.
+      Exec("REINDEX ex");
       Assert.That(() => Exec("DELETE FROM t WHERE k=1"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("part"));
     }
     finally

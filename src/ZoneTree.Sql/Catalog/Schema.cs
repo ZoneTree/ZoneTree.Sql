@@ -226,7 +226,10 @@ internal sealed class IndexDef
   // indirectly. A rebuilt index starts at the registry version of its backfill.
   public long VirtualVersion = -1;
 
-  /// <summary>The INCLUDE columns, stored in the entry's value.</summary>
+  /// <summary>
+  /// The INCLUDE columns, kept with the definition. Entries do not store their
+  /// values, so writes, builds and reads of the index ignore them.
+  /// </summary>
   public int[] Include { get; set; } = [];
 
   /// <summary>
