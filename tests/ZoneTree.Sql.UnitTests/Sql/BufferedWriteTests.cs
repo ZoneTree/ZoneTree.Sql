@@ -57,6 +57,44 @@ public sealed class BufferedWriteTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void RepeatedTriggerStepsReuseTheMemoryBudgetForBufferedRows()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY);
+        CREATE TABLE log(n INTEGER PRIMARY KEY);
+        INSERT INTO t SELECT value FROM generate_series(1,60);
+        CREATE TRIGGER d AFTER DELETE ON t BEGIN
+          INSERT INTO log SELECT OLD.id;
+          UPDATE log SET n=n+100 WHERE n=OLD.id;
+        END;
+        """);
+    // The parent targets and one trigger step fit. Earlier steps have finished.
+    Session.QueryMemoryLimit = 8192;
+    Assert.That(Exec("DELETE FROM t WHERE id>0"), Is.EqualTo(60));
+    Assert.That(Query("SELECT count(*),min(n),max(n) FROM log"), Is.EqualTo("60|101|160"));
+  }
+
+  [Test]
+  public void CascadesReleaseOnlyTheirOwnTargetBuffers()
+  {
+    Exec("""
+        CREATE TABLE p(id INTEGER PRIMARY KEY);
+        CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p ON DELETE CASCADE, s TEXT);
+        INSERT INTO p SELECT value FROM generate_series(1,60);
+        INSERT INTO c SELECT id,NULL FROM p;
+        UPDATE c SET s=repeat('a',3000) WHERE pid=60;
+        """);
+    Session.QueryMemoryLimit = 8192;
+    // The last child alone fits, but the parent's buffered rows are still live.
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Exec("DELETE FROM p WHERE id>0"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("60"));
+    Exec("UPDATE c SET s=NULL WHERE pid=60");
+    Assert.That(Exec("DELETE FROM p WHERE id>0"), Is.EqualTo(60));
+    Assert.That(Query("SELECT count(*) FROM c"), Is.EqualTo("0"));
+  }
+
+  [Test]
   public void StreamingReplaceEvaluatesEachAssignmentOnceWithOutOfRowValues()
   {
     var calls = 0;

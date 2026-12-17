@@ -87,6 +87,24 @@ internal sealed class QueryMemory : IDisposable
 
   public void Release(long bytes) => Interlocked.Add(ref used, -bytes);
 
+  // Only the writer buffers DML targets. Nested trigger steps and cascades
+  // finish in stack order, while the enclosing write still needs its rows.
+  public long BufferedWriteBytes { get; private set; }
+
+  public void ReserveWriteRows(long bytes)
+  {
+    Reserve(bytes);
+    BufferedWriteBytes += bytes;
+  }
+
+  public void ReleaseWriteRows(long mark)
+  {
+    if (BufferedWriteBytes == mark)
+      return;
+    Release(BufferedWriteBytes - mark);
+    BufferedWriteBytes = mark;
+  }
+
   public ZoneTreeSqlException Exceeded() =>
       new(ZoneTreeSqlErrorCode.NoMem, $"query memory limit exceeded: {limit.ToString(System.Globalization.CultureInfo.InvariantCulture)} bytes");
 

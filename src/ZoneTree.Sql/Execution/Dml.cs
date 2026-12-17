@@ -80,7 +80,7 @@ internal sealed class UpdateTargetsOp : Operator
       var added = seen.Count - before;
       if (added == 0)
         continue;
-      context.Memory?.Reserve(added * (MemoryEstimate.RowBytes(types) + 56) +
+      context.Memory?.ReserveWriteRows(added * (MemoryEstimate.RowBytes(types) + 56) +
           2 * MemoryEstimate.VariableBytes(seen.Keys.Columns, before, added));
       if (added == n)
         return chunk;
@@ -382,34 +382,42 @@ internal sealed class DmlExecutor
 
   static void RunStep(ExecutablePlan step, DmlExecutor nested, ExecContext context)
   {
-    switch (step)
+    if (step is QueryPlan q)
     {
-      case QueryPlan q:
-        q.Root.Open(context);
-        try
+      q.Root.Open(context);
+      try
+      {
+        while (q.Root.Next(context) != null)
         {
-          while (q.Root.Next(context) != null)
-          {
-          }
         }
-        finally
-        {
-          q.Root.Close();
-        }
-        return;
-      case InsertPlan i:
-        context.Session.Changes = nested.Insert(i, context).Changes;
-        break;
-      case UpdatePlan u:
-        context.Session.Changes = nested.Update(u, context).Changes;
-        break;
-      case DeletePlan d:
-        context.Session.Changes = nested.Delete(d, context).Changes;
-        break;
-      default:
-        throw new InvalidOperationException();
+      }
+      finally
+      {
+        q.Root.Close();
+      }
+      return;
     }
+    context.Session.Changes = nested.RunNested(step, context);
     context.Session.TotalChanges += context.Session.Changes;
+  }
+
+  internal long RunNested(ExecutablePlan step, ExecContext context, ForeignKeyDef cascadeKey = null)
+  {
+    var mark = context.Memory?.BufferedWriteBytes ?? 0;
+    try
+    {
+      return step switch
+      {
+        InsertPlan i => Insert(i, context).Changes,
+        UpdatePlan u => Update(u, context, cascadeKey: cascadeKey).Changes,
+        DeletePlan d => Delete(d, context).Changes,
+        _ => throw new InvalidOperationException(),
+      };
+    }
+    finally
+    {
+      context.Memory?.ReleaseWriteRows(mark);
+    }
   }
 
   TableWriter Writer(TableDef table)
@@ -545,13 +553,13 @@ internal sealed class DmlExecutor
         if (chunk.Count == 0)
           continue;
         // Keep only the view columns and SET results, not the joined FROM columns.
-        context.Memory?.Reserve(chunk.Count * (32L * width + 24) +
+        context.Memory?.ReserveWriteRows(chunk.Count * (32L * width + 24) +
             MemoryEstimate.VariableBytes(chunk.Columns.AsSpan(0, width), 0, chunk.Count));
         if (vectors != null)
         {
           for (var i = 0; i < vectors.Length; ++i)
             vectors[i] = sets[i].Value.Evaluate(chunk, context);
-          context.Memory?.Reserve(chunk.Count * (32L * vectors.Length + 24) +
+          context.Memory?.ReserveWriteRows(chunk.Count * (32L * vectors.Length + 24) +
               MemoryEstimate.VariableBytes(vectors, 0, chunk.Count));
         }
         for (var r = 0; r < chunk.Count; ++r)
@@ -741,7 +749,7 @@ internal sealed class DmlExecutor
       while ((chunk = plan.Source.Next(context)) != null)
       {
         // The source is held whole before the first write: past a memory limit the statement fails cleanly.
-        context.Memory?.Reserve(chunk.Count * (32L * w.Codec.RowWidth + 24) + MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
+        context.Memory?.ReserveWriteRows(chunk.Count * (32L * w.Codec.RowWidth + 24) + MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
         for (var r = 0; r < chunk.Count; ++r)
         {
           var values = new SqlValue[w.Codec.RowWidth];
@@ -991,7 +999,7 @@ internal sealed class DmlExecutor
         if (materialize && context.Memory != null)
         {
           var copies = sets == null ? 1 : 2;
-          context.Memory.Reserve(n * (copies * 32L * w.Codec.RowWidth + 48) +
+          context.Memory.ReserveWriteRows(n * (copies * 32L * w.Codec.RowWidth + 48) +
               MemoryEstimate.VariableBytes(chunk.Columns.AsSpan(0, w.Codec.RowWidth), 0, n));
         }
         if (sets != null)
@@ -1003,7 +1011,7 @@ internal sealed class DmlExecutor
           {
             var bytes = MemoryEstimate.VariableBytes(sets, 0, n);
             if (bytes != 0)
-              context.Memory.Reserve(bytes);
+              context.Memory.ReserveWriteRows(bytes);
           }
         }
         for (var r = 0; r < n; ++r)
@@ -1247,7 +1255,7 @@ internal sealed class DmlExecutor
       while ((chunk = plan.Source.Next(context)) != null)
       {
         // The rows to delete are held until the scan ends: past a memory limit the statement fails cleanly.
-        context.Memory?.Reserve(chunk.Count * (32L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
+        context.Memory?.ReserveWriteRows(chunk.Count * (32L * w.Codec.RowWidth + 48) + 2 * MemoryEstimate.VariableBytes(chunk.Columns, 0, chunk.Count));
         for (var r = 0; r < chunk.Count; ++r)
         {
           var old = new SqlValue[w.Codec.RowWidth];

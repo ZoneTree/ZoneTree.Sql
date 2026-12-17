@@ -593,14 +593,9 @@ internal sealed class ForeignKeyEnforcer
     context.ExecutionId = database.NextExecutionId();
     try
     {
-      var result = plan switch
-      {
-        UpdatePlan u => nested.Update(u, context, cascadeKey: kind == CascadeUpdate ? fk : null),
-        DeletePlan d => nested.Delete(d, context),
-        _ => throw new InvalidOperationException(),
-      };
+      var changes = nested.RunNested(plan, context, kind == CascadeUpdate ? fk : null);
       // Nested actions may themselves have advanced the counter.
-      context.Session.TotalChanges += result.Changes;
+      context.Session.TotalChanges += changes;
     }
     finally
     {
