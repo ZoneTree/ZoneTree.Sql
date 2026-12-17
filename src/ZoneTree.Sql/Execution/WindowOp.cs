@@ -63,7 +63,55 @@ internal sealed partial class WindowOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    input.Open(context);
+    Close();
+    try
+    {
+      int[] offsets;
+      input.Open(context);
+      try
+      {
+        offsets = ReadInput(context);
+      }
+      finally
+      {
+        input.Close();
+      }
+      if (spill != null)
+      {
+        MergeRuns(context, context.Memory);
+        return;
+      }
+      // A single window reserved its results with the input rows.
+      if (context.Memory != null && windows.Length != 1)
+        held.Add(context.Memory, store.Count * (32L * windows.Length + 8));
+      results = new SqlValue[windows.Length][];
+      for (var w = 0; w < windows.Length; ++w)
+      {
+        var order = Evaluate(windows[w], offsets[w], context, out results[w]);
+        if (w == 0)
+          outputOrder = order;
+      }
+      outputOrder ??= Enumerable.Range(0, store.Count).ToArray();
+      position = 0;
+    }
+    catch
+    {
+      Close();
+      throw;
+    }
+  }
+
+  public override void Close()
+  {
+    held.Release();
+    ResetSpill();
+    store = null;
+    results = null;
+    outputOrder = null;
+  }
+
+  int[] ReadInput(ExecContext context)
+  {
     // The store: input columns, then per window its partition, order, argument and filter values.
     var types = new List<SqlType>(input.Types);
     var offsets = new int[windows.Length];
@@ -78,8 +126,6 @@ internal sealed partial class WindowOp : Operator
         types.Add(SqlType.Boolean);
     }
     store = new ColumnStore([.. types]);
-    held.Release();
-    ResetSpill();
     var memory = context.Memory;
     // A single window's input can spill; its result and sort order come with each row.
     var spillable = memory != null && windows.Length == 1;
@@ -121,25 +167,7 @@ internal sealed partial class WindowOp : Operator
       }
       store.Append(chunk, extra);
     }
-    input.Close();
-    if (spill != null)
-    {
-      MergeRuns(context, memory);
-      return;
-    }
-    // Per row: each window's result and sort order.
-    if (memory != null && !spillable)
-      held.Add(memory, store.Count * (32L * windows.Length + 8));
-    results = new SqlValue[windows.Length][];
-    for (var w = 0; w < windows.Length; ++w)
-    {
-      var order = Evaluate(windows[w], offsets[w], context, out var r);
-      results[w] = r;
-      if (w == 0)
-        outputOrder = order;
-    }
-    outputOrder ??= Enumerable.Range(0, store.Count).ToArray();
-    position = 0;
+    return offsets;
   }
 
   /// <summary>Copies a constant vector into a full one, since the store appends row by row.</summary>

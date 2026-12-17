@@ -86,6 +86,31 @@ public sealed class SetOperationLifetimeTests
   }
 
   [Test]
+  public void WindowReleasesItsInputAndBudgetOnEarlyExitAndFailure([Values] bool multiple)
+  {
+    using var memory = new QueryMemory(4096, 0, null, null);
+    var context = new ExecContext { Memory = memory };
+    var input = new Input(1);
+    var spec = new WindowSpecPlan
+    {
+      Name = "row_number", Type = SqlType.Integer, Arguments = [], Partition = [], Order = [],
+      Descending = [], NullsFirst = [], Collations = [], PartitionCollations = [],
+    };
+    var window = new WindowOp(input, multiple ? [spec, spec] : [spec]);
+    window.Open(context);
+    Assert.That(window.Next(context).Count, Is.EqualTo(1));
+    Assert.That(memory.Used, Is.Positive);
+    window.Close();
+    window.Close();
+    Assert.That(memory.Used, Is.Zero);
+    input.Fail = true;
+    Assert.Throws<InvalidOperationException>(() => window.Open(context));
+    window.Close();
+    Assert.That(input.Closed, Is.EqualTo(input.Opened));
+    Assert.That(memory.Used, Is.Zero);
+  }
+
+  [Test]
   public void RecursiveStepsReleaseTheirWorkingRowsAndBudgetWhenMaterializationEnds()
   {
     using var memory = new QueryMemory(1_000_000, 0, null, null);

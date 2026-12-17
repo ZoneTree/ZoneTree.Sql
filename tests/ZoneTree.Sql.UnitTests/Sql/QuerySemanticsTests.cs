@@ -747,6 +747,14 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ClosedWindowsLeaveTheBudgetForTheNextUnionBranch()
+  {
+    Session.QueryMemoryLimit = 1024;
+    const string branch = "SELECT row_number() OVER () + count(*) OVER () AS n FROM generate_series(1,10)";
+    Assert.That(Query($"SELECT sum(n) FROM ({branch} UNION ALL {branch})"), Is.EqualTo("310"));
+  }
+
+  [Test]
   public void WindowOnLeftOfInBelongsToTheEnclosingQuery()
   {
     Exec(Seed);
