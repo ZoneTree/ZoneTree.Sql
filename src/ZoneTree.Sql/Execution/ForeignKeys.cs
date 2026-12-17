@@ -73,12 +73,14 @@ internal sealed class ForeignKeyEnforcer
     public bool Exists(Transaction tx, SqlValue[] values, int[] ordinals, long? writeExecution)
     {
       // REINDEX can move a protected key to a new storage range. Register
-      // the definition once per write attempt, including on plan reuse.
+      // the definition once per write attempt or foreign_key_check scan.
       if (keyRow == null || trackedExecution != writeExecution)
       {
         Parent.RequireVisible(tx.SnapshotTimestamp);
         if (writeExecution.HasValue)
           tx.TrackWriteDependency(Parent);
+        else
+          tx.TrackSerializableRead(Parent);
         trackedExecution = writeExecution;
         codec ??= new TableCodec(Parent);
         keyRow ??= new SqlValue[codec.RowWidth];
@@ -118,6 +120,7 @@ internal sealed class ForeignKeyEnforcer
       TableDef table, IReadOnlyList<ForeignKeyDef> keys, CatalogSnapshot catalog, Transaction tx, Interruption interruption)
   {
     table.RequireVisible(tx.SnapshotTimestamp);
+    tx.TrackSerializableRead(table);
     var codec = new TableCodec(table);
     var needed = new bool[codec.RowWidth];
     var row = new SqlValue[codec.RowWidth];

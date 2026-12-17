@@ -205,6 +205,42 @@ public sealed class SerializabilityRegressionTests
     Assert.That(b.ExecuteScalar("SELECT active FROM backup"), Is.EqualTo(1));
   }
 
+  [TestCase("BEGIN", true, true)]
+  [TestCase("BEGIN", false, true)]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", true, false)]
+  public void ForeignKeyCheckTracksTheRelationsItReads(string begin, bool replaceParentIndex, bool conflict)
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
+    using var a = db.OpenSession();
+    using var b = db.OpenSession();
+    a.Execute("""
+        CREATE TABLE parent(k INTEGER);
+        CREATE UNIQUE INDEX uk ON parent(k);
+        CREATE TABLE child(k INTEGER REFERENCES parent(k));
+        CREATE TABLE audit(broken INTEGER);
+        INSERT INTO audit VALUES(0);
+        PRAGMA foreign_keys=OFF;
+        INSERT INTO child VALUES(1);
+        PRAGMA foreign_keys=ON;
+        """);
+    a.Execute(begin);
+    Assert.That(a.ExecuteScalar("PRAGMA foreign_key_check(child)"), Is.EqualTo("child"));
+    b.Execute("BEGIN");
+    Assert.That(b.ExecuteScalar("SELECT broken FROM audit"), Is.EqualTo(0));
+    if (replaceParentIndex)
+      b.Execute("REINDEX uk; INSERT INTO parent VALUES(1)");
+    else
+      b.Execute("DROP TABLE child; CREATE TABLE child(k INTEGER REFERENCES parent(k))");
+    b.Execute("COMMIT");
+    Assert.That(b.ExecuteScalar("PRAGMA foreign_key_check(child)"), Is.Null);
+    a.Execute("UPDATE audit SET broken=1");
+    if (conflict)
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    else
+      a.Execute("COMMIT");
+    Assert.That(b.ExecuteScalar("SELECT broken FROM audit"), Is.EqualTo(conflict ? 0 : 1));
+  }
+
   [TestCase("SELECT active FROM service")]
   [TestCase("SELECT active FROM service WHERE id=1")]
   public void AWriteCannotRelyOnARetiredTable(string check)
