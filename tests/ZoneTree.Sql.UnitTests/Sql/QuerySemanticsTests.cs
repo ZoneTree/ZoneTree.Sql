@@ -761,6 +761,30 @@ public sealed class QuerySemanticsTests : SqlTestBase
         Is.EqualTo("1\n1"));
   }
 
+  [TestCase("")]
+  [TestCase("ORDER BY value ROWS 8 PRECEDING")]
+  [TestCase("ORDER BY value ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING")]
+  public void WindowAggregateStateSharesTheBudgetWithItsRows(string frame)
+  {
+    Session.QueryMemoryLimit = 1024;
+    var sql = $"SELECT json_group_array(value) OVER ({frame}) FROM generate_series(1,10)";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(sql)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Session.QueryMemoryLimit = 2048;
+    Assert.That(Query(sql).Split('\n'), Has.Length.EqualTo(10));
+  }
+
+  [Test]
+  public void CompletedWindowPartitionsReleaseTheirAggregateState()
+  {
+    Session.MaxDegreeOfParallelism = 1;
+    Session.QueryMemoryLimit = 4096;
+    Assert.That(Query("""
+        SELECT length(json_group_array(value) OVER (PARTITION BY value%8))
+        FROM generate_series(1,40)
+        """).Split('\n'), Has.Length.EqualTo(40));
+  }
+
   [Test]
   public void WindowResultsShareUnchangedConcatenationsAndChargeDistinctOnes()
   {

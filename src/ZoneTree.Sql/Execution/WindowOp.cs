@@ -70,6 +70,41 @@ internal sealed partial class WindowOp : Operator
     resultBytes = 0;
   }
 
+  // Only one frame's state is live at a time, alongside the results built
+  // so far. Charge growth in batches, remembering peaks even for shrinking frames.
+  struct PartitionMemory
+  {
+    public long Results;
+    long peak;
+    long reserved;
+
+    public void Observe(WindowOp owner, long stateBytes)
+    {
+      peak = Math.Max(peak, Results + stateBytes);
+      if (peak - reserved >= 64 * 1024)
+        Reserve(owner);
+    }
+
+    void Reserve(WindowOp owner)
+    {
+      if (peak <= reserved)
+        return;
+      owner.ReserveResults(peak - reserved);
+      reserved = peak;
+    }
+
+    public void Finish(WindowOp owner)
+    {
+      Reserve(owner);
+      var transient = reserved - Results;
+      if (transient > 0)
+      {
+        owner.resultMemory.Release(transient);
+        Interlocked.Add(ref owner.resultBytes, -transient);
+      }
+    }
+  }
+
   public WindowOp(Operator input, WindowSpecPlan[] windows)
   {
     this.input = input;
@@ -396,7 +431,7 @@ internal sealed partial class WindowOp : Operator
     var vectors = args.Select(a => new Vector(a.Type, 1)).ToArray();
     var incremental = spec.StartKind == FrameBoundKind.UnboundedPreceding && spec.Exclude == FrameExclude.NoOthers;
     var trackBytes = resultMemory != null && spec.Type.Physical() == PhysicalType.Bytes;
-    long pending = 0;
+    var usage = new PartitionMemory();
     AggregateState state = null;
     var previousStart = -1;
     var previousEnd = 0;
@@ -455,18 +490,15 @@ internal sealed partial class WindowOp : Operator
       previousEnd = fe;
       result[row] = state.Result(0);
       // MIN, MAX and ANY_VALUE reference payloads already held by the input.
-      if (trackBytes && !result[row].IsNull && state is not (MinMaxValueState or AnyValueState))
+      if (trackBytes && state is not (MinMaxValueState or AnyValueState))
       {
-        pending += result[row].Bytes.Length;
-        if (pending >= 64 * 1024)
-        {
-          ReserveResults(pending);
-          pending = 0;
-        }
+        if (!result[row].IsNull)
+          usage.Results += result[row].Bytes.Length;
+        usage.Observe(this, state.HeldBytes);
       }
     }
-    if (pending > 0)
-      ReserveResults(pending);
+    if (trackBytes)
+      usage.Finish(this);
   }
 
   static void Add(AggregateState state, int row, Vector[] args, Vector[] vectors, Vector filter, int[] single)
