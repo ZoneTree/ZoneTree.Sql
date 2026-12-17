@@ -1164,6 +1164,7 @@ internal sealed partial class HashAggregateOp : Operator
   {
     public GroupTable Groups;
     public AggregateState[] States;
+    public long Reserved;
     /// <summary>The rows of groups that did not fit the budget, by partition; null when none spilled.</summary>
     public SpillPartitions Spill;
   }
@@ -1225,12 +1226,20 @@ internal sealed partial class HashAggregateOp : Operator
     input.Open(context);
     try
     {
-      partial ??= new Partial { Groups = NewPartitionGroups(), States = NewStates() };
-      groups = partial.Groups;
-      states = partial.States;
-      Consume(context);
+      try
+      {
+        partial ??= new Partial { Groups = NewPartitionGroups(), States = NewStates() };
+        groups = partial.Groups;
+        states = partial.States;
+        Consume(context);
+      }
+      finally
+      {
+        input.Close();
+      }
       // The partial, its spill and what it reserved belong to the caller now.
       partial.Spill = spill;
+      partial.Reserved = charged;
       spill = null;
       chargedMemory = null;
       charged = 0;
@@ -1239,7 +1248,7 @@ internal sealed partial class HashAggregateOp : Operator
     }
     finally
     {
-      input.Close();
+      ResetSpill();
       groups = null;
       states = null;
     }

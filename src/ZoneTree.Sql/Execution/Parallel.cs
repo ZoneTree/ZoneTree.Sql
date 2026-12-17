@@ -430,7 +430,7 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    completed = null;
+    Close();
     var previous = reusable;
     reusable = null;
     var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
@@ -445,8 +445,6 @@ internal sealed partial class ParallelAggregateOp : Operator
     while (pipelines.Count < workers)
       pipelines.Add(factory());
     var used = pipelines.GetRange(0, workers);
-    spilledTail?.Dispose();
-    spilledTail = null;
     if (!ParallelScan.TryShareJoins(context, used.Select(x => x.Input).ToList(), out var unshare))
     {
       useSerial = true;
@@ -465,25 +463,35 @@ internal sealed partial class ParallelAggregateOp : Operator
         ? previous : new HashAggregateOp.Partial[partitions.Count];
     try
     {
-      ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+      try
       {
-        var op = pipelines[w];
-        ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-        partials[p] = op.AggregatePartial(worker, partials[p]);
-      }, sharedSubqueries);
+        ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
+        {
+          var op = pipelines[w];
+          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+          partials[p] = op.AggregatePartial(worker, partials[p]);
+        }, sharedSubqueries);
+      }
+      finally
+      {
+        unshare();
+        ParallelScan.MergeProfiles(context, serial, used);
+      }
+      serial.SelectGrouping(context);
+      firstRows = null;
+      results = serial.Ungrouped ? MergeUngrouped(partials)
+          : serial.Ordered ? MergeOrdered(partials)
+          : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
+          : MergeGrouped(context, partials, workers);
     }
     finally
     {
-      unshare();
-      ParallelScan.MergeProfiles(context, serial, used);
+      if (context.Memory != null)
+        ReleasePartials(context.Memory, partials);
     }
-    serial.SelectGrouping(context);
-    firstRows = null;
-    results = serial.Ungrouped ? MergeUngrouped(partials)
-        : serial.Ordered ? MergeOrdered(partials)
-        : partials.Any(p => p.Spill != null) ? MergeSpilled(context, partials, workers)
-        : MergeGrouped(context, partials, workers);
-    if (context.Memory == null)
+    if (context.Memory != null)
+      ChargeResults(context.Memory);
+    else
     {
       completed = partials;
       reuseLimit = context.Database.Options.PlanBufferLimit;
@@ -619,6 +627,7 @@ internal sealed partial class ParallelAggregateOp : Operator
   {
     if (useSerial)
       serial.Close();
+    ReleaseResults();
     results = null;
     if (completed != null)
     {

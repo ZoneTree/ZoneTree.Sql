@@ -451,6 +451,36 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void ParallelAggregateReleasesPartitionsAndResultsBeforeTheNextBranch([Values] bool spill)
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY,n INTEGER); INSERT INTO t SELECT value,value%3 FROM generate_series(1,140)");
+    var sql = $"""
+        SELECT count(*) FROM t GROUP BY {(spill ? "id" : "n")}
+        UNION ALL SELECT value FROM (SELECT value FROM generate_series(1,60) ORDER BY value DESC LIMIT 60)
+        """;
+    var expected = Rows(s, sql, sort: true);
+    s.QueryMemoryLimit = 2500;
+    Assert.That(Rows(s, sql, sort: true), Is.EqualTo(expected));
+    Assert.That(db.SpillFiles > 0, Is.EqualTo(spill));
+    Assert.That(Directory.EnumerateFiles(temp), Is.Empty);
+  }
+
+  [Test]
+  public void ParallelAggregateChargesOnlyMergedGroupsDuringOutput()
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY,n INTEGER); INSERT INTO t SELECT value,value%3 FROM generate_series(1,140)");
+    // Seven partials with three groups each fit. Only three groups survive the merge.
+    s.QueryMemoryLimit = 1900;
+    Assert.That(Rows(s, "SELECT count(*) AS c FROM t GROUP BY n ORDER BY c LIMIT 3", sort: false),
+        Is.EqualTo(new[] { "46", "47", "47" }));
+    Assert.That(db.SpillFiles, Is.Zero);
+  }
+
+  [Test]
   public void ParallelSortReleasesEveryRunBeforeTheNextBranch([Values] bool top)
   {
     using var db = Open(0, parallel: true);

@@ -176,8 +176,7 @@ internal sealed class SpillingAggregator
     types.Add(SqlType.Integer);
     spillTypes = [.. types];
     keysHaveBytes = MemoryEstimate.HasBytes(keyTypes);
-    // A group's key, its hash table entry and id, and its aggregate states.
-    groupBytes = MemoryEstimate.RowBytes(keyTypes) + 56 + 24L * specs.Length;
+    groupBytes = GroupWidth(keyTypes, specs.Length);
     canSpill = keyCount > 0 && level <= SpillHash.MaxLevel;
     sliceRows = (int)Math.Clamp(memory.SpillLimit / (8 * groupBytes), 16, DataChunk.DefaultCapacity);
     firstSequence = trackSequence ? [] : null;
@@ -190,6 +189,10 @@ internal sealed class SpillingAggregator
 
   /// <summary>The bytes the table holds, reserved from the budget.</summary>
   public long Reserved => reserved + stateBytes;
+
+  // A group's key, its hash table entry and id, and its aggregate states.
+  public static long GroupWidth(SqlType[] keyTypes, int aggregates) =>
+      MemoryEstimate.RowBytes(keyTypes) + 56 + 24L * aggregates;
 
   /// <summary>Forgets the reservation without returning it: its holder now accounts for it.</summary>
   public void HandOver()
@@ -747,6 +750,53 @@ internal sealed partial class ParallelAggregateOp
 {
   StreamsOutput spilledTail;
 
+  QueryMemory resultMemory;
+  long resultBytes;
+
+  static void ReleasePartials(QueryMemory memory, HashAggregateOp.Partial[] partials)
+  {
+    long bytes = 0;
+    foreach (var partial in partials)
+    {
+      if (partial == null)
+        continue;
+      partial.Spill?.Dispose();
+      bytes += partial.Reserved;
+    }
+    memory.Release(bytes);
+  }
+
+  // A key can occur in every partition. Only the merged table survives,
+  // including its in-memory floor when the other groups went to disk.
+  void ChargeResults(QueryMemory memory)
+  {
+    long bytes = 0;
+    foreach (var (groups, states) in results)
+    {
+      if (!serial.Ungrouped)
+      {
+        var keys = groups.Keys;
+        bytes += groups.Count * SpillingAggregator.GroupWidth(keys.Types, states.Length);
+        if (MemoryEstimate.HasBytes(keys.Types))
+          bytes += 2 * MemoryEstimate.VariableBytes(keys.Columns, 0, groups.Count);
+      }
+      foreach (var state in states)
+        bytes += state.HeldBytes;
+    }
+    resultMemory = memory;
+    resultBytes = bytes;
+    memory.ForceReserve(bytes);
+  }
+
+  void ReleaseResults()
+  {
+    spilledTail?.Dispose();
+    spilledTail = null;
+    resultMemory?.Release(resultBytes);
+    resultMemory = null;
+    resultBytes = 0;
+  }
+
   /// <summary>
   /// Merges partials of which some spilled rows to disk. The spills' partitions are the
   /// merge's buckets. A bucket first puts every group the partials hold in its table, so a
@@ -802,27 +852,36 @@ internal sealed partial class ParallelAggregateOp
         streams[b] = [];
         SpillingAggregator.Drain(sub, 1, level => serial.NewAggregator(memory, level, true), writers[b], resultTypes, streams[b], context);
       });
+      var tail = new List<(SpillWriter, SpillStream)>();
+      var owned = new Disposables();
+      for (var b = 0; b < buckets; ++b)
+      {
+        if (writers[b] == null)
+          continue;
+        owned.Add(writers[b]);
+        foreach (var s in streams[b])
+          tail.Add((writers[b], s));
+      }
+      if (tail.Count > 0)
+        spilledTail = new StreamsOutput(tail, serial.Types.Length, owned);
+      else
+        owned.Dispose();
+      return aggregators.Select(a => (a.Table, a.States)).ToList();
+    }
+    catch
+    {
+      foreach (var writer in writers)
+        writer?.Dispose();
+      throw;
     }
     finally
     {
-      foreach (var partial in partials)
+      foreach (var aggregator in aggregators)
       {
-        partial.Spill?.Dispose();
-        partial.Spill = null;
+        aggregator.Spill?.Dispose();
+        aggregator.Release();
       }
     }
-    var tail = new List<(SpillWriter, SpillStream)>();
-    var owned = new Disposables();
-    for (var b = 0; b < buckets; ++b)
-    {
-      if (writers[b] == null)
-        continue;
-      owned.Add(writers[b]);
-      foreach (var s in streams[b])
-        tail.Add((writers[b], s));
-    }
-    spilledTail = tail.Count == 0 ? null : new StreamsOutput(tail, serial.Types.Length, owned);
-    return aggregators.Select(a => (a.Table, a.States)).ToList();
   }
 }
 
