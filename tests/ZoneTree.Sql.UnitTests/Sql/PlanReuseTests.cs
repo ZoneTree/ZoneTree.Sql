@@ -6,6 +6,42 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class PlanReuseTests : SqlTestBase
 {
+  [Test]
+  public void InsertBindingsStayIndependentAcrossUtf8RebindingAndSchemaChanges()
+  {
+    var seen = new List<Types.SqlValue>();
+    Database.CreateFunction("capture", 1, Types.SqlType.Integer, args =>
+    {
+      seen.Add(args[0]);
+      return Types.SqlValue.Integer(1);
+    }, deterministic: false);
+    Exec("CREATE TABLE t(v TEXT UNIQUE, other TEXT)");
+    using var insert = Session.Prepare("INSERT INTO t VALUES(?, ?)");
+    insert.Bind(1, "first");
+    insert.Bind(2, "untouched");
+    insert.Execute();
+    insert.Bind(1, new string('ä', 300));
+    insert.Execute();
+    var utf8 = "caller"u8.ToArray();
+    insert.BindUtf8(1, utf8);
+    insert.Execute();
+    insert.Bind(1, (object)"猫");
+    Exec("CREATE TRIGGER capture_row AFTER INSERT ON t BEGIN SELECT capture(new.v); END");
+    insert.Execute();
+    insert.Bind(1, "next");
+    insert.Execute();
+    Exec("DROP TRIGGER capture_row");
+    insert.Bind(1, "last");
+    insert.Execute();
+    insert.Bind(1, "more");
+    insert.Execute();
+    Assert.That(utf8, Is.EqualTo("caller"u8.ToArray()));
+    Assert.That(seen.Select(v => v.ToString()), Is.EqualTo(new[] { "猫", "next" }));
+    Assert.That(Query("SELECT count(*) FROM t WHERE other='untouched'"), Is.EqualTo("7"));
+    Assert.That(Query("SELECT length(v) FROM t ORDER BY length(v) DESC LIMIT 1"), Is.EqualTo("300"));
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
   [TestCase(true)]
   [TestCase(false)]
   public void RepeatedInsertsKeepBindingsAndReportEachStatementsChanges(bool explicitTransaction)

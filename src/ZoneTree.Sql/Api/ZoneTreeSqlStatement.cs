@@ -90,6 +90,10 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   SqlValue[] parameters;
 
+  // Only for plain parameter inserts. Each slot owns its scratch space
+  // independently of the current binding, which may be caller-owned UTF-8.
+  byte[][] insertText;
+
   // Allocated only for IN parameters. A scalar slot is null, an unbound
   // collection slot holds default(SqlList), including after ClearBindings.
   SqlList?[] lists;
@@ -318,7 +322,27 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   public void Bind(int index, TimeOnly value) => Bind(index, SqlValue.Time(value));
 
   /// <summary>Binds TEXT; null binds NULL.</summary>
-  public void Bind(int index, string value) => Bind(index, value == null ? SqlValue.Null : SqlValue.Text(value));
+  public void Bind(int index, string value)
+  {
+    if (value is { Length: > 0 and <= 1024 } && plan is InsertPlan { PrivateBindings: true } &&
+        !HasNameAliases && ReferenceEquals(boundCatalog, session.Catalog))
+    {
+      CheckIndex(index);
+      var slot = index - 1;
+      if (slot < bound.ParameterTypes.Length && bound.ParameterTypes[slot] == SqlType.Text)
+      {
+        insertText ??= new byte[parameters.Length][];
+        ref var bytes = ref insertText[slot];
+        var capacity = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (bytes == null || bytes.Length < capacity)
+          bytes = new byte[Math.Max(capacity, 64)];
+        var length = Encoding.UTF8.GetBytes(value, bytes);
+        parameters[slot] = SqlValue.Text(bytes, 0, length);
+        return;
+      }
+    }
+    Bind(index, value == null ? SqlValue.Null : SqlValue.Text(value));
+  }
 
   /// <summary>Binds UTF-8 text without converting it.</summary>
   public void BindUtf8(int index, byte[] utf8) => Bind(index, utf8 == null ? SqlValue.Null : SqlValue.Text(utf8));
@@ -332,6 +356,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>Binds a .NET value, converted as <see cref="SqlValue.FromObject"/> converts it.</summary>
   public void Bind(int index, object value)
   {
+    if (value is string text)
+    {
+      Bind(index, text);
+      return;
+    }
     var scalar = SqlValue.FromParameter(value, out var list);
     if (list == null)
       Bind(index, in scalar);
@@ -975,6 +1004,16 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   void PrepareContext()
   {
+    // Schema changes can add triggers or checks between Bind and Step.
+    // The existing bindings stay valid, but their buffers must never be
+    // overwritten once the new plan can expose them to application code.
+    if (insertText != null && plan is not InsertPlan { PrivateBindings: true })
+    {
+      for (var i = 0; i < parameters.Length; ++i)
+        if (insertText[i] != null && parameters[i].Bytes.Array == insertText[i])
+          parameters[i] = SqlValue.Text(parameters[i].Span.ToArray());
+      insertText = null;
+    }
     var values = ConvertParameters(bound.ParameterTypes);
     context ??= new ExecContext { Database = session.Database, Session = session, Lists = lists };
     context.Parameters = values;

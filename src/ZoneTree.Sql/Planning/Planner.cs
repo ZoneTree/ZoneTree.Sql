@@ -83,6 +83,9 @@ internal sealed class InsertPlan : ExecutablePlan
   /// <summary>A single VALUES row already in column order after parameter conversion.</summary>
   public bool ParameterRow { get; init; }
 
+  /// <summary>No expression, trigger or result can retain an input buffer after this insert.</summary>
+  public bool PrivateBindings { get; init; }
+
   /// <summary>Whether an INSERT trigger must wait for all the VALUES expressions to finish.</summary>
   public bool BufferForTriggers { get; init; }
 
@@ -2540,6 +2543,8 @@ internal sealed partial class Planner
     if (computed && (readsTarget || returning != null || i.Table.View != null))
       values = null;
     var defaults = i.Defaults.Select(d => d == null ? null : Compile(d)).ToArray();
+    var parameterRow = IsParameterRow(i, values);
+    var replaceDefaults = CompileReplaceDefaults(i.Table, i.Action, defaults);
     return new InsertPlan
     {
       Bound = i,
@@ -2547,11 +2552,17 @@ internal sealed partial class Planner
       Targets = i.TargetOrdinals,
       Targeted = targeted,
       ValuesRows = values,
-      ParameterRow = IsParameterRow(i, values),
+      ParameterRow = parameterRow,
+      PrivateBindings = parameterRow && i.Table.View == null && i.Action == ConflictAction.Default &&
+          i.Table.PrimaryKeyAction != ConflictAction.Replace && upserts == null && returning == null &&
+          checks.Length == 0 && generated.Length == 0 && replaceDefaults == null &&
+          i.Table.ForeignKeys.Count == 0 && catalog.TriggersOf(i.Table.ObjectId).Length == 0 &&
+          i.Table.Indexes.TrueForAll(static index => index.Where == null && !index.HasExpressions &&
+              index.UniqueAction != ConflictAction.Replace),
       BufferForTriggers = computed,
       Source = source,
       Defaults = defaults,
-      ReplaceDefaults = CompileReplaceDefaults(i.Table, i.Action, defaults),
+      ReplaceDefaults = replaceDefaults,
       Action = i.Action,
       Checks = checks,
       CheckNames = names,
