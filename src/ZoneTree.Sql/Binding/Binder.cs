@@ -3442,7 +3442,8 @@ internal sealed class Binder
       throw ZoneTreeSqlException.Error($"misuse of window function {f.Name}()");
     if (f.Distinct)
       throw ZoneTreeSqlException.Error($"DISTINCT is not supported for window functions: {f.Name}");
-    if (f.Filter != null && WindowOnly.Contains(f.Name))
+    var windowOnly = WindowOnly.Contains(f.Name);
+    if (f.Filter != null && windowOnly)
       throw ZoneTreeSqlException.Error($"FILTER is only allowed in aggregate functions: {f.Name}");
     var spec = ResolveWindow(f.Over, f.OverName);
     var name = f.Name.ToLowerInvariant();
@@ -3471,10 +3472,15 @@ internal sealed class Binder
         throw ZoneTreeSqlException.Error("unsupported frame specification");
       if (frame.Unit == FrameUnit.Range && (spec.Frame.StartBound.Offset != null || spec.Frame.EndBound?.Offset != null) && window.OrderBy.Count != 1)
         throw ZoneTreeSqlException.Error("RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY term");
-      var orderType = window.OrderBy.Count == 1 ? window.OrderBy[0].Expression.Type : SqlType.Null;
-      frame.StartOffset = BindFrameOffset(spec.Frame.StartBound.Offset, frame.Unit, orderType);
-      frame.EndOffset = BindFrameOffset(spec.Frame.EndBound?.Offset, frame.Unit, orderType);
-      frame.Exclude = spec.Frame.Exclude;
+      // Ranking functions, lag and lead see the entire partition. Check
+      // the frame's structure above, but never run its unused expressions.
+      if (!windowOnly || name is "first_value" or "last_value" or "nth_value")
+      {
+        var orderType = window.OrderBy.Count == 1 ? window.OrderBy[0].Expression.Type : SqlType.Null;
+        frame.StartOffset = BindFrameOffset(spec.Frame.StartBound.Offset, frame.Unit, orderType);
+        frame.EndOffset = BindFrameOffset(spec.Frame.EndBound?.Offset, frame.Unit, orderType);
+        frame.Exclude = spec.Frame.Exclude;
+      }
     }
     else if (window.OrderBy.Count == 0)
     {
@@ -3482,7 +3488,7 @@ internal sealed class Binder
       frame.EndKind = FrameBoundKind.UnboundedFollowing;
     }
     window.Frame = frame;
-    if (WindowOnly.Contains(name))
+    if (windowOnly)
     {
       switch (name)
       {

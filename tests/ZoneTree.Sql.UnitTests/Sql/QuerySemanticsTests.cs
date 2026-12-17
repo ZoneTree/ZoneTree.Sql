@@ -802,6 +802,22 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void RankingAndOffsetFunctionsIgnoreFrameExpressions()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT row_number() OVER w, rank() OVER w, dense_rank() OVER w, ntile(2) OVER w,
+               lag(id) OVER w, lead(id) OVER w, percent_rank() OVER w, cume_dist() OVER w
+        FROM t WINDOW w AS (ORDER BY id ROWS BETWEEN -1 PRECEDING AND NULL FOLLOWING)
+        ORDER BY id
+        """), Is.EqualTo("1|1|1|1|NULL|2|0|0.3333333333333333\n2|2|2|1|1|3|0.5|0.6666666666666666\n3|3|3|2|2|NULL|1|1"));
+    Assert.That(Query("SELECT rank() OVER (ORDER BY id ROWS abs(-9223372036854775808) PRECEDING) FROM t"),
+        Is.EqualTo("1\n2\n3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT rank() OVER (RANGE 1 PRECEDING) FROM t"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT first_value(id) OVER (ORDER BY id ROWS -1 PRECEDING) FROM t"));
+  }
+
+  [Test]
   public void LagAndLeadUseTheDefaultForANullOffset()
   {
     Exec(Seed);

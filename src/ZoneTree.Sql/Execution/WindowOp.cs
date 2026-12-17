@@ -297,39 +297,11 @@ internal sealed partial class WindowOp : Operator
       Vector[] orderVectors, FrameOffset startOffset, FrameOffset endOffset, SqlValue[] result)
   {
     var count = pe - ps;
-    // Peer groups: rows with equal order keys.
-    var groupOf = new int[count];
-    var groupStart = new List<int>();
-    for (var i = 0; i < count; ++i)
-    {
-      if (i == 0 || orderComparer.Compare(order[ps + i - 1], order[ps + i]) != 0)
-        groupStart.Add(i);
-      groupOf[i] = groupStart.Count - 1;
-    }
-    groupStart.Add(count);
-    int PeerStart(int i) => groupStart[groupOf[i]];
-    int PeerEnd(int i) => groupStart[groupOf[i] + 1];
     switch (spec.Name)
     {
       case "row_number":
         for (var i = 0; i < count; ++i)
           result[order[ps + i]] = SqlValue.Integer(i + 1);
-        return;
-      case "rank":
-        for (var i = 0; i < count; ++i)
-          result[order[ps + i]] = SqlValue.Integer(PeerStart(i) + 1);
-        return;
-      case "dense_rank":
-        for (var i = 0; i < count; ++i)
-          result[order[ps + i]] = SqlValue.Integer(groupOf[i] + 1);
-        return;
-      case "percent_rank":
-        for (var i = 0; i < count; ++i)
-          result[order[ps + i]] = SqlValue.Real(count <= 1 ? 0 : (double)PeerStart(i) / (count - 1));
-        return;
-      case "cume_dist":
-        for (var i = 0; i < count; ++i)
-          result[order[ps + i]] = SqlValue.Real((double)PeerEnd(i) / count);
         return;
       case "ntile":
         {
@@ -364,6 +336,38 @@ internal sealed partial class WindowOp : Operator
           }
           return;
         }
+    }
+
+    // Peer groups: rows with equal order keys.
+    var groupOf = new int[count];
+    var groupStart = new List<int>();
+    for (var i = 0; i < count; ++i)
+    {
+      if (i == 0 || orderComparer.Compare(order[ps + i - 1], order[ps + i]) != 0)
+        groupStart.Add(i);
+      groupOf[i] = groupStart.Count - 1;
+    }
+    groupStart.Add(count);
+    int PeerStart(int i) => groupStart[groupOf[i]];
+    int PeerEnd(int i) => groupStart[groupOf[i] + 1];
+    switch (spec.Name)
+    {
+      case "rank":
+        for (var i = 0; i < count; ++i)
+          result[order[ps + i]] = SqlValue.Integer(PeerStart(i) + 1);
+        return;
+      case "dense_rank":
+        for (var i = 0; i < count; ++i)
+          result[order[ps + i]] = SqlValue.Integer(groupOf[i] + 1);
+        return;
+      case "percent_rank":
+        for (var i = 0; i < count; ++i)
+          result[order[ps + i]] = SqlValue.Real(count <= 1 ? 0 : (double)PeerStart(i) / (count - 1));
+        return;
+      case "cume_dist":
+        for (var i = 0; i < count; ++i)
+          result[order[ps + i]] = SqlValue.Real((double)PeerEnd(i) / count);
+        return;
     }
     // Frame-based functions.
     var single = new int[1];
