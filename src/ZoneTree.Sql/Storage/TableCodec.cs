@@ -30,6 +30,8 @@ internal sealed class TableCodec
 
   readonly SqlValue[] layoutValues;
 
+  readonly int firstStored;
+
   byte[] collateScratch;
 
   readonly byte[] keyScratch = new byte[16];
@@ -44,6 +46,16 @@ internal sealed class TableCodec
   {
     Table = table;
     layoutValues = new SqlValue[table.Layout.Count];
+    // When the key comes first or last, the stored columns often form a
+    // contiguous slice. Encode directly from that slice on inserts and updates.
+    var ordinals = table.StoredOrdinals;
+    firstStored = ordinals.Length > 0 ? ordinals[0] : 0;
+    for (var p = 1; p < ordinals.Length; ++p)
+      if (ordinals[p] != firstStored + p)
+      {
+        firstStored = -1;
+        break;
+      }
     DecimalScales = table.Columns.Select(DecimalScale.Of).ToArray();
   }
 
@@ -236,6 +248,8 @@ internal sealed class TableCodec
   /// </summary>
   public byte[] EncodeRow(ReadOnlySpan<SqlValue> row, int threshold, out bool outOfRow)
   {
+    if (firstStored >= 0)
+      return Table.Layout.Encode(row.Slice(firstStored, layoutValues.Length), threshold, out outOfRow);
     StageRow(row);
     return Table.Layout.Encode(layoutValues, threshold, out outOfRow);
   }

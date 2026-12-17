@@ -365,7 +365,7 @@ internal sealed class TableWriter
     for (var i = 0; i <= lastCheck; ++i)
     {
       var index = Table.Indexes[i];
-      if (!ChecksUnique(index, row))
+      if ((i != lastCheck || index.Where != null || index.HasExpressions) && !ChecksUnique(index, row))
         continue;
       StoreKey entryKey;
       bool present;

@@ -2126,7 +2126,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// async method does not block its thread in the wait: the retries stop there, leaving
   /// <paramref name="retries"/> for the method to await the wait and run the statement again.
   /// </summary>
-  internal DmlResult RunAutocommit(Func<Transaction, DmlResult> run, ref AutocommitRetries retries)
+  internal DmlResult RunAutocommit(ZoneTreeSqlStatement statement, ref AutocommitRetries retries)
   {
     if (retries.Resume)
       DeferForeignKeys = retries.DeferForeignKeys;
@@ -2147,7 +2147,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
         {
           try
           {
-            var result = run(tx);
+            var result = statement.RunPlan(tx);
             CheckDeferredKeys(tx);
             if (CommitWrite(tx))
               return result;

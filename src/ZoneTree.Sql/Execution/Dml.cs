@@ -733,6 +733,15 @@ internal sealed class DmlExecutor
         }
     // Trigger programs are resolved for this execution. Their writes must
     // not become visible to a later row of the same VALUES source.
+    if (plan.ParameterRow)
+    {
+      // Rowid generation and value normalization must leave the bindings intact.
+      context.Parameters.AsSpan(0, table.Columns.Length).CopyTo(row);
+      if (table.IsRowidTable)
+        row[table.Columns.Length] = SqlValue.NullOf(SqlType.Integer);
+      InsertRow(plan, context, row, result, replaced, triggers, upserts);
+      return result;
+    }
     if (plan.ValuesRows != null && !(plan.BufferForTriggers && triggers.Any))
     {
       // INSERT ... VALUES: each row is evaluated straight into the row buffer.

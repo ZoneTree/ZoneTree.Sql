@@ -1568,7 +1568,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
             && session.TryTruncate(delete, deletePlan, Sql, out var removed))
           result = new DmlResult { Changes = removed };
         else
-          result = session.RunAutocommit(RunPlan, ref retries);
+          result = session.RunAutocommit(this, ref retries);
       }
       catch (ZoneTreeSqlException e) when (e.Code is not (ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema))
       {
@@ -1598,19 +1598,28 @@ public sealed class ZoneTreeSqlStatement : IDisposable
         ReleaseLargePlan();
       }
       else
+      {
+        spareResult = result;
         Done();
+      }
       return;
     }
   }
 
-  DmlResult RunPlan(Transaction tx)
+  // Only recycle completed results without RETURNING rows. Each attempt owns
+  // its result until its changes have been applied to the session counters.
+  DmlResult spareResult;
+
+  internal DmlResult RunPlan(Transaction tx)
   {
     // Each attempt of an autocommit statement's conflict retries: an interrupt or the timeout stops them.
     context.CheckCancellation();
     var ctx = StartAttempt(tx);
     if (!SchemaCurrent(tx))
       throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, "the schema changed");
-    var result = new DmlResult();
+    var result = spareResult ?? new DmlResult();
+    spareResult = null;
+    result.Changes = 0;
     try
     {
       var completed = plan switch

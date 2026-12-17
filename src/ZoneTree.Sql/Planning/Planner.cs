@@ -80,6 +80,9 @@ internal sealed class InsertPlan : ExecutablePlan
   /// <summary>For INSERT ... VALUES: the value expressions of each row, evaluated without chunks.</summary>
   public VExpr[][] ValuesRows { get; init; }
 
+  /// <summary>A single VALUES row already in column order after parameter conversion.</summary>
+  public bool ParameterRow { get; init; }
+
   /// <summary>Whether an INSERT trigger must wait for all the VALUES expressions to finish.</summary>
   public bool BufferForTriggers { get; init; }
 
@@ -2462,6 +2465,18 @@ internal sealed partial class Planner
     return values?.ToArray();
   }
 
+  static bool IsParameterRow(BoundInsert insert, VExpr[][] values)
+  {
+    if (values is not [var row] || row.Length != insert.Table.Columns.Length ||
+        row.Length != insert.ParameterTypes.Length)
+      return false;
+    for (var c = 0; c < row.Length; ++c)
+      if (insert.TargetOrdinals[c] != c || row[c] is not VParameter p || p.Index != c ||
+          p.Type != insert.ParameterTypes[c] || p.Type != insert.Table.Columns[c].Type)
+        return false;
+    return true;
+  }
+
   InsertPlan BuildInsert(BoundInsert i)
   {
     insertTarget = i.Table;
@@ -2532,6 +2547,7 @@ internal sealed partial class Planner
       Targets = i.TargetOrdinals,
       Targeted = targeted,
       ValuesRows = values,
+      ParameterRow = IsParameterRow(i, values),
       BufferForTriggers = computed,
       Source = source,
       Defaults = defaults,

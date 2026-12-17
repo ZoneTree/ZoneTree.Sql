@@ -6,6 +6,32 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class PlanReuseTests : SqlTestBase
 {
+  [TestCase(true)]
+  [TestCase(false)]
+  public void RepeatedInsertsKeepBindingsAndReportEachStatementsChanges(bool explicitTransaction)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, v INTEGER)");
+    if (explicitTransaction)
+      Exec("BEGIN");
+    using var insert = Session.Prepare("INSERT OR IGNORE INTO t VALUES (?1, ?2, ?3)");
+    insert.BindNull(1);
+    insert.Bind(2, "one");
+    insert.Bind(3, 10);
+    Assert.That(insert.Execute(), Is.EqualTo(1));
+    Assert.That(insert.Execute(), Is.Zero);
+    insert.Bind(2, "two");
+    Assert.That(insert.Execute(), Is.EqualTo(1));
+    insert.Bind(2, "three");
+    insert.Bind(3, "42");
+    Assert.That(insert.Execute(), Is.EqualTo(1));
+    insert.Bind(2, "four");
+    insert.BindNull(3);
+    Assert.That(insert.Execute(), Is.EqualTo(1));
+    if (explicitTransaction)
+      Exec("COMMIT");
+    Assert.That(Query("SELECT code, coalesce(v, -1) FROM t ORDER BY id"), Is.EqualTo("one|10\ntwo|10\nthree|42\nfour|-1"));
+  }
+
   string Run(string sql, params object[] args)
   {
     using var s = Session.Prepare(sql);
