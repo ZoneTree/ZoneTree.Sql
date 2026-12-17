@@ -3986,6 +3986,7 @@ internal sealed class Binder
       var ordinals = new int[clause.Target.Count];
       for (var i = 0; i < ordinals.Length; ++i)
       {
+        SqlNodes.CheckKeyModifiers(clause.Target[i]);
         if (clause.Target[i].Expression is not ColumnExpr ce)
           throw ZoneTreeSqlException.Error("ON CONFLICT targets must be columns");
         if (ce.Table != null && !ce.Table.Equals(alias ?? table.Name, StringComparison.OrdinalIgnoreCase) ||

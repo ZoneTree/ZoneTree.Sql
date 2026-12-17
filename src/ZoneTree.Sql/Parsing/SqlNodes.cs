@@ -6,6 +6,12 @@ namespace ZoneTree.Sql.Parsing;
 /// </summary>
 internal static class SqlNodes
 {
+  public static void CheckKeyModifiers(IndexedColumn column)
+  {
+    if (column.MisplacedAutoIncrement)
+      throw ZoneTreeSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+  }
+
   /// <summary>Stored row expressions have no query or parameter context.</summary>
   public static void RequireRowLocal(Expr expr, string context)
   {

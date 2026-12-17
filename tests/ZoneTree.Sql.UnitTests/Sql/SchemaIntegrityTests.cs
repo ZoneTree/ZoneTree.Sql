@@ -4,6 +4,18 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class SchemaIntegrityTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("CREATE TABLE bad(x INTEGER, UNIQUE(x AUTOINCREMENT))")]
+  [TestCase("CREATE INDEX bad ON t(x AUTOINCREMENT)")]
+  [TestCase("CREATE UNIQUE INDEX bad ON t(abs(x) AUTOINCREMENT)")]
+  [TestCase("INSERT INTO t VALUES(1) ON CONFLICT(x AUTOINCREMENT) DO NOTHING")]
+  public void AutoIncrementIsOnlyValidOnAPrimaryKey(string sql)
+  {
+    Exec("CREATE TABLE t(x INTEGER UNIQUE)");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Message, Does.Contain("AUTOINCREMENT"));
+    Assert.That(Query("SELECT name FROM sqlite_schema WHERE name='bad'"), Is.Empty);
+    Assert.That(Query("SELECT x FROM t"), Is.Empty);
+  }
+
   [Test]
   public void AddedReferenceIsRegisteredAndEnforced()
   {

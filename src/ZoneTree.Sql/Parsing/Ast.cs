@@ -232,6 +232,10 @@ public sealed class IndexedColumn : SqlNode
   public string Collation { get; set; }
   public bool Descending { get; set; }
   public NullsOrder Nulls { get; set; }
+
+  // Keep old stored definitions parseable when reopening a catalog.
+  // Reject this modifier when binding new statements.
+  internal bool MisplacedAutoIncrement { get; set; }
 }
 
 public sealed class CreateTableStatement : Statement

@@ -421,6 +421,7 @@ internal sealed class DdlExecutor
 
   KeyColumn IndexedToKey(IndexedColumn ic, TableDef table)
   {
+    SqlNodes.CheckKeyModifiers(ic);
     if (ic.Expression is not ColumnExpr ce)
       throw ZoneTreeSqlException.Error("expressions prohibited in PRIMARY KEY and UNIQUE constraints");
     var column = FindKeyColumn(table, ce) ?? throw ZoneTreeSqlException.Error($"no such column: {ce.Column}");
@@ -653,6 +654,7 @@ internal sealed class DdlExecutor
     for (var position = 0; position < s.Columns.Count; ++position)
     {
       var ic = s.Columns[position];
+      SqlNodes.CheckKeyModifiers(ic);
       if (ic.Expression is not ColumnExpr ce)
       {
         // An expression column: its key holds the expression's value for each row.

@@ -994,7 +994,7 @@ internal sealed class Parser
     var upsert = new UpsertClause();
     if (Current.Kind == TokenKind.LeftParen)
     {
-      upsert.Target = ParseIndexedColumns(out _);
+      upsert.Target = ParseIndexedColumns();
       if (Accept(Keyword.Where))
         upsert.TargetWhere = ParseExpr();
     }
@@ -1520,14 +1520,13 @@ internal sealed class Parser
     {
       Expect(Keyword.Key);
       constraint.Kind = TableConstraintKind.PrimaryKey;
-      constraint.Columns = ParseIndexedColumns(out var autoIncrement);
-      constraint.AutoIncrement = autoIncrement;
+      constraint.Columns = ParseIndexedColumns(constraint);
       constraint.OnConflict = ParseOnConflictClause();
     }
     else if (Accept(Keyword.Unique))
     {
       constraint.Kind = TableConstraintKind.Unique;
-      constraint.Columns = ParseIndexedColumns(out _);
+      constraint.Columns = ParseIndexedColumns();
       constraint.OnConflict = ParseOnConflictClause();
     }
     else if (Accept(Keyword.Check))
@@ -1552,9 +1551,8 @@ internal sealed class Parser
     return Node(constraint, start);
   }
 
-  List<IndexedColumn> ParseIndexedColumns(out bool autoIncrement)
+  List<IndexedColumn> ParseIndexedColumns(TableConstraint primaryKey = null)
   {
-    autoIncrement = false;
     Expect(TokenKind.LeftParen);
     var columns = new List<IndexedColumn>();
     do
@@ -1580,7 +1578,12 @@ internal sealed class Parser
     }
     while (Accept(TokenKind.Comma));
     if (Accept(Keyword.Autoincrement))
-      autoIncrement = true;
+    {
+      if (primaryKey != null)
+        primaryKey.AutoIncrement = true;
+      else
+        columns[^1].MisplacedAutoIncrement = true;
+    }
     Expect(TokenKind.RightParen);
     return columns;
   }
@@ -1592,7 +1595,7 @@ internal sealed class Parser
     create.Name = ParseObjectName();
     Expect(Keyword.On);
     create.Table = ParseName(allowString: true, allowJoinKeywords: true);
-    create.Columns = ParseIndexedColumns(out _);
+    create.Columns = ParseIndexedColumns();
     if (AcceptWord("INCLUDE"))
       create.Include = ParseNameList();
     if (Accept(Keyword.Where))
