@@ -363,10 +363,11 @@ internal sealed class VSubquery : VExpr
 
   public void BuildPlan() => _ = Plan;
 
-  /// <summary>Runs an uncorrelated subquery once per execution, or takes a parallel query's shared result.</summary>
+  /// <summary>Cache once per execution, or once per returned row for a read of the target.</summary>
   void EnsureRun(ExecContext context)
   {
-    if (cachedExecution == context.ExecutionId)
+    var execution = subquery.ReadsReturningTarget ? context.ReturningExecutionId : context.ExecutionId;
+    if (cachedExecution == execution)
       return;
     if (context.SharedSubqueries is { } shared)
       Restore((Captured)shared.GetOrAdd(ResultKey, _ => new Lazy<object>(() =>
@@ -376,7 +377,7 @@ internal sealed class VSubquery : VExpr
       })).Value);
     else
       Run(context);
-    cachedExecution = context.ExecutionId;
+    cachedExecution = execution;
   }
 
   /// <summary>

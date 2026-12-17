@@ -394,6 +394,9 @@ internal sealed class BoundSubquery : BoundExpr
   /// <summary>True when the subquery reads columns of an enclosing query.</summary>
   public bool Correlated { get; set; }
 
+  /// <summary>A RETURNING subquery that sees each successive write, including through a nested query.</summary>
+  public bool ReadsReturningTarget { get; set; }
+
   /// <summary>x IN (SELECT ...) where x is of a storage class no result value has.</summary>
   public bool NeverMatches { get; set; }
 

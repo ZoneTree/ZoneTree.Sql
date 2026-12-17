@@ -521,14 +521,13 @@ internal sealed class DmlExecutor
     PutRow(values, 0);
     tableChunk.Count = 1;
     returning.Virtuals?.Evaluate(tableChunk, context);
-    var execution = context.ExecutionId;
     var vectors = returning.Vectors;
     try
     {
-      // Refresh self-reads without invalidating the source plan's cached
-      // subqueries or changing the statement timestamp.
+      // Independent subqueries keep their statement-wide results, even in
+      // the same expression as a read of the target.
       if (returning.ReadsTarget)
-        context.ExecutionId = database.NextExecutionId();
+        context.ReturningExecutionId = database.NextExecutionId();
       for (var i = 0; i < vectors.Length; ++i)
         vectors[i] = returning.Expressions[i].Evaluate(tableChunk, context);
       var rows = result.Returning;
@@ -537,7 +536,6 @@ internal sealed class DmlExecutor
     }
     finally
     {
-      context.ExecutionId = execution;
       Array.Clear(vectors);
     }
   }

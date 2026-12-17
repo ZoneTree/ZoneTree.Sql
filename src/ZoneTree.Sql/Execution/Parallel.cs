@@ -253,6 +253,7 @@ internal static class ParallelScan
     Interruption = context.Interruption,
     Memory = context.Memory,
     ExecutionId = context.ExecutionId,
+    ReturningExecutionId = context.ReturningExecutionId,
     SharedSubqueries = shared,
     Profiling = context.Profiling,
   };

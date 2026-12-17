@@ -73,6 +73,9 @@ internal sealed class ExecContext
   /// <summary>Incremented per execution, so cached subquery results can tell executions apart.</summary>
   public long ExecutionId { get; set; }
 
+  /// <summary>Cache identity for subqueries that read the write target in RETURNING.</summary>
+  public long ReturningExecutionId;
+
   /// <summary>How many triggers and foreign key actions run one inside another (DmlExecutor.EnterTrigger).</summary>
   public int TriggerDepth;
 

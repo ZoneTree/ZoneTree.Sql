@@ -1403,7 +1403,7 @@ internal sealed partial class Planner
       {
         m.Used.Add(eq.Conjunct);
         m.MultiPoint = true;
-        var runner = compiler.CompileSubquery(new BoundSubquery { Kind = SubqueryKind.In, Plan = eq.Subquery.Plan, Type = eq.Subquery.Type, Collation = eq.Subquery.Collation });
+        var runner = compiler.CompileSubquery(eq.Subquery.WithOperand(null));
         m.Seek.Add(new SeekColumn { Type = type, Descending = column.Descending, Collation = column.Collation, ValuesFrom = runner });
       }
       else

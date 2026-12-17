@@ -253,6 +253,46 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReturningRefreshesOnlySubqueriesThatReadTheTarget()
+  {
+    Exec("CREATE TABLE t(x INTEGER)");
+    Assert.That(Query("""
+        INSERT INTO t VALUES(1),(2),(3)
+        RETURNING (SELECT count(*) FROM t)+(SELECT last_insert_rowid()),
+                  (SELECT count(*)+(SELECT last_insert_rowid()) FROM t),
+                  EXISTS(SELECT 1 FROM t WHERE x>1), x IN (SELECT x FROM t),
+                  x IN (SELECT last_insert_rowid())
+        """), Is.EqualTo("2|2|0|1|1\n3|3|1|1|0\n4|4|1|1|0"));
+  }
+
+  [Test]
+  public void ReturningRefreshesNestedTargetReadsThroughAnInLookup()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER);
+        CREATE TABLE u(k INTEGER PRIMARY KEY);
+        INSERT INTO u VALUES(1),(2),(3)
+        """);
+    Assert.That(Query("""
+        INSERT INTO t VALUES(1),(2),(3)
+        RETURNING (SELECT sum(k) FROM u WHERE k IN (SELECT x FROM t))
+        """), Is.EqualTo("1\n3\n6"));
+  }
+
+  [Test]
+  public void ReturningDoesNotRereadAnUnrelatedTableAfterEachTrigger()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER);
+        CREATE TABLE log(x INTEGER);
+        CREATE TRIGGER ai AFTER INSERT ON t BEGIN INSERT INTO log VALUES(NEW.x); END
+        """);
+    const string sql = "INSERT INTO t VALUES(1),(2) RETURNING (SELECT count(*) FROM log),(SELECT count(*) FROM t)";
+    Assert.That(Query(sql), Is.EqualTo("0|1\n0|2"));
+    Assert.That(Query(sql), Is.EqualTo("2|3\n2|4"));
+  }
+
+  [Test]
   public void ReturningReadsTheTargetAfterEachRowBeforeAfterTriggers()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER); CREATE VIEW totals AS SELECT sum(x) AS total FROM t");

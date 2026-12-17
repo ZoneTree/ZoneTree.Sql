@@ -165,6 +165,7 @@ internal sealed class Binder
 
   internal readonly HashSet<RelationDef> Relations = [];
   TableDef returningTarget;
+  int returningTargetReads;
 
   // Nested plans bypass the outer statement's schema check. A newer index
   // can appear empty when read through the enclosing transaction's snapshot.
@@ -1756,7 +1757,7 @@ internal sealed class Binder
     {
       Relations.Add(table);
       if (table == returningTarget)
-        returningTarget = null;
+        ++returningTargetReads;
       RecordTable(t.Name, table, t.Alias);
       var offset = scope.Columns.Count == 0 ? 0 : scope.Columns.Max(c => c.Index) + 1;
       AddTableToScope(scope, table, t.Alias, offset);
@@ -2094,14 +2095,19 @@ internal sealed class Binder
         return BindFunction(f, scope, mode);
       case ExistsExpr e:
         {
-          var sub = BindSubqueryPlan(e.Query, scope, out var correlated);
-          return new BoundSubquery { Kind = SubqueryKind.Exists, Plan = ForExists(sub), Not = e.Not, Correlated = correlated, Type = SqlType.Boolean };
+          var sub = BindSubquery(e.Query, scope, SubqueryKind.Exists);
+          sub.Plan = ForExists(sub.Plan);
+          sub.Not = e.Not;
+          sub.Type = SqlType.Boolean;
+          return sub;
         }
       case SubqueryExpr s:
         {
-          var sub = BindSubqueryPlan(s.Query, scope, out var correlated);
-          var output = SingleOutput(sub);
-          return new BoundSubquery { Kind = SubqueryKind.Scalar, Plan = sub, Correlated = correlated, Type = output.Type, Collation = output.Collation };
+          var sub = BindSubquery(s.Query, scope, SubqueryKind.Scalar);
+          var output = SingleOutput(sub.Plan);
+          sub.Type = output.Type;
+          sub.Collation = output.Collation;
+          return sub;
         }
       case RaiseExpr raise:
         {
@@ -2172,13 +2178,18 @@ internal sealed class Binder
     };
   }
 
-  LogicalNode BindSubqueryPlan(SelectQuery query, Scope scope, out bool correlated)
+  BoundSubquery BindSubquery(SelectQuery query, Scope scope, SubqueryKind kind)
   {
-    // Correlated when any name inside resolved to this scope or an enclosing one.
     var before = OuterHits(scope);
+    var reads = returningTargetReads;
     var (plan, _) = BindQuery(query, scope);
-    correlated = OuterHits(scope) != before;
-    return plan;
+    return new BoundSubquery
+    {
+      Kind = kind,
+      Plan = plan,
+      Correlated = OuterHits(scope) != before,
+      ReadsReturningTarget = returningTargetReads != reads,
+    };
   }
 
   static int OuterHits(Scope scope)
@@ -2737,8 +2748,10 @@ internal sealed class Binder
       {
         Body = new SelectCore { Columns = [new ResultColumn { IsStar = true }], From = new TableReference { Name = i.Table } },
       };
-      var sub = BindSubqueryPlan(query, scope, out var correlated);
-      var output = SingleOutput(sub);
+      var sub = BindSubquery(query, scope, SubqueryKind.In);
+      sub.Type = SqlType.Boolean;
+      sub.Not = i.Not;
+      var output = SingleOutput(sub.Plan);
       var projected = new BoundColumn
       {
         Type = output.Type, Collation = output.Collation, ExplicitCollation = output.ExplicitCollation,
@@ -2746,7 +2759,9 @@ internal sealed class Binder
       if (Unmatchable(operand, projected) != null)
       {
         // The operand never equals a value of the subquery: IN is false, or NULL when the result holds a NULL.
-        return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = BoundExprs.Constant(SqlValue.NullOf(output.Type)), Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, NeverMatches = true };
+        sub.Operand = BoundExprs.Constant(SqlValue.NullOf(output.Type));
+        sub.NeverMatches = true;
+        return sub;
       }
       var collation = PickCollation(operand, projected);
       var type = operand.Type == SqlType.Null ? projected.Type : projected.Type == SqlType.Null ? operand.Type : ComparisonType(operand, projected);
@@ -2754,14 +2769,16 @@ internal sealed class Binder
       if (output.Type != type && output.Type != SqlType.Null &&
           !(type == SqlType.Real && output.Type == SqlType.Integer))
       {
-        sub = new LogicalProject
+        sub.Plan = new LogicalProject
         {
-          Input = sub,
+          Input = sub.Plan,
           Expressions = [new BoundCast { Operand = new BoundColumn { Index = 0, Type = output.Type }, Type = type }],
           Columns = [output with { Type = type }],
         };
       }
-      return new BoundSubquery { Kind = SubqueryKind.In, Plan = sub, Operand = operand, Not = i.Not, Correlated = correlated, Type = SqlType.Boolean, Collation = collation };
+      sub.Operand = operand;
+      sub.Collation = collation;
+      return sub;
     }
     if (i.Values is [ParameterExpr { IsList: true } list])
     {
@@ -4115,6 +4132,7 @@ internal sealed class Binder
     var result = new BoundReturning { Expressions = [], Columns = [] };
     // A read of the target inside RETURNING sees each successive write.
     returningTarget = table;
+    returningTargetReads = 0;
     foreach (var rc in returning)
     {
       if (rc.IsStar)
@@ -4135,7 +4153,7 @@ internal sealed class Binder
       result.Expressions.Add(e);
       result.Columns.Add(new OutputColumn(ResultName(rc, e), e.Type, Collation: e.Collation));
     }
-    result.ReadsTarget = returningTarget == null;
+    result.ReadsTarget = returningTargetReads != 0;
     returningTarget = null;
     return result;
   }
