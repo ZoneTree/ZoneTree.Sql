@@ -565,8 +565,10 @@ and `SET DEFAULT` still run during the modifying statement.
 - **`ADD COLUMN`** creates a layout version. An unconstrained virtual column needs no backfill.
   New constraints can require checking existing rows. Adding a stored generated column writes its
   computed value to those rows.
-- **`DROP COLUMN`** fails while an index, constraint, view or trigger uses the column, as in SQLite.
-  Otherwise it changes only the catalog.
+- **`CREATE TRIGGER`** checks every name in `UPDATE OF` against the target table or view. This catches
+  misspellings that would silently prevent the trigger from firing.
+- **`DROP COLUMN`** fails while an index, constraint, view or trigger uses the column, including an
+  `UPDATE OF` list. Otherwise it changes only the catalog.
 
 ### 5.7 Rowids and `AUTOINCREMENT`
 

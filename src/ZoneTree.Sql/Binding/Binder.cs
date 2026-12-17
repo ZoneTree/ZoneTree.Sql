@@ -583,9 +583,6 @@ internal sealed class Binder
   /// <summary>The stored query that owns the current name scope and syntax spans.</summary>
   ViewDef currentView;
 
-  /// <summary>Binds trigger bodies of a view: OLD and NEW are rows of the view.</summary>
-  public void UseViewTriggerScope(ViewDef view, TriggerEvent ev) => UseTriggerScope(ViewTable(view), ev);
-
   BoundExpr Resolve(Scope scope, ColumnExpr c, ExprMode mode)
   {
     resolving = c;
@@ -3793,7 +3790,7 @@ internal sealed class Binder
   /// A view's stand-in table for DML: the view's visible columns, no key and no storage.
   /// Its rows come from the view's query; triggers see them as OLD and NEW.
   /// </summary>
-  TableDef ViewTable(ViewDef view)
+  internal TableDef ViewTable(ViewDef view)
   {
     var (plan, columns) = BindViewQuery(view);
     var renamed = view.Columns == null ? OutputColumn.UniqueNames(columns) : RenameColumns(columns, view.Columns, view.Name);

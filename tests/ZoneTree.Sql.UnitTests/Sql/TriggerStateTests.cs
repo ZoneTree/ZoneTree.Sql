@@ -4,6 +4,29 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class TriggerStateTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("AFTER UPDATE OF amuont ON t")]
+  [TestCase("BEFORE UPDATE OF id,amuont ON t")]
+  [TestCase("AFTER UPDATE OF rowid ON keyed")]
+  [TestCase("INSTEAD OF UPDATE OF amount ON v")]
+  public void UpdateOfMustNameColumnsOfTheTriggerTarget(string clause)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY,amount INTEGER); " +
+         "CREATE TABLE keyed(k TEXT PRIMARY KEY); CREATE VIEW v AS SELECT amount AS total FROM t");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"CREATE TRIGGER tr {clause} BEGIN SELECT 1; END"));
+    Assert.That(Query("SELECT name FROM sqlite_schema WHERE type='trigger'"), Is.Empty);
+  }
+
+  [TestCase("t", "AFTER")]
+  [TestCase("v", "INSTEAD OF")]
+  public void DropCannotSilentlyDisableAnUpdateOfTrigger(string target, string timing)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, amount INTEGER); CREATE VIEW v AS SELECT * FROM t; " +
+         "CREATE TABLE log(x INTEGER); INSERT INTO t VALUES(1,0); " +
+         $"CREATE TRIGGER tr {timing} UPDATE OF Amount ON {target} BEGIN INSERT INTO log VALUES(1); END");
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("ALTER TABLE t DROP COLUMN amount"));
+    Exec($"UPDATE {target} SET amount=5");
+    Assert.That(Query("SELECT x FROM log"), Is.EqualTo("1"));
+  }
 
   [Test]
   public void InsertRowidIsVisibleToAfterTriggersAndRestoredOnExit()

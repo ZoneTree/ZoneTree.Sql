@@ -1167,20 +1167,31 @@ internal sealed class DdlExecutor
         return;
       throw ZoneTreeSqlException.Error($"trigger {name} already exists");
     }
-    var isTable = catalog.Tables.ContainsKey(s.Table) || visible != null && visible.Tables.ContainsKey(s.Table);
-    var isView = catalog.Views.ContainsKey(s.Table) || visible != null && visible.Views.ContainsKey(s.Table);
-    if (!isTable && !isView)
+    var table = (visible?.Tables ?? catalog.Tables).GetValueOrDefault(s.Table);
+    var view = table == null ? (visible?.Views ?? catalog.Views).GetValueOrDefault(s.Table) : null;
+    if (table == null && view == null)
       throw ZoneTreeSqlException.Error($"no such table: main.{s.Table}");
-    if (isView && s.Time != TriggerTime.InsteadOf)
+    if (view != null && s.Time != TriggerTime.InsteadOf)
       throw ZoneTreeSqlException.Error($"cannot create {(s.Time == TriggerTime.Before ? "BEFORE" : "AFTER")} trigger on view: main.{s.Table}");
-    if (isTable && s.Time == TriggerTime.InsteadOf)
+    if (table != null && s.Time == TriggerTime.InsteadOf)
       throw ZoneTreeSqlException.Error($"cannot create INSTEAD OF trigger on table: {s.Table}");
+    if (s.UpdateColumns != null)
+      RequireUpdateColumns(s.UpdateColumns, table ?? new Binder(visible ?? catalog.Build(), view.Sql, null, false).ViewTable(view));
     var trigger = CatalogStore.TriggerFromSql(name, NextObjectId(), Text(s));
     if (temp)
-      trigger.TargetId = visible.FindTable(s.Table)?.ObjectId ?? visible.FindView(s.Table).ObjectId;
+      trigger.TargetId = table?.ObjectId ?? view.ObjectId;
     catalog.Triggers[name] = trigger;
     WriteTrigger(trigger);
     InvalidateTriggerTarget(s.Table);
+  }
+
+  // UPDATE OF is matched by spelling when the statement runs. An unknown
+  // name would silently disable that part of the trigger.
+  static void RequireUpdateColumns(List<string> columns, TableDef target)
+  {
+    foreach (var name in columns)
+      if (target.FindColumn(name) == null && !(target.IsRowidTable && name.ToLowerInvariant() is "rowid" or "oid" or "_rowid_"))
+        throw ZoneTreeSqlException.Error($"no such column: {target.Name}.{name} in UPDATE OF");
   }
 
   void InvalidateTriggerTarget(string name)
@@ -1933,14 +1944,14 @@ internal sealed class DdlExecutor
     Binder NewBinder()
     {
       var b = new Binder(snapshot, trigger.Sql, null, false) { OnColumn = onColumn, Renaming = refs };
-      if (target != null)
-        b.UseTriggerScope(target, trigger.Event);
-      else
-        b.UseViewTriggerScope(targetView, trigger.Event);
+      b.UseTriggerScope(target, trigger.Event);
       return b;
     }
     try
     {
+      target ??= new Binder(snapshot, targetView.Sql, null, false).ViewTable(targetView);
+      if (trigger.UpdateColumns != null)
+        RequireUpdateColumns(trigger.UpdateColumns, target);
       if (trigger.When != null)
         NewBinder().BindStandaloneOuter(trigger.When);
       foreach (var step in trigger.Body)
