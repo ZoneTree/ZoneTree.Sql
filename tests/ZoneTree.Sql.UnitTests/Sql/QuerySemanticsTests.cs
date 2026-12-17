@@ -870,6 +870,18 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void SetSpillLeavesSpaceForASortOfTheRemainingRows([Values("UNION", "EXCEPT")] string operation)
+  {
+    Session.QueryMemoryLimit = 900;
+    Assert.That(Query($"""
+        SELECT value FROM (
+          SELECT value FROM generate_series(1,100) {operation} SELECT 101
+          LIMIT 10 OFFSET 20)
+        ORDER BY value DESC LIMIT 3
+        """), Is.EqualTo("30\n29\n28"));
+  }
+
+  [Test]
   public void ClosedDistinctLeavesTheBudgetForTheNextUnionBranch()
   {
     Session.QueryMemoryLimit = 900;

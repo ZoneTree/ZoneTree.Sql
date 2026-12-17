@@ -1017,7 +1017,6 @@ internal sealed partial class SetOperationOp
     if (!Membership)
       return;
     rightRows ??= new GroupTable(Types, collations);
-    rightRows.Clear();
     rightMemory = memory;
     OpenRight(context);
     DataChunk chunk;
@@ -1102,6 +1101,9 @@ internal sealed partial class SetOperationOp
         if (distinct.Spill == null)
           return null;
         var partitions = distinct.TakeSpill();
+        // The spilled rows have already passed the membership test and
+        // exclude all emitted keys. Neither table is needed by the merge.
+        Close();
         spilledOutput = SpillingAggregator.DrainDistinct(partitions, 0, Types, collations, memory, context);
         return spilledOutput.Next(context);
       }
@@ -1138,17 +1140,9 @@ internal sealed partial class SetOperationOp
       if (seen.Count == before)
         continue;
       var ids = distinct.Ids;
-      var selection = new List<int>();
-      var nextNew = before;
-      for (var i = 0; i < count; ++i)
-      {
-        if (ids[i] != nextNew)
-          continue;
-        ++nextNew;
-        selection.Add(i);
-      }
+      var selected = GroupTable.SelectNewGroups(ids.AsSpan(0, count), before);
       output ??= NewChunk(Types);
-      var sel = selection.ToArray();
+      var sel = ids.AsSpan(0, selected);
       for (var c = 0; c < Types.Length; ++c)
         output.Columns[c].Gather(columns[c], sel);
       output.Count = sel.Length;

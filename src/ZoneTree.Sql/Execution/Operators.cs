@@ -889,6 +889,22 @@ internal sealed partial class GroupTable
     Keys.Clear(clearReferences);
   }
 
+  // New groups are numbered in input order. Reuse the consumed id
+  // slots as the selection, including when later groups spilled.
+  public static int SelectNewGroups(Span<int> ids, int next)
+  {
+    var count = 0;
+    for (var i = 0; i < ids.Length; ++i)
+    {
+      if (ids[i] == next)
+      {
+        ids[count++] = i;
+        ++next;
+      }
+    }
+    return count;
+  }
+
   const ulong HashMultiplier = 0x9E3779B97F4A7C15UL;
 
   int FindSlot(long key)
@@ -1511,17 +1527,7 @@ internal sealed partial class DistinctOp : Operator
 
   DataChunk FirstOccurrences(DataChunk chunk, int[] ids, int next)
   {
-    // New groups are numbered in input order. Reuse the consumed id
-    // slots as the selection, including when later groups spilled.
-    var count = 0;
-    for (var i = 0; i < chunk.Count; ++i)
-    {
-      if (ids[i] == next)
-      {
-        ids[count++] = i;
-        ++next;
-      }
-    }
+    var count = GroupTable.SelectNewGroups(ids.AsSpan(0, chunk.Count), next);
     output ??= NewChunk(Types);
     output.Gather(chunk, ids.AsSpan(0, count));
     return output;
@@ -2295,14 +2301,12 @@ internal sealed partial class SetOperationOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    if (leftOpen || rightOpen || distinct != null)
-      Close();
+    Close();
     leftOpen = true;
     left.Open(context);
     if (op == Parsing.CompoundOperator.UnionAll)
       return;
     seen ??= new GroupTable(Types, collations);
-    seen.Clear();
     if (context.Memory is { } memory)
     {
       OpenBudgeted(context, memory);
@@ -2311,7 +2315,6 @@ internal sealed partial class SetOperationOp : Operator
     if (op is Parsing.CompoundOperator.Intersect or Parsing.CompoundOperator.Except)
     {
       rightRows ??= new GroupTable(Types, collations);
-      rightRows.Clear();
       OpenRight(context);
       DataChunk chunk;
       while ((chunk = right.Next(context)) != null)
@@ -2399,7 +2402,14 @@ internal sealed partial class SetOperationOp : Operator
     finally
     {
       try { CloseRight(); }
-      finally { ResetSpill(); }
+      finally
+      {
+        ResetSpill();
+        if (seen?.Count > 0)
+          seen.Clear(clearReferences: true);
+        if (rightRows?.Count > 0)
+          rightRows.Clear(clearReferences: true);
+      }
     }
   }
 
