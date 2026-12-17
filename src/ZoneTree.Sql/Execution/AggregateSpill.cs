@@ -771,6 +771,7 @@ internal sealed partial class ParallelAggregateOp
   void ChargeResults(QueryMemory memory)
   {
     long bytes = 0;
+    long stateBytes = 0;
     foreach (var (groups, states) in results)
     {
       if (!serial.Ungrouped)
@@ -781,11 +782,18 @@ internal sealed partial class ParallelAggregateOp
           bytes += 2 * MemoryEstimate.VariableBytes(keys.Columns, 0, groups.Count);
       }
       foreach (var state in states)
-        bytes += state.HeldBytes;
+        stateBytes += state.HeldBytes;
+    }
+    // Each partition's DISTINCT set may fit while their union does not.
+    // As in ChargeStates, the retained states themselves cannot spill.
+    if (memory.Limit > 0 && stateBytes > memory.Limit)
+    {
+      Close();
+      throw memory.Exceeded();
     }
     resultMemory = memory;
-    resultBytes = bytes;
-    memory.ForceReserve(bytes);
+    resultBytes = bytes + stateBytes;
+    memory.ForceReserve(resultBytes);
   }
 
   void ReleaseResults()

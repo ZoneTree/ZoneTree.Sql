@@ -973,6 +973,10 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
     return new ByteKey(builder.ToArray());
   }
 
+  // Collated entries retain both the comparison key and the original value.
+  long EntryBytes(ByteKey key, ByteKey original) =>
+      64L + key.Bytes.Length + (collated ? original.Bytes.Length : 0);
+
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
     single ??= arguments.Select(a => new Vector(a.Type, 1)).ToArray();
@@ -986,8 +990,7 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
         continue;
       var original = collated ? Encode(arguments, i, false) : key;
       seen.Add((group, key), original);
-      // The entry, its key and the original value.
-      held += 64 + key.Bytes.Length + (collated ? original.Bytes.Length : 0);
+      held += EntryBytes(key, original);
       for (var a = 0; a < arguments.Length; ++a)
         single[a].Set(0, arguments[a].Get(i));
       one[0] = group;
@@ -1003,6 +1006,8 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
     var o = (DistinctState)other;
+    if (count == 0 || o.seen.Count == 0)
+      return;
     var map = new Dictionary<int, int>(count);
     for (var i = 0; i < count; ++i)
       map[sources[i]] = targets[i];
@@ -1011,7 +1016,7 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
     {
       if (!map.TryGetValue(group, out var t) || !seen.TryAdd((t, key), original))
         continue;
-      held += 64 + key.Bytes.Length;
+      held += EntryBytes(key, original);
       var reader = new KeyReader(original.Bytes);
       for (var a = 0; a < types.Length; ++a)
         single[a].Set(0, reader.Read(types[a]));

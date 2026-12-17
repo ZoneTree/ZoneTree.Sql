@@ -468,6 +468,29 @@ public sealed class SpillTests
   }
 
   [Test]
+  public void ParallelDistinctAggregateEnforcesTheLimitAfterMerging([Values] bool grouped, [Values] bool collated)
+  {
+    using var db = Open(0, parallel: true);
+    using var s = db.OpenSession();
+    s.Execute("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE);
+        INSERT INTO t SELECT value, repeat('x',40)||value FROM generate_series(1,28);
+        """);
+    // Each partition fits on its own. The merged DISTINCT set must include
+    // the original text as well as each collation key.
+    s.QueryMemoryLimit = collated ? 3700 : 1024;
+    var key = collated ? "name" : "id";
+    var group = grouped ? " GROUP BY id%1" : "";
+    var sql = $"SELECT count(*), count(DISTINCT {key}) FROM t{group}";
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Rows(s, sql, sort: false)).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.NoMem));
+    Assert.That(Rows(s, $"SELECT count(*), count(DISTINCT id%4) FROM t{group}", sort: false),
+        Is.EqualTo(new[] { "28|4" }));
+    s.QueryMemoryLimit = 8192;
+    Assert.That(Rows(s, sql, sort: false), Is.EqualTo(new[] { "28|28" }));
+  }
+
+  [Test]
   public void ParallelAggregateChargesOnlyMergedGroupsDuringOutput()
   {
     using var db = Open(0, parallel: true);
