@@ -5,6 +5,9 @@
     <TargetFrameworks>net11.0</TargetFrameworks>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <IsPackable>false</IsPackable>
+    <!-- Publish with -p:BenchAot=true. A global PublishAot would also reach the mapper's
+         netstandard2.0 generator, which the SDK refuses to compile ahead of time. -->
+    <PublishAot Condition="'$(BenchAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +18,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/ZoneTree.Sql/ZoneTree.Sql.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

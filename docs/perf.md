@@ -495,7 +495,7 @@ bench="$PWD/benchmarks/ZoneTree.Sql.Benchmarks"
 export ZTSQL_REPORT=1
 
 dotnet publish "$bench" -c Release -f net11.0 -r linux-x64 \
-  -p:PublishAot=true -p:ServerGarbageCollection=true \
+  -p:BenchAot=true -p:ServerGarbageCollection=true \
   --artifacts-path "$work/aot-art" -o "$work/aot"
 dotnet build "$bench" -c Release -f net11.0 \
   --artifacts-path "$work/jit-art" -o "$work/jit"
