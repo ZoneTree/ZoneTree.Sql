@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
+using ZoneTree.Segments;
 using ZoneTree.Sql.Storage;
 using ZoneTree.Transactional;
+using ZoneTree.Transactional.Versioning;
 
 namespace ZoneTree.Sql.Transactions;
 
@@ -172,10 +174,10 @@ internal sealed class Transaction : IDisposable
   public int UndoMark => undo?.Count ?? 0;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  public bool TryGet(in StoreKey key, out byte[] value)
+  public bool TryGet(in StoreKey key, out byte[] value, RowidProbe probe = null)
   {
     if (writer == null && cache != null)
-      return TryGetCached(in key, out value);
+      return TryGetCached(in key, out value, probe);
     if (behind != null && behind.TryGetPending(in key, out value, out var found))
       return found;
     return reader.TryGet(in key, out value);
@@ -192,19 +194,65 @@ internal sealed class Transaction : IDisposable
     return reader.TryGet(in key, out value);
   }
 
-  bool TryGetCached(in StoreKey key, out byte[] value)
+  bool TryGetCached(in StoreKey key, out byte[] value, RowidProbe probe)
   {
-    if (!cache.ShouldUse(out var sample))
-      return reader.TryGet(in key, out value);
-    var hit = cache.TryGet(in key, snapshot, out value, out var hash);
-    if (sample)
-      cache.Record(hit);
-    if (hit)
-      return true;
-    if (!reader.TryGet(in key, out value))
+    var useCache = cache.ShouldUse(out var sample);
+    ulong hash = 0;
+    if (useCache)
+    {
+      var hit = cache.TryGet(in key, snapshot, out value, out hash);
+      if (sample)
+        cache.Record(hit);
+      if (hit)
+        return true;
+    }
+    if (!ReadAtSnapshot(in key, probe, out value))
       return false;
-    cache.Add(in key, value, snapshot, hash);
+    if (useCache)
+      cache.Add(in key, value, snapshot, hash);
     return true;
+  }
+
+  // Like a scan iterator, a dense lookup holds a segment lease for this
+  // snapshot. Each session can read without contending on the lease count.
+  IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> rowidSegment;
+
+  bool checkedRowidSegment;
+
+  bool ReadAtSnapshot(in StoreKey key, RowidProbe probe, out byte[] value)
+  {
+    if (probe == null || cache.LastBulkCommit is not { } commit || commit.Timestamp != snapshot)
+      return reader.TryGet(in key, out value);
+    lock (iteratorGate)
+    {
+      if (!IsEnded)
+      {
+        if (!checkedRowidSegment)
+        {
+          rowidSegment = RowidProbe.TryLease(tree.Maintenance.ZoneTree.Maintenance);
+          checkedRowidSegment = true;
+        }
+        if (rowidSegment != null && probe.TryRead(rowidSegment, commit, in key, out value))
+          return true;
+      }
+    }
+    return reader.TryGet(in key, out value);
+  }
+
+  void EndReader()
+  {
+    try
+    {
+      lock (iteratorGate)
+      {
+        rowidSegment?.DetachIterator();
+        rowidSegment = null;
+      }
+    }
+    finally
+    {
+      reader.Dispose();
+    }
   }
 
   /// <summary>Records a written key's row-cache bucket, for the commit.</summary>
@@ -227,7 +275,8 @@ internal sealed class Transaction : IDisposable
   void BeginCacheCommit() => cache?.BeginCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll);
 
   void EndCacheCommit(bool committed) =>
-      cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll, committed ? writer.CommitTimestamp : 0);
+      cache?.EndCommit(new ReadOnlySpan<int>(written, 0, writtenCount), writtenAll,
+          committed ? writer.CommitTimestamp : 0, writer.TransactionId);
 
   /// <summary>
   /// Reads a key and protects it like a written key: a later commit of it by another
@@ -541,7 +590,7 @@ internal sealed class Transaction : IDisposable
     idleIterators = null;
     if (writer == null)
     {
-      reader.Dispose();
+      EndReader();
       return true;
     }
     if (behind != null)
@@ -643,7 +692,7 @@ internal sealed class Transaction : IDisposable
       writer.Dispose();
     }
     else
-      reader.Dispose();
+      EndReader();
   }
 
   public void Dispose() => Rollback();

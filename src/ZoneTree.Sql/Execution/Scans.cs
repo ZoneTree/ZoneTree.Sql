@@ -1211,6 +1211,8 @@ internal sealed class PointGetOp : Operator
 
   readonly StoreKey prefix;
 
+  RowidProbe probe;
+
   // A single seek always returns the same vectors. Bind a plain SELECT list
   // to them once and drop columns used only to construct the search key.
   public bool BindProjection(VExpr[] expressions, Vector[] columns)
@@ -1268,7 +1270,12 @@ internal sealed class PointGetOp : Operator
   protected override void OpenCore(ExecContext context)
   {
     context.Transaction.TrackSerializableRead(table);
-    codec ??= new TableCodec(table);
+    if (codec == null)
+    {
+      codec = new TableCodec(table);
+      if (singleKey && table.IsRowidTable && (index != null || !seek.Columns[0].IsNull))
+        probe = new RowidProbe(codec);
+    }
     activeReferences = references?.For(context.Transaction);
     if (singleKey)
     {
@@ -1288,7 +1295,7 @@ internal sealed class PointGetOp : Operator
         return false;
       rowKey = codec.RowKeyFromIndexEntry(index, in lower, entry, builder);
     }
-    if (!tx.TryGet(in rowKey, out var value))
+    if (!tx.TryGet(in rowKey, out var value, probe))
       return false;
     if (projection != null)
     {

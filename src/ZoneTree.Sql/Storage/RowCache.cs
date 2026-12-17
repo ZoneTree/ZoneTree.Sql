@@ -70,6 +70,14 @@ internal sealed class RowCache
 
   long allLastCommit;
 
+  // A disk record carries the writer's id, while a snapshot uses its commit
+  // timestamp. Publish the pair together, only after a successful large write.
+  internal sealed record BulkCommit(long Writer, long Timestamp);
+
+  volatile BulkCommit bulk;
+
+  public BulkCommit LastBulkCommit => bulk;
+
   const int SampleMask = 15;
 
   const int SamplesPerDecision = 1024;
@@ -229,13 +237,15 @@ internal sealed class RowCache
   }
 
   /// <summary>Called after the commit, with its timestamp, or 0 if it did not commit.</summary>
-  public void EndCommit(ReadOnlySpan<int> written, bool all, long commitTimestamp)
+  public void EndCommit(ReadOnlySpan<int> written, bool all, long commitTimestamp, long writer)
   {
     if (all)
     {
       if (commitTimestamp > 0)
         RaiseTo(ref allLastCommit, commitTimestamp);
       Interlocked.Decrement(ref allWriters);
+      if (commitTimestamp > 0)
+        bulk = new BulkCommit(writer, commitTimestamp);
       return;
     }
     foreach (var b in written)

@@ -1,6 +1,82 @@
+using ZoneTree.Segments;
 using ZoneTree.Transactional.Versioning;
 
 namespace ZoneTree.Sql.Storage;
+
+/// <summary>
+/// For dense rowids one seek gives the offset from a rowid to its disk position.
+/// A point operator keeps just the offset, never a segment or its buffers.
+/// </summary>
+/// <remarks>
+/// Only used for a read-only snapshot equal to the commit timestamp of a known
+/// writer. A value from that writer is necessarily visible and no later commit
+/// is visible. Check that the active disk segment was the newest source after
+/// the commit (no memory records), so even repeated writes of the same key by
+/// that writer have reached it. The segment is immutable. Check the entire
+/// versioned key on every read and leave all other cases to the MVCC reader.
+/// </remarks>
+internal sealed class RowidProbe(TableCodec codec)
+{
+  long segmentId;
+  long timestamp;
+  long offset;
+  bool enabled;
+
+  public static IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> TryLease(
+      IZoneTreeMaintenance<VersionedKey<StoreKey>, VersionedValue<byte[]>> storage)
+  {
+    var segment = storage.DiskSegment;
+    if (segment.Length == 0 || storage.InMemoryRecordCount != 0 || !ReferenceEquals(segment, storage.DiskSegment))
+      return null;
+    try
+    {
+      segment.AttachIterator();
+      return segment;
+    }
+    catch (InvalidOperationException) when (!ReferenceEquals(segment, storage.DiskSegment))
+    {
+      // Replaced between taking the segment and acquiring the lease.
+      return null;
+    }
+  }
+
+  public bool TryRead(IDiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>> segment,
+      RowCache.BulkCommit commit, in StoreKey key, out byte[] value)
+  {
+    value = null;
+    var first = timestamp != commit.Timestamp || segmentId != segment.SegmentId;
+    if (!first && !enabled)
+      return false;
+    var rowid = codec.LeadingInteger(in key);
+    VersionedKey<StoreKey> found;
+    VersionedValue<byte[]> record;
+    if (first)
+    {
+      var target = VersionedKey<StoreKey>.Data(in key, commit.Writer);
+      var position = segment.SeekEntry(in target, out found, out record);
+      offset = unchecked(position - rowid);
+      timestamp = commit.Timestamp;
+      segmentId = segment.SegmentId;
+      enabled = true;
+    }
+    else
+    {
+      var position = unchecked(rowid + offset);
+      if ((ulong)position >= (ulong)segment.Length)
+        return false;
+      segment.GetEntry(position, out found, out record);
+    }
+    if (found.Kind != VersionedKeyKind.Data || found.Version != commit.Writer ||
+        StoreKey.Compare(in found.Key, in key) != 0 || record.Kind != VersionedValueKind.Value)
+    {
+      // Gaps or multiple versions can break the mapping. Stop speculating.
+      enabled = false;
+      return false;
+    }
+    value = record.Value;
+    return true;
+  }
+}
 
 /// <summary>
 /// Record counts and split keys over every segment of the tree, from ZoneTree: the disk segments

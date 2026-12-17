@@ -1,3 +1,6 @@
+using ZoneTree.Sql.Storage;
+using ZoneTree.Transactional.Versioning;
+
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
@@ -67,6 +70,114 @@ public sealed class CheckpointTests
     session.Execute("UPDATE t SET name = 'again' WHERE id <= 10");
     Assert.That(SpinWait.SpinUntil(() => db.Store.InMemoryRecordCount == 0, TimeSpan.FromSeconds(30)), Is.True, "And again.");
     Assert.That(session.ExecuteScalar("SELECT count(*) FROM t WHERE name = 'again'"), Is.EqualTo(10L));
+  }
+
+  [Test]
+  public void RowidPositionsAreOnlyHintsForTheCommittedWriter()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var session = db.OpenSession();
+    session.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)");
+    session.Execute("INSERT INTO t VALUES (0, 'older writer')");
+    session.Execute("BEGIN");
+    session.Execute("INSERT INTO t SELECT value, 'row ' || value FROM generate_series(1, 2000)");
+    session.Execute("INSERT INTO t VALUES (2002, 'after gap')");
+    session.Execute("UPDATE t SET name = 'last write' WHERE id = 2");
+    session.Execute("COMMIT");
+    var table = db.Catalog.Tables["t"];
+    var storage = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
+    var commit = db.Store.RowCache.LastBulkCommit;
+    Assert.That(commit, Is.Not.Null);
+    var builder = new KeyBuilder();
+    StoreKey Key(long id) => TableCodec.RowidKey(builder, table.StorageId, id);
+    var probe = new RowidProbe(new TableCodec(table));
+    Assert.That(RowidProbe.TryLease(storage), Is.Null);
+    db.Checkpoint();
+    var segment = RowidProbe.TryLease(storage);
+    Assert.That(segment, Is.Not.Null);
+    try
+    {
+      using var reader = db.Store.Tree.BeginReadOnlyTransaction();
+      Assert.That(reader.SnapshotTimestamp, Is.EqualTo(commit.Timestamp));
+      foreach (var id in new long[] { 1, 2000, 256, 2 })
+      {
+        var key = Key(id);
+        Assert.That(probe.TryRead(segment, commit, in key, out var value), Is.True);
+        Assert.That(reader.TryGet(in key, out var expected), Is.True);
+        Assert.That(value, Is.EqualTo(expected));
+      }
+      Assert.That(probe.TryRead(segment, commit, Key(long.MaxValue), out _), Is.False);
+      Assert.That(probe.TryRead(segment, commit, Key(2001), out _), Is.False);
+      probe = new RowidProbe(new TableCodec(table));
+      Assert.That(probe.TryRead(segment, commit, Key(1), out _), Is.True);
+      Assert.That(probe.TryRead(segment, commit, Key(0), out _), Is.False);
+    }
+    finally
+    {
+      segment.DetachIterator();
+    }
+    Assert.That(session.ExecuteScalar("SELECT name FROM t WHERE id = 2002"), Is.EqualTo("after gap"));
+  }
+
+  [Test]
+  public void PointLookupsShareAndReleaseTheSnapshotsSegmentLease()
+  {
+    using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
+    {
+      DataDirectory = root,
+      TuneDiskSegments = options => options.Mode = Options.DiskSegmentMode.SingleDiskSegment,
+    });
+    using var session = db.OpenSession();
+    Load(session, 3000);
+    db.Checkpoint();
+    var segment = (ZoneTree.Segments.Disk.DiskSegment<VersionedKey<StoreKey>, VersionedValue<byte[]>>)
+        db.Store.Tree.Maintenance.ZoneTree.Maintenance.DiskSegment;
+    Assert.That(segment.IteratorReaderCount, Is.Zero);
+    const string sql = "SELECT name FROM t WHERE id = ?";
+    Assert.That(session.ExecuteScalar(sql, 1), Is.EqualTo("row 1"));
+    Assert.That(session.ExecuteScalar(sql, 3000), Is.EqualTo("row 3000"));
+    Assert.That(segment.IteratorReaderCount, Is.EqualTo(1));
+    session.ReleaseCachedSnapshot();
+    Assert.That(segment.IteratorReaderCount, Is.Zero);
+    session.Execute("BEGIN READ ONLY");
+    Assert.That(session.ExecuteScalar(sql, 2), Is.EqualTo("row 2"));
+    Assert.That(segment.IteratorReaderCount, Is.EqualTo(1));
+    session.Execute("ROLLBACK");
+    Assert.That(segment.IteratorReaderCount, Is.Zero);
+  }
+
+  [Test]
+  public void ReusedRowidLookupsRespectSnapshotsWritesRollbackAndSegmentReplacement()
+  {
+    using var db = Open(TimeSpan.Zero);
+    using var session = db.OpenSession();
+    using var other = db.OpenSession();
+    Load(session, 3000);
+    db.Checkpoint();
+    using var point = session.Prepare("SELECT name FROM t WHERE id = ?");
+    string Name(long id)
+    {
+      point.Bind(1, id);
+      var name = point.Step() ? point.GetString(0) : null;
+      point.Reset();
+      return name;
+    }
+    session.Execute("BEGIN READ ONLY");
+    Assert.That(Name(1), Is.EqualTo("row 1"));
+    other.Execute("UPDATE t SET name = 'new' WHERE id = 42");
+    other.Execute("DELETE FROM t WHERE id = 43");
+    Assert.That(Name(42), Is.EqualTo("row 42"));
+    db.Checkpoint();
+    Assert.That(Name(43), Is.EqualTo("row 43"));
+    session.Execute("COMMIT");
+    Assert.That(Name(42), Is.EqualTo("new"));
+    Assert.That(Name(43), Is.Null);
+    session.Execute("BEGIN");
+    session.Execute("UPDATE t SET name = 'uncommitted'");
+    Assert.That(Name(42), Is.EqualTo("uncommitted"));
+    session.Execute("ROLLBACK");
+    Assert.That(Name(42), Is.EqualTo("new"));
+    Assert.That(Name(3000), Is.EqualTo("row 3000"));
   }
 
   [Test]
