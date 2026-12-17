@@ -4,6 +4,63 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 [TestFixture("single-file")]
 public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage)
 {
+  [TestCase("BEGIN")]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT")]
+  public void ATransactionCannotSwitchViewDefinitionsMidSnapshot(string begin)
+  {
+    Exec("CREATE VIEW policy AS SELECT 1 AS allowed");
+    Exec(begin);
+    Assert.That(Query("SELECT allowed FROM policy"), Is.EqualTo("1"));
+    using var other = Database.OpenSession();
+    other.Execute("BEGIN; DROP VIEW policy; CREATE VIEW policy AS SELECT 0 AS allowed; COMMIT");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT allowed FROM policy"));
+    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Exec("ROLLBACK");
+    Assert.That(Query("SELECT allowed FROM policy"), Is.EqualTo("0"));
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  public void SerializableWritesCannotRelyOnARetiredView(bool trigger)
+  {
+    Exec("CREATE TABLE backup(active INTEGER); INSERT INTO backup VALUES(1); " +
+         "CREATE VIEW service AS SELECT 1 AS active");
+    if (trigger)
+      Exec("CREATE TRIGGER guard BEFORE UPDATE ON backup WHEN (SELECT active FROM service)=0 " +
+           "BEGIN SELECT RAISE(ABORT,'last service'); END");
+    var sql = trigger ? "UPDATE backup SET active=0" : "UPDATE backup SET active=0 WHERE (SELECT active FROM service)=1";
+    using var update = Session.Prepare(sql);
+    // Warm the statement and any trigger programs in a different transaction.
+    Exec("BEGIN");
+    update.Step();
+    update.Reset();
+    Exec("ROLLBACK; BEGIN");
+    update.Step();
+    Assert.That(Query("SELECT active FROM backup"), Is.EqualTo("0"));
+    using var other = Database.OpenSession();
+    other.Execute("BEGIN");
+    Assert.That(other.ExecuteScalar("SELECT active FROM backup"), Is.EqualTo(1));
+    other.Execute("DROP VIEW service; CREATE VIEW service AS SELECT 0 AS active; COMMIT");
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    Assert.That(Query("SELECT active FROM backup"), Is.EqualTo("1"));
+  }
+
+  [TestCase("DROP TRIGGER vi", true)]
+  [TestCase("CREATE VIEW unrelated AS SELECT 1", false)]
+  public void WritesThroughAViewDependOnItsInsteadOfTriggers(string ddl, bool invalidated)
+  {
+    Exec("CREATE TABLE t(k INTEGER); CREATE VIEW v AS SELECT k FROM t; " +
+         "CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(NEW.k); END; " +
+         "BEGIN ISOLATION LEVEL SNAPSHOT; INSERT INTO v VALUES(1)");
+    using var other = Database.OpenSession();
+    other.Execute(ddl);
+    if (invalidated)
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));
+    else
+      Exec("COMMIT");
+    Assert.That(Query("SELECT k FROM t"), Is.EqualTo(invalidated ? "" : "1"));
+  }
+
   [TestCase("PRAGMA integrity_check")]
   [TestCase("PRAGMA quick_check")]
   public void IntegrityCheckReadsTheTransactionsOwnIndexBuild(string check)

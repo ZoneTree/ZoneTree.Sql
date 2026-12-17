@@ -471,6 +471,12 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
     }
     foreach (var t in snapshot.Tables.Values)
       t.IsCurrent = true;
+    foreach (var view in previous.Views.Values)
+      if (snapshot.FindView(view.Name) != view)
+        view.IsCurrent = false;
+    foreach (var view in snapshot.Views.Values)
+      if (previous.FindView(view.Name) != view)
+        view.Version = commitTimestamp;
     catalog = snapshot;
     SchedulePurge();
   }

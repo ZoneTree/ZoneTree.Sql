@@ -1540,7 +1540,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     if (stale == null)
       return;
     tx.Rollback();
-    throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {stale.Name} changed during the transaction");
+    throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of {stale.Name} changed during the transaction");
   }
 
   /// <summary>Commits a writing transaction if its schema dependencies are still current.</summary>

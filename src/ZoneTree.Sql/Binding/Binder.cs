@@ -31,8 +31,8 @@ internal abstract class BoundStatement
   /// <summary>The type each parameter slot is converted to before execution; Null keeps the value's type.</summary>
   public SqlType[] ParameterTypes { get; set; } = [];
 
-  /// <summary>The tables the statement reads or writes, for schema-change checks.</summary>
-  public List<TableDef> Tables { get; set; } = [];
+  /// <summary>The tables and views the statement uses, for schema-change checks.</summary>
+  public List<RelationDef> Relations { get; set; } = [];
 }
 
 internal sealed class BoundQuery : BoundStatement
@@ -163,15 +163,19 @@ internal sealed class Binder
   /// </summary>
   List<BoundParameter> valueTyped;
 
-  readonly HashSet<TableDef> tables = [];
+  internal readonly HashSet<RelationDef> Relations = [];
   TableDef returningTarget;
 
   // Nested plans bypass the outer statement's schema check. A newer index
   // can appear empty when read through the enclosing transaction's snapshot.
-  public void RequireVisibleTables(long snapshotTimestamp)
+  public void RequireVisibleRelations(Transactions.Transaction tx)
   {
-    foreach (var table in tables)
-      table.RequireVisible(snapshotTimestamp);
+    foreach (var relation in Relations)
+    {
+      relation.RequireVisible(tx.SnapshotTimestamp);
+      if (relation is ViewDef view)
+        tx.TrackSerializableRead(view);
+    }
   }
 
   sealed class CteScope(WithClause with, Scope outer)
@@ -300,7 +304,7 @@ internal sealed class Binder
         continue;
       }
       result.ParameterTypes = parameterTypes[..parameterCount];
-      result.Tables = [.. tables];
+      result.Relations = [.. Relations];
       return result;
     }
   }
@@ -1753,7 +1757,7 @@ internal sealed class Binder
     var table = source.FindTable(name);
     if (table != null)
     {
-      tables.Add(table);
+      Relations.Add(table);
       if (table == returningTarget)
         returningTarget = null;
       RecordTable(t.Name, table, t.Alias);
@@ -3777,7 +3781,7 @@ internal sealed class Binder
       }
       throw ZoneTreeSqlException.Error($"no such table: {name}");
     }
-    tables.Add(table);
+    Relations.Add(table);
     RecordTable(name, table, null);
     return table;
   }
@@ -3820,6 +3824,9 @@ internal sealed class Binder
 
   (LogicalNode Plan, List<OutputColumn> Columns) BindViewQuery(ViewDef view)
   {
+    // A view can change independently of every table in its expanded plan.
+    if (!view.Temporary)
+      Relations.Add(view);
     // Stored views resolve in main, independent of the caller's TEMP tables
     // and CTEs. A temporary view can see both schemas.
     var saved = cteScopes.ToList();

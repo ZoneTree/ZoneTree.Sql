@@ -551,10 +551,11 @@ and `SET DEFAULT` still run during the modifying statement.
 
 - The database serializes DDL transactions. Waiting for the DDL gate past `busy_timeout` raises `Locked`.
   DML commits share the schema lock. A DDL commit holds it exclusively through catalog publication.
-- A transaction cannot use a table definition newer than its snapshot. A writer also checks at commit
+- A transaction cannot use a table or view definition newer than its snapshot. A writer also checks at commit
   that the definitions it used for writes and foreign key checks are still current. Under `Serializable`,
-  this includes the tables it read, even when it wrote a different table. A concurrent change to one of
+  this includes the tables and views it read, even when it wrote a different table. A concurrent change to one of
   these definitions can abort an explicit transaction with `Schema`. Autocommit DML can replan and retry.
+  Writes through a view also depend on its `INSTEAD OF` triggers under both isolation levels.
 - A foreign key check can probe a parent key or check for children through a secondary index.
   `REINDEX` moves the index to a new storage range. Validating both definitions prevents a writer
   from relying on a check of the retired range after another session has modified the replacement.

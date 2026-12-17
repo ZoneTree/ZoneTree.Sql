@@ -216,7 +216,7 @@ internal sealed class ForeignKeyEnforcer
     }
     var binder = new Binder(catalog, text, null, false);
     var bound = binder.Bind(statement);
-    binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
+    binder.RequireVisibleRelations(context.Transaction);
     var built = new Planner(database, catalog).Build(bound);
     plan = (built, statement.ParameterSpan.IsEmpty ? 0 : statement.Parameters.Max(p => p.Index));
     plans[(table, fk, kind)] = plan;

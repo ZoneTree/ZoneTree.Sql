@@ -1163,8 +1163,15 @@ internal sealed class DdlExecutor
       trigger.TargetId = visible.FindTable(s.Table)?.ObjectId ?? visible.FindView(s.Table).ObjectId;
     catalog.Triggers[name] = trigger;
     WriteTrigger(trigger);
-    if (catalog.Tables.TryGetValue(s.Table, out var table))
+    InvalidateTriggerTarget(s.Table);
+  }
+
+  void InvalidateTriggerTarget(string name)
+  {
+    if (catalog.Tables.TryGetValue(name, out var table))
       Replace(table);
+    else if (catalog.Views.TryGetValue(name, out var view))
+      catalog.Views[name] = view.CopyMembers();
   }
 
   // ───────────────────────────── DROP ─────────────────────────────
@@ -1279,8 +1286,7 @@ internal sealed class DdlExecutor
           }
           catalog.Triggers.Remove(name);
           DeleteObject(trigger.ObjectId);
-          if (catalog.Tables.TryGetValue(trigger.Table, out var table))
-            Replace(table);
+          InvalidateTriggerTarget(trigger.Table);
           break;
         }
     }

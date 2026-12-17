@@ -117,40 +117,40 @@ internal sealed class Transaction : IDisposable
   public long CommitTimestamp => writer?.CommitTimestamp ?? 0;
 
   // Keep the common single-table transaction free of a dependency set.
-  Catalog.TableDef firstDependency;
-  HashSet<Catalog.TableDef> otherDependencies;
+  Catalog.RelationDef firstDependency;
+  HashSet<Catalog.RelationDef> otherDependencies;
 
   public bool HasWriteDependencies => firstDependency != null;
 
   // Serializable conflict detection protects physical keys and ranges.
-  // A replacement table or index can move a later write outside those ranges.
-  public void TrackSerializableRead(Catalog.TableDef table)
+  // A replacement relation or index can move a later write outside those ranges.
+  public void TrackSerializableRead(Catalog.RelationDef relation)
   {
     if (!IsReadOnly && !SnapshotIsolation)
-      TrackWriteDependency(table);
+      TrackWriteDependency(relation);
   }
 
-  public void TrackWriteDependency(Catalog.TableDef table)
+  public void TrackWriteDependency(Catalog.RelationDef relation)
   {
-    // Only shared tables can be replaced by another session. TEMP schema
+    // Only shared definitions can be replaced by another session. TEMP schema
     // changes are this transaction's own work, including savepoint rollback.
-    if (table.Temporary || table == firstDependency)
+    if (relation.Temporary || relation == firstDependency)
       return;
     if (firstDependency == null)
-      firstDependency = table;
+      firstDependency = relation;
     else
-      (otherDependencies ??= []).Add(table);
+      (otherDependencies ??= []).Add(relation);
   }
 
   /// <summary>Called under the schema lock before committing writes.</summary>
-  public Catalog.TableDef StaleWriteDependency()
+  public Catalog.RelationDef StaleWriteDependency()
   {
     if (firstDependency == null || !firstDependency.IsCurrent)
       return firstDependency;
     if (otherDependencies != null)
-      foreach (var table in otherDependencies)
-        if (!table.IsCurrent)
-          return table;
+      foreach (var relation in otherDependencies)
+        if (!relation.IsCurrent)
+          return relation;
     return null;
   }
 

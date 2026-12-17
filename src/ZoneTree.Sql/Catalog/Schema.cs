@@ -305,7 +305,7 @@ internal sealed class ForeignKeyDef
   public bool Deferred { get; set; }
 }
 
-internal sealed class TableDef
+internal abstract class RelationDef
 {
   /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
   public bool Temporary { get; set; }
@@ -314,6 +314,21 @@ internal sealed class TableDef
 
   public int ObjectId { get; set; }
 
+  /// <summary>The commit timestamp of the last DDL on this table or view.</summary>
+  public long Version { get; set; }
+
+  public void RequireVisible(long snapshotTimestamp)
+  {
+    if (Version > snapshotTimestamp)
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of {Name} changed after the transaction began");
+  }
+
+  /// <summary>Cleared when a DDL replaces this definition.</summary>
+  public volatile bool IsCurrent = true;
+}
+
+internal sealed class TableDef : RelationDef
+{
   public int StorageId { get; set; }
 
   /// <summary>This table's storage started empty during this open. A reopened table must
@@ -378,18 +393,6 @@ internal sealed class TableDef
   /// columns and no storage. Null for a table.
   /// </summary>
   public ViewDef View { get; set; }
-
-  /// <summary>The commit timestamp of the last DDL on this table.</summary>
-  public long Version { get; set; }
-
-  public void RequireVisible(long snapshotTimestamp)
-  {
-    if (Version > snapshotTimestamp)
-      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Schema, $"the schema of table {Name} changed after the transaction began");
-  }
-
-  /// <summary>Cleared when a DDL replaces this definition.</summary>
-  public volatile bool IsCurrent = true;
 
   public int ColumnCount => Columns.Length;
 
@@ -499,14 +502,9 @@ internal sealed class TableDef
   }
 }
 
-internal sealed class ViewDef
+internal sealed class ViewDef : RelationDef
 {
-  /// <summary>A TEMP object: one session's, kept out of the stored catalog, dropped when the session closes.</summary>
-  public bool Temporary { get; set; }
-
-  public string Name { get; set; }
-
-  public int ObjectId { get; set; }
+  public ViewDef CopyMembers() => (ViewDef)MemberwiseClone();
 
   public List<string> Columns { get; set; }
 

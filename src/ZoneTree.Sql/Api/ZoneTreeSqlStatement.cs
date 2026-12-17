@@ -914,7 +914,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     var catalog = session.Catalog;
     var binder = new Binder(catalog, Sql, ParameterHints(), session.CaseSensitiveLike);
     var source = binder.Bind(new SelectStatement { Query = query, Start = query.Start, End = query.End });
-    binder.RequireVisibleTables(tx.SnapshotTimestamp);
+    binder.RequireVisibleRelations(tx);
     values = ConvertParameters(source.ParameterTypes);
     collections = lists;
     return (QueryPlan)new Planner(session.Database, catalog).Build(source, lists);
@@ -1511,12 +1511,14 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   bool SchemaCurrent(Transaction tx)
   {
-    foreach (var t in bound.Tables)
+    foreach (var t in bound.Relations)
     {
       if (!t.IsCurrent && session.Catalog.FindTable(t.Name) != t)
         return false;
       if (session.InTransaction && t.Version > tx.SnapshotTimestamp)
         return false;
+      if (t is ViewDef view)
+        tx.TrackSerializableRead(view);
     }
     return true;
   }

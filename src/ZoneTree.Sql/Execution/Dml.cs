@@ -139,6 +139,7 @@ internal sealed class DmlExecutor
   sealed class TriggerProgram
   {
     public TriggerDef Definition;
+    public List<ViewDef> Views;
     public VExpr When;
     public VirtualRowPair WhenVirtuals;
     public bool WhenHasSubquery;
@@ -232,12 +233,26 @@ internal sealed class DmlExecutor
     if (action == ConflictAction.Default)
       action = inheritedAction;
     if (programs.TryGetValue((trigger, action), out var program))
+    {
+      // Reusing a trigger program must register its view reads on the new transaction.
+      if (program.Views != null)
+        foreach (var view in program.Views)
+          context.Transaction.TrackSerializableRead(view);
       return program;
+    }
     var catalog = trigger.Temporary ? visible : visible.Main ?? visible;
     program = new TriggerProgram { Definition = trigger, Nested = new DmlExecutor(database) { inheritedAction = action } };
     var planner = new Planner(database, catalog);
     var required = Planner.WriteColumns(table);
     var read = required == null ? null : new HashSet<int>();
+    void CheckDependencies(Binding.Binder binder)
+    {
+      binder.RequireVisibleRelations(context.Transaction);
+      foreach (var relation in binder.Relations)
+        if (relation is ViewDef view)
+          (program.Views ??= []).Add(view);
+    }
+
     VirtualRowPair Inputs()
     {
       if (read == null || read.Count == 0)
@@ -252,7 +267,7 @@ internal sealed class DmlExecutor
       var binder = new Binding.Binder(catalog, trigger.Sql, null, caseSensitiveLike);
       binder.UseTriggerScope(table, trigger.Event, read);
       var predicate = binder.BindStandaloneOuter(trigger.When);
-      binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
+      CheckDependencies(binder);
       program.WhenVirtuals = Inputs();
       program.WhenHasSubquery = Binding.BoundExprs.Any(predicate, static e => e is Binding.BoundSubquery);
       program.When = planner.Compile(predicate);
@@ -263,7 +278,7 @@ internal sealed class DmlExecutor
       binder.UseTriggerScope(table, trigger.Event, read);
       // Only unqualified steps inherit the caller's policy. Never mutate the shared trigger syntax.
       var bound = binder.Bind(step);
-      binder.RequireVisibleTables(context.Transaction.SnapshotTimestamp);
+      CheckDependencies(binder);
       if (action != ConflictAction.Default)
       {
         if (bound is Binding.BoundInsert { Action: ConflictAction.Default } insert)
@@ -474,8 +489,9 @@ internal sealed class DmlExecutor
   // write the tables the view reads. As in SQLite, the statement changes no rows itself.
 
   /// <summary>The row buffer of a view's stand-in, for RETURNING.</summary>
-  void UseView(TableDef table)
+  void UseView(TableDef table, ExecContext context)
   {
+    context.Transaction.TrackWriteDependency(table.View);
     if (writer != null || tableChunk == null || viewTable != table)
     {
       writer = null;
@@ -546,7 +562,7 @@ internal sealed class DmlExecutor
   DmlResult InsertIntoView(InsertPlan plan, ExecContext context)
   {
     var table = plan.Table;
-    UseView(table);
+    UseView(table, context);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Insert, plan.Action);
     var width = table.Columns.Length;
@@ -580,7 +596,7 @@ internal sealed class DmlExecutor
   DmlResult UpdateView(UpdatePlan plan, ExecContext context)
   {
     var table = plan.Table;
-    UseView(table);
+    UseView(table, context);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Update, plan.Action, plan.Assignments);
     foreach (var (old, sets) in ReadViewRows(plan.Source, table.Columns.Length, plan.Sets, context))
@@ -600,7 +616,7 @@ internal sealed class DmlExecutor
   DmlResult DeleteFromView(DeletePlan plan, ExecContext context)
   {
     var table = plan.Table;
-    UseView(table);
+    UseView(table, context);
     var result = new DmlResult { Returning = NewReturning(plan.Returning) };
     var triggers = Triggers(context, table, TriggerTime.InsteadOf, TriggerEvent.Delete);
     foreach (var (old, _) in ReadViewRows(plan.Source, table.Columns.Length, null, context))
