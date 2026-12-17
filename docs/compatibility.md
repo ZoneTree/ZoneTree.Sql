@@ -126,8 +126,14 @@ The catalog and `.dump` record the resolved type, so restoring the dump
 requires no setting. When exporting an older database that stored bare
 `NUMBER` columns as decimals, `.dump` writes `DECIMAL` for those columns.
 A single-column `NUMBER PRIMARY KEY` mapped to integers is written as
-`INT PRIMARY KEY` to keep its key explicit. Use `INTEGER PRIMARY KEY`
-when you want automatic row IDs.
+`INT PRIMARY KEY` to keep its key explicit.
+
+Use `INTEGER PRIMARY KEY` for automatic row IDs. An omitted rowid alias
+receives an allocated ID even if the column declares a default. A table
+constraint such as `PRIMARY KEY(id DESC)` also aliases the rowid when
+`id` is declared as `INTEGER`. The inline form `id INTEGER PRIMARY KEY DESC`,
+sized declarations such as `INTEGER(8)`, and keys on `WITHOUT ROWID`
+tables keep explicit keys.
 
 ## Functions
 

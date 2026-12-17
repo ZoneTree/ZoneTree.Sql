@@ -40,6 +40,19 @@ public sealed class RowidAliasTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void SizedIntegerPrimaryKeysAreExplicit([Values] bool inline)
+  {
+    var columns = inline ? "k INTEGER(8) PRIMARY KEY DEFAULT 10" : "k INTEGER(8) DEFAULT 10, PRIMARY KEY(k)";
+    Exec($"CREATE TABLE t({columns})");
+    Assert.That(Query("INSERT INTO t DEFAULT VALUES RETURNING k"), Is.EqualTo("10"));
+    Assert.That(Query("SELECT last_insert_rowid()"), Is.EqualTo("0"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(NULL)"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec(inline
+        ? "CREATE TABLE bad(k INTEGER(8) PRIMARY KEY AUTOINCREMENT)"
+        : "CREATE TABLE bad(k INTEGER(8), PRIMARY KEY(k AUTOINCREMENT))"));
+  }
+
+  [Test]
   public void ExplicitIntegerPrimaryKeyKeepsItsDefaultWithoutRowid()
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY DEFAULT 99) WITHOUT ROWID");

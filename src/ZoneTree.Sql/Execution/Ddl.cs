@@ -268,7 +268,6 @@ internal sealed class DdlExecutor
     var uniqueSets = new List<(List<KeyColumn> Columns, ConflictAction Action)>();
     var primaryDeclared = false;
     var inlinePrimaryDesc = false;
-    var primaryTypeName = (string)null;
     foreach (var cd in s.Columns)
     {
       if (columns.Any(c => string.Equals(c.Name, cd.Name, StringComparison.OrdinalIgnoreCase)))
@@ -287,7 +286,6 @@ internal sealed class DdlExecutor
             primaryKey.Add(new KeyColumn(column.Ordinal, cc.Descending, column.KeyCollation));
             primaryAutoIncrement = cc.AutoIncrement;
             inlinePrimaryDesc = cc.Descending;
-            primaryTypeName = cd.Type?.Name;
             break;
           case ColumnConstraintKind.Unique:
             uniqueSets.Add(([new KeyColumn(column.Ordinal, false, column.KeyCollation)], cc.OnConflict));
@@ -313,8 +311,6 @@ internal sealed class DdlExecutor
           table.PrimaryKeyAction = tc.OnConflict;
           primaryKey = tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList();
           primaryAutoIncrement = tc.AutoIncrement;
-          if (primaryKey.Count == 1)
-            primaryTypeName = s.Columns[primaryKey[0].Ordinal].Type?.Name;
           break;
         case TableConstraintKind.Unique:
           uniqueSets.Add((tc.Columns.Select(ic => IndexedToKey(ic, table)).ToList(), tc.OnConflict));
@@ -332,11 +328,11 @@ internal sealed class DdlExecutor
     foreach (var key in primaryKey)
       if (table.Columns[key.Ordinal].Generated != null)
         throw ZoneTreeSqlException.Error("generated columns cannot be part of the PRIMARY KEY");
-    // SQLite's DESC exception applies only to the inline declaration
-    // "id INTEGER PRIMARY KEY DESC". A table constraint can use either order.
-    var isRowidAlias = !s.WithoutRowid && primaryKey.Count == 1 &&
-        string.Equals(primaryTypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) &&
-        !inlinePrimaryDesc;
+    // Only the exact INTEGER declaration aliases the rowid. SQLite's DESC
+    // exception is specific to the inline "id INTEGER PRIMARY KEY DESC".
+    var keyType = primaryKey.Count == 1 ? s.Columns[primaryKey[0].Ordinal].Type : null;
+    var isRowidAlias = !s.WithoutRowid && !inlinePrimaryDesc && keyType is { Arguments.Count: 0 } &&
+        keyType.Name.Equals("INTEGER", StringComparison.OrdinalIgnoreCase);
     if (primaryAutoIncrement && !isRowidAlias)
       throw ZoneTreeSqlException.Error("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
     if (primaryKey.Count == 0 || isRowidAlias)
@@ -359,7 +355,7 @@ internal sealed class DdlExecutor
       }
       // Replaying INTEGER PRIMARY KEY would turn a mapped NUMBER key into
       // a rowid alias. INT has the same storage and keeps explicit keys.
-      if (primaryKey.Count == 1 && string.Equals(primaryTypeName, "NUMBER", StringComparison.OrdinalIgnoreCase) &&
+      if (keyType?.IsBareNumber == true &&
           table.Columns[primaryKey[0].Ordinal] is { Type: SqlType.Integer } key)
         key.DeclaredType = "INT";
     }
