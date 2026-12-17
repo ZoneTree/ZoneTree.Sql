@@ -810,16 +810,29 @@ internal sealed class DmlExecutor
     }
   }
 
-  static bool ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ExecContext context)
+  bool ApplyReplaceDefaults((int Ordinal, VExpr Value)[] defaults, SqlValue[] values, ConflictAction action,
+      ExecContext context, out bool changed)
   {
-    var changed = false;
-    foreach (var (ordinal, expression) in defaults)
-      if (values[ordinal].IsNull)
-      {
-        values[ordinal] = expression.EvaluateRow(DataChunk.OneRow, 0, context);
-        changed = true;
-      }
-    return changed;
+    // Both lists are in column order. An earlier IGNORE or error can
+    // stop the row before a later default runs. Leave generated values
+    // and defaults that produced NULL to the final validation pass.
+    changed = false;
+    var next = 0;
+    foreach (var column in writer.Table.NotNullColumns)
+    {
+      if (column.Generated != null)
+        break;
+      var ordinal = column.Ordinal;
+      if (!values[ordinal].IsNull)
+        continue;
+      while (next < defaults.Length && defaults[next].Ordinal < ordinal)
+        ++next;
+      if (next == defaults.Length || defaults[next].Ordinal != ordinal)
+        return writer.NotNullViolation(column, action);
+      values[ordinal] = defaults[next++].Value.EvaluateRow(DataChunk.OneRow, 0, context);
+      changed = true;
+    }
+    return true;
   }
 
   void InsertRow(InsertPlan plan, ExecContext context, SqlValue[] values, DmlResult result,
@@ -852,8 +865,8 @@ internal sealed class DmlExecutor
       if (!Fire(context, before, null, preview))
         return;
     }
-    if (plan.ReplaceDefaults != null)
-      ApplyReplaceDefaults(plan.ReplaceDefaults, values, context);
+    if (plan.ReplaceDefaults != null && !ApplyReplaceDefaults(plan.ReplaceDefaults, values, action, context, out _))
+      return;
     var fresh = w.PrepareInsert(tx, values);
     ComputeGenerated(plan.Generated, values, context);
     if (!ValidateRow(values, plan.Checks, plan.CheckNames, action, context))
@@ -1188,8 +1201,9 @@ internal sealed class DmlExecutor
       throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.DataType, "datatype mismatch");
     // BEFORE UPDATE sees the proposed NULL and may skip the row. Without
     // a trigger, compute generated columns only for the final values.
-    if (before.Length == 0 && plan.ReplaceDefaults != null)
-      ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context);
+    if (before.Length == 0 && plan.ReplaceDefaults != null &&
+        !ApplyReplaceDefaults(plan.ReplaceDefaults, updated, plan.Action, context, out _))
+      return;
     writer.PrepareValues(updated);
     ComputeUpdateValues(plan, updated, context);
     var action = plan.Action;
@@ -1202,10 +1216,15 @@ internal sealed class DmlExecutor
         return;
       if (changed)
         CopyUnassigned(plan, old, updated);
-      if (plan.ReplaceDefaults != null && ApplyReplaceDefaults(plan.ReplaceDefaults, updated, context))
+      if (plan.ReplaceDefaults != null)
       {
-        writer.PrepareValues(updated);
-        changed = true;
+        if (!ApplyReplaceDefaults(plan.ReplaceDefaults, updated, action, context, out var substituted))
+          return;
+        if (substituted)
+        {
+          writer.PrepareValues(updated);
+          changed = true;
+        }
       }
       if (changed)
         ComputeUpdateValues(plan, updated, context);

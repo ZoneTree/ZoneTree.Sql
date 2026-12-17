@@ -265,16 +265,18 @@ internal sealed class TableWriter
   public bool CheckNotNull(SqlValue[] row, ConflictAction action)
   {
     foreach (var c in Table.NotNullColumns)
-    {
-      if (!row[c.Ordinal].IsNull)
-        continue;
-      if (action == ConflictAction.Default)
-        action = c.NotNullAction;
-      if (action == ConflictAction.Ignore)
-        return false;
-      throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{c.Name}") { Resolution = action };
-    }
+      if (row[c.Ordinal].IsNull)
+        return NotNullViolation(c, action);
     return true;
+  }
+
+  public bool NotNullViolation(ColumnDef column, ConflictAction action)
+  {
+    if (action == ConflictAction.Default)
+      action = column.NotNullAction;
+    if (action == ConflictAction.Ignore)
+      return false;
+    throw new ZoneTreeSqlException(ZoneTreeSqlConstraint.NotNull, $"NOT NULL constraint failed: {Table.Name}.{column.Name}") { Resolution = action };
   }
 
   /// <summary>Assign the stored key before evaluating dependent expressions.</summary>

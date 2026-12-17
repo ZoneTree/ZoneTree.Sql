@@ -176,6 +176,44 @@ public sealed class ConflictPolicyTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void AnEarlierNotNullPolicyCanStopALaterReplacementDefault(
+      [Values("IGNORE", "ABORT")] string policy, [Values] bool before)
+  {
+    Exec($"""
+        CREATE TABLE t(x INTEGER NOT NULL ON CONFLICT {policy},
+          y INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT (abs(-9223372036854775808)));
+        INSERT INTO t VALUES(1,2)
+        """);
+    if (before)
+      Exec("CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN SELECT 1; END");
+    foreach (var sql in new[] { "INSERT INTO t VALUES(NULL,NULL)", "UPDATE t SET x=NULL,y=NULL" })
+    {
+      if (policy == "IGNORE")
+        Assert.That(Exec(sql), Is.Zero);
+      else
+        Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Message, Does.Contain("t.x"));
+    }
+    Assert.That(Query("SELECT * FROM t"), Is.EqualTo("1|2"));
+  }
+
+  [Test]
+  public void ReplacementDefaultsRunInColumnOrderAndNullResultsAreCheckedAgain()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT (abs(-9223372036854775808)),
+          y INTEGER NOT NULL ON CONFLICT IGNORE);
+        CREATE TABLE u(x INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT (NULLIF(1,1)),
+          y INTEGER NOT NULL ON CONFLICT IGNORE)
+        """);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(NULL,NULL)")).Message,
+        Does.Contain("overflow"));
+    Assert.That(Exec("INSERT INTO u VALUES(NULL,NULL)"), Is.Zero);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO u VALUES(NULL,2)")).Message,
+        Does.Contain("u.x"));
+    Assert.That(Query("SELECT * FROM u"), Is.Empty);
+  }
+
+  [Test]
   public void BeforeUpdateCanIgnoreANullBeforeItsReplacementDefaultRuns()
   {
     Exec("""
