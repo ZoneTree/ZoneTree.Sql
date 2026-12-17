@@ -192,6 +192,10 @@ internal sealed class TableWriter
 
   readonly bool replacesKeys;
 
+  readonly bool groupIndexes;
+  StoreKey[] rowKeys;
+  byte[][] rowValues;
+
   public bool MayReplace(ConflictAction action) =>
       action == ConflictAction.Replace || action == ConflictAction.Default && replacesKeys;
 
@@ -205,8 +209,10 @@ internal sealed class TableWriter
     existing = new SqlValue[Codec.RowWidth];
     runtime = database.Runtime(table);
     replacesKeys = table.PrimaryKeyAction == ConflictAction.Replace;
+    groupIndexes = table.Indexes.Count is >= 2 and <= 32;
     foreach (var index in table.Indexes)
     {
+      groupIndexes &= index.Where == null && !index.HasExpressions;
       if (table.HasVirtualColumns)
         VirtualColumns.RequireCurrentIndex(index, database.Catalog);
       replacesKeys |= index.UniqueAction == ConflictAction.Replace;
@@ -322,24 +328,15 @@ internal sealed class TableWriter
     var prefix = Codec.WriteRowKey(keys, row);
     var rowKey = keys.ToKey();
     var suffix = keys.Span[prefix..];
-    // The last uniqueness check adds its key when absent, in one call: no check after it can
-    // skip or fail the row. The checks before it leave an absent key to the writes below.
+    // The first row of an autocommit can write the row and its simple
+    // indexes together. Later rows can use the regular write-behind path.
+    var group = groupIndexes && !tx.HasWrites && !tx.RecordUndo && !MayReplace(action);
     var lastCheck = LastUniqueCheck(row);
-    byte[] encoded = null;
-    var outOfRow = false;
-    var rowAdded = false;
     if (!fresh)
     {
-      bool present;
-      byte[] current;
-      if (lastCheck < 0)
-      {
-        encoded = Codec.EncodeRow(row, threshold, out outOfRow);
-        present = !tx.TryAdd(Table.StorageId, in rowKey, encoded, out current);
-        rowAdded = !present;
-      }
-      else
-        present = tx.TryGetForInsert(in rowKey, out current);
+      var present = lastCheck < 0
+          ? tx.ExistsForAdd(Table.StorageId, in rowKey, out var current)
+          : tx.TryGetForInsert(in rowKey, out current);
       if (present)
       {
         var policy = action == ConflictAction.Default ? Table.PrimaryKeyAction : action;
@@ -361,7 +358,9 @@ internal sealed class TableWriter
         }
       }
     }
-    var entryAdded = -1;
+    var checkedIndex = -1;
+    StoreKey checkedKey = default;
+    byte[] checkedValue = null;
     for (var i = 0; i <= lastCheck; ++i)
     {
       var index = Table.Indexes[i];
@@ -373,10 +372,13 @@ internal sealed class TableWriter
       if (i == lastCheck)
       {
         Codec.IndexEntry(index, row, suffix, out entryKey, out var newEntryValue);
-        var hint = database.Store.RowCache == null ? 0 : UniqueRowidHints.ForRow(Table, index, row, threshold);
-        present = !tx.TryAdd(index.StorageId, in entryKey, newEntryValue, out entryValue, hint);
+        present = tx.ExistsForAdd(index.StorageId, in entryKey, out entryValue);
         if (!present)
-          entryAdded = i;
+        {
+          checkedKey = entryKey;
+          checkedValue = newEntryValue;
+          checkedIndex = i;
+        }
       }
       else
       {
@@ -405,17 +407,27 @@ internal sealed class TableWriter
           throw UniqueViolation(index, policy);
       }
     }
-    if (!rowAdded)
+    var encoded = Codec.EncodeRow(row, threshold, out var outOfRow);
+    if (group)
     {
-      encoded ??= Codec.EncodeRow(row, threshold, out outOfRow);
-      tx.Put(in rowKey, encoded, null);
+      InsertIndexedRow(tx, row, suffix, in rowKey, encoded, checkedIndex, in checkedKey, checkedValue);
+      if (outOfRow)
+        WriteOutOfRow(tx, in rowKey, row);
+      return true;
     }
+    if (checkedIndex >= 0)
+    {
+      var index = Table.Indexes[checkedIndex];
+      var hint = database.Store.RowCache == null ? 0 : UniqueRowidHints.ForRow(Table, index, row, threshold);
+      tx.AddChecked(in checkedKey, checkedValue, hint);
+    }
+    tx.Put(in rowKey, encoded, null, trackCache: !fresh || tx.RecordUndo || tx.HasWrites);
     // The row is written, and nothing below skips it: its out-of-row values' chunks follow.
     if (outOfRow)
       WriteOutOfRow(tx, in rowKey, row);
     for (var i = 0; i < Table.Indexes.Count; ++i)
     {
-      if (i == entryAdded)
+      if (i == checkedIndex)
         continue;
       var index = Table.Indexes[i];
       if (index.Unique)
@@ -426,6 +438,39 @@ internal sealed class TableWriter
       tx.Put(in entryKey, entryValue, null);
     }
     return true;
+  }
+
+  // Keep the row first and the indexes in catalog order. For an ordinary
+  // table this also gives ZoneTree an already sorted set of commit keys.
+  void InsertIndexedRow(Transaction tx, SqlValue[] row, ReadOnlySpan<byte> suffix, in StoreKey rowKey,
+      byte[] encoded, int checkedIndex, in StoreKey checkedKey, byte[] checkedValue)
+  {
+    rowKeys ??= new StoreKey[Table.Indexes.Count + 1];
+    rowValues ??= new byte[rowKeys.Length][];
+    try
+    {
+      rowKeys[0] = rowKey;
+      rowValues[0] = encoded;
+      for (var i = 0; i < Table.Indexes.Count; ++i)
+      {
+        var index = Table.Indexes[i];
+        if (i == checkedIndex)
+        {
+          rowKeys[i + 1] = checkedKey;
+          rowValues[i + 1] = checkedValue;
+        }
+        else
+          Codec.IndexEntry(index, row, suffix, out rowKeys[i + 1], out rowValues[i + 1]);
+        if (index.Unique)
+          database.Store.RowCache?.UniqueRowids.Remember(Table, index, row, threshold);
+      }
+      tx.InsertRow(rowKeys, rowValues);
+    }
+    finally
+    {
+      Array.Clear(rowKeys);
+      Array.Clear(rowValues);
+    }
   }
 
   /// <summary>

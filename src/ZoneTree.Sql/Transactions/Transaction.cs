@@ -326,16 +326,8 @@ internal sealed class Transaction : IDisposable
     return writer.TryGetForInsert(in key, out value);
   }
 
-  /// <summary>
-  /// Writes a key unless it has a value: an insert if absent, protected like
-  /// <see cref="TryGetForUpdate"/> followed by <see cref="Put"/>. Returns false with the
-  /// value it has otherwise.
-  /// </summary>
-  /// <remarks>
-  /// Only the SQL thread issues adds. It can check for absence before handing
-  /// the write to the ordinary write path, including any background workers.
-  /// </remarks>
-  public bool TryAdd(int storageId, in StoreKey key, byte[] value, out byte[] existing, ulong hint = 0)
+  /// <summary>Checks the last unique key. The caller adds an absent key individually or with the row.</summary>
+  public bool ExistsForAdd(int storageId, in StoreKey key, out byte[] existing)
   {
     EnsureWritable();
     if (!HasWrites && !RecordUndo && cache != null && filter == null)
@@ -347,10 +339,30 @@ internal sealed class Transaction : IDisposable
       filter = InsertFilter.Create(tree, storageId);
     }
     existing = null;
-    if ((filter == null || filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing))
-      return false;
-    PutCore(in key, value, null, trackCache: true, filtered: true, hint);
-    return true;
+    return (filter == null || filter.TestAndRecord(in key)) && TryGetForInsert(in key, out existing);
+  }
+
+  public void AddChecked(in StoreKey key, byte[] value, ulong hint = 0) =>
+      PutCore(in key, value, null, trackCache: true, filtered: true, hint);
+
+  /// <summary>
+  /// The first write in an autocommit. The row and every index key are
+  /// absent. The row cache stores only positive results, so there is no
+  /// entry to invalidate. Any previous deletion already invalidated its
+  /// older snapshots. A concurrent insert still conflicts in ZoneTree.
+  /// </summary>
+  public void InsertRow(ReadOnlySpan<StoreKey> keys, ReadOnlySpan<byte[]> values)
+  {
+    EnsureWritable();
+    System.Diagnostics.Debug.Assert(!RecordUndo && !HasWrites && behind == null);
+    if (filter != null)
+      foreach (ref readonly var key in keys)
+        filter.Record(in key);
+    HasWrites = true;
+    ++WriteVersion;
+    writer.UpsertMany(keys, values);
+    if (writer.HasConflict)
+      FailWithConflict();
   }
 
   /// <summary>

@@ -167,6 +167,41 @@ public sealed class RowCacheTests : SqlTestBase
   }
 
   [Test]
+  public void IndexedAutocommitsReuseDeletedKeysAcrossSnapshots()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, n INTEGER UNIQUE, note TEXT);
+        CREATE INDEX ix ON t(n DESC, code);
+        INSERT INTO t VALUES(1,'old',10,'before');
+        BEGIN READ ONLY;
+        """);
+    const string byId = "SELECT code FROM t WHERE id=1";
+    const string byUnique = "SELECT id FROM t WHERE n=10";
+    for (var i = 0; i < 4; ++i)
+    {
+      Assert.That(Query(byId), Is.EqualTo("old"));
+      Assert.That(Query(byUnique), Is.EqualTo("1"));
+    }
+    using var other = Database.OpenSession();
+    other.Execute("DELETE FROM t WHERE id=1");
+    other.Execute("INSERT INTO t VALUES (1,'new',NULL,repeat('a',8192))");
+    other.Execute("INSERT INTO t VALUES (2,'old',10,'after')");
+    Assert.That(other.ExecuteScalar(byId), Is.EqualTo("new"));
+    Assert.That(other.ExecuteScalar(byUnique), Is.EqualTo(2L));
+    Assert.That(Query(byId), Is.EqualTo("old"));
+    Assert.That(Query(byUnique), Is.EqualTo("1"));
+    Exec("COMMIT");
+    Assert.That(Query(byId), Is.EqualTo("new"));
+    Assert.That(Query(byUnique), Is.EqualTo("2"));
+    Assert.That(Query("SELECT length(note) FROM t WHERE code='new'"), Is.EqualTo("8192"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO t VALUES(3,'ok',30,''),(4,'new',40,'')"));
+    Assert.That(Query("SELECT id FROM t WHERE n=30"), Is.Empty);
+    Exec("INSERT OR REPLACE INTO t VALUES(3,'old',20,'replaced')");
+    Assert.That(Query(byUnique), Is.Empty);
+    Assert.That(Query("PRAGMA integrity_check"), Is.EqualTo("ok"));
+  }
+
+  [Test]
   public void WritesInvalidateCachedRows()
   {
     CreateAndFill();
