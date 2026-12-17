@@ -220,6 +220,7 @@ public sealed class DeferredConstraintTests(string storage) : SqlTestBase(storag
     Assert.Throws<ZoneTreeSqlException>(() => Exec("INSERT INTO c VALUES(1)"));
     Exec("CREATE TEMP TABLE p(k INTEGER PRIMARY KEY); PRAGMA foreign_keys=OFF; INSERT INTO c(rowid,pid) VALUES(7,1)");
     Assert.That(Query("PRAGMA temp.foreign_key_check"), Is.EqualTo("c|7|p|0"));
+    Assert.That(Query("PRAGMA temporary.foreign_key_check(c)"), Is.EqualTo("c|7|p|0"));
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
 }

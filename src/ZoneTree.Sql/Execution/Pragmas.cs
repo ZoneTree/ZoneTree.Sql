@@ -203,8 +203,8 @@ internal static class Pragmas
           return (r.Columns, r.Rows);
         }
       case "foreign_key_check":
-        var temp = string.Equals(pragma.Name.Schema, "temp", StringComparison.OrdinalIgnoreCase);
-        return ForeignKeyCheck(session, session.ConstraintCatalog(temp), argument, interruption);
+        // An unqualified check uses main, even when TEMP shadows a table.
+        return ForeignKeyCheck(session, catalog.Main ?? catalog, argument, interruption);
       case "write_concurrency":
         {
           if (argument != null)
