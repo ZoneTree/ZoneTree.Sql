@@ -8,6 +8,52 @@ namespace ZoneTree.Sql.UnitTests.Sql;
 /// </summary>
 public sealed class KeyPrefixTests : SqlTestBase
 {
+  [Test]
+  public void InlineIntegerSeeksMatchTheStoredEncoding()
+  {
+    var builder = new KeyBuilder();
+    foreach (var storage in new[] { int.MinValue, -1, 0, 1, 255, 256, 65536, int.MaxValue })
+    {
+      builder.Clear();
+      builder.WriteInt64(storage);
+      var prefix = builder.ToKey();
+      foreach (var id in new long[] { long.MinValue, -1, 0, 1, 255, 256, 65535, 65536, 16777215, 16777216,
+          4294967295, 4294967296, 1099511627775, 1099511627776, 281474976710655, 281474976710656, long.MaxValue })
+      {
+        var stored = TableCodec.RowidKey(builder, storage, id);
+        var packed = prefix.TryAppendInteger(id, out var key);
+        Assert.That(packed, Is.EqualTo(id >= 0 && stored.Length <= sizeof(ulong)));
+        if (packed)
+          Assert.That(StoreKey.Compare(in stored, in key), Is.Zero);
+      }
+    }
+  }
+
+  [Test]
+  public void PreparedIntegerSeeksRebindAcrossWidthsMissesAndNulls()
+  {
+    Exec("CREATE TABLE k (id INTEGER PRIMARY KEY, label TEXT)");
+    long[] ids = [long.MinValue, -256, -1, 0, 1, 256, 65536, 4294967296, long.MaxValue];
+    foreach (var id in ids)
+      Exec("INSERT INTO k VALUES (?, ?)", id, id.ToString());
+    using var query = Session.Prepare("SELECT ?1, label FROM k WHERE id = ?2");
+    query.Bind(1, 7L);
+    foreach (var id in ids)
+    {
+      query.Bind(2, id);
+      Assert.That(query.Step(), Is.True);
+      Assert.That(query.GetString(1), Is.EqualTo(id.ToString()));
+      Assert.That(query.Step(), Is.False);
+      query.Reset();
+      query.BindNull(2);
+      Assert.That(query.Step(), Is.False);
+      query.Reset();
+      query.Bind(2, 255L);
+      Assert.That(query.Step(), Is.False);
+      query.Reset();
+    }
+  }
+
   [TestCase("ASC")]
   [TestCase("DESC")]
   public void LeadingIntegerProjectionPreservesSignWidthAndRangeBounds(string direction)

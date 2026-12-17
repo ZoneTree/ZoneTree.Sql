@@ -188,7 +188,7 @@ internal sealed class SeekSpec(int storageId, List<SeekColumn> columns, bool mul
         builder.WriteNull(column.Descending);
       else
       {
-        var value = column.Values[0].Evaluate(DataChunk.OneRow, context).Get(0);
+        var value = column.Values[0].EvaluateRow(DataChunk.OneRow, 0, context);
         if (value.IsNull)
           return false;
         codec.WriteKeyValue(builder, in value, column.Type, column.Descending, column.Collation);
@@ -1206,6 +1206,12 @@ internal sealed class PointGetOp : Operator
     this.needed = needed;
     this.emitRowRefs = emitRowRefs;
     singleKey = seek.IsSingleKey;
+    if (singleKey && seek.Columns is [{ Type: SqlType.Integer, Descending: false, Values: [VParameter { Type: SqlType.Integer } parameter] }])
+    {
+      integerParameter = parameter.Index;
+      builder.WriteInt64(seek.StorageId);
+      prefix = builder.ToKey();
+    }
     var types = table.Columns.Select(c => c.Type).ToList();
     if (table.IsRowidTable)
       types.Add(SqlType.Integer);
@@ -1216,6 +1222,10 @@ internal sealed class PointGetOp : Operator
 
   readonly bool singleKey;
 
+  readonly int integerParameter = -1;
+
+  readonly StoreKey prefix;
+
   // A direct write can use the fetched key and value without buffering a
   // target list. An IN seek can return many rows even from a unique index.
   public bool SingleWriteTarget => singleKey && emitRowRefs;
@@ -1224,6 +1234,19 @@ internal sealed class PointGetOp : Operator
 
   bool hasSingle;
 
+  bool BuildSingleKey(ExecContext context)
+  {
+    if (integerParameter >= 0)
+    {
+      ref readonly var value = ref context.Parameters[integerParameter];
+      if (value.IsNull)
+        return false;
+      if (value.Type == SqlType.Integer && prefix.TryAppendInteger(value.Int64, out single))
+        return true;
+    }
+    return seek.TryBuildKey(context, codec, builder, out single);
+  }
+
   protected override void OpenCore(ExecContext context)
   {
     context.Transaction.TrackSerializableRead(table);
@@ -1231,7 +1254,7 @@ internal sealed class PointGetOp : Operator
     activeReferences = references?.For(context.Transaction);
     if (singleKey)
     {
-      hasSingle = seek.TryBuildKey(context, codec, builder, out single);
+      hasSingle = BuildSingleKey(context);
     }
     else
       keys = seek.Ranges(context, codec, builder, keys ?? [], points: true);

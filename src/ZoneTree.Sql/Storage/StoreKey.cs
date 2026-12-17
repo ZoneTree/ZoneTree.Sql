@@ -38,6 +38,26 @@ internal readonly struct StoreKey
     Long = longKey;
   }
 
+  /// <summary>
+  /// Appends an ascending nonnegative integer when its tag and bytes fit alongside
+  /// this prefix in P0. The regular key builder handles signed and wider keys.
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public bool TryAppendInteger(long value, out StoreKey key)
+  {
+    var width = KeyBuilder.Width((ulong)value);
+    var length = Length + 1 + width;
+    // A negative value has width eight, so even its tag would not fit.
+    if (length > sizeof(ulong))
+    {
+      key = default;
+      return false;
+    }
+    var encoded = ((ulong)(KeyTags.IntegerZero + width) << (width * 8)) | (ulong)value;
+    key = new StoreKey(P0 | (encoded << ((sizeof(ulong) - length) * 8)), (uint)length, null);
+    return true;
+  }
+
   public static StoreKey From(ReadOnlySpan<byte> key)
   {
     if (key.Length <= InlineCapacity)

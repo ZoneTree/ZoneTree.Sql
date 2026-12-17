@@ -109,21 +109,21 @@ internal sealed class VConstant : VExpr
 
 internal sealed class VParameter : VExpr
 {
-  readonly int index;
+  public readonly int Index;
 
   public VParameter(int index, SqlType type)
   {
-    this.index = index;
+    Index = index;
     Type = type;
   }
 
   public override SqlValue EvaluateRow(DataChunk input, int row, ExecContext context) =>
-      context.Parameters[index].Type == Type ? context.Parameters[index] : base.EvaluateRow(input, row, context);
+      context.Parameters[Index].Type == Type ? context.Parameters[Index] : base.EvaluateRow(input, row, context);
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
   {
     var v = ConstantResult();
-    v.SetConstant(in context.Parameters[index]);
+    v.SetConstant(in context.Parameters[Index]);
     return v;
   }
 }

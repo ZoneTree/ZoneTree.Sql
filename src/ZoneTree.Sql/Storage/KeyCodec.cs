@@ -143,7 +143,7 @@ internal sealed class KeyBuilder
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  static int Width(ulong value) => (64 - BitOperations.LeadingZeroCount(value) + 7) >> 3;
+  internal static int Width(ulong value) => (64 - BitOperations.LeadingZeroCount(value) + 7) >> 3;
 
   void BigEndian(ulong value, int width)
   {
