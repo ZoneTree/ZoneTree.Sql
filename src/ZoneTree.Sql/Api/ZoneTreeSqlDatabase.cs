@@ -546,8 +546,11 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   /// <summary>
   /// Asks the running background merges to stop at their next check. A stopped merge discards its partial output
-  /// and changes no data: the segments it read stay as they were, and it runs again later, after the next open at
-  /// the latest. Call it before <see cref="Dispose"/> to close without waiting for a merge.
+  /// and changes no data: the segments it read stay as they were, in memory, across a close and an open too, until
+  /// the next merge takes them: a checkpoint (<see cref="Checkpoint"/>,
+  /// <c>PRAGMA wal_checkpoint</c>, or the periodic one of <see cref="ZoneTreeSqlOptions.CheckpointInterval"/>), or
+  /// the merge that starts when writes fill the memory segment (<see cref="ZoneTreeSqlOptions.MutableSegmentMaxItemCount"/>).
+  /// Call it before <see cref="Dispose"/> to close without waiting for a merge.
   /// </summary>
   public void CancelMerges() => Store.CancelMerges();
 

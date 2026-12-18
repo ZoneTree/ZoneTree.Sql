@@ -1132,8 +1132,9 @@ sealed partial class Shell : IDisposable, ILineEditorHost
 
   /// <summary>
   /// Closes the database, which waits for a merge that is running. On a terminal the wait shows a status line
-  /// at once, and Ctrl+C stops the merge: the database still closes cleanly, and the merge runs again after the
-  /// next open. A second Ctrl+C quits without waiting.
+  /// at once, and Ctrl+C stops the merge: the database still closes cleanly, and the records it was merging stay
+  /// in memory until a later merge takes them, as <see cref="ZoneTreeSqlDatabase.CancelMerges"/> tells. A second
+  /// Ctrl+C quits without waiting.
   /// </summary>
   void CloseDatabase()
   {
@@ -1165,6 +1166,6 @@ sealed partial class Shell : IDisposable, ILineEditorHost
       Console.CancelKeyPress -= StopMerge;
     }
     if (mergeStopped)
-      Note("The merge stopped; it runs again after the next open.");
+      Note("The merge stopped.");
   }
 }
