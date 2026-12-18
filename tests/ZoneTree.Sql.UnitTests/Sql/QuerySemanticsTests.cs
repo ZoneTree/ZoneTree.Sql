@@ -478,7 +478,8 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Exec(Seed);
     Assert.That(Query("SELECT id FROM t ORDER BY -id LIMIT 9223372036854775806 OFFSET 2"), Is.EqualTo("1"));
     Assert.That(Query("SELECT id FROM t ORDER BY -id LIMIT 3 OFFSET 9223372036854775807"), Is.Empty);
-    Assert.That(Query("SELECT count(*) FROM (SELECT id FROM t GROUP BY 4294967297)"), Is.EqualTo("1"));
+    // A grouped constant, not position 1: one group, whose id comes from the row max() picks.
+    Assert.That(Query("SELECT count(*) FROM (SELECT id, max(id) FROM t GROUP BY 4294967297)"), Is.EqualTo("1"));
     Assert.That(Query("SELECT id FROM t ORDER BY 4294967297 DESC,id"), Is.EqualTo("1\n2\n3"));
     Assert.That(() => Query("SELECT id FROM t UNION ALL SELECT id FROM t ORDER BY 4294967297"),
         Throws.TypeOf<ZoneTreeSqlException>());
@@ -678,7 +679,7 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """), Is.EqualTo("20|20|3|1\n10|10|3|2"));
     Assert.That(Query("SELECT count(*), (SELECT t.id) FROM t GROUP BY k, id ORDER BY id"),
         Is.EqualTo("1|1\n1|2\n1|3"));
-    Assert.That(Query("SELECT count(*), (SELECT t.k) FROM t WHERE id = 2"), Is.EqualTo("1|10"));
+    Assert.That(Query("SELECT count(*), (SELECT t.k) FROM t WHERE id = 2 GROUP BY k"), Is.EqualTo("1|10"));
   }
 
   [TestCase("'x' NOT IN (SELECT 1)")]

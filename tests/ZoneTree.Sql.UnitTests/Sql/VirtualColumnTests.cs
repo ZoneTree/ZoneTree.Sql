@@ -218,7 +218,7 @@ public sealed class VirtualColumnTests(string storage) : SqlTestBase(storage)
         SELECT a.id,CASE WHEN a.id>0 THEN b.d END,coalesce(b.label,'missing')
         FROM a LEFT JOIN b ON a.id=b.id ORDER BY a.id
         """), Is.EqualTo("1|1.24|present\n2|7.00|present\n3|NULL|missing"));
-    Assert.That(Query("SELECT count(*),coalesce(label,'missing') FROM b WHERE id<0"), Is.EqualTo("0|missing"));
+    Assert.That(Query("SELECT count(*),coalesce(max(label),'missing') FROM b WHERE id<0"), Is.EqualTo("0|missing"));
   }
 
   [Test]

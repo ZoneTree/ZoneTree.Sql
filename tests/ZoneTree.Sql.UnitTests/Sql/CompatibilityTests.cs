@@ -17,7 +17,7 @@ public sealed class CompatibilityTests : SqlTestBase
   [Test]
   public void AliasesWorkInDeclarationsAndCasts()
   {
-    Check("text", "'café'", "NTEXT", "VARCHAR2(42)", "NVARCHAR2", "NCLOB", "CHARACTER VARYING(3)",
+    Check("text", "'café'", "NTEXT", "VARCHAR2(42)", "NVARCHAR2", "NCLOB", "CHARACTER VARYING(4)",
         "NATIONAL CHARACTER", "national char(5)", "NATIONAL VARCHAR", "NATIONAL CHARACTER VARYING",
         "NATIONAL CHAR VARYING", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "BLOB SUB_TYPE TEXT");
     Check("blob", "X'01F0'", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW(3)", "LONG RAW", "IMAGE");

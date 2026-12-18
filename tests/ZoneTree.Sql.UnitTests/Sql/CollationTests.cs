@@ -57,7 +57,7 @@ public sealed class CollationTests : SqlTestBase
         SELECT upper(s)='a', upper(s COLLATE NOCASE)='a', substr(s,1)='A',
                min(s)='A', min(s COLLATE NOCASE)='A' COLLATE BINARY,
                min(s COLLATE NOCASE) OVER ()='A' COLLATE BINARY
-        FROM c WHERE id=1
+        FROM c WHERE id=1 GROUP BY id
         """), Is.EqualTo("0|1|0|0|1|1"));
     Exec("DELETE FROM c WHERE upper(s)='a'");
     Assert.That(Query("SELECT id FROM c ORDER BY id"), Is.EqualTo("1\n2"));

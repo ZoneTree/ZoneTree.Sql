@@ -175,6 +175,9 @@ internal struct AddInt64 : IInt64BinaryOp
   }
 
   internal static ZoneTreeSqlException Overflow() => new(ZoneTreeSqlErrorCode.Range, "integer overflow");
+
+  /// <summary>A zero divisor fails, as in PostgreSQL and SQL Server, rather than making NULL as in SQLite.</summary>
+  internal static ZoneTreeSqlException DivisionByZero() => new(ZoneTreeSqlErrorCode.Range, "division by zero");
 }
 
 internal struct SubtractInt64 : IInt64BinaryOp
@@ -207,10 +210,7 @@ internal struct DivideInt64 : IInt64BinaryOp
   public static bool Apply(long a, long b, out long r)
   {
     if (b == 0)
-    {
-      r = 0;
-      return false;
-    }
+      throw AddInt64.DivisionByZero();
     if (b == -1 && a == long.MinValue)
       throw AddInt64.Overflow();
     r = a / b;
@@ -224,10 +224,7 @@ internal struct ModuloInt64 : IInt64BinaryOp
   public static bool Apply(long a, long b, out long r)
   {
     if (b == 0)
-    {
-      r = 0;
-      return false;
-    }
+      throw AddInt64.DivisionByZero();
     r = b == -1 ? 0 : a % b;
     return true;
   }
@@ -309,10 +306,7 @@ internal struct DivideDouble : IDoubleBinaryOp
   public static bool Apply(double a, double b, out double r)
   {
     if (b == 0)
-    {
-      r = 0;
-      return false;
-    }
+      throw AddInt64.DivisionByZero();
     r = a / b;
     return !double.IsNaN(r);
   }
@@ -322,7 +316,9 @@ internal struct ModuloDouble : IDoubleBinaryOp
 {
   public static bool Apply(double a, double b, out double r)
   {
-    // SQLite's % converts real operands to integers.
+    if (b == 0)
+      throw AddInt64.DivisionByZero();
+    // SQLite's % converts real operands to integers: a divisor that truncates to zero makes NULL.
     var ib = (long)b;
     if (ib == 0)
     {
@@ -515,15 +511,13 @@ internal sealed class VDecimalBinary : VExpr
             break;
           case BinaryOp.Divide:
             if (b == 0)
-              o.SetNull(i);
-            else
-              o.Dec[i] = a / b;
+              throw AddInt64.DivisionByZero();
+            o.Dec[i] = a / b;
             break;
           case BinaryOp.Modulo:
             if (b == 0)
-              o.SetNull(i);
-            else
-              o.Dec[i] = a % b;
+              throw AddInt64.DivisionByZero();
+            o.Dec[i] = a % b;
             break;
         }
       }

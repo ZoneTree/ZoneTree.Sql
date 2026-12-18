@@ -1,0 +1,104 @@
+namespace ZoneTree.Sql.UnitTests.Sql;
+
+/// <summary>
+/// Rules where PostgreSQL and SQL Server agree and SQLite gives a silent answer instead of an error: a zero divisor,
+/// a column an aggregate query neither groups nor aggregates, and a value longer than its column's declared length.
+/// </summary>
+[TestFixture("memory")]
+[TestFixture("single-file")]
+public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage)
+{
+  [TestCase("SELECT 1 / 0")]
+  [TestCase("SELECT 5 % 0")]
+  [TestCase("SELECT 1.0 / 0")]
+  [TestCase("SELECT 5.5 % 0.0")]
+  [TestCase("SELECT CAST(1 AS DECIMAL(5,2)) / 0")]
+  [TestCase("SELECT CAST(1 AS DECIMAL(5,2)) % 0")]
+  public void DivisionByZeroFails(string sql)
+  {
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
+    Assert.That(e.Message, Does.Contain("division by zero"));
+  }
+
+  [Test]
+  public void DivisionByZeroFailsOnlyForRowsThatDivide()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, r REAL)");
+    Exec("INSERT INTO t VALUES(1, 10, 2, 2.0), (2, 10, 0, 0.0), (3, 10, NULL, NULL), (4, 9, 3, 3.0)");
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT a / b FROM t"));
+    Assert.That(Query("SELECT id, a / b FROM t WHERE b <> 0 ORDER BY id"), Is.EqualTo("1|5\n4|3"));
+    Assert.That(Query("SELECT id, CASE WHEN b = 0 THEN -1 ELSE a / b END FROM t ORDER BY id"), Is.EqualTo("1|5\n2|-1\n3|NULL\n4|3"));
+    Assert.That(Query("SELECT id, a / NULLIF(b, 0), a % NULLIF(b, 0), a / NULLIF(r, 0) FROM t ORDER BY id"),
+        Is.EqualTo("1|5|0|5\n2|NULL|NULL|NULL\n3|NULL|NULL|NULL\n4|3|0|3"));
+    // SQLite's % truncates real operands to integers: a divisor that truncates to zero is not a zero divisor.
+    Assert.That(Query("SELECT 5.5 % 0.5"), Is.EqualTo("NULL"));
+  }
+
+  [TestCase("SELECT name, v FROM t GROUP BY name")]
+  [TestCase("SELECT name, count(*) FROM t")]
+  [TestCase("SELECT count(*) FROM t ORDER BY name")]
+  [TestCase("SELECT name FROM t GROUP BY lower(name)")]
+  [TestCase("SELECT name FROM t GROUP BY name HAVING v > 1")]
+  [TestCase("SELECT name, min(v), max(v) FROM t")]
+  public void AColumnAnAggregateQueryNeitherGroupsNorAggregatesFails(string sql)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, v INTEGER)");
+    Exec("INSERT INTO t VALUES(1, 'a', 1), (2, 'b', 2), (3, 'a', 3)");
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
+    Assert.That(e.Message, Does.Contain("must appear in the GROUP BY clause or be used in an aggregate function"));
+  }
+
+  [Test]
+  public void GroupedAggregatedOrNamedRowColumnsStillWork()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, v INTEGER);
+        CREATE TABLE u(id INTEGER PRIMARY KEY, tid INTEGER, x INTEGER);
+        CREATE TABLE k(a INTEGER, b INTEGER, c TEXT, PRIMARY KEY(a, b));
+        INSERT INTO t VALUES(1, 'a', 10), (2, 'b', 30), (3, 'a', 20);
+        INSERT INTO u VALUES(1, 1, 5), (2, 1, 6), (3, 2, 7);
+        INSERT INTO k VALUES(1, 1, 'x'), (1, 2, 'y');
+        """);
+    Assert.That(Query("SELECT name, count(*), sum(v) FROM t GROUP BY name ORDER BY name"), Is.EqualTo("a|2|30\nb|1|30"));
+    Assert.That(Query("SELECT lower(name), count(*) FROM t GROUP BY lower(name) ORDER BY 1"), Is.EqualTo("a|2\nb|1"));
+    // A single min() or max() names the row the other columns come from.
+    Assert.That(Query("SELECT name, max(v) FROM t"), Is.EqualTo("b|30"));
+    Assert.That(Query("SELECT name, id, min(v) FROM t GROUP BY name ORDER BY name"), Is.EqualTo("a|1|10\nb|2|30"));
+    // A grouped primary key has one row of its table per group.
+    Assert.That(Query("SELECT t.id, t.name, t.v, count(u.x) FROM t JOIN u ON u.tid = t.id GROUP BY t.id ORDER BY t.id"),
+        Is.EqualTo("1|a|10|2\n2|b|30|1"));
+    Assert.That(Query("SELECT * FROM t GROUP BY id ORDER BY id"), Is.EqualTo("1|a|10\n2|b|30\n3|a|20"));
+    Assert.That(Query("SELECT a, b, c FROM k GROUP BY a, b ORDER BY b"), Is.EqualTo("1|1|x\n1|2|y"));
+    // Not when the key belongs to another table, another FROM item of the same table, or is only partly grouped.
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT u.x, count(*) FROM t JOIN u ON u.tid = t.id GROUP BY t.id"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT p.name FROM t p JOIN t q ON q.id = p.id GROUP BY q.id"));
+    Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT c FROM k GROUP BY a"));
+  }
+
+  [Test]
+  public void ValuesLongerThanTheDeclaredLengthFail()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, v VARCHAR(3), c CHAR(3), n NVARCHAR(3), b VARBINARY(2), x TEXT);
+        INSERT INTO t VALUES(1, 'abc', 'ab', 'ééé', x'0102', 'unlimited text');
+        """);
+    // Characters, not bytes: 'ééé' is six bytes in three characters. CHAR(3) is not padded.
+    Assert.That(Query("SELECT v, c, n, length(b) FROM t"), Is.EqualTo("abc|ab|ééé|2"));
+    string[] failing =
+    [
+      "INSERT INTO t(id, v) VALUES(2, 'abcd')",
+      "INSERT INTO t(id, c) VALUES(2, 'abcd')",
+      "INSERT INTO t(id, n) VALUES(2, 'éééé')",
+      "INSERT INTO t(id, b) VALUES(2, x'010203')",
+      "UPDATE t SET v = 'toolong' WHERE id = 1",
+      "INSERT INTO t(id, v) VALUES(1, 'x') ON CONFLICT(id) DO UPDATE SET v = 'toolong'",
+      "INSERT INTO t(id, v) SELECT 5, 'abcd'",
+    ];
+    foreach (var sql in failing)
+    {
+      var e = Assert.Throws<ZoneTreeSqlException>(() => Exec(sql), sql);
+      Assert.That(e.Message, Does.Contain("value too long"), sql);
+    }
+    Assert.That(Query("SELECT id, v FROM t"), Is.EqualTo("1|abc"));
+  }
+}

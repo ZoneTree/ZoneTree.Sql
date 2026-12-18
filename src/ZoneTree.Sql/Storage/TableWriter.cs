@@ -204,6 +204,9 @@ internal sealed class TableWriter
 
   readonly ColumnDef[] preparedNumbers;
 
+  /// <summary>The columns that declare a maximum length, with it: none for most tables.</summary>
+  readonly (ColumnDef Column, int Max)[] limitedColumns;
+
   public TableWriter(ZoneTreeSqlDatabase database, TableDef table)
   {
     this.database = database;
@@ -227,12 +230,16 @@ internal sealed class TableWriter
           uniqueIndexes |= 1u << i;
     preparedNumbers = table.Columns.Where(static c => c.Generated == null &&
         (DecimalScale.Of(c) >= 0 || c.IsPrimaryKey && c.Type is SqlType.Real or SqlType.Decimal)).ToArray();
+    limitedColumns = [.. table.Columns.Where(static c => c.Generated == null)
+        .Select(static c => (Column: c, Max: DeclaredLength.Of(c))).Where(static x => x.Max >= 0)];
     threshold = database.Options.OutOfRowThreshold;
   }
 
   /// <summary>Use the stored representation before evaluating constraints, generated values and indexes.</summary>
   public void PrepareValues(SqlValue[] row)
   {
+    foreach (var (column, max) in limitedColumns)
+      DeclaredLength.Check(in row[column.Ordinal], column, max, Table.Name);
     foreach (var c in preparedNumbers)
     {
       ref var value = ref row[c.Ordinal];

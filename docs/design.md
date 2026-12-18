@@ -747,7 +747,8 @@ A host's state reaches queries through table-valued functions it registers on th
 | `UUID`, `GUID` | `UUID` | `Guid` | fixed 16 |
 | `JSON` | `JSON` (validated text) | `string` | variable |
 
-An unknown type name is an error. Lengths in `VARCHAR(n)` are accepted and ignored, as SQLite ignores them.
+An unknown type name is an error. A declared length, as in `VARCHAR(n)`, `CHAR(n)` or `VARBINARY(n)`, is enforced on write,
+as in PostgreSQL and SQL Server: a longer value fails. Text counts characters and a blob bytes; `CHAR(n)` is not padded.
 `DECIMAL(p,s)` enforces its precision and scale. `DECIMAL` holds .NET's 28 to 29 significant digits.
 
 **Dialect policy.** For equivalent operations on comparable types, follow PostgreSQL, SQL Server and
@@ -778,7 +779,10 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
 - **Typed values of different types do not compare silently.** `text_column = integer_column` is an error
   that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
 - **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`
-  are NULL, as in SQLite.
+  are errors, as in PostgreSQL and SQL Server, for every numeric type.
+- **Aggregate queries:** a column must be grouped or aggregated. The exceptions name the row a value comes from:
+  with a single `min()` or `max()`, the other columns come from the row it picks, as in SQLite; and a `GROUP BY`
+  that holds a table's primary key allows that table's other columns, as in PostgreSQL.
 - **`sum`** of `INTEGER` is `INTEGER`, and raises an error on overflow. **`avg` and `total`** are `REAL`.
 - **NaN becomes NULL,** as in SQLite.
 - **Text:** functions count code points, as SQLite counts characters. `||` concatenates and propagates NULL.

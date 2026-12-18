@@ -49,7 +49,8 @@ public sealed class AggregateScopeTests(string storage) : SqlTestBase(storage)
     Assert.That(Query("SELECT (SELECT sum((SELECT (SELECT x))) FROM b) FROM a"), Is.EqualTo("6"));
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT (SELECT sum((SELECT max(x)))) FROM a"));
     Exec("DELETE FROM a");
-    Assert.That(Query("SELECT sum(x) OVER (ORDER BY (SELECT max(x) OVER (ORDER BY sum((SELECT x UNION SELECT 1))))) FROM a"),
-        Is.EqualTo("NULL"));
+    // The innermost sum reads only a, so it makes the outer query an aggregate query, where x is neither grouped nor aggregated.
+    Assert.That(() => Query("SELECT sum(x) OVER (ORDER BY (SELECT max(x) OVER (ORDER BY sum((SELECT x UNION SELECT 1))))) FROM a"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY clause"));
   }
 }

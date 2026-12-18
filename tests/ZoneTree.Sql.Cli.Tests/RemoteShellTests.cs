@@ -401,9 +401,9 @@ public class RemoteShellTests
 
     var import = RunAsAdmin(null, "--csv", "-c", $".import {csv} people",
         "-c", "CREATE TABLE big (id INTEGER, v TEXT)", "-c", "INSERT INTO big VALUES (1, hex(randomblob(800000)))",
-        "-c", "SELECT count(*), sum(id), count(born), typeof(born), typeof(score) FROM people");
+        "-c", "SELECT count(*), sum(id), count(born), typeof(max(born)), typeof(max(score)) FROM people");
     Assert.That(import.Error, Is.Empty);
-    Assert.That(import.Out, Is.EqualTo("count(*),sum(id),count(born),typeof(born),typeof(score)\n10000,50005000,6667,date,real\n"));
+    Assert.That(import.Out, Is.EqualTo("count(*),sum(id),count(born),typeof(max(born)),typeof(max(score))\n10000,50005000,6667,date,real\n"));
 
     // The same file into an existing table, as an embedded shell imports it: the header is skipped.
     var again = RunAsAdmin(null, "--csv", "--no-header", "-c", $".import {csv} people", "-c", "SELECT count(*) FROM people");

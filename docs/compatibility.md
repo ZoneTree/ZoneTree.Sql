@@ -60,7 +60,7 @@ stored expressions and dumps for unsupported type names before reuse.
 
 | Accepted names | ZoneTree.Sql type | What to expect |
 | --- | --- | --- |
-| `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. Lengths such as `NVARCHAR2(100)` are advisory. |
+| `NTEXT`, `NCHAR`, `NVARCHAR`, `VARCHAR2`, `NVARCHAR2`, `NCLOB` | `TEXT` | UTF-8 text. A declared length such as `NVARCHAR2(100)` is enforced: a longer value fails. |
 | `CHARACTER VARYING`, `NATIONAL CHARACTER`, `NATIONAL CHAR`, `NATIONAL VARCHAR`, `NATIONAL CHARACTER VARYING`, `NATIONAL CHAR VARYING` | `TEXT` | No fixed-width padding. |
 | `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT` | `TEXT` | All use the same text representation. |
 | `BLOB SUB_TYPE TEXT` | `TEXT` | Stores UTF-8 text, including Sakila film descriptions. Plain `BLOB` keeps its binary type. |

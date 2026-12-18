@@ -1330,6 +1330,7 @@ internal sealed class Binder
         if (orderItems[i].Expr != null)
           orderItems[i] = (orderItems[i].SelectIndex, Lift(orderItems[i].Expr, groupExprs, aggregates), orderItems[i].Term);
       }
+      CheckBareColumns(groupExprs, aggregates);
       aggregateNode.Aggregates = aggregates;
       var columns = new List<OutputColumn>();
       for (var i = 0; i < groupExprs.Count; ++i)
@@ -1494,6 +1495,48 @@ internal sealed class Binder
       default:
         return MapChildren(e, x => Lift(x, groups, aggregates));
     }
+  }
+
+  /// <summary>
+  /// A column of an aggregate query must be grouped or aggregated, as PostgreSQL and SQL Server require, so a group
+  /// never shows an arbitrary row's value. Two forms name the row: a query with a single min() or max() takes its
+  /// other columns from the row that aggregate picks (SQLite's bare columns), and a GROUP BY that holds a table's
+  /// whole primary key has one row of that table per group (PostgreSQL's functional dependency).
+  /// </summary>
+  void CheckBareColumns(List<BoundExpr> groups, List<BoundAggregate> aggregates)
+  {
+    BoundColumn bare = null;
+    var extrema = 0;
+    foreach (var a in aggregates)
+    {
+      if (a.Function.IsExtremum)
+        ++extrema;
+      else if (a.Function.IsBareColumn && bare == null && a.Arguments[0] is BoundColumn c && !KeyGrouped(c, groups))
+        bare = c;
+    }
+    if (bare != null && extrema != 1)
+      throw ZoneTreeSqlException.Error($"column \"{bare.Name}\" must appear in the GROUP BY clause or be used in an aggregate function");
+  }
+
+  /// <summary>Whether the GROUP BY holds every primary key column of the table a column reads, in the same FROM item.</summary>
+  bool KeyGrouped(BoundColumn column, List<BoundExpr> groups)
+  {
+    if (column.Source == null)
+      return false;
+    var table = catalog?.AllTables.FirstOrDefault(t => Array.IndexOf(t.Columns, column.Source) >= 0);
+    if (table == null || table.Key.Length == 0)
+      return false;
+    // A FROM item's columns sit in order from its first: the same start tells a self-join's two items apart.
+    var start = column.Index - column.Source.Ordinal;
+    foreach (var key in table.Key)
+    {
+      if (key.Ordinal < 0)
+        return false;
+      var keyColumn = table.Columns[key.Ordinal];
+      if (!groups.Exists(g => g is BoundColumn grouped && ReferenceEquals(grouped.Source, keyColumn) && grouped.Index == start + key.Ordinal))
+        return false;
+    }
+    return true;
   }
 
   // Subqueries in the projection, HAVING and ORDER BY see the grouped row.

@@ -775,7 +775,7 @@ internal static class Kernels
 
   /// <summary>
   /// result[i] = left op right in vector lanes, for add, subtract, multiply and divide.
-  /// Returns false when a lane's result is NaN or a divisor is zero, which make NULLs, or
+  /// Returns false when a lane's result is NaN, which makes NULL, or a divisor is zero, which fails, or
   /// when vectors are off; the caller then runs the operator row by row. Each lane is the
   /// IEEE operation the scalar code does, so results are bit for bit the same.
   /// </summary>
