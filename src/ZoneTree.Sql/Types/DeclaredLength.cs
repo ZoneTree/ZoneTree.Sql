@@ -1,5 +1,6 @@
 using System.Globalization;
 using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.Types;
 
@@ -18,19 +19,58 @@ internal static class DeclaredLength
       return -1;
     var open = declared.IndexOf('(');
     var close = open < 0 ? -1 : declared.IndexOf(')', open + 1);
-    if (close < 0)
-      return -1;
-    var name = string.Join(' ', declared[..open].Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+    return close < 0 ? -1 : Of(declared[..open], declared[(open + 1)..close]);
+  }
+
+  /// <summary>CAST(x AS VARCHAR(n)): the maximum the target type declares, or -1.</summary>
+  public static int Of(TypeName type, SqlType target) =>
+      target is SqlType.Text or SqlType.Blob && type is { Arguments.Count: > 0 } ? Of(type.Name, type.Arguments[0]) : -1;
+
+  static int Of(string name, string argument)
+  {
+    name = string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     if (name is not ("CHAR" or "CHARACTER" or "VARCHAR" or "CHAR VARYING" or "CHARACTER VARYING" or "NCHAR" or "NVARCHAR"
         or "NATIONAL CHAR" or "NATIONAL CHARACTER" or "NATIONAL VARCHAR" or "NATIONAL CHAR VARYING"
         or "NATIONAL CHARACTER VARYING" or "VARCHAR2" or "NVARCHAR2" or "BINARY" or "VARBINARY" or "BINARY VARYING"))
       return -1;
     // Oracle's VARCHAR2(10 CHAR) and VARCHAR2(10 BYTE) state the unit after the number.
-    var argument = declared[(open + 1)..close].Trim();
+    argument = argument.Trim();
     var space = argument.IndexOf(' ');
     if (space > 0)
       argument = argument[..space];
     return int.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var length) ? length : -1;
+  }
+
+  /// <summary>
+  /// CAST to a sized type keeps a text's first max characters, or a blob's first max bytes, as PostgreSQL and SQL
+  /// Server cut an explicit cast. The result shares the value's bytes: nothing is copied.
+  /// </summary>
+  public static SqlValue Truncate(in SqlValue value, int max)
+  {
+    if (value.IsNull || value.Type is not (SqlType.Text or SqlType.Blob))
+      return value;
+    var bytes = value.Bytes;
+    if (bytes.Length <= max || Storage.Overflow.IsReference(in bytes))
+      return value;
+    var cut = max;
+    if (value.Type == SqlType.Text)
+    {
+      // Cut before the first byte of character max + 1.
+      var span = bytes.Span;
+      var characters = 0;
+      for (cut = 0; cut < span.Length; ++cut)
+      {
+        if ((span[cut] & 0xC0) == 0x80)
+          continue;
+        if (characters == max)
+          break;
+        ++characters;
+      }
+      if (cut == span.Length)
+        return value;
+      return SqlValue.Text(bytes.Array, bytes.Offset, cut);
+    }
+    return SqlValue.Blob(bytes.Array, bytes.Offset, cut);
   }
 
   /// <summary>Fails for a value longer than the column allows. An out-of-row reference was checked when written.</summary>

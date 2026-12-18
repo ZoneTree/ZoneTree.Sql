@@ -270,6 +270,9 @@ internal sealed class BoundCast : BoundExpr
   /// <summary>CAST(x AS DECIMAL(p, s)): the scale s, or -1 for any other cast.</summary>
   public int DecimalScale { get; set; } = -1;
 
+  /// <summary>CAST(x AS VARCHAR(n)): the characters, or bytes of a blob, each value is cut to, or -1.</summary>
+  public int MaxLength { get; set; } = -1;
+
   public override bool IsConstant => Operand.IsConstant;
 
   public override IEnumerable<BoundExpr> Children => [Operand];
@@ -685,7 +688,7 @@ internal static class BoundExprs
       case BoundIsNull n:
         return new BoundIsNull { Operand = MapColumns(n.Operand, map), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
+        return new BoundCast { Operand = MapColumns(c.Operand, map), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale, MaxLength = c.MaxLength };
       case BoundCase c:
         return new BoundCase
         {

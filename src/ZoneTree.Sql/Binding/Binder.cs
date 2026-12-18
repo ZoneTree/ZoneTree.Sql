@@ -1567,7 +1567,7 @@ internal sealed class Binder
       case BoundIsNull n:
         return new BoundIsNull { Operand = map(n.Operand), Not = n.Not, Type = n.Type };
       case BoundCast c:
-        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale };
+        return new BoundCast { Operand = map(c.Operand), Type = c.Type, Collation = c.Collation, ExplicitCollation = c.ExplicitCollation, Implicit = c.Implicit, Truth = c.Truth, Store = c.Store, DecimalPrecision = c.DecimalPrecision, DecimalScale = c.DecimalScale, MaxLength = c.MaxLength };
       case BoundCase c:
         return new BoundCase
         {
@@ -1634,7 +1634,8 @@ internal sealed class Binder
       case BoundCast x:
         {
           var y = (BoundCast)b;
-          return x.DecimalPrecision == y.DecimalPrecision && x.DecimalScale == y.DecimalScale && ExprEquals(x.Operand, y.Operand);
+          return x.DecimalPrecision == y.DecimalPrecision && x.DecimalScale == y.DecimalScale && x.MaxLength == y.MaxLength &&
+              ExprEquals(x.Operand, y.Operand);
         }
       case BoundFunction x:
         {
@@ -2123,6 +2124,8 @@ internal sealed class Binder
             return ForeignKeyValue(operand, target);
           // DECIMAL(p, s) rounds and checks every value, as a column of that type does.
           var sized = target == SqlType.Decimal && precision >= 0;
+          // VARCHAR(n) and VARBINARY(n) cut longer values, as PostgreSQL and SQL Server cut an explicit cast.
+          var maxLength = DeclaredLength.Of(c.Type, target);
           // A numeric literal becomes an exact DECIMAL, as in PostgreSQL, rather than its nearest double.
           if (target == SqlType.Decimal && operand is BoundConstant { NumericText: { } digits }
               && TryDecimalLiteral(digits, out var exact))
@@ -2130,11 +2133,15 @@ internal sealed class Binder
           // CAST applies its own conversion to the bound value. Typing a parameter as
           // the target here would first force it through lossless storage conversion.
           operand = Settle(operand);
-          if (operand.Type == target && !sized)
+          if (operand.Type == target && !sized && maxLength < 0)
             return operand;
           if (operand.Type == SqlType.Null && operand is BoundConstant)
             return BoundExprs.Constant(SqlValue.NullOf(target));
-          var cast = new BoundCast { Operand = operand, Type = target, DecimalPrecision = sized ? precision : -1, DecimalScale = sized ? scale : -1 };
+          var cast = new BoundCast
+          {
+            Operand = operand, Type = target, DecimalPrecision = sized ? precision : -1, DecimalScale = sized ? scale : -1,
+            MaxLength = maxLength,
+          };
           if (target == SqlType.Text)
           {
             cast.Collation = operand.Collation;
@@ -2483,16 +2490,7 @@ internal sealed class Binder
       case BinaryOperator.Or:
         return Fold(new BoundBinary { Op = BinaryOp.Or, Left = ToCondition(left), Right = ToCondition(right), Type = SqlType.Boolean });
       case BinaryOperator.Concat:
-        {
-          left = Settle(left);
-          right = Settle(right);
-          if (left.Type == SqlType.Blob && right.Type == SqlType.Blob)
-            return Fold(new BoundBinary { Op = BinaryOp.Concat, Left = left, Right = right, Type = SqlType.Blob });
-          var concat = new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text };
-          concat.InheritCollation(left);
-          concat.InheritCollation(right);
-          return Fold(concat);
-        }
+        return Concatenate(Settle(left), Settle(right));
       case BinaryOperator.Add:
         return Arithmetic(BinaryOp.Add, left, right);
       case BinaryOperator.Subtract:
@@ -2542,11 +2540,29 @@ internal sealed class Binder
     }
   }
 
+  BoundExpr Concatenate(BoundExpr left, BoundExpr right)
+  {
+    if (left.Type == SqlType.Blob && right.Type == SqlType.Blob)
+      return Fold(new BoundBinary { Op = BinaryOp.Concat, Left = left, Right = right, Type = SqlType.Blob });
+    var concat = new BoundBinary { Op = BinaryOp.Concat, Left = ToText(left), Right = ToText(right), Type = SqlType.Text };
+    concat.InheritCollation(left);
+    concat.InheritCollation(right);
+    return Fold(concat);
+  }
+
   BoundExpr Arithmetic(BinaryOp op, BoundExpr left, BoundExpr right)
   {
     left = Settle(left, context: true);
     right = Settle(right, context: true);
-    // A text literal in arithmetic adapts to a number, as an untyped literal.
+    // As in SQL Server, the types decide: + joins two texts, which no other arithmetic operator applies to.
+    if (left.Type is SqlType.Text or SqlType.Null && right.Type is SqlType.Text or SqlType.Null &&
+        (left.Type == SqlType.Text || right.Type == SqlType.Text))
+    {
+      if (op != BinaryOp.Add)
+        throw ZoneTreeSqlException.Error($"cannot apply {op.Symbol()} to {left.Type.DeclaredName()} and {right.Type.DeclaredName()}");
+      return Concatenate(left, right);
+    }
+    // A text literal beside a number adapts to it, as an untyped literal.
     left = NumericLiteral(left, right);
     right = NumericLiteral(right, left);
     var lt = left.Type == SqlType.Boolean ? SqlType.Integer : left.Type;

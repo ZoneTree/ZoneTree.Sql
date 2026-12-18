@@ -1015,13 +1015,17 @@ internal sealed class VCast : VExpr
 
   readonly int decimalScale;
 
-  public VCast(VExpr operand, SqlType target, bool implicitConversion, int decimalPrecision = -1, int decimalScale = -1)
+  /// <summary>CAST(x AS VARCHAR(n)): the characters, or bytes of a blob, each value is cut to, or -1.</summary>
+  readonly int maxLength;
+
+  public VCast(VExpr operand, SqlType target, bool implicitConversion, int decimalPrecision = -1, int decimalScale = -1, int maxLength = -1)
   {
     this.operand = operand;
     Type = target;
     this.implicitConversion = implicitConversion;
     this.decimalPrecision = decimalPrecision;
     this.decimalScale = decimalScale;
+    this.maxLength = maxLength;
   }
 
   public override Vector Evaluate(DataChunk input, ExecContext context)
@@ -1078,6 +1082,8 @@ internal sealed class VCast : VExpr
       var converted = implicitConversion ? Conversions.ConvertImplicit(in value, Type) : Conversions.Cast(in value, Type);
       if (decimalPrecision >= 0)
         converted = DecimalScale.Cast(in converted, decimalPrecision, decimalScale);
+      else if (maxLength >= 0)
+        converted = DeclaredLength.Truncate(in converted, maxLength);
       o.Set(i, in converted);
     }
     return o;

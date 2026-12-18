@@ -749,6 +749,7 @@ A host's state reaches queries through table-valued functions it registers on th
 
 An unknown type name is an error. A declared length, as in `VARCHAR(n)`, `CHAR(n)` or `VARBINARY(n)`, is enforced on write,
 as in PostgreSQL and SQL Server: a longer value fails. Text counts characters and a blob bytes; `CHAR(n)` is not padded.
+An explicit `CAST(x AS VARCHAR(n))` or `CAST(x AS VARBINARY(n))` cuts a longer value to n, as both engines do.
 `DECIMAL(p,s)` enforces its precision and scale. `DECIMAL` holds .NET's 28 to 29 significant digits.
 
 **Dialect policy.** For equivalent operations on comparable types, follow PostgreSQL, SQL Server and
@@ -780,6 +781,9 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
   that suggests a `CAST`. Numeric types widen: `INTEGER` to `DECIMAL` to `REAL`.
 - **Integer arithmetic:** overflow is an error. Integer division truncates toward zero. `x / 0` and `x % 0`
   are errors, as in PostgreSQL and SQL Server, for every numeric type.
+- **Arithmetic on text,** as in SQL Server, follows the types: `+` on two TEXT values concatenates, as `||` does,
+  and `-`, `*`, `/` and `%` on them are errors. A text literal beside a number converts to it (`'1' + 1` is 2). A
+  text column beside a number needs a `CAST`, so no row is parsed implicitly.
 - **Aggregate queries:** a column must be grouped or aggregated. The exceptions name the row a value comes from:
   with a single `min()` or `max()`, the other columns come from the row it picks, as in SQLite; and a `GROUP BY`
   that holds a table's primary key allows that table's other columns, as in PostgreSQL.

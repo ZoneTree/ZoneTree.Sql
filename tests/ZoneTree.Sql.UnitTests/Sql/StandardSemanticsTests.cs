@@ -76,6 +76,35 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void ArithmeticOnTextFollowsTheTypesAsInSqlServer()
+  {
+    Exec("CREATE TABLE t(s TEXT, n INTEGER); INSERT INTO t VALUES('ab', 2)");
+    // + joins two texts, NULL included, as || does.
+    Assert.That(Query("SELECT '1' + '1', 'a' + 'b', s + 'c', s + s, 'x' + NULL FROM t"), Is.EqualTo("11|ab|abc|abab|NULL"));
+    // A text literal beside a number converts to it.
+    Assert.That(Query("SELECT '1' + 1, 2 * '3', '1.5' + 1, n + '1' FROM t"), Is.EqualTo("2|6|2.5|3"));
+    string[] failing =
+    [
+      "SELECT '1' - '1'", "SELECT '1' * '2'", "SELECT 'a' / 'b'", "SELECT '7' % '2'",
+      "SELECT 'a' + 1", "SELECT s + 1 FROM t", "SELECT n + s FROM t", "SELECT s - s FROM t",
+    ];
+    foreach (var sql in failing)
+      Assert.Throws<ZoneTreeSqlException>(() => Query(sql), sql);
+  }
+
+  [Test]
+  public void CastToASizedTypeCutsLongerValues()
+  {
+    Exec("CREATE TABLE t(s TEXT, b BLOB); INSERT INTO t VALUES('abcdef', x'01020304'), ('éèêë', x'01'), ('ab', NULL)");
+    Assert.That(Query("SELECT CAST(s AS VARCHAR(3)), CAST(s AS CHAR(2)), length(CAST(b AS VARBINARY(2))) FROM t ORDER BY s"),
+        Is.EqualTo("ab|ab|NULL\nabc|ab|2\néèê|éè|1"));
+    Assert.That(Query("SELECT CAST('abcdef' AS NVARCHAR(4)), CAST(12345 AS VARCHAR(2)), CAST('ab' AS VARCHAR(5))"), Is.EqualTo("abcd|12|ab"));
+    // A cut value fits a column of that length.
+    Exec("CREATE TABLE u(v VARCHAR(3)); INSERT INTO u SELECT CAST(s AS VARCHAR(3)) FROM t");
+    Assert.That(Query("SELECT v FROM u ORDER BY v"), Is.EqualTo("ab\nabc\néèê"));
+  }
+
+  [Test]
   public void ValuesLongerThanTheDeclaredLengthFail()
   {
     Exec("""
