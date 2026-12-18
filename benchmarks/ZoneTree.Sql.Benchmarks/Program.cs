@@ -113,7 +113,6 @@ foreach (var name in engines)
     "sqlite-ado" => new SqliteAdoEngine(Path.Combine(root, "sqlite.db")),
     "zonetree-sql-dapper" => new ZoneTreeSqlDapperEngine(Path.Combine(root, "zt")),
     "sqlite-dapper" => new SqliteDapperEngine(Path.Combine(root, "sqlite.db")),
-    "zonetree-sql-mapper" => new ZoneTreeSqlMapperEngine(Path.Combine(root, "zt")),
     _ => throw new ArgumentException(name),
   };
   using (engine)

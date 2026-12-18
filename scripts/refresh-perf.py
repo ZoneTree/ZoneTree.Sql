@@ -35,11 +35,10 @@ def build(work, run, sqlite=False):
             continue
         path = ROOT / ("tools" if name == "cli" else "benchmarks") / project
         extra = ["-r", "linux-x64"] if aot else []
-        # Every project enables AOT locally. A global PublishAot flag would also
-        # apply to every target of their dependencies, including the mapper's
-        # netstandard2.0 generator. BenchAot switches it on for the benchmarks.
+        # The CLI, query and first-query projects enable AOT locally. A global
+        # PublishAot flag would also apply to every target of their dependencies.
         if aot and project == BENCH:
-            extra.append("-p:BenchAot=true")
+            extra.append("-p:PublishAot=true")
         run("build-" + name, "dotnet", "publish" if aot else "build", path,
             "-c", "Release", "-f", "net11.0", *extra, "--disable-build-servers", "-m:1",
             "-p:UseSharedCompilation=false", "-p:NuGetAudit=false",
