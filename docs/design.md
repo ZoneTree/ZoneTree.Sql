@@ -787,6 +787,8 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
 - **Aggregate queries:** a column must be grouped or aggregated. The exceptions name the row a value comes from:
   with a single `min()` or `max()`, the other columns come from the row it picks, as in SQLite; and a `GROUP BY`
   that holds a table's primary key allows that table's other columns, as in PostgreSQL.
+- **`ORDER BY` constants:** an integer is a select-list position. Any other constant, such as `'name'` in single
+  quotes, is an error, as in PostgreSQL and SQL Server, rather than a sort key that sorts nothing.
 - **`sum`** of `INTEGER` is `INTEGER`, and raises an error on overflow. **`avg` and `total`** are `REAL`.
 - **NaN becomes NULL,** as in SQLite.
 - **Text:** functions count code points, as SQLite counts characters. `||` concatenates and propagates NULL.

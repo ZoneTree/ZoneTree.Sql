@@ -480,7 +480,9 @@ public sealed class QuerySemanticsTests : SqlTestBase
     Assert.That(Query("SELECT id FROM t ORDER BY -id LIMIT 3 OFFSET 9223372036854775807"), Is.Empty);
     // A grouped constant, not position 1: one group, whose id comes from the row max() picks.
     Assert.That(Query("SELECT count(*) FROM (SELECT id, max(id) FROM t GROUP BY 4294967297)"), Is.EqualTo("1"));
-    Assert.That(Query("SELECT id FROM t ORDER BY 4294967297 DESC,id"), Is.EqualTo("1\n2\n3"));
+    // Not position 1: a position out of range, as PostgreSQL and SQL Server report it.
+    Assert.That(() => Query("SELECT id FROM t ORDER BY 4294967297 DESC,id"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("out of range"));
     Assert.That(() => Query("SELECT id FROM t UNION ALL SELECT id FROM t ORDER BY 4294967297"),
         Throws.TypeOf<ZoneTreeSqlException>());
   }

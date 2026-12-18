@@ -104,6 +104,33 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
     Assert.That(Query("SELECT v FROM u ORDER BY v"), Is.EqualTo("ab\nabc\néèê"));
   }
 
+  [TestCase("SELECT name FROM t ORDER BY 'name'", "non-integer constant")]
+  [TestCase("SELECT name FROM t ORDER BY 'name' COLLATE NOCASE DESC", "non-integer constant")]
+  [TestCase("SELECT name FROM t ORDER BY id, 1.5", "non-integer constant")]
+  [TestCase("SELECT name FROM t ORDER BY NULL", "non-integer constant")]
+  [TestCase("SELECT name FROM t ORDER BY -2.5", "non-integer constant")]
+  [TestCase("SELECT name FROM t ORDER BY 4294967297", "out of range")]
+  [TestCase("SELECT name FROM t UNION SELECT name FROM t ORDER BY 'name'", "non-integer constant")]
+  public void AConstantOrderByTermFails(string sql, string message)
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES(1, 'b'), (2, 'a')");
+    var e = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
+    Assert.That(e.Message, Does.Contain(message));
+  }
+
+  [Test]
+  public void PositionsNamesAndExpressionsStillSort()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES(1, 'b'), (2, 'a')");
+    Assert.That(Query("SELECT name FROM t ORDER BY name"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT name FROM t ORDER BY \"name\""), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT name FROM t ORDER BY 1 DESC"), Is.EqualTo("b\na"));
+    Assert.That(Query("SELECT name AS n FROM t ORDER BY n"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT name FROM t ORDER BY length(name), id DESC"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT name FROM t UNION SELECT name FROM t ORDER BY 1"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT name FROM t ORDER BY ?1, id", "x"), Is.EqualTo("b\na"));
+  }
+
   [Test]
   public void ValuesLongerThanTheDeclaredLengthFail()
   {

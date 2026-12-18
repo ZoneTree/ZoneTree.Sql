@@ -1033,7 +1033,7 @@ internal sealed class Binder
       var term = order.Terms[i];
       var index = order.Positions[i] - 1;
       if (order.Positions[i] == 0)
-        index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns);
+        index = ResolveOrderTermAgainstOutput(term.Expression, plan.Columns, i + 1);
       if (index < 0)
         throw ZoneTreeSqlException.Error($"{OrdinalWord(i + 1)} ORDER BY term does not match any column in the result set");
       var col = plan.Columns[index];
@@ -1065,7 +1065,25 @@ internal sealed class Binder
     return false;
   }
 
-  int ResolveOrderTermAgainstOutput(Expr expr, List<OutputColumn> columns)
+  /// <summary>
+  /// An ORDER BY constant other than a position sorts nothing, so it is an error, as in PostgreSQL and SQL Server:
+  /// 'name' in single quotes is a string, not the column, and an integer too wide for a position is out of range.
+  /// </summary>
+  static void RejectConstantOrder(Expr expr, int term, int columns)
+  {
+    while (expr is UnaryExpr { Operator: UnaryOperator.Plus or UnaryOperator.Negate } unary)
+      expr = unary.Operand;
+    if (expr is not LiteralExpr literal)
+      return;
+    if (literal.Kind == LiteralKind.Integer)
+      throw ZoneTreeSqlException.Error($"{OrdinalWord(term)} ORDER BY term out of range - should be between 1 and {columns}");
+    if (literal.Kind is LiteralKind.String or LiteralKind.Real or LiteralKind.Null or LiteralKind.Blob or LiteralKind.True or LiteralKind.False)
+      throw ZoneTreeSqlException.Error(literal.Kind == LiteralKind.String
+          ? "non-integer constant in ORDER BY: a column name takes no quotes, or double quotes"
+          : "non-integer constant in ORDER BY");
+  }
+
+  int ResolveOrderTermAgainstOutput(Expr expr, List<OutputColumn> columns, int term = 1)
   {
     if (expr is CollateExpr c)
       expr = c.Operand;
@@ -1075,6 +1093,7 @@ internal sealed class Binder
         throw ZoneTreeSqlException.Error($"ORDER BY term out of range - should be between 1 and {columns.Count(x => !x.Hidden)}");
       return k - 1;
     }
+    RejectConstantOrder(expr, term, columns.Count(x => !x.Hidden));
     if (expr is ColumnExpr col && col.Table == null)
     {
       for (var i = 0; i < columns.Count; ++i)
@@ -1227,6 +1246,7 @@ internal sealed class Binder
           orderItems.Add((k - 1, null, term));
           continue;
         }
+        RejectConstantOrder(inner, orderItems.Count + 1, items.Count);
         if (inner is ColumnExpr { Table: null } aliasRef)
         {
           var index = items.FindIndex(x => string.Equals(x.Name, aliasRef.Column, StringComparison.OrdinalIgnoreCase));
