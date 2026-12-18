@@ -19,19 +19,33 @@ internal static class DeclaredLength
       return -1;
     var open = declared.IndexOf('(');
     var close = open < 0 ? -1 : declared.IndexOf(')', open + 1);
-    return close < 0 ? -1 : Of(declared[..open], declared[(open + 1)..close]);
+    return close < 0 ? -1 : Of(declared.AsSpan(0, open), declared.AsSpan(open + 1, close - open - 1));
   }
 
   /// <summary>CAST(x AS VARCHAR(n)): the maximum the target type declares, or -1.</summary>
   public static int Of(TypeName type, SqlType target) =>
       target is SqlType.Text or SqlType.Blob && type is { Arguments.Count: > 0 } ? Of(type.Name, type.Arguments[0]) : -1;
 
-  static int Of(string name, string argument)
+  /// <summary>The type names whose single argument is a maximum length.</summary>
+  static readonly string[] SizedNames =
+  [
+    "CHAR", "CHARACTER", "VARCHAR", "CHAR VARYING", "CHARACTER VARYING", "NCHAR", "NVARCHAR", "NATIONAL CHAR",
+    "NATIONAL CHARACTER", "NATIONAL VARCHAR", "NATIONAL CHAR VARYING", "NATIONAL CHARACTER VARYING", "VARCHAR2",
+    "NVARCHAR2", "BINARY", "VARBINARY", "BINARY VARYING",
+  ];
+
+  static int Of(ReadOnlySpan<char> name, ReadOnlySpan<char> argument)
   {
-    name = string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
-    if (name is not ("CHAR" or "CHARACTER" or "VARCHAR" or "CHAR VARYING" or "CHARACTER VARYING" or "NCHAR" or "NVARCHAR"
-        or "NATIONAL CHAR" or "NATIONAL CHARACTER" or "NATIONAL VARCHAR" or "NATIONAL CHAR VARYING"
-        or "NATIONAL CHARACTER VARYING" or "VARCHAR2" or "NVARCHAR2" or "BINARY" or "VARBINARY" or "BINARY VARYING"))
+    var sized = false;
+    foreach (var candidate in SizedNames)
+    {
+      if (SameWords(name, candidate))
+      {
+        sized = true;
+        break;
+      }
+    }
+    if (!sized)
       return -1;
     // Oracle's VARCHAR2(10 CHAR) and VARCHAR2(10 BYTE) state the unit after the number.
     argument = argument.Trim();
@@ -39,6 +53,26 @@ internal static class DeclaredLength
     if (space > 0)
       argument = argument[..space];
     return int.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var length) ? length : -1;
+  }
+
+  /// <summary>Whether a type name has the words of a candidate, ignoring case and the spaces between them.</summary>
+  static bool SameWords(ReadOnlySpan<char> name, string candidate)
+  {
+    var expected = candidate.AsSpan();
+    name = name.Trim();
+    while (true)
+    {
+      var end = name.IndexOf(' ');
+      var word = end < 0 ? name : name[..end];
+      var expectedEnd = expected.IndexOf(' ');
+      var expectedWord = expectedEnd < 0 ? expected : expected[..expectedEnd];
+      if (!word.Equals(expectedWord, StringComparison.OrdinalIgnoreCase))
+        return false;
+      if (end < 0 || expectedEnd < 0)
+        return end < 0 && expectedEnd < 0;
+      name = name[(end + 1)..].TrimStart();
+      expected = expected[(expectedEnd + 1)..];
+    }
   }
 
   /// <summary>

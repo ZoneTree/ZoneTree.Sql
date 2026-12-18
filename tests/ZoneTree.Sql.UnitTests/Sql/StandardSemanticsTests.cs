@@ -132,6 +132,24 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void ConditionalResultsKeepTheNumberTypeBesideNumericTextLiterals()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, s TEXT); INSERT INTO t VALUES(1, 5, 'x'), (2, NULL, 'y'), (3, 10, 'z')");
+    // As in PostgreSQL, SQL Server and strict SQLite: integers, so they sort as numbers.
+    Assert.That(Query("SELECT v, typeof(v) FROM (SELECT CASE WHEN n > 1 THEN n ELSE '7' END AS v FROM t) ORDER BY v"),
+        Is.EqualTo("5|integer\n7|integer\n10|integer"));
+    Assert.That(Query("SELECT coalesce(n, '0'), typeof(coalesce(n, '0')), ifnull(n, '-1'), iif(n > 6, n, '6') FROM t ORDER BY id"),
+        Is.EqualTo("5|integer|5|6\n0|integer|-1|6\n10|integer|10|10"));
+    Assert.That(Query("SELECT typeof(CASE WHEN n > 1 THEN n ELSE '7.5' END) FROM t WHERE id = 1"), Is.EqualTo("real"));
+    // A label or a text column keeps the results text.
+    Assert.That(Query("""
+        SELECT CASE WHEN n > 1 THEN n ELSE 'small' END, typeof(CASE WHEN n > 1 THEN n ELSE 'small' END),
+               typeof(CASE WHEN n > 1 THEN n ELSE s END)
+        FROM t WHERE id = 1
+        """), Is.EqualTo("5|text|text"));
+  }
+
+  [Test]
   public void ValuesLongerThanTheDeclaredLengthFail()
   {
     Exec("""

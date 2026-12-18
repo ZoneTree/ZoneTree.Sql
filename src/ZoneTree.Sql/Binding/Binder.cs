@@ -362,6 +362,8 @@ internal sealed class Binder
   class ScopeColumn
   {
     public string Table;
+    /// <summary>The table a FROM item reads, for a column of one: what a grouped primary key belongs to.</summary>
+    public TableDef Owner;
     public string Name;
     public int Index;
     public SqlType Type;
@@ -391,9 +393,9 @@ internal sealed class Binder
     }
   }
 
-  sealed class VirtualScopeColumn(TableDef owner) : ScopeColumn
+  sealed class VirtualScopeColumn : ScopeColumn
   {
-    public readonly TableDef Owner = owner;
+    public VirtualScopeColumn(TableDef owner) => Owner = owner;
   }
 
   class Scope(Scope parent)
@@ -432,6 +434,7 @@ internal sealed class Binder
       slot.Index = offset + c.Ordinal;
       slot.Type = c.Type;
       slot.Source = c;
+      slot.Owner = table;
       slot.Collation = c.Collation;
       scope.Columns.Add(slot);
     }
@@ -1350,7 +1353,7 @@ internal sealed class Binder
         if (orderItems[i].Expr != null)
           orderItems[i] = (orderItems[i].SelectIndex, Lift(orderItems[i].Expr, groupExprs, aggregates), orderItems[i].Term);
       }
-      CheckBareColumns(groupExprs, aggregates);
+      CheckBareColumns(groupExprs, aggregates, scope);
       aggregateNode.Aggregates = aggregates;
       var columns = new List<OutputColumn>();
       for (var i = 0; i < groupExprs.Count; ++i)
@@ -1523,27 +1526,41 @@ internal sealed class Binder
   /// other columns from the row that aggregate picks (SQLite's bare columns), and a GROUP BY that holds a table's
   /// whole primary key has one row of that table per group (PostgreSQL's functional dependency).
   /// </summary>
-  void CheckBareColumns(List<BoundExpr> groups, List<BoundAggregate> aggregates)
+  static void CheckBareColumns(List<BoundExpr> groups, List<BoundAggregate> aggregates, Scope scope)
   {
-    BoundColumn bare = null;
     var extrema = 0;
+    var bare = false;
     foreach (var a in aggregates)
     {
       if (a.Function.IsExtremum)
         ++extrema;
-      else if (a.Function.IsBareColumn && bare == null && a.Arguments[0] is BoundColumn c && !KeyGrouped(c, groups))
-        bare = c;
+      else if (a.Function.IsBareColumn)
+        bare = true;
     }
-    if (bare != null && extrema != 1)
-      throw ZoneTreeSqlException.Error($"column \"{bare.Name}\" must appear in the GROUP BY clause or be used in an aggregate function");
+    // Most aggregate queries have no bare column, and a single min() or max() names the row of every one.
+    if (!bare || extrema == 1)
+      return;
+    foreach (var a in aggregates)
+    {
+      if (a.Function.IsBareColumn && a.Arguments[0] is BoundColumn c && !KeyGrouped(c, groups, scope))
+        throw ZoneTreeSqlException.Error($"column \"{c.Name}\" must appear in the GROUP BY clause or be used in an aggregate function");
+    }
   }
 
   /// <summary>Whether the GROUP BY holds every primary key column of the table a column reads, in the same FROM item.</summary>
-  bool KeyGrouped(BoundColumn column, List<BoundExpr> groups)
+  static bool KeyGrouped(BoundColumn column, List<BoundExpr> groups, Scope scope)
   {
     if (column.Source == null)
       return false;
-    var table = catalog?.AllTables.FirstOrDefault(t => Array.IndexOf(t.Columns, column.Source) >= 0);
+    TableDef table = null;
+    foreach (var slot in scope.Columns)
+    {
+      if (slot.Index == column.Index && ReferenceEquals(slot.Source, column.Source))
+      {
+        table = slot.Owner;
+        break;
+      }
+    }
     if (table == null || table.Key.Length == 0)
       return false;
     // A FROM item's columns sit in order from its first: the same start tells a self-join's two items apart.
@@ -2605,15 +2622,75 @@ internal sealed class Binder
   {
     if (e is BoundConstant { IsLiteral: true } c && c.Type == SqlType.Text)
     {
-      var text = c.Value.TextValue.Trim();
-      if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var l))
-        return BoundExprs.Constant(SqlValue.Integer(l));
-      if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
-        return BoundExprs.Constant(SqlValue.Real(d));
+      if (TryNumber(c, out var number))
+        return number;
       if (other.Type.IsNumeric())
         throw ZoneTreeSqlException.Error($"cannot convert '{c.Value.TextValue}' to a number");
     }
     return e;
+  }
+
+  /// <summary>A text literal that reads as a number, as that number. Parses the UTF-8 in place.</summary>
+  static bool TryNumber(BoundConstant c, out BoundExpr number)
+  {
+    var text = c.Value.Bytes.Span;
+    if (long.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite,
+        CultureInfo.InvariantCulture, out var l))
+      number = BoundExprs.Constant(SqlValue.Integer(l));
+    else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+      number = BoundExprs.Constant(SqlValue.Real(d));
+    else
+      number = null;
+    return number != null;
+  }
+
+  /// <summary>CASE's function forms: the index of their first result argument, or -1 for any other function.</summary>
+  static int ConditionalResults(string name) =>
+      name.Length switch
+      {
+        3 when name.Equals("iif", StringComparison.OrdinalIgnoreCase) => 1,
+        6 when name.Equals("ifnull", StringComparison.OrdinalIgnoreCase) => 0,
+        8 when name.Equals("coalesce", StringComparison.OrdinalIgnoreCase) => 0,
+        _ => -1,
+      };
+
+  /// <summary>
+  /// Conditional results (CASE, COALESCE, IFNULL, IIF) that mix numbers with text literals reading as numbers take
+  /// the number type, as in PostgreSQL, SQL Server and strict SQLite: CASE ... THEN n ELSE '7' END is an integer.
+  /// Any other text among the results, a label or a text column, keeps them text.
+  /// </summary>
+  static bool NumericTextLiterals(List<BoundExpr> results, int start)
+  {
+    // Types only: results of one kind, all-text CASE labels most of all, parse nothing.
+    var numeric = false;
+    var literals = false;
+    for (var i = start; i < results.Count; ++i)
+    {
+      var result = results[i];
+      if (result.Type.IsNumeric())
+        numeric = true;
+      else if (result.Type == SqlType.Text)
+      {
+        if (result is not BoundConstant { IsLiteral: true })
+          return false;
+        literals = true;
+      }
+    }
+    if (!numeric || !literals)
+      return false;
+    // Each literal is parsed once. One that reads as no number keeps the results text, so none changes.
+    var numbers = new BoundExpr[results.Count];
+    for (var i = start; i < results.Count; ++i)
+    {
+      if (results[i] is BoundConstant { IsLiteral: true, Type: SqlType.Text } literal && !TryNumber(literal, out numbers[i]))
+        return false;
+    }
+    for (var i = start; i < results.Count; ++i)
+    {
+      if (numbers[i] != null)
+        results[i] = numbers[i];
+    }
+    return true;
   }
 
   BoundExpr BindBetween(BetweenExpr b, Scope scope, ExprMode mode)
@@ -3011,6 +3088,13 @@ internal sealed class Binder
     }
     var otherwise = c.Else == null ? null : Settle(BindExpr(c.Else, scope, mode));
     var results = otherwise == null ? thens : [.. thens, otherwise];
+    // Without an ELSE the results are the THEN list itself; with one, a converted literal is copied back.
+    if (NumericTextLiterals(results, 0) && otherwise != null)
+    {
+      for (var i = 0; i < thens.Count; ++i)
+        thens[i] = results[i];
+      otherwise = results[^1];
+    }
     var type = Functions.CommonType(TogetherTypes(results), allowText: true);
     Collation[] whenCollations = null;
     if (operand != null)
@@ -3206,6 +3290,8 @@ internal sealed class Binder
     try
     {
       arguments = BindArguments(f.Arguments, scope, mode);
+      if (resolved == null && ConditionalResults(f.Name) is >= 0 and var first)
+        NumericTextLiterals(arguments, first);
       if (resolved == null && f.Name.Equals("unixepoch", StringComparison.OrdinalIgnoreCase) &&
           CanReturnFractionalSeconds(arguments))
         resolved = DateTimeFunctions.FractionalUnixEpoch(TogetherTypes(arguments));

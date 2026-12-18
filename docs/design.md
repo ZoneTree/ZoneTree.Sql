@@ -784,6 +784,9 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
 - **Arithmetic on text,** as in SQL Server, follows the types: `+` on two TEXT values concatenates, as `||` does,
   and `-`, `*`, `/` and `%` on them are errors. A text literal beside a number converts to it (`'1' + 1` is 2). A
   text column beside a number needs a `CAST`, so no row is parsed implicitly.
+- **Conditional results:** `CASE`, `COALESCE`, `IFNULL` and `IIF` results that mix numbers with text literals reading
+  as numbers take the number type, as in PostgreSQL, SQL Server and strict SQLite (`CASE ... THEN n ELSE '7' END` is
+  an integer). Any other text among the results, a label or a text column, makes them text.
 - **Aggregate queries:** a column must be grouped or aggregated. The exceptions name the row a value comes from:
   with a single `min()` or `max()`, the other columns come from the row it picks, as in SQLite; and a `GROUP BY`
   that holds a table's primary key allows that table's other columns, as in PostgreSQL.

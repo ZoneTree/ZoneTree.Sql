@@ -230,9 +230,20 @@ internal sealed class TableWriter
           uniqueIndexes |= 1u << i;
     preparedNumbers = table.Columns.Where(static c => c.Generated == null &&
         (DecimalScale.Of(c) >= 0 || c.IsPrimaryKey && c.Type is SqlType.Real or SqlType.Decimal)).ToArray();
-    limitedColumns = [.. table.Columns.Where(static c => c.Generated == null)
-        .Select(static c => (Column: c, Max: DeclaredLength.Of(c))).Where(static x => x.Max >= 0)];
+    limitedColumns = LimitedColumns(table);
     threshold = database.Options.OutOfRowThreshold;
+  }
+
+  /// <summary>The columns that declare a maximum length: the shared empty array for most tables.</summary>
+  static (ColumnDef Column, int Max)[] LimitedColumns(TableDef table)
+  {
+    List<(ColumnDef, int)> limited = null;
+    foreach (var c in table.Columns)
+    {
+      if (c.Generated == null && DeclaredLength.Of(c) is >= 0 and var max)
+        (limited ??= []).Add((c, max));
+    }
+    return limited == null ? [] : [.. limited];
   }
 
   /// <summary>Use the stored representation before evaluating constraints, generated values and indexes.</summary>
