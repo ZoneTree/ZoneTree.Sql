@@ -28,7 +28,7 @@ public sealed class MergeCancelTests
       using (var s = db.OpenSession())
       {
         Load(s);
-        db.CancelMerges();
+        db.Maintenance.TryCancelBackgroundThreads();
       }
       using (var db = Open(root))
       using (var s = db.OpenSession())
@@ -54,10 +54,10 @@ public sealed class MergeCancelTests
       using var db = Open(root);
       using var s = db.OpenSession();
       Load(s);
-      db.CancelMerges();
+      db.Maintenance.TryCancelBackgroundThreads();
       // A checkpoint starts new merges and waits for them: the stop does not stick.
       db.Checkpoint();
-      Assert.That(db.IsMerging, Is.False);
+      Assert.That(db.Maintenance.IsMerging, Is.False);
       var maintenance = db.Store.Tree.Maintenance.ZoneTree.Maintenance;
       Assert.That(maintenance.DiskSegment.Length + maintenance.BottomSegments.Sum(x => x.Length), Is.GreaterThanOrEqualTo(400_000));
       Assert.That(maintenance.ReadOnlySegments, Is.Empty);

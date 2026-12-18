@@ -111,6 +111,14 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
       throw ZoneTreeSqlException.ReadOnlyDatabase();
   }
 
+  internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(disposed != 0, this);
+
+  /// <summary>
+  /// The background work of the database's LSM trees: moving memory segments to disk, merging segments, and
+  /// waiting for or stopping merges, as ZoneTree's maintainer runs them.
+  /// </summary>
+  public ZoneTreeSqlMaintenance Maintenance { get; }
+
   /// <summary>Serializes DDL transactions.</summary>
   internal SemaphoreSlim DdlGate { get; } = new(1, 1);
 
@@ -163,6 +171,7 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   {
     Options = options;
     IsReadOnly = options.ReadOnly;
+    Maintenance = new ZoneTreeSqlMaintenance(this);
     Store = Store.Open(options);
     TempDirectory = ResolveTempDirectory(options, Store.SingleFile, out var ownsTemp);
     try
@@ -539,22 +548,9 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
   }
 
   /// <summary>
-  /// True while the database merges segments in the background. <see cref="Dispose"/> waits for a running merge
-  /// to finish, which on a large database can take a while; <see cref="CancelMerges"/> stops it instead.
+  /// Closes the database. A merge that is running finishes first, unless
+  /// <see cref="ZoneTreeSqlMaintenance.TryCancelBackgroundThreads"/> stopped it.
   /// </summary>
-  public bool IsMerging => Store.IsMerging;
-
-  /// <summary>
-  /// Asks the running background merges to stop at their next check. A stopped merge discards its partial output
-  /// and changes no data: the segments it read stay as they were, in memory, across a close and an open too, until
-  /// the next merge takes them: a checkpoint (<see cref="Checkpoint"/>,
-  /// <c>PRAGMA wal_checkpoint</c>, or the periodic one of <see cref="ZoneTreeSqlOptions.CheckpointInterval"/>), or
-  /// the merge that starts when writes fill the memory segment (<see cref="ZoneTreeSqlOptions.MutableSegmentMaxItemCount"/>).
-  /// Call it before <see cref="Dispose"/> to close without waiting for a merge.
-  /// </summary>
-  public void CancelMerges() => Store.CancelMerges();
-
-  /// <summary>Closes the database. A merge that is running finishes first, unless <see cref="CancelMerges"/> stopped it.</summary>
   public void Dispose()
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)

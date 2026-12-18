@@ -236,6 +236,9 @@ public sealed class ZoneTreeSqlOptions
   /// <summary>Tests: ZoneTree's disk segment limit, past which segments join the bottom layer; 0 keeps its default.</summary>
   internal int DiskSegmentMaxItemCount { get; set; }
 
+  /// <summary>Tests: lets the data tree take ZoneTree option values below its safe minimums, as small segments.</summary>
+  internal bool AllowUnsafeOptionValues { get; set; }
+
   /// <summary>A copy of these options, for a database made from this one (a backup's copy).</summary>
   internal ZoneTreeSqlOptions Clone() => (ZoneTreeSqlOptions)MemberwiseClone();
 }

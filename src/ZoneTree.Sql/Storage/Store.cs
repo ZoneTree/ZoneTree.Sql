@@ -91,7 +91,7 @@ internal sealed class Store : IDisposable
   public void Compact()
   {
     Checkpoint();
-    treeMaintainer.MergeAllBottomSegments();
+    MergeAllBottomSegments();
   }
 
   public static Store Open(ZoneTreeSqlOptions options)
@@ -226,6 +226,7 @@ internal sealed class Store : IDisposable
         });
     if (options.DiskSegmentMaxItemCount > 0)
       factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
+    factory.Options.AllowUnsafeOptionValues = options.AllowUnsafeOptionValues;
     if (options.Logger != null)
       factory.SetLogger(options.Logger);
     return factory;
@@ -275,6 +276,30 @@ internal sealed class Store : IDisposable
     treeMaintainer.TryCancelBackgroundThreads();
     systemMaintainer.TryCancelBackgroundThreads();
   }
+
+  /// <summary>Starts both trees' merges of their read-only segments, and returns without waiting for them.</summary>
+  public void StartMerge()
+  {
+    treeMaintainer.StartMerge();
+    systemMaintainer.StartMerge();
+  }
+
+  /// <summary>Starts merging the data tree's bottom segments from one index to another, newest first.</summary>
+  public void StartBottomSegmentsMerge(int fromIndex, int toIndex) => treeMaintainer.StartBottomSegmentsMerge(fromIndex, toIndex);
+
+  /// <summary>Merges the data tree's bottom segments into one, and waits for it.</summary>
+  public void MergeAllBottomSegments() => treeMaintainer.MergeAllBottomSegments();
+
+  /// <summary>Waits until neither tree merges, the merges that the running ones start included.</summary>
+  public void WaitForMerges()
+  {
+    treeMaintainer.WaitForBackgroundThreads();
+    systemMaintainer.WaitForBackgroundThreads();
+  }
+
+  /// <summary>Completes when neither tree merges, as <see cref="WaitForMerges"/> waits.</summary>
+  public Task WaitForMergesAsync() =>
+      Task.WhenAll(treeMaintainer.WaitForBackgroundThreadsAsync(), systemMaintainer.WaitForBackgroundThreadsAsync());
 
   /// <summary>
   /// Moves both trees' memory segments to disk every <paramref name="interval"/>, in the background

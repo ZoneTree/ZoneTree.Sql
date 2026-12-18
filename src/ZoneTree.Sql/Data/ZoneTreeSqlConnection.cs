@@ -140,6 +140,12 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   public ZoneTreeSqlSession NativeSession => Session ?? throw new InvalidOperationException("The connection is not open.");
 
   /// <summary>
+  /// The background work of the connection's database: <see cref="ZoneTreeSqlDatabase.Maintenance"/>. Connections
+  /// to one database share it.
+  /// </summary>
+  public ZoneTreeSqlMaintenance Maintenance => NativeSession.Database.Maintenance;
+
+  /// <summary>
   /// Opens a session on the database the connection string names. Connections in the process
   /// share one open database per path; it closes with the last of them unless Pooling keeps it
   /// open. ":memory:" opens a new in-memory database for this connection alone.
