@@ -7,7 +7,8 @@
 //   spread of the runs. Writes change the table, so they run a fixed number of operations once.
 // A run that breaks a rule prints CHECK FAILED and exits with 1.
 //
-// dotnet run --project benchmarks/ZoneTree.Sql.Apis -c Release -- [rows] [writes] [native,ado,dapper,mapper]
+// DOTNET_TieredCompilation=0 dotnet run --project benchmarks/ZoneTree.Sql.Apis -c Release -- 1000000 100000
+// DOTNET_TieredCompilation=0 dotnet run --project benchmarks/ZoneTree.Sql.Apis -c Release -- [rows] [writes] [native,ado,dapper,mapper]
 //     [--threads 16] [--seconds 1] [--warmup 0.5] [--repeats 3]
 //
 // The databases go under ZTSQL_BENCH_DATA when it is set, else next to the binary.

@@ -1,8 +1,9 @@
   // Validate the entire script before starting. Never run a trailing write or
-  // silently drop an empty result. Save only the most recent script layout.
+  // silently drop an empty result. Keep the layout of every script, as for inputs.
   sealed class Script
   {
-    static Script? last;
+    static Script? first;
+    static readonly Layouts<Script> layouts = new();
     readonly string sql;
     readonly int count;
     readonly int width;
@@ -52,11 +53,11 @@
 
     internal static Script For(string sql, int results, int arguments)
     {
-      var layout = Volatile.Read(ref last);
-      if (layout == null || layout.sql != sql)
+      var layout = Volatile.Read(ref first);
+      if (layout == null || !ReferenceEquals(layout.sql, sql))
       {
-        layout = new Script(sql);
-        Volatile.Write(ref last, layout);
+        layout = layouts.Get(sql, static text => new Script(text));
+        Interlocked.CompareExchange(ref first, layout, null);
       }
       if (layout.count != results || layout.width != arguments)
         throw new ArgumentException($"The script has {layout.count} queries and {layout.width} parameter slots. Received {results} result types and {arguments} values.");

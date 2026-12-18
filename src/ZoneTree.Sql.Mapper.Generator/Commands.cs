@@ -1,8 +1,10 @@
-  // Each closed input type keeps the most recent parameter layout. A batch or a
-  // concurrent call retains its own immutable reference. No bound values are cached.
+  // Each closed input type keeps a parameter layout for every SQL text it binds. The
+  // first text skips the hash. A batch or a concurrent call retains its own immutable
+  // reference. No bound values are cached.
   abstract class Inputs<T>
   {
-    static Inputs<T>? last;
+    static Inputs<T>? first;
+    static readonly Layouts<Inputs<T>> layouts = new();
     readonly string sql;
     readonly int[] fields;
     readonly bool write;
@@ -42,11 +44,12 @@
 
     internal static Inputs<T> For(string sql, bool many = false)
     {
-      var layout = Volatile.Read(ref last);
-      if (layout == null || layout.sql != sql)
+      var layout = Volatile.Read(ref first);
+      if (layout == null || !ReferenceEquals(layout.sql, sql))
       {
-        layout = CreateInputs<T>(sql);
-        Volatile.Write(ref last, layout);
+        layout = layouts.Get(sql, static text => CreateInputs<T>(text));
+        // Set once: threads that alternate texts would contend on a field rewritten per call.
+        Interlocked.CompareExchange(ref first, layout, null);
       }
       if (many && !layout.write)
         throw new ArgumentException("ExecuteMany requires one INSERT, UPDATE or DELETE without RETURNING.");

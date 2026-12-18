@@ -249,7 +249,10 @@ static class RowReader
         ? scalar || field.Type.NullableAnnotation != NullableAnnotation.NotAnnotated
         : !SymbolEqualityComparer.Default.Equals(field.Type, Underlying(field.Type));
       var missing = optional ? "null!" : $"throw UnexpectedNull(statement, {index})";
-      var value = $"statement.IsNull({index}) ? {missing} : {read}";
+      // GetString and GetBlob already return null for NULL: one call per value.
+      var value = converter == null && sql is "Text" or "Blob" && field.Type.IsReferenceType
+        ? optional ? read : $"({read} ?? {missing})"
+        : $"statement.IsNull({index}) ? {missing} : {read}";
       if (field.BaseType != null)
         (baseSetters ??= new()).Add($"      (({field.BaseType})result).@{field.Property} = {value};");
       else if (field.Property != null) setters.Add($"@{field.Property} = {value}");

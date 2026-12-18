@@ -3,6 +3,7 @@
 namespace ZoneTree.Sql.Mapper;
 
 using global::System;
+using global::System.Collections.Concurrent;
 using global::System.Collections.Generic;
 using global::System.Runtime.CompilerServices;
 using global::System.Threading;
@@ -44,6 +45,37 @@ internal static class EmbeddedQueries
     internal static readonly Rows<T> Instance = Create<T>();
   }
 
+  // The layout of every SQL text that calls bind, shared by all threads, so a text is parsed
+  // once however many other texts bind the same types in between. Texts built at run time
+  // have no end, so the cache starts over once it has taken many.
+  sealed class Layouts<TLayout> where TLayout : class
+  {
+    const int Limit = 1024;
+    readonly ConcurrentDictionary<string, TLayout> entries = new();
+    int added;
+
+    internal TLayout Get(string sql, Func<string, TLayout> create)
+    {
+      if (entries.TryGetValue(sql, out var layout)) return layout;
+      layout = create(sql);
+      if (Interlocked.Increment(ref added) > Limit)
+      {
+        entries.Clear();
+        Volatile.Write(ref added, 1);
+      }
+      return entries.GetOrAdd(sql, layout);
+    }
+  }
+
+  // The rows the statement already holds, the current one included. A list with room
+  // for them at once spares a short result the copies of a growing list.
+  static int Buffered(Statement statement) =>
+#if MAPPER_SERVER
+    0;
+#else
+    statement.ChunkRows;
+#endif
+
   interface IReader<T>
   {
     void Bind(Statement statement);
@@ -83,10 +115,11 @@ internal static class EmbeddedQueries
         // The client encodes collection bindings on the first step. The destination
         // may itself supply an input, directly or through a read-only view.
         bool hasRow = statement.Step();
-        destination?.Clear();
         var result = destination ?? new List<T>();
+        result.Clear();
         if (hasRow)
         {
+          result.EnsureCapacity(Buffered(statement));
           TReader reader = default;
           reader.Bind(statement);
           do result.Add(reader.Read(statement));
@@ -124,10 +157,11 @@ internal static class EmbeddedQueries
         var statement = command.Statement;
         ValidateStatement(statement);
         bool hasRow = await statement.StepAsync(token).ConfigureAwait(false);
-        destination?.Clear();
         var result = destination ?? new List<T>();
+        result.Clear();
         if (hasRow)
         {
+          result.EnsureCapacity(Buffered(statement));
           TReader reader = default;
           reader.Bind(statement);
           do
