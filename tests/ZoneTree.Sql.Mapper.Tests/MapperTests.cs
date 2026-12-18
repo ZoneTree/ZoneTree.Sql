@@ -62,6 +62,10 @@ public class MapperTests
   [Test]
   public void PreparedTupleAndStructBindingDoNotBoxValues()
   {
+    // The generated code is compiled with this assembly.
+    var debuggable = Attribute.GetCustomAttribute(typeof(MapperTests).Assembly, typeof(System.Diagnostics.DebuggableAttribute));
+    if ((debuggable as System.Diagnostics.DebuggableAttribute)?.IsJITOptimizerDisabled == true)
+      Assert.Ignore("Debug builds keep the boxing that the optimizing JIT removes.");
     using var database = ZoneTreeSqlDatabase.OpenInMemory();
     using var session = database.OpenSession();
     session.Execute("CREATE TABLE scores(id INTEGER PRIMARY KEY, points INTEGER)");
@@ -299,6 +303,21 @@ public class MapperTests
     Assert.Throws<InvalidOperationException>(() => session.Query<Customer>(
         "SELECT 1 AS id, 2 AS ID, 1 AS balance, 'x' AS name"));
     Assert.That(session.QuerySingle<int>("SELECT 3"), Is.EqualTo(3));
+  }
+
+  // A Mapper query on a prepared statement starts a new execution, wherever native stepping left it.
+  [Test]
+  public void QueryOnAPreparedStatementStartsOverAfterNativeStepping()
+  {
+    using var database = ZoneTreeSqlDatabase.OpenInMemory();
+    using var session = database.OpenSession();
+    using var statement = session.Prepare("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3");
+    while (statement.Step())
+    {
+    }
+    Assert.That(statement.Query<int>(), Is.EqualTo(new[] { 1, 2, 3 }));
+    statement.Step();
+    Assert.That(statement.QueryFirst<int>(), Is.EqualTo(1));
   }
 
   [Test]

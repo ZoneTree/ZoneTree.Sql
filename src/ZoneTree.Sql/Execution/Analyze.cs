@@ -116,7 +116,7 @@ internal static class Analyzer
     };
     var row = new SqlValue[width + 1];
     using var it = transaction.CreateIterator(false, 64, true);
-    it.Seek(in lower);
+    it.Seek(in lower, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;

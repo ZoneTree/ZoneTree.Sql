@@ -181,7 +181,8 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     }
     else
     {
-      var path = Path.GetFullPath(source);
+      // One database per path, however it is spelled: a trailing separator names the same directory.
+      var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
       options.SingleFile = builder.SingleFile || File.Exists(path);
       if (builder.Mode == ZoneTreeSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");

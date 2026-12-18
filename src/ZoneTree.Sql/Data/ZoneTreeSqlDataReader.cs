@@ -318,6 +318,11 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
 
   ZoneTreeSqlStatement Current => current ?? throw new InvalidOperationException("No result set is open.");
 
+  // A value needs a current row: a result set has none before its first Read, as in ADO.NET.
+  ZoneTreeSqlStatement Row => firstRowPending
+      ? throw new InvalidOperationException("No row is available. Call Read first.")
+      : Current;
+
   /// <inheritdoc/>
   public override string GetName(int ordinal) => Current.GetName(ordinal);
 
@@ -368,10 +373,10 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   };
 
   /// <inheritdoc/>
-  public override bool IsDBNull(int ordinal) => Current.IsNull(ordinal);
+  public override bool IsDBNull(int ordinal) => Row.IsNull(ordinal);
 
   /// <summary>A column's value as the type <see cref="GetFieldType"/> gives, or <see cref="DBNull"/>.</summary>
-  public override object GetValue(int ordinal) => Current.GetValue(ordinal).ToObject();
+  public override object GetValue(int ordinal) => Row.GetValue(ordinal).ToObject();
 
   /// <inheritdoc/>
   public override int GetValues(object[] values)
@@ -383,45 +388,45 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   }
 
   /// <summary>True when a column's value is not 0, as <see cref="ZoneTreeSqlStatement.GetBoolean"/> reads it.</summary>
-  public override bool GetBoolean(int ordinal) => Current.GetBoolean(ordinal);
+  public override bool GetBoolean(int ordinal) => Row.GetBoolean(ordinal);
 
   /// <summary>
   /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as a byte; a value out of range
   /// throws <see cref="OverflowException"/>.
   /// </summary>
-  public override byte GetByte(int ordinal) => checked((byte)Current.GetInt64(ordinal));
+  public override byte GetByte(int ordinal) => checked((byte)Row.GetInt64(ordinal));
 
   /// <summary>
   /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as a short; a value out of range
   /// throws <see cref="OverflowException"/>.
   /// </summary>
-  public override short GetInt16(int ordinal) => checked((short)Current.GetInt64(ordinal));
+  public override short GetInt16(int ordinal) => checked((short)Row.GetInt64(ordinal));
 
   /// <summary>
   /// A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it, as an int; a value out of range
   /// throws <see cref="OverflowException"/>.
   /// </summary>
-  public override int GetInt32(int ordinal) => checked((int)Current.GetInt64(ordinal));
+  public override int GetInt32(int ordinal) => checked((int)Row.GetInt64(ordinal));
 
   /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetInt64"/> reads it.</summary>
-  public override long GetInt64(int ordinal) => Current.GetInt64(ordinal);
+  public override long GetInt64(int ordinal) => Row.GetInt64(ordinal);
 
   /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDouble"/> reads it, narrowed to a float.</summary>
-  public override float GetFloat(int ordinal) => (float)Current.GetDouble(ordinal);
+  public override float GetFloat(int ordinal) => (float)Row.GetDouble(ordinal);
 
   /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDouble"/> reads it.</summary>
-  public override double GetDouble(int ordinal) => Current.GetDouble(ordinal);
+  public override double GetDouble(int ordinal) => Row.GetDouble(ordinal);
 
   /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetDecimal"/> reads it.</summary>
-  public override decimal GetDecimal(int ordinal) => Current.GetDecimal(ordinal);
+  public override decimal GetDecimal(int ordinal) => Row.GetDecimal(ordinal);
 
   /// <summary>A column's value as <see cref="ZoneTreeSqlStatement.GetString"/> reads it: any type reads as text.</summary>
-  public override string GetString(int ordinal) => Current.GetString(ordinal);
+  public override string GetString(int ordinal) => Row.GetString(ordinal);
 
   /// <summary>The first character of a column's text; '\0' for empty text or NULL.</summary>
   public override char GetChar(int ordinal)
   {
-    var s = Current.GetString(ordinal);
+    var s = Row.GetString(ordinal);
     return string.IsNullOrEmpty(s) ? '\0' : s[0];
   }
 
@@ -431,7 +436,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// </summary>
   public override Guid GetGuid(int ordinal)
   {
-    var v = Current.GetValue(ordinal);
+    var v = Row.GetValue(ordinal);
     return v.Type switch
     {
       SqlType.Uuid => v.Guid,
@@ -448,7 +453,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// </summary>
   public override DateTime GetDateTime(int ordinal)
   {
-    var v = Current.GetValue(ordinal);
+    var v = Row.GetValue(ordinal);
     return v.Type switch
     {
       SqlType.Timestamp => v.TimestampValue,
@@ -499,7 +504,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// <summary>The current row's value at a column when it is out of row and unread, for part reads; else null.</summary>
   Storage.OutOfRowValue Part(int ordinal)
   {
-    var s = Current;
+    var s = Row;
     if (parts == null || partsRow != s.RowNumber)
     {
       parts = [];
@@ -537,7 +542,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
       value.Read(dataOffset, buffer.AsSpan(bufferOffset, count));
       return count;
     }
-    var span = Current.GetUtf8(ordinal);
+    var span = Row.GetUtf8(ordinal);
     if (buffer == null)
       return span.Length;
     var n = (int)Math.Max(0, Math.Min(length, span.Length - dataOffset));
@@ -552,14 +557,14 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// </summary>
   public override long GetChars(int ordinal, long dataOffset, char[] buffer, int bufferOffset, int length)
   {
-    if (Current.GetColumnType(ordinal) == SqlType.Text && Part(ordinal) is { } value)
+    if (Row.GetColumnType(ordinal) == SqlType.Text && Part(ordinal) is { } value)
     {
       var text = Text(ordinal, value);
       if (buffer == null)
         return text.CharCount();
       return text.Read(dataOffset, buffer.AsSpan(bufferOffset, length));
     }
-    var s = Current.GetString(ordinal) ?? "";
+    var s = Row.GetString(ordinal) ?? "";
     if (buffer == null)
       return s.Length;
     var n = (int)Math.Max(0, Math.Min(length, s.Length - dataOffset));
@@ -574,28 +579,28 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// </summary>
   public override Stream GetStream(int ordinal)
   {
-    if (Current.TryGetOutOfRow(ordinal, out var value))
+    if (Row.TryGetOutOfRow(ordinal, out var value))
     {
       // Its own value: a stream reads apart from GetBytes and from other streams.
       var stream = new OutOfRowStream(value);
       (streams ??= []).Add(stream);
       return stream;
     }
-    var v = Current.GetValue(ordinal);
+    var v = Row.GetValue(ordinal);
     if (v.Type is SqlType.Text or SqlType.Blob && !v.IsNull)
     {
       // The bytes are immutable: the stream reads them in place.
       var b = v.Bytes;
       return new MemoryStream(b.Array, b.Offset, b.Length, writable: false);
     }
-    return new MemoryStream(Current.GetBlob(ordinal) ?? [], writable: false);
+    return new MemoryStream(Row.GetBlob(ordinal) ?? [], writable: false);
   }
 
   /// <summary>A reader over a column's text; a value stored out of row is decoded as it is read.</summary>
   public override TextReader GetTextReader(int ordinal) =>
-      Current.TryGetOutOfRow(ordinal, out _)
+      Row.TryGetOutOfRow(ordinal, out _)
           ? new StreamReader(GetStream(ordinal), Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
-          : new StringReader(Current.GetString(ordinal) ?? "");
+          : new StringReader(Row.GetString(ordinal) ?? "");
 
   /// <summary>
   /// A column's value as <typeparamref name="T"/>. <see cref="ReadOnlyMemory{T}"/> of bytes reads TEXT (UTF-8)
@@ -605,7 +610,7 @@ public sealed class ZoneTreeSqlDataReader : DbDataReader
   /// </summary>
   public override T GetFieldValue<T>(int ordinal)
   {
-    var s = Current;
+    var s = Row;
     if (typeof(T) == typeof(long))
       return (T)(object)s.GetInt64(ordinal);
     if (typeof(T) == typeof(int))

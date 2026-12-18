@@ -779,6 +779,9 @@ internal sealed class Transaction : IDisposable
     }
   }
 
+  /// <summary>Called once a rollback ended the transaction: its session ends the queries that read in it.</summary>
+  internal Action<Transaction> RolledBack;
+
   public void Rollback()
   {
     if (IsEnded)
@@ -804,6 +807,7 @@ internal sealed class Transaction : IDisposable
     }
     else
       EndReader();
+    RolledBack?.Invoke(this);
   }
 
   public void Dispose() => Rollback();

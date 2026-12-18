@@ -870,9 +870,13 @@ public sealed class ZoneTreeSqlStatement : IDisposable
 
   static long FunctionsVersion(CatalogSnapshot catalog) => catalog.Functions?.Version ?? 0;
 
+  /// <summary>The catalog a plan that lists the schema listed; null when it lists none.</summary>
+  CatalogSnapshot boundSchemaCatalog;
+
   bool BindingMatches(CatalogSnapshot catalog, long functions) =>
       ReferenceEquals(boundCatalog, catalog) && boundFunctions == functions
-      && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch();
+      && (boundCaseSensitiveLike is not { } like || like == session.CaseSensitiveLike) && HintsMatch()
+      && (boundSchemaCatalog == null || ReferenceEquals(boundSchemaCatalog, session.SchemaCatalog));
 
   void EnsurePlan()
   {
@@ -893,6 +897,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
       dml = cached.Dml;
       boundFunctions = cached.Functions;
       boundCaseSensitiveLike = cached.CaseSensitiveLike;
+      boundSchemaCatalog = null;
       boundCatalog = catalog;
       columns = null;
       root = (plan as QueryPlan)?.Root;
@@ -907,7 +912,11 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     if (boundFunctions != functions)
       dml = null;
     boundFunctions = functions;
-    var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike);
+    var schemaCatalog = session.SchemaCatalog;
+    var binder = new Binder(catalog, Sql, hints, session.CaseSensitiveLike)
+    {
+      SchemaCatalog = ReferenceEquals(schemaCatalog, catalog) ? null : schemaCatalog,
+    };
     try
     {
       bound = binder.Bind(Syntax);
@@ -920,6 +929,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     boundHints = hints;
     hinted = binder.HintedParameters;
     boundCaseSensitiveLike = binder.ReadsCaseSensitiveLike ? session.CaseSensitiveLike : null;
+    boundSchemaCatalog = binder.ReadsSchema ? schemaCatalog : null;
     // A query's rows go to the API, which reads an out-of-row value only when asked for it.
     var planner = new Planner(session.Database, catalog) { ResultReferences = kind == ZoneTreeSqlStatementKind.Query };
     plan = null;
@@ -1109,6 +1119,12 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     }
     if (done)
       return false;
+    if (rolledBack)
+    {
+      // The current row stays readable; no row after it is.
+      Finish(failed: true);
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Misuse, "the transaction the statement reads in was rolled back");
+    }
     try
     {
       while (true)
@@ -1842,6 +1858,23 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   /// <summary>Whether the execution keeps a transaction as its own.</summary>
   internal bool Keeps(Transaction tx) => ReferenceEquals(ownTransaction, tx);
 
+  bool rolledBack;
+
+  /// <summary>
+  /// Ends an execution that reads in a transaction a rollback ended: its next step fails, as even the rows it
+  /// holds were read in the transaction.
+  /// </summary>
+  internal void EndAfterRollback(Transaction tx)
+  {
+    if (!ReferenceEquals(context?.Transaction, tx))
+      return;
+    rolledBack = true;
+    // A view of the held rows up to the current one: it stays readable, and Step's in-chunk path ends
+    // there, so the next step reaches StepCore, which fails it, at no cost to stepping otherwise.
+    if (chunk != null)
+      chunk = new DataChunk(chunk.Columns, Math.Min(chunk.Count, row + 1));
+  }
+
   void Finish(bool failed)
   {
     ++RowNumber;
@@ -1890,6 +1923,7 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     EndMemory();
     started = false;
     done = false;
+    rolledBack = false;
     chunk = null;
     row = -1;
     if (kind is ZoneTreeSqlStatementKind.Pragma or ZoneTreeSqlStatementKind.Explain)
@@ -1909,7 +1943,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
     disposed = true;
     ++LeaseGeneration;
     Reset();
-    if (plan != null && !IsBroken && !analyzing && !Syntax.SkipSessionCache)
+    // A plan that listed the schema holds the catalog it listed: never another statement's.
+    if (plan != null && !IsBroken && !analyzing && !Syntax.SkipSessionCache && boundSchemaCatalog == null)
       session.DonatePlan(new PlanState { Syntax = Syntax, Catalog = boundCatalog, Hints = boundHints, Hinted = hinted, Bound = bound, Plan = plan, Dml = dml, Functions = boundFunctions, CaseSensitiveLike = boundCaseSensitiveLike });
     root = null;
     plan = null;

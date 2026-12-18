@@ -272,6 +272,10 @@ internal static class EmbeddedQueries
       if (!started)
       {
         ValidateStatement(statement);
+#if !MAPPER_SERVER
+        // A new stream is a new execution, wherever native stepping left the statement.
+        statement.Reset();
+#endif
         started = true;
       }
 #if !MAPPER_SERVER
@@ -394,7 +398,15 @@ internal static class EmbeddedQueries
     readonly bool owns;
     readonly Session.StatementLease lease;
 
-    internal Command(Statement statement) => Statement = statement;
+    // A caller-owned statement runs again from its start with its bindings,
+    // wherever native stepping left it, as every Mapper call is a new execution.
+    internal Command(Statement statement)
+    {
+      Statement = statement;
+#if !MAPPER_SERVER
+      statement.Reset();
+#endif
+    }
 
     // Named binders, batches and scripts already validate their own layouts.
     internal Command(Session session, string sql)

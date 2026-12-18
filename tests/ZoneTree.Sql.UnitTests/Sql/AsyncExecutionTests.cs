@@ -139,6 +139,8 @@ public sealed class AsyncExecutionTests : SqlTestBase
   [Test]
   public void AllocateNoMoreThanTheSynchronousMethodsWhenNothingWaits()
   {
+    if (EngineBuild.Unoptimized)
+      Assert.Ignore("Debug builds compile async state machines as classes, which allocate on every call.");
     Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)");
     using var insert = Session.Prepare("INSERT INTO t (id, v) VALUES (?1, 'x')");
     using var select = Session.Prepare("SELECT v FROM t WHERE id = ?1");

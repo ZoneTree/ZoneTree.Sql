@@ -751,4 +751,23 @@ public sealed class BasicSqlTests : SqlTestBase
     Exec("DROP TABLE u");
     Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT * FROM u"));
   }
+
+  // GLOB matches characters, not UTF-16 units, as LIKE does: '?' and a set each take one
+  // character, also outside the Basic Multilingual Plane.
+  [Test]
+  public void GlobMatchesCharactersOutsideTheBasicPlane()
+  {
+    Assert.That(Query("SELECT '😀' GLOB '?', '😀' GLOB '??', 'x😀y' GLOB 'x?y', '😀' GLOB '[^a]', '😀' GLOB '[😀]', '😁' GLOB '[😀-😂]'"),
+        Is.EqualTo("1|0|1|1|1|1"));
+  }
+
+  // Execute returns the rows the last DML statement changed, as its documentation says,
+  // even when a query or a schema change follows it in the same text.
+  [Test]
+  public void ExecuteReturnsTheLastDmlCountWhenOtherStatementsFollow()
+  {
+    Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
+    Assert.That(Session.Execute("INSERT INTO t VALUES (1,1),(2,2),(3,3); SELECT 1"), Is.EqualTo(3));
+    Assert.That(Session.Execute("UPDATE t SET v = 0; CREATE INDEX t_v ON t(v)"), Is.EqualTo(3));
+  }
 }

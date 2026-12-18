@@ -669,10 +669,11 @@ internal sealed class DmlExecutor
     var virtuals = VirtualColumns.ForWrite(table, database.Catalog, required);
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
-    using var it = tx.CreateIterator(false, 64, false);
-    it.Seek(b.ToKey());
+    var lower = b.ToKey();
     b.AppendPrefixEnd();
     var upper = b.ToKey();
+    using var it = tx.CreateIterator(false, 64, false);
+    it.Seek(in lower, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;

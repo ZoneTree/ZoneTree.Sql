@@ -103,7 +103,7 @@ internal sealed class StoragePurger(Store store) : IDisposable
       var keys = new List<StoreKey>();
       using (var it = tx.CreateIterator(false, 0, false))
       {
-        it.Seek(in lower);
+        it.Seek(in lower, in upper, false);
         while (keys.Count < BatchSize && it.Next())
         {
           var key = it.CurrentKey;

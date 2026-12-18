@@ -1049,7 +1049,7 @@ internal sealed class DdlExecutor
     var virtuals = VirtualColumns.ForRead(index.Table, database.Catalog, needed);
     var hints = index.Unique ? database.Store.RowCache?.UniqueRowids : null;
     var count = 0;
-    it.Seek(from);
+    it.Seek(in from, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;
@@ -1359,7 +1359,7 @@ internal sealed class DdlExecutor
     var keys = new List<(StoreKey, byte[])>();
     using (var it = tx.CreateIterator(false, 64, false))
     {
-      it.Seek(lower);
+      it.Seek(in lower, in upper, false);
       while (it.Next())
       {
         var key = it.CurrentKey;
@@ -1378,10 +1378,11 @@ internal sealed class DdlExecutor
   {
     var b = new KeyBuilder();
     b.WriteInt64(table.StorageId);
-    using var it = tx.CreateIterator(false, 1, false);
-    it.Seek(b.ToKey());
+    var lower = b.ToKey();
     b.AppendPrefixEnd();
     var upper = b.ToKey();
+    using var it = tx.CreateIterator(false, 1, false);
+    it.Seek(in lower, in upper, false);
     return it.Next() && StoreKey.Compare(it.CurrentKey, upper) < 0;
   }
 

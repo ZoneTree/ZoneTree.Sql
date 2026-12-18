@@ -96,7 +96,7 @@ internal static class CatalogStore
     var upper = b.ToKey();
     var ids = new List<int>();
     using var it = tx.CreateIterator(false, 0, false);
-    it.Seek(in lower);
+    it.Seek(in lower, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;
@@ -371,7 +371,7 @@ internal static class CatalogStore
     var pendingIndexes = new List<(IndexDef Index, string Table)>();
     var lower = ObjectPrefix(out var upper);
     using var it = tx.CreateIterator(false, 0, true);
-    it.Seek(lower);
+    it.Seek(in lower, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;

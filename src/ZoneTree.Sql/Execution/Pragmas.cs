@@ -179,7 +179,9 @@ internal static class Pragmas
   {
     var name = pragma.Name.Name.ToLowerInvariant();
     var argument = Argument(pragma);
-    var sessionCatalog = session.Catalog;
+    // The schema listings see an explicit transaction's snapshot of the schema, as sqlite_schema does.
+    var sessionCatalog = name is "table_info" or "table_xinfo" or "foreign_key_list" or "index_list" or "index_info"
+        or "index_xinfo" or "table_list" ? session.SchemaCatalog : session.Catalog;
     var catalog = sessionCatalog.ForSchema(pragma.Name.Schema);
     switch (name)
     {

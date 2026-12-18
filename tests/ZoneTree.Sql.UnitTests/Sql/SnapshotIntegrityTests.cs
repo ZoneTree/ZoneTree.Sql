@@ -204,4 +204,23 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
     Assert.Throws<ZoneTreeSqlException>(() => Exec("COMMIT"));
     Assert.That(Query("PRAGMA foreign_key_check"), Is.Empty);
   }
+
+  // Schema reads in a transaction see its snapshot, as its data reads do: a dump never lists
+  // the schema of one moment beside the rows of another.
+  [Test]
+  public void SchemaReadsInATransactionSeeItsSnapshot()
+  {
+    Exec("CREATE TABLE t1(x INTEGER); CREATE TABLE t2(y INTEGER); INSERT INTO t1 VALUES(1)");
+    using var other = Database.OpenSession();
+    Exec("BEGIN READ ONLY");
+    Assert.That(Query("SELECT count(*) FROM t1"), Is.EqualTo("1"));
+    other.Execute("INSERT INTO t1 VALUES(2); DROP TABLE t2");
+    Assert.That(Query("SELECT count(*) FROM t1"), Is.EqualTo("1"));
+    Assert.That(Query("SELECT name FROM sqlite_schema ORDER BY name"), Is.EqualTo("t1\nt2"));
+    other.Execute("ALTER TABLE t1 ADD COLUMN z INTEGER");
+    Assert.That(Query("PRAGMA table_info(t1)"), Is.EqualTo("0|x|INTEGER|0|NULL|0"));
+    Exec("COMMIT");
+    Assert.That(Query("SELECT name FROM sqlite_schema ORDER BY name"), Is.EqualTo("t1"));
+    Assert.That(Query("PRAGMA table_info(t1)"), Is.EqualTo("0|x|INTEGER|0|NULL|0\n1|z|INTEGER|0|NULL|0"));
+  }
 }

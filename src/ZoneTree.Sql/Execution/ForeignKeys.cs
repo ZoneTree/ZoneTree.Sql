@@ -146,10 +146,11 @@ internal sealed class ForeignKeyEnforcer
     // ordinary user columns, so read the actual rowid from the storage key.
     var prefix = new KeyBuilder();
     prefix.WriteInt64(table.StorageId);
-    using var it = tx.CreateIterator(false, 64, false);
-    it.Seek(prefix.ToKey());
+    var lower = prefix.ToKey();
     prefix.AppendPrefixEnd();
     var upper = prefix.ToKey();
+    using var it = tx.CreateIterator(false, 64, false);
+    it.Seek(in lower, in upper, false);
     while (it.Next())
     {
       var key = it.CurrentKey;

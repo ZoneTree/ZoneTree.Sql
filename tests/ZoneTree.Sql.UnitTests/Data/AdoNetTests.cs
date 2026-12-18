@@ -20,6 +20,71 @@ public sealed class AdoNetTests
     return c;
   }
 
+  // After a rollback the reader may stop or go on, but it never returns a row that only the
+  // rolled-back work wrote, as with Microsoft.Data.Sqlite.
+  [Test]
+  public void ReaderReturnsNoRowOfARolledBackTransaction()
+  {
+    using var c = Memory();
+    c.NativeSession.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1),(2),(3)");
+    var tx = c.BeginTransaction();
+    using var insert = c.CreateCommand();
+    insert.Transaction = tx;
+    insert.CommandText = "INSERT INTO t VALUES(4)";
+    insert.ExecuteNonQuery();
+    using var cmd = c.CreateCommand();
+    cmd.Transaction = tx;
+    cmd.CommandText = "SELECT id FROM t ORDER BY id";
+    using var reader = cmd.ExecuteReader();
+    Assert.That(reader.Read(), Is.True);
+    tx.Dispose();
+    var rest = new List<long>();
+    try
+    {
+      while (reader.Read())
+        rest.Add(reader.GetInt64(0));
+    }
+    catch (ZoneTreeSqlException)
+    {
+    }
+    Assert.That(rest, Has.No.Member(4L));
+  }
+
+  // Before the first Read there is no current row, as in Microsoft.Data.Sqlite.
+  [Test]
+  public void GetValueBeforeTheFirstReadThrows()
+  {
+    using var c = Memory();
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = "SELECT 1 AS a UNION ALL SELECT 2";
+    using var reader = cmd.ExecuteReader();
+    Assert.Throws<InvalidOperationException>(() => reader.GetValue(0));
+    Assert.That(reader.Read(), Is.True);
+    Assert.That(reader.GetValue(0), Is.EqualTo(1L));
+  }
+
+  // One directory is one database, however its path is spelled.
+  [Test]
+  public void ConnectionsShareADirectorySpelledWithATrailingSeparator()
+  {
+    var path = Path.Combine(Path.GetTempPath(), "ztsql-ado-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+      using var a = new ZoneTreeSqlConnection($"Data Source={path}");
+      using var b = new ZoneTreeSqlConnection($"Data Source={path}{Path.DirectorySeparatorChar}");
+      a.Open();
+      a.NativeSession.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1)");
+      Assert.That(() => b.Open(), Throws.Nothing);
+      Assert.That(b.NativeSession.ExecuteScalar("SELECT count(*) FROM t"), Is.EqualTo(1L));
+    }
+    finally
+    {
+      ZoneTreeSqlConnection.ClearAllPools();
+      if (Directory.Exists(path))
+        Directory.Delete(path, true);
+    }
+  }
+
   [Test]
   public async Task SchemaOnlyNeverRunsTheScript([Values] bool useAsync)
   {

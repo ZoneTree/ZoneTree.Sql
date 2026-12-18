@@ -343,6 +343,15 @@ internal sealed class Binder
   /// <summary>True when the statement has a LIKE, whose case rule came from PRAGMA case_sensitive_like.</summary>
   public bool ReadsCaseSensitiveLike { get; private set; }
 
+  /// <summary>
+  /// The catalog sqlite_schema lists: an explicit transaction's own (ZoneTreeSqlSession.SchemaCatalog). Null
+  /// lists the catalog the statement binds against.
+  /// </summary>
+  public CatalogSnapshot SchemaCatalog { get; init; }
+
+  /// <summary>True when the statement lists the schema, so its plan holds the catalog it listed.</summary>
+  public bool ReadsSchema { get; private set; }
+
   readonly HashSet<int> hinted = [];
 
   /// <summary>The parameters whose type came from their first value rather than from their context.</summary>
@@ -1792,7 +1801,8 @@ internal sealed class Binder
   /// <summary>sqlite_schema: one row per table, index, view and trigger, as SQLite lists them.</summary>
   LogicalNode SchemaTable(bool temp)
   {
-    var catalog = this.catalog.ForSchema(temp ? "temp" : "main");
+    ReadsSchema = true;
+    var catalog = (SchemaCatalog ?? this.catalog).ForSchema(temp ? "temp" : "main");
     var rows = new List<List<BoundExpr>>();
     void Add(string type, string name, string table, long root, string sql) => rows.Add(
     [

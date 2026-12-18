@@ -631,6 +631,25 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
   }
 
+  /// <summary>The published catalog when the explicit transaction took its snapshot.</summary>
+  CatalogSnapshot explicitCatalog;
+
+  /// <summary>
+  /// The catalog schema reads (sqlite_schema and the schema PRAGMAs) see. In an explicit transaction it is the
+  /// one its snapshot saw, with the transaction's own changes, so a dump lists the schema of the rows it reads;
+  /// statements still bind against <see cref="Catalog"/>.
+  /// </summary>
+  internal CatalogSnapshot SchemaCatalog
+  {
+    get
+    {
+      var snapshot = explicitCatalog;
+      if (snapshot == null || pendingSnapshot != null || ReferenceEquals(snapshot, Database.Catalog))
+        return Catalog;
+      return HasTemporary ? WithTemporary(snapshot, temporary) : snapshot;
+    }
+  }
+
   internal static CatalogSnapshot WithTemporary(CatalogSnapshot shared, CatalogSnapshot temporary)
   {
     var b = shared.ToBuilder();
@@ -928,7 +947,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
       try
       {
         s.BindAll(parameters);
-        changes = s.Execute();
+        var changed = s.Execute();
+        if (IsDml(s))
+          changes = changed;
       }
       finally
       {
@@ -963,7 +984,9 @@ public sealed class ZoneTreeSqlSession : IDisposable
       try
       {
         s.BindAll(parameters);
-        changes = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        var changed = await s.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        if (IsDml(s))
+          changes = changed;
       }
       finally
       {
@@ -972,6 +995,10 @@ public sealed class ZoneTreeSqlSession : IDisposable
     }
     return changes;
   }
+
+  /// <summary>Whether a statement's changes are what Execute reports: INSERT, UPDATE and DELETE.</summary>
+  static bool IsDml(ZoneTreeSqlStatement s) =>
+      s.Kind is ZoneTreeSqlStatementKind.Insert or ZoneTreeSqlStatementKind.Update or ZoneTreeSqlStatementKind.Delete;
 
   /// <summary>Runs a query and returns the first column of the first row, or null.</summary>
   public object ExecuteScalar(string sql, params object[] parameters)
@@ -1066,7 +1093,23 @@ public sealed class ZoneTreeSqlSession : IDisposable
         throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.ReadOnly, "attempt to write a readonly transaction");
       if (!explicitReadOnly && write && Database.Options.WriteConcurrency == WriteConcurrency.Serialized)
         AcquireWriterGate();
-      explicitTx = new Transaction(Database.Store, explicitReadOnly || ReadOnly, explicitSnapshot, recordUndo: true);
+      // The snapshot and the catalog it sees are taken together: a DDL commit and the publication of its
+      // catalog happen under the schema lock's write side.
+      var lockSchema = !Database.SchemaLock.IsReadLockHeld && !Database.SchemaLock.IsWriteLockHeld;
+      if (lockSchema)
+        Database.SchemaLock.EnterReadLock();
+      try
+      {
+        explicitTx = new Transaction(Database.Store, explicitReadOnly || ReadOnly, explicitSnapshot, recordUndo: true);
+        explicitCatalog = Database.Catalog;
+      }
+      finally
+      {
+        if (lockSchema)
+          Database.SchemaLock.ExitReadLock();
+      }
+      if (!explicitTx.IsReadOnly)
+        explicitTx.RolledBack = endReads ??= EndReadsOf;
       return explicitTx;
     }
     if (write)
@@ -1584,7 +1627,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// <summary>
   /// Rolls back the explicit transaction, its TEMP DDL included, as ROLLBACK does. Fails with
   /// <see cref="ZoneTreeSqlErrorCode.Error"/> when none is open. A query of the transaction still in its rows
-  /// reads on when the transaction is read-only, and otherwise has only the rows it holds (docs/design.md §5.1).
+  /// reads on when the transaction is read-only, and otherwise fails at its next step (docs/design.md §5.1).
   /// </summary>
   public void Rollback()
   {
@@ -1626,6 +1669,7 @@ public sealed class ZoneTreeSqlSession : IDisposable
     EndForeignKeyChecks();
     explicitActive = false;
     explicitTx = null;
+    explicitCatalog = null;
     pendingCatalog = null;
     pendingSnapshot = null;
     pendingChanged = null;
@@ -2220,6 +2264,18 @@ public sealed class ZoneTreeSqlSession : IDisposable
   /// each joins it when an execution starts with rows to come and leaves when the execution ends.
   /// </summary>
   ZoneTreeSqlStatement running;
+
+  Action<Transaction> endReads;
+
+  /// <summary>
+  /// A rollback undid what the queries of a read-write transaction read in it: they read no further,
+  /// not even the rows they hold, as no committed state ever had them.
+  /// </summary>
+  void EndReadsOf(Transaction tx)
+  {
+    for (var s = running; s != null; s = s.NextRunning)
+      s.EndAfterRollback(tx);
+  }
 
   /// <summary>Tests: whether the session holds a snapshot, by a statement's execution, its cached read or its transaction.</summary>
   internal bool PinsSnapshot => running != null || cachedRead != null || explicitTx != null;

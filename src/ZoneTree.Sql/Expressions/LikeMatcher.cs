@@ -180,59 +180,128 @@ internal abstract class LikeMatcher
     }
   }
 
-  /// <summary>GLOB: * ? [set] [^set], case-sensitive.</summary>
-  sealed class GlobMatcher(string pattern) : LikeMatcher
+  /// <summary>
+  /// GLOB: * ? [set] [^set], case-sensitive, over characters as LIKE matches them: '?' and a set each take one
+  /// code point, also outside the Basic Multilingual Plane.
+  /// </summary>
+  sealed class GlobMatcher : LikeMatcher
   {
-    readonly Regex regex = new(ToRegex(pattern), RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.NonBacktracking);
+    const int Any = -1;
 
-    static string ToRegex(string glob)
+    const int Star = -2;
+
+    // Pattern items: a code point, Any for '?', Star for '*', or -3 - i for set i.
+    readonly int[] items;
+
+    // Each set: inclusive code point ranges as pairs, and whether it matches what they do not.
+    readonly (int[] Ranges, bool Negated)[] sets;
+
+    public GlobMatcher(string pattern)
     {
-      var sb = new StringBuilder("^");
-      for (var i = 0; i < glob.Length; ++i)
+      var runes = pattern.EnumerateRunes().Select(r => r.Value).ToArray();
+      var list = new List<int>();
+      var setList = new List<(int[], bool)>();
+      for (var i = 0; i < runes.Length; ++i)
       {
-        var c = glob[i];
-        switch (c)
+        var c = runes[i];
+        if (c == '*')
         {
-          case '*':
-            sb.Append(".*");
-            break;
-          case '?':
-            sb.Append('.');
-            break;
-          case '[':
-            {
-              var end = glob.IndexOf(']', i + 2 <= glob.Length ? i + 2 : i + 1);
-              if (end < 0)
-              {
-                sb.Append("\\[");
-                break;
-              }
-              var set = glob[(i + 1)..end];
-              sb.Append('[');
-              if (set.StartsWith('^'))
-              {
-                sb.Append('^');
-                set = set[1..];
-              }
-              foreach (var sc in set)
-              {
-                if (sc is '\\' or '[' or ']' or '^')
-                  sb.Append('\\');
-                sb.Append(sc);
-              }
-              sb.Append(']');
-              i = end;
-              break;
-            }
-          default:
-            sb.Append(Regex.Escape(c.ToString()));
-            break;
+          if (list.Count == 0 || list[^1] != Star)
+            list.Add(Star);
         }
+        else if (c == '?')
+          list.Add(Any);
+        else if (c == '[' && ParseSet(runes, i, out var set, out var end))
+        {
+          list.Add(-3 - setList.Count);
+          setList.Add(set);
+          i = end;
+        }
+        else
+          list.Add(c);
       }
-      return sb.Append('$').ToString();
+      items = [.. list];
+      sets = [.. setList];
     }
 
-    public override bool IsMatch(ReadOnlySpan<byte> text) => regex.IsMatch(Encoding.UTF8.GetString(text));
+    // A set runs to the first ']' after its first member, so "[]a]" and "[^]a]" hold ']'. A '-' between two
+    // members makes a range, which matches nothing when reversed; one first or last is itself. A '[' that no
+    // ']' closes is itself.
+    static bool ParseSet(int[] runes, int open, out (int[], bool) set, out int end)
+    {
+      set = default;
+      var first = open + 1;
+      var negated = first < runes.Length && runes[first] == '^';
+      if (negated)
+        ++first;
+      end = first + 1;
+      while (end < runes.Length && runes[end] != ']')
+        ++end;
+      if (end >= runes.Length)
+        return false;
+      var ranges = new List<int>();
+      for (var j = first; j < end; ++j)
+      {
+        ranges.Add(runes[j]);
+        if (j + 2 < end && runes[j + 1] == '-')
+        {
+          ranges.Add(runes[j + 2]);
+          j += 2;
+        }
+        else
+          ranges.Add(runes[j]);
+      }
+      set = ([.. ranges], negated);
+      return true;
+    }
+
+    bool Matches(int item, int c)
+    {
+      if (item >= 0)
+        return item == c;
+      if (item == Any)
+        return true;
+      var (ranges, negated) = sets[-3 - item];
+      for (var k = 0; k < ranges.Length; k += 2)
+      {
+        if (c >= ranges[k] && c <= ranges[k + 1])
+          return !negated;
+      }
+      return negated;
+    }
+
+    // As LIKE: retry only the last '*', one complete UTF-8 character further each time.
+    public override bool IsMatch(ReadOnlySpan<byte> text)
+    {
+      int p = 0, t = 0, star = -1, starText = 0;
+      while (t < text.Length)
+      {
+        if (p < items.Length && items[p] == Star)
+        {
+          star = p++;
+          starText = t;
+          continue;
+        }
+        Rune.DecodeFromUtf8(text[t..], out var rune, out var size);
+        if (p < items.Length && Matches(items[p], rune.Value))
+        {
+          ++p;
+          t += size;
+        }
+        else if (star >= 0)
+        {
+          p = star + 1;
+          Rune.DecodeFromUtf8(text[starText..], out _, out var skip);
+          starText += skip;
+          t = starText;
+        }
+        else
+          return false;
+      }
+      while (p < items.Length && items[p] == Star)
+        ++p;
+      return p == items.Length;
+    }
   }
 
   sealed class RegexMatcher(string pattern) : LikeMatcher

@@ -249,4 +249,39 @@ public sealed class TransactionalSchemaTests(string storage) : SqlTestBase(stora
     Assert.That(() => Exec("CREATE INDEX xx ON missing(x)"), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("missing"));
     Assert.That(Exec("CREATE INDEX vx ON t(x)"), Is.Zero);
   }
+
+  // A migration reads only its own table. Writes to the table stored after it, by another
+  // session or by the purge of a dropped table, must not make its COMMIT conflict.
+  [Test]
+  public void CreateIndexCommitsAfterAWriteToTheNextTable()
+  {
+    Exec("""
+        CREATE TABLE t(id INTEGER PRIMARY KEY, email TEXT);
+        CREATE TABLE u(id INTEGER PRIMARY KEY, v TEXT);
+        INSERT INTO t VALUES(1,'a@x'),(2,'b@x');
+        INSERT INTO u VALUES(1,'old');
+        """);
+    using var other = Database.OpenSession();
+    Exec("BEGIN");
+    Exec("CREATE INDEX t_email ON t(email)");
+    other.Execute("UPDATE u SET v='new' WHERE id=1");
+    Assert.That(() => Exec("COMMIT"), Throws.Nothing);
+    Assert.That(Query("SELECT name FROM sqlite_schema WHERE type='index'"), Is.EqualTo("t_email"));
+  }
+
+  [Test]
+  public void AddColumnToAnEmptyTableCommitsAfterAWriteToTheNextTable()
+  {
+    Exec("""
+        CREATE TABLE e(id INTEGER PRIMARY KEY);
+        CREATE TABLE w(id INTEGER PRIMARY KEY, v TEXT);
+        INSERT INTO w VALUES(1,'x');
+        """);
+    using var other = Database.OpenSession();
+    Exec("BEGIN");
+    Exec("ALTER TABLE e ADD COLUMN flag INTEGER NOT NULL DEFAULT 0");
+    other.Execute("UPDATE w SET v='y' WHERE id=1");
+    Assert.That(() => Exec("COMMIT"), Throws.Nothing);
+    Assert.That(Query("SELECT sql FROM sqlite_schema WHERE name='e'"), Does.Contain("flag"));
+  }
 }
