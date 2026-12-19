@@ -25,6 +25,9 @@ internal sealed class AggregateFunction
   public bool IsBareColumn { get; init; }
   public bool IsExtremum { get; init; }
 
+  /// <summary>An application's aggregate: its steps call back into the application.</summary>
+  public bool Registered { get; init; }
+
   /// <summary>States over disjoint rows merge into one: the aggregate may run in parallel.</summary>
   public bool Mergeable { get; init; } = true;
 
@@ -514,39 +517,87 @@ sealed class SumDecimalState(bool average) : AggregateState
 
   long[] counts = [];
 
+  // Values of one scale, such as a DECIMAL(5,2) column's, add as 64-bit mantissas instead of as decimals: a group's
+  // total is its sum plus its units at that scale, exact either way. Other values, and units that could overflow,
+  // go to the sum. A group that used units adds them in even at zero, so the total keeps their scale.
+  long[] units = [];
+
+  bool[] hasUnits = [];
+
+  int unitScale = -1;
+
+  const long UnitLimit = 1L << 62;
+
   public override long ResetForReuse()
   {
     Array.Clear(sums);
     Array.Clear(counts);
-    return (sizeof(decimal) + sizeof(long)) * (long)sums.Length;
+    Array.Clear(units);
+    Array.Clear(hasUnits);
+    unitScale = -1;
+    return (sizeof(decimal) + 2 * sizeof(long) + sizeof(bool)) * (long)sums.Length;
   }
 
   protected override void Grow(int capacity)
   {
     Array.Resize(ref sums, capacity);
     Array.Resize(ref counts, capacity);
+    Array.Resize(ref units, capacity);
+    Array.Resize(ref hasUnits, capacity);
     groupCount = capacity;
   }
 
   public override void Update(int[] groups, Vector[] arguments, int count)
   {
     var v = arguments[0];
+    Span<int> bits = stackalloc int[4];
     for (var i = 0; i < count; ++i)
     {
       var r = v.IsConstant ? 0 : i;
       if (v.HasNulls && v.Nulls[r] != 0)
         continue;
       var g = groups[i];
-      sums[g] += v.Dec[r];
+      Add(g, v.Dec[r], bits);
       ++counts[g];
     }
   }
+
+  void Add(int group, decimal value, Span<int> bits)
+  {
+    decimal.GetBits(value, bits);
+    var scale = (bits[3] >> 16) & 0xFF;
+    // A mantissa below 2^62 added to units below 2^62 cannot overflow.
+    if (bits[2] == 0 && (uint)bits[1] < 1u << 30 && (scale == unitScale || unitScale < 0))
+    {
+      var current = units[group];
+      if (current <= -UnitLimit || current >= UnitLimit)
+      {
+        sums[group] += ToDecimal(current);
+        current = 0;
+      }
+      unitScale = scale;
+      var mantissa = ((long)bits[1] << 32) | (uint)bits[0];
+      units[group] = bits[3] < 0 ? current - mantissa : current + mantissa;
+      hasUnits[group] = true;
+      return;
+    }
+    sums[group] += value;
+  }
+
+  decimal ToDecimal(long value)
+  {
+    var magnitude = (ulong)Math.Abs(value);
+    return new decimal((int)(uint)magnitude, (int)(uint)(magnitude >> 32), 0, value < 0, (byte)unitScale);
+  }
+
+  decimal Total(int group) => hasUnits[group] ? sums[group] + ToDecimal(units[group]) : sums[group];
 
   public override SqlValue Result(int group)
   {
     if (group >= counts.Length || counts[group] == 0)
       return SqlValue.NullOf(SqlType.Decimal);
-    return SqlValue.Decimal(average ? sums[group] / counts[group] : sums[group]);
+    var total = Total(group);
+    return SqlValue.Decimal(average ? total / counts[group] : total);
   }
 
   public override void ResultsInto(int start, int count, Vector target)
@@ -561,7 +612,10 @@ sealed class SumDecimalState(bool average) : AggregateState
       var g = start + r;
       var has = g < counts.Length && counts[g] != 0;
       if (has)
-        target.Dec[r] = average ? sums[g] / counts[g] : sums[g];
+      {
+        var total = Total(g);
+        target.Dec[r] = average ? total / counts[g] : total;
+      }
       MarkNull(target, r, !has);
     }
   }
@@ -574,7 +628,7 @@ sealed class SumDecimalState(bool average) : AggregateState
       var g = sources[i];
       if (g >= o.counts.Length)
         continue;
-      sums[targets[i]] += o.sums[g];
+      sums[targets[i]] += o.Total(g);
       counts[targets[i]] += o.counts[g];
     }
   }

@@ -1,3 +1,5 @@
+using ZoneTree.Sql.Types;
+
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>DECIMAL(p, s) rounds to its scale, checks its precision and reads back with s places, as in PostgreSQL.</summary>
@@ -136,5 +138,77 @@ public sealed class DecimalScaleTests
     s.Execute("CREATE TABLE t (id INTEGER PRIMARY KEY, d DECIMAL(10, 2))");
     s.Execute("INSERT INTO t VALUES (1, ?1), (2, ?2)", 1.005, 2.675);
     Assert.That(Texts(s, "SELECT CAST(d AS TEXT) FROM t ORDER BY id"), Is.EqualTo(new[] { "1.01", "2.68" }));
+  }
+
+  [Test]
+  public void SumsAndAveragesAreExactAndKeepTheScale()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER, a DECIMAL(28, 2), b DECIMAL)");
+    var random = new Random(5);
+    using (var insert = s.Prepare("INSERT INTO p VALUES (?1, ?2, ?3, ?4)"))
+    {
+      for (var i = 1; i <= 3_000; ++i)
+      {
+        var g = i % 6;
+        decimal? a = g switch
+        {
+          // Cancels to zero, which keeps two places.
+          0 => i % 4 == 0 ? 1.25m : -1.25m,
+          // Mantissas above 2^62 add as decimals.
+          1 => i % 3 == 0 ? 12_345_678_901_234_567_890.12m : random.Next(-100_000, 100_000) / 100m,
+          // Mantissas near 2^61, whose total crosses 2^62 and again.
+          2 => i % 2 == 0 ? 23_058_430_092_136_939.52m : -23_058_430_092_136_939.51m,
+          3 => i % 5 == 0 ? null : random.Next(0, 1_000_000) / 100m,
+          _ => random.Next(-1_000_000, 1_000_000) / 100m,
+        };
+        // Values of several scales in one column.
+        var b = (i % 3) switch { 0 => 1.5m, 1 => 2.25m, _ => (decimal)random.Next(-50, 50) };
+        insert.Reset();
+        insert.Bind(1, (long)i);
+        insert.Bind(2, (long)g);
+        insert.Bind(3, a is { } value ? SqlValue.Decimal(value) : SqlValue.Null);
+        insert.Bind(4, b);
+        insert.Execute();
+      }
+    }
+    var rows = new List<(long G, decimal? A, decimal B)>();
+    using (var read = s.Prepare("SELECT g, a, b FROM p"))
+    {
+      while (read.Step())
+        rows.Add((read.GetInt64(0), read.IsNull(1) ? null : read.GetDecimal(1), read.GetDecimal(2)));
+    }
+    static string Text(decimal value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    static (string Sum, string Average, string Other) Expected(IEnumerable<(long G, decimal? A, decimal B)> group)
+    {
+      decimal sum = 0, other = 0;
+      var count = 0;
+      foreach (var (_, a, b) in group)
+      {
+        other += b;
+        if (a is not { } value)
+          continue;
+        sum += value;
+        ++count;
+      }
+      return (Text(sum), Text(sum / count), Text(other));
+    }
+    using (var grouped = s.Prepare("SELECT g, sum(a), avg(a), sum(b) FROM p GROUP BY g ORDER BY g"))
+    {
+      var groups = 0;
+      while (grouped.Step())
+      {
+        var g = grouped.GetInt64(0);
+        var expected = Expected(rows.Where(r => r.G == g));
+        Assert.That((Text(grouped.GetDecimal(1)), Text(grouped.GetDecimal(2)), Text(grouped.GetDecimal(3))), Is.EqualTo(expected),
+            $"group {g}");
+        ++groups;
+      }
+      Assert.That(groups, Is.EqualTo(6));
+    }
+    using var total = s.Prepare("SELECT sum(a), avg(a), sum(b) FROM p");
+    Assert.That(total.Step(), Is.True);
+    Assert.That((Text(total.GetDecimal(0)), Text(total.GetDecimal(1)), Text(total.GetDecimal(2))), Is.EqualTo(Expected(rows)));
   }
 }

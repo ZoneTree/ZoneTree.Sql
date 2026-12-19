@@ -82,6 +82,7 @@ namespace ZoneTree.Sql.Expressions
         ReturnType = returnType,
         ArgumentTypes = [],
         Mergeable = merge != null,
+        Registered = true,
         CreateState = _ => new UserAggregateState<TState>(name, returnType, seed, step, result, merge),
       };
       lock (gate)

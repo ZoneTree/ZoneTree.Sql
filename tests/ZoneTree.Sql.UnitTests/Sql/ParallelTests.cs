@@ -556,10 +556,18 @@ public sealed class AnalyzedJoinTests
           GROUP BY c.id
         ) counts GROUP BY n ORDER BY n
         """;
-    Assert.That(Plan(s, sql), Does.Contain("PROJECT (2 columns)\nFILTER\nSCAN orders"));
+    const string rows = """
+        SELECT c.id, o.id FROM customers c LEFT JOIN orders o
+        ON c.id = o.customer AND o.note NOT LIKE '%special%requests%' ORDER BY c.id, o.id
+        """;
+    // The counts aggregate the orders first (Planner.AggregateFirst). A plain join projects the filtered orders.
+    Assert.That(Plan(s, sql), Does.Contain("HASH JOIN LEFT (1 keys)\nSCAN customers\nHASH AGGREGATE"));
+    Assert.That(Plan(s, rows), Does.Contain("PROJECT (2 columns)\nFILTER\nSCAN orders"));
     Assert.That(Rows(s, sql), Is.EqualTo(new[] { "0|2", "2|1" }));
+    Assert.That(Rows(s, rows), Is.EqualTo(new[] { "1|1", "1|2", "2|NULL", "3|NULL" }));
     s.Execute("UPDATE orders SET note = 'allowed' WHERE id = 3");
     Assert.That(Rows(s, sql), Is.EqualTo(new[] { "0|1", "1|1", "2|1" }));
+    Assert.That(Rows(s, rows), Is.EqualTo(new[] { "1|1", "1|2", "2|3", "3|NULL" }));
   }
 
   [Test]

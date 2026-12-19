@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Storage;
@@ -102,6 +103,67 @@ internal sealed class RowLayout
       if (row[1] != version || (row[0] & Overflow.RowFlag) != 0 || (row[nullByte] & bit) != 0)
         return i;
       output[i] = BinaryPrimitives.ReadInt64LittleEndian(row.AsSpan(at));
+    }
+    return rows.Length;
+  }
+
+  /// <summary>
+  /// Copies a run of rows' non-null values of fixed-size columns, by slot, into their vectors from row offset on, as
+  /// <see cref="RowReader"/> reads each. The caller resumes normal decoding at the first row that needs a different
+  /// layout, an extra bitmap for out-of-row values, or a null flag in the result.
+  /// </summary>
+  public int ReadFixedColumns(ReadOnlySpan<byte[]> rows, ReadOnlySpan<int> slots, ReadOnlySpan<Vector> vectors, int offset)
+  {
+    if (!HasShortHeader)
+      return 0;
+    var version = Version;
+    var count = slots.Length;
+    Span<int> at = stackalloc int[count];
+    Span<int> nullAt = stackalloc int[count];
+    Span<int> bits = stackalloc int[count];
+    for (var c = 0; c < count; ++c)
+    {
+      at[c] = ShortHeaderLength + NullBytes + Slots[slots[c]];
+      nullAt[c] = ShortHeaderLength + (slots[c] >> 3);
+      bits[c] = 1 << (slots[c] & 7);
+    }
+    for (var i = 0; i < rows.Length; ++i)
+    {
+      var row = rows[i];
+      if (row[1] != version || (row[0] & Overflow.RowFlag) != 0)
+        return i;
+      for (var c = 0; c < count; ++c)
+      {
+        if ((row[nullAt[c]] & bits[c]) != 0)
+          return i;
+      }
+      var target = offset + i;
+      for (var c = 0; c < count; ++c)
+      {
+        var vector = vectors[c];
+        var value = row.AsSpan(at[c]);
+        switch (Types[slots[c]])
+        {
+          case SqlType.Real:
+            vector.F64[target] = BinaryPrimitives.ReadDoubleLittleEndian(value);
+            break;
+          case SqlType.Decimal:
+            vector.Dec[target] = RowReader.ReadDecimal(value);
+            break;
+          case SqlType.Uuid:
+            vector.Guids[target] = new Guid(value[..16]);
+            break;
+          case SqlType.Boolean:
+            vector.I64[target] = value[0];
+            break;
+          case SqlType.Date:
+            vector.I64[target] = BinaryPrimitives.ReadInt32LittleEndian(value);
+            break;
+          default:
+            vector.I64[target] = BinaryPrimitives.ReadInt64LittleEndian(value);
+            break;
+        }
+      }
     }
     return rows.Length;
   }
@@ -440,12 +502,14 @@ internal readonly ref struct RowReader
   public double GetDouble(int position) =>
       BinaryPrimitives.ReadDoubleLittleEndian(row.AsSpan(fixedStart + layout.Slots[position]));
 
-  public decimal GetDecimal(int position)
+  public decimal GetDecimal(int position) => ReadDecimal(row.AsSpan(fixedStart + layout.Slots[position], 16));
+
+  /// <summary>A stored DECIMAL: its four words in the order the decimal constructor expects.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  internal static decimal ReadDecimal(ReadOnlySpan<byte> at)
   {
-    var at = row.AsSpan(fixedStart + layout.Slots[position], 16);
-    // The four stored words are already in the order the decimal constructor expects.
     if (BitConverter.IsLittleEndian)
-      return new decimal(MemoryMarshal.Cast<byte, int>(at));
+      return new decimal(MemoryMarshal.Cast<byte, int>(at[..16]));
     Span<int> bits = stackalloc int[4];
     bits[0] = BinaryPrimitives.ReadInt32LittleEndian(at);
     bits[1] = BinaryPrimitives.ReadInt32LittleEndian(at[4..]);

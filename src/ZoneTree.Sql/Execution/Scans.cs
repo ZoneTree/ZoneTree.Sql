@@ -476,6 +476,11 @@ internal sealed class TableScanOp : Operator
 
   (int Ordinal, int Slot)[] inlineColumns;
 
+  // The inline columns' slots, and their output vectors for a batch of fixed-size columns.
+  int[] inlineSlots;
+
+  Vector[] inlineVectors;
+
   bool readsVariable;
 
   int leadingInteger;
@@ -547,6 +552,8 @@ internal sealed class TableScanOp : Operator
       {
         inlineColumns = InlineColumns();
         readsVariable = inlineColumns != null && inlineColumns.Any(c => Types[c.Ordinal].IsVariableWidth());
+        inlineSlots = inlineColumns?.Select(c => c.Slot).ToArray();
+        inlineVectors = inlineColumns == null ? null : new Vector[inlineColumns.Length];
       }
     }
   }
@@ -862,6 +869,13 @@ internal sealed class TableScanOp : Operator
     var readInt64 = !canSkip && leading == null && inlineColumns is { Length: 1 } &&
         firstVector.Type is SqlType.Integer or SqlType.Time or SqlType.Timestamp &&
         cacheBudget is 0 or long.MaxValue;
+    // Several fixed-size columns, or one next to the leading key, are copied a batch at a time too.
+    var readFixed = !readInt64 && !canSkip && inlineColumns != null && !readsVariable && cacheBudget is 0 or long.MaxValue;
+    if (readFixed)
+    {
+      for (var c = 0; c < inlineColumns.Length; ++c)
+        inlineVectors[c] = output.Columns[inlineColumns[c].Ordinal];
+    }
     // A batch tests one range. If a heap bound and a WHERE predicate are
     // both active, the per-row path below checks both.
     var selectRange = topSlot < 0
@@ -901,6 +915,17 @@ internal sealed class TableScanOp : Operator
       else if (readInt64)
       {
         var copied = table.Layout.ReadInt64Column(values.AsSpan(first, read - first), firstSlot, firstVector.I64.AsSpan(n));
+        first += copied;
+        n += copied;
+      }
+      else if (readFixed)
+      {
+        var copied = table.Layout.ReadFixedColumns(values.AsSpan(first, read - first), inlineSlots, inlineVectors, n);
+        if (leading != null)
+        {
+          for (var k = 0; k < copied; ++k)
+            leading[n + k] = codec.LeadingInteger(in keys[first + k]);
+        }
         first += copied;
         n += copied;
       }

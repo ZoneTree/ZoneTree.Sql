@@ -640,6 +640,8 @@ internal sealed partial class Planner
       case LogicalJoin j:
         return BuildJoin(j, null);
       case LogicalAggregate a:
+        if (EagerAggregate(a) is { } eager)
+          return BuildOperator(eager);
         if (SplitDistinct(a) is { } split)
           return BuildOperator(split);
         if (!buildingPartition && CanAggregateInParallel(a))
