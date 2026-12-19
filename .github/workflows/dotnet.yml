@@ -5,10 +5,14 @@ on:
     branches: ['main']
     paths-ignore:
       - '**.md'
+      - '**.svg'
+      - '**.csv'
   pull_request:
     branches: ['main']
     paths-ignore:
       - '**.md'
+      - '**.svg'
+      - '**.csv'
 
 env:
   DOTNET_NOLOGO: true

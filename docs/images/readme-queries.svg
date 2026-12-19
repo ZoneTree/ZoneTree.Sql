@@ -13,79 +13,79 @@
   <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
   <text x="36" y="151" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Sakila</text>
   <text x="36" y="195" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Film title by ID</text>
-  <rect x="248" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.741" />
-  <text x="292" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.6×</text>
+  <rect x="248" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.766" />
+  <text x="292" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">9.4×</text>
   <text x="36" y="237" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Missing film</text>
-  <rect x="248" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.428" />
+  <rect x="248" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.432" />
   <text x="292" y="238" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">2.9×</text>
   <text x="36" y="279" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">50 film IDs</text>
-  <rect x="248" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.305" />
-  <text x="292" y="280" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">1.9×</text>
+  <rect x="248" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.297" />
+  <text x="292" y="280" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">1.8×</text>
   <text x="36" y="321" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Customer by name</text>
-  <rect x="248" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.572" />
-  <text x="292" y="322" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">4.8×</text>
+  <rect x="248" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.566" />
+  <text x="292" y="322" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">4.7×</text>
   <text x="36" y="363" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Customer rentals</text>
-  <rect x="248" y="340" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.739" />
-  <text x="292" y="364" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.5×</text>
+  <rect x="248" y="340" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.728" />
+  <text x="292" y="364" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.2×</text>
   <text x="36" y="405" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Latest 20 rentals</text>
-  <rect x="248" y="382" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.747" />
-  <text x="292" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.8×</text>
+  <rect x="248" y="382" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.736" />
+  <text x="292" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.5×</text>
   <text x="36" y="447" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Rental count</text>
-  <rect x="248" y="424" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.342" />
-  <text x="292" y="448" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">2.2×</text>
+  <rect x="248" y="424" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.327" />
+  <text x="292" y="448" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">2.0×</text>
   <text x="36" y="489" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Customer totals</text>
   <rect x="248" y="466" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.312" />
   <text x="292" y="490" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">1.9×</text>
   <line x1="358" x2="358" y1="127" y2="496" stroke="#2a4059" />
   <text x="380" y="151" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Northwind</text>
   <text x="380" y="195" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Customer by ID</text>
-  <rect x="592" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.659" />
-  <text x="636" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">6.5×</text>
+  <rect x="592" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.663" />
+  <text x="636" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">6.6×</text>
   <text x="380" y="237" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Order line by key</text>
-  <rect x="592" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.653" />
+  <rect x="592" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.655" />
   <text x="636" y="238" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">6.4×</text>
   <text x="380" y="279" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Lines per order</text>
-  <rect x="592" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.437" />
+  <rect x="592" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.438" />
   <text x="636" y="280" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">3.0×</text>
   <text x="380" y="321" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Order details</text>
-  <rect x="592" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.294" />
+  <rect x="592" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.292" />
   <text x="636" y="322" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">1.8×</text>
   <text x="380" y="363" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Orders in 2016</text>
   <rect x="592" y="340" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.655" />
   <text x="636" y="364" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">6.4×</text>
   <text x="380" y="405" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Units by product</text>
   <rect x="592" y="382" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="1.000" />
-  <text x="636" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">38.7×</text>
+  <text x="636" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">42.2×</text>
   <text x="380" y="447" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Order totals</text>
-  <rect x="592" y="424" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.876" />
-  <text x="636" y="448" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">13.7×</text>
+  <rect x="592" y="424" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.883" />
+  <text x="636" y="448" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">14.1×</text>
   <text x="380" y="489" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Top 10 customers</text>
-  <rect x="592" y="466" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.998" />
-  <text x="636" y="490" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">21.0×</text>
+  <rect x="592" y="466" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.989" />
+  <text x="636" y="490" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">20.4×</text>
   <line x1="702" x2="702" y1="127" y2="496" stroke="#2a4059" />
   <text x="724" y="151" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">Employees</text>
   <text x="724" y="195" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Employee by ID</text>
-  <rect x="936" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.708" />
-  <text x="980" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">7.7×</text>
+  <rect x="936" y="172" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.715" />
+  <text x="980" y="196" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">7.9×</text>
   <text x="724" y="237" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Salary history</text>
-  <rect x="936" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.369" />
-  <text x="980" y="238" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">2.4×</text>
+  <rect x="936" y="214" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.360" />
+  <text x="980" y="238" fill="#f4f8ff" font-size="20" font-weight="700" text-anchor="middle">2.3×</text>
   <text x="724" y="279" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Latest salary</text>
-  <rect x="936" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.594" />
-  <text x="980" y="280" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">5.2×</text>
+  <rect x="936" y="256" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.592" />
+  <text x="980" y="280" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">5.1×</text>
   <text x="724" y="321" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Average salary</text>
-  <rect x="936" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.597" />
+  <rect x="936" y="298" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.598" />
   <text x="980" y="322" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">5.2×</text>
   <text x="724" y="363" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Pay over 100_000</text>
-  <rect x="936" y="340" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.768" />
-  <text x="980" y="364" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">9.5×</text>
+  <rect x="936" y="340" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.775" />
+  <text x="980" y="364" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">9.7×</text>
   <text x="724" y="405" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Peak by employee</text>
-  <rect x="936" y="382" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.821" />
-  <text x="980" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">11.3×</text>
+  <rect x="936" y="382" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.814" />
+  <text x="980" y="406" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">11.1×</text>
   <text x="724" y="447" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Top 100 salaries</text>
   <rect x="936" y="424" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.749" />
-  <text x="980" y="448" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.8×</text>
+  <text x="980" y="448" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">8.9×</text>
   <text x="724" y="489" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Dept. averages</text>
-  <rect x="936" y="466" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.768" />
-  <text x="980" y="490" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">9.4×</text>
+  <rect x="936" y="466" width="88.00" height="34" rx="8" fill="#53e5c1" opacity="0.758" />
+  <text x="980" y="490" fill="#041a24" font-size="20" font-weight="700" text-anchor="middle">9.1×</text>
 </svg>

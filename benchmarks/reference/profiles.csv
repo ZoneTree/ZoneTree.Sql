@@ -1,12 +1,12 @@
 id,workload,native,ado,dapper
-bulk,O7 bulk insert (one transaction),479934,332419,139391
-primary,O1 point select by primary key,978649,685368,232330
-unique,O2 point select by unique index,621999,517053,277750
-range,"O3 index range, LIMIT 50",75217,48631,25514
-primary16,"O1 point select by primary key, 16 threads",2343545,2390120,1688200
-range16,"O3 index range, LIMIT 50, 16 threads",127047,128305,315872
-primary20,"O1 point select by primary key, 20 threads",2371641,2396518,2172529
-range20,"O3 index range, LIMIT 50, 20 threads",132101,125667,349778
-insert,"O4 autocommit insert, 3 indexes",15194,14659,13704
-update,O5 autocommit update of an indexed column,24461,22252,21464
-delete,O6 autocommit delete by primary key,20855,19623,19088
+bulk,O7 bulk insert (one transaction),510334,350699,138473
+primary,O1 point select by primary key,969021,695364,241210
+unique,O2 point select by unique index,635439,521939,270849
+range,"O3 index range, LIMIT 50",76215,49166,25774
+primary16,"O1 point select by primary key, 16 threads",2171679,2275715,2007317
+range16,"O3 index range, LIMIT 50, 16 threads",121902,121147,272831
+primary20,"O1 point select by primary key, 20 threads",2206567,2384265,2151877
+range20,"O3 index range, LIMIT 50, 20 threads",127110,121139,319592
+insert,"O4 autocommit insert, 3 indexes",16339,15125,12625
+update,O5 autocommit update of an indexed column,25918,21409,19181
+delete,O6 autocommit delete by primary key,22471,20767,20685

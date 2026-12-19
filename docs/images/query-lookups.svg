@@ -18,43 +18,43 @@
   <line x1="340.0" x2="340.0" y1="150" y2="359" stroke="#2a4059" />
   <text x="340" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0</text>
   <line x1="424.0" x2="424.0" y1="150" y2="359" stroke="#2a4059" />
-  <text x="424" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0.3</text>
+  <text x="424" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0.375</text>
   <line x1="508.0" x2="508.0" y1="150" y2="359" stroke="#2a4059" />
-  <text x="508" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0.6</text>
+  <text x="508" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0.75</text>
   <line x1="592.0" x2="592.0" y1="150" y2="359" stroke="#2a4059" />
-  <text x="592" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">0.9</text>
+  <text x="592" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">1.125</text>
   <line x1="676.0" x2="676.0" y1="150" y2="359" stroke="#2a4059" />
-  <text x="676" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">1.2</text>
+  <text x="676" y="136" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">1.5</text>
   <text x="36" y="178" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">S1</text>
   <text x="78" y="178" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Film title by ID</text>
-  <rect x="340" y="159" width="29.68" height="10" rx="3" fill="#53e5c1" />
-  <rect x="340" y="175" width="255.36" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="178" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.106</text>
-  <text x="908" y="178" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.912</text>
+  <rect x="340" y="159" width="30.69" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="175" width="288.06" height="10" rx="3" fill="#ffba76" />
+  <text x="806" y="178" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.137</text>
+  <text x="908" y="178" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">1.286</text>
   <rect x="932" y="155" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="178" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.60×</text>
+  <text x="978" y="178" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">9.39×</text>
   <text x="36" y="232" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">N1</text>
   <text x="78" y="232" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Customer by text ID</text>
-  <rect x="340" y="213" width="42.00" height="10" rx="3" fill="#53e5c1" />
-  <rect x="340" y="229" width="272.16" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="232" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.150</text>
-  <text x="908" y="232" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.972</text>
+  <rect x="340" y="213" width="33.82" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="229" width="221.98" height="10" rx="3" fill="#ffba76" />
+  <text x="806" y="232" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.151</text>
+  <text x="908" y="232" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.991</text>
   <rect x="932" y="209" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="232" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.48×</text>
+  <text x="978" y="232" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.56×</text>
   <text x="36" y="286" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">N2</text>
   <text x="78" y="286" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Line by order and product</text>
-  <rect x="340" y="267" width="44.52" height="10" rx="3" fill="#53e5c1" />
-  <rect x="340" y="283" width="282.80" height="10" rx="3" fill="#ffba76" />
-  <text x="806" y="286" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.159</text>
-  <text x="908" y="286" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">1.010</text>
+  <rect x="340" y="267" width="36.06" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="283" width="230.50" height="10" rx="3" fill="#ffba76" />
+  <text x="806" y="286" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.161</text>
+  <text x="908" y="286" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">1.029</text>
   <rect x="932" y="263" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="286" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.35×</text>
+  <text x="978" y="286" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.39×</text>
   <text x="36" y="340" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">E1</text>
   <text x="78" y="340" fill="#f4f8ff" font-size="18" font-weight="500" text-anchor="start">Employee name by ID</text>
-  <rect x="340" y="321" width="33.04" height="10" rx="3" fill="#53e5c1" />
-  <rect x="340" y="337" width="253.68" height="10" rx="3" fill="#ffba76" />
+  <rect x="340" y="321" width="26.43" height="10" rx="3" fill="#53e5c1" />
+  <rect x="340" y="337" width="207.65" height="10" rx="3" fill="#ffba76" />
   <text x="806" y="340" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">0.118</text>
-  <text x="908" y="340" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.906</text>
+  <text x="908" y="340" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">0.927</text>
   <rect x="932" y="317" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="978" y="340" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">7.68×</text>
+  <text x="978" y="340" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">7.86×</text>
 </svg>

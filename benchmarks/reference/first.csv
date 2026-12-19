@@ -1,4 +1,4 @@
 query,mode,engine,readers,executions,median_us,p95_us,queries_per_second
-S3,adhoc,SQLite,1,21,11.976,15.303,77191.4
-N4,adhoc,SQLite,1,21,51.318,66.102,20305.4
-E1,adhoc,SQLite,1,21,9.384,13.023,105613.1
+S3,adhoc,SQLite,1,21,15.771,19.155,59424.1
+N4,adhoc,SQLite,1,21,58.614,74.839,17546.5
+E1,adhoc,SQLite,1,21,11.651,13.804,82902.4
