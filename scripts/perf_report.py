@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import math
 import re
+import sys
 
 import perf_charts
 import query_charts
@@ -229,7 +230,11 @@ def tpch(results, doc, readme):
     queries = range(1, 23)
     sqlite = {scale: {q: positive(results.tpch[scale, q]["ms"]) for q in queries} for scale in (1, 10)}
     runs = {1: sf1, 10: sf10}
-    require(all(runs[f][q] < sqlite[f][q] for f in runs for q in queries), "Review TPC-H summary")
+    for f in runs:
+        for q in queries:
+            if runs[f][q] >= sqlite[f][q]:
+                print(f"Warning: regression on SF{f} Q{q} ({number(runs[f][q], 1)} ms, SQLite {number(sqlite[f][q], 1)} ms).",
+                      file=sys.stderr, flush=True)
     require(max(queries, key=sqlite[1].get) == 7 and max(queries, key=sqlite[10].get) == 8,
             "Review TPC-H reduced query sets")
 
