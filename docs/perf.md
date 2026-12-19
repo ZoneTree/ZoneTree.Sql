@@ -2,7 +2,7 @@
 
 **ZoneTree.Sql led SQLite in 33 of 33 read and write comparisons** across
 the native API, ADO.NET and Dapper. It also finished all ten analytics
-queries sooner. On a 20-core machine, the native API served **17.31 million
+queries sooner. On a 20-core machine, the native API served **24.02 million
 primary key lookups per second** with 20 clients.
 
 SQLite opened databases faster and used less peak resident memory during
@@ -15,15 +15,15 @@ and [query performance](perf-query.md).
 
 ## Reads and writes
 
-With three secondary indexes, ZoneTree.Sql committed **273_018 individual
+With three secondary indexes, ZoneTree.Sql committed **276_363 individual
 inserts per second** through the native API. SQLite committed 15_194.
 With 20 clients reading up to 50 rows per query, ZoneTree.Sql completed
-**7_841_907 range queries per second** compared with 132_101 for SQLite.
+**18_518_519 range queries per second** compared with 132_101 for SQLite.
 
-![ZoneTree.Sql throughput relative to SQLite for 11 workloads across three APIs. Individual inserts were 15.59× to 17.97× faster.](images/perf-oltp.svg)
+![ZoneTree.Sql throughput relative to SQLite for 11 workloads across three APIs. Individual inserts were 15.52× to 20.95× faster.](images/perf-oltp.svg)
 
 When all one million profiles went into **one transaction**, SQLite loaded 479_934 rows/s
-through the native API and ZoneTree.Sql loaded 724_276. ZoneTree.Sql led
+through the native API and ZoneTree.Sql loaded 733_643. ZoneTree.Sql led
 on the same bulk load through ADO.NET and Dapper.
 
 <details>
@@ -35,21 +35,21 @@ SQLite counterpart. A ratio above 1× favors ZoneTree.Sql.
 
 | Workload | Clients | ZT native/s | SQLite raw/s | Native | ADO.NET | Dapper |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| O1 Primary key lookup | 1 | 2_446_076 | 978_649 | 2.50× | 2.82× | 3.62× |
-| O2 Email lookup | 1 | 2_011_437 | 621_999 | 3.23× | 3.30× | 3.13× |
-| O3 Range up to 50 rows | 1 | 2_807_648 | 75_217 | 37.33× | 32.60× | 7.74× |
-| O1 Primary key lookup | 16 | 22_188_693 | 2_343_545 | 9.47× | 7.86× | 2.57× |
-| O3 Range up to 50 rows | 16 | 11_838_523 | 127_047 | 93.18× | 63.30× | 4.28× |
-| O1 Primary key lookup | 20 | 17_307_027 | 2_371_641 | 7.30× | 6.29× | 2.00× |
-| O3 Range up to 50 rows | 20 | 7_841_907 | 132_101 | 59.36× | 77.48× | 2.77× |
-| O4 Insert with 3 indexes | 1 | 273_018 | 15_194 | 17.97× | 17.42× | 15.59× |
-| O5 Update indexed value | 1 | 226_231 | 24_461 | 9.25× | 13.19× | 9.99× |
-| O6 Delete by key | 1 | 251_809 | 20_855 | 12.07× | 11.94× | 11.85× |
-| O7 Bulk insert | 1 | 724_276 | 479_934 | 1.51× | 2.06× | 3.16× |
+| O1 Primary key lookup | 1 | 2_453_247 | 978_649 | 2.51× | 2.87× | 3.63× |
+| O2 Email lookup | 1 | 1_971_811 | 621_999 | 3.17× | 2.16× | 3.10× |
+| O3 Range up to 50 rows | 1 | 2_768_549 | 75_217 | 36.81× | 32.07× | 7.74× |
+| O1 Primary key lookup | 16 | 22_898_491 | 2_343_545 | 9.77× | 7.84× | 2.44× |
+| O3 Range up to 50 rows | 16 | 12_417_733 | 127_047 | 97.74× | 63.46× | 4.37× |
+| O1 Primary key lookup | 20 | 24_021_139 | 2_371_641 | 10.13× | 9.20× | 2.91× |
+| O3 Range up to 50 rows | 20 | 18_518_519 | 132_101 | 140.18× | 104.29× | 4.26× |
+| O4 Insert with 3 indexes | 1 | 276_363 | 15_194 | 18.19× | 20.95× | 15.52× |
+| O5 Update indexed value | 1 | 233_250 | 24_461 | 9.54× | 12.12× | 9.63× |
+| O6 Delete by key | 1 | 232_508 | 20_855 | 11.15× | 13.69× | 11.64× |
+| O7 Bulk insert | 1 | 733_643 | 479_934 | 1.53× | 1.85× | 3.28× |
 
 The [profiles benchmark](../benchmarks/ZoneTree.Sql.Benchmarks/Oltp.cs)
 uses 1_000_000 profiles with indexes on email, country and status together,
-and reputation. O7 includes commit. The following checkpoint took 1_772 ms
+and reputation. O7 includes commit. The following checkpoint took 1_827 ms
 for ZoneTree.Sql and 9 ms for SQLite in the native run. Both engines then
 warmed their read paths.
 
@@ -62,15 +62,15 @@ tests are sensitive to scheduling, especially O3 at 16 clients.
 ## Concurrent transactions
 
 With 16 clients and a mix of 95% reads and 5% updates, ZoneTree.Sql
-handled **4_585_095 operations per second**, 12.58× SQLite's throughput.
-With half reads and half updates, it handled **640_620 operations per
-second**, a 3.95× lead.
+handled **2_954_096 operations per second**, 8.11× SQLite's throughput.
+With half reads and half updates, it handled **481_983 operations per
+second**, a 2.97× lead.
 
-![At 16 clients ZoneTree.Sql led in all seven transaction workloads, including 2.41× the bank transfer rate and 7.98× the durable insert rate.](images/perf-transactions.svg)
+![At 16 clients ZoneTree.Sql led in all seven transaction workloads, including 1.89× the bank transfer rate and 8.04× the durable insert rate.](images/perf-transactions.svg)
 
-With `synchronous=FULL`, one writer committed 401 inserts/s in
+With `synchronous=FULL`, one writer committed 383 inserts/s in
 ZoneTree.Sql and 417 in SQLite. With 16 writers, ZoneTree.Sql could share
-disk syncs across commits and reached **3_210 inserts/s**. SQLite
+disk syncs across commits and reached **3_234 inserts/s**. SQLite
 reached 402.
 
 <details>
@@ -78,18 +78,18 @@ reached 402.
 
 | Workload | Clients | ZoneTree.Sql ops/s | SQLite ops/s | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| O8 Bank transfer | 1 | 140_103 | 36_504 | 3.84× |
-| O8 Bank transfer | 16 | 142_434 | 59_211 | 2.41× |
-| O8 Orders and payments | 1 | 23_912 | 6_124 | 3.90× |
-| O8 Orders and payments | 16 | 46_945 | 11_033 | 4.25× |
-| O9 Durable insert | 1 | 401 | 417 | 0.96× |
-| O9 Durable insert | 16 | 3_210 | 402 | 7.98× |
-| O10 95% reads, 5% writes | 16 | 4_585_095 | 364_467 | 12.58× |
-| O10 50% reads, 50% writes | 16 | 640_620 | 162_279 | 3.95× |
-| O11 Counters, serialized | 1 | 464_856 | 85_826 | 5.42× |
-| O11 Counters, serialized | 16 | 331_176 | 137_863 | 2.40× |
-| O11 Counters, optimistic | 1 | 521_425 | 85_826 | 6.08× |
-| O11 Counters, optimistic | 16 | 291_983 | 137_863 | 2.12× |
+| O8 Bank transfer | 1 | 140_837 | 36_504 | 3.86× |
+| O8 Bank transfer | 16 | 111_869 | 59_211 | 1.89× |
+| O8 Orders and payments | 1 | 22_475 | 6_124 | 3.67× |
+| O8 Orders and payments | 16 | 35_626 | 11_033 | 3.23× |
+| O9 Durable insert | 1 | 383 | 417 | 0.92× |
+| O9 Durable insert | 16 | 3_234 | 402 | 8.04× |
+| O10 95% reads, 5% writes | 16 | 2_954_096 | 364_467 | 8.11× |
+| O10 50% reads, 50% writes | 16 | 481_983 | 162_279 | 2.97× |
+| O11 Counters, serialized | 1 | 538_732 | 85_826 | 6.28× |
+| O11 Counters, serialized | 16 | 245_748 | 137_863 | 1.78× |
+| O11 Counters, optimistic | 1 | 563_027 | 85_826 | 6.56× |
+| O11 Counters, optimistic | 16 | 297_616 | 137_863 | 2.16× |
 
 The [transaction tests](../benchmarks/ZoneTree.Sql.Benchmarks/Workloads.cs)
 use 1_000_000 accounts and a base count of 100_000 operations. Each transfer
@@ -105,33 +105,33 @@ passed. See the [project targets](plan.md) for each workload and client count.
 
 ## Analytics
 
-Grouping **2 million rows into ten groups** took **7.6 ms** in ZoneTree.Sql
-and **629.9 ms** in SQLite, an **83.17× speedup**. A query that joined
-two tables, filtered the rows and summed amounts by region took **15.1 ms**
+Grouping **2 million rows into ten groups** took **7.1 ms** in ZoneTree.Sql
+and **629.9 ms** in SQLite, an **88.54× speedup**. A query that joined
+two tables, filtered the rows and summed amounts by region took **13.1 ms**
 in ZoneTree.Sql and **564.7 ms** in SQLite.
 
-![ZoneTree.Sql finished all ten analytics queries sooner. Speedups ranged from 4.00× for window functions to 83.17× for grouping into ten groups.](images/perf-analytics.svg)
+![ZoneTree.Sql finished all ten analytics queries sooner. Speedups ranged from 3.59× for window functions to 88.54× for grouping into ten groups.](images/perf-analytics.svg)
 
 After one warm-up, we timed each query three times. The chart shows
 the fastest execution for each engine. Row counts and checksums matched
 between the two ZoneTree.Sql layouts. Loading and checkpointing the data took
-**3.3 seconds** for ZoneTree.Sql and **1.0 second** for SQLite.
+**3.4 seconds** for ZoneTree.Sql and **1.0 second** for SQLite.
 
 <details>
 <summary>All ten query times and the SQL workloads</summary>
 
 | Query | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| A1 Five aggregates | 6.6 ms | 102.6 ms | 15.61× |
-| A2 Group into 10 buckets | 7.6 ms | 629.9 ms | 83.17× |
-| A2 Up to 200_000 groups | 30.2 ms | 947.7 ms | 31.37× |
-| A3 Top 100 by amount | 7.0 ms | 51.2 ms | 7.28× |
-| A3 Sort 1 million rows | 99.2 ms | 522.4 ms | 5.26× |
-| A4 Join, filter and group | 15.1 ms | 564.7 ms | 37.45× |
-| A6 Count distinct values | 11.6 ms | 384.6 ms | 33.05× |
-| A6 Number rows by group | 385.0 ms | 1_538.4 ms | 4.00× |
-| A7 Prefix search | 7.0 ms | 57.7 ms | 8.19× |
-| A7 Substring search | 9.5 ms | 73.5 ms | 7.77× |
+| A1 Five aggregates | 7.3 ms | 102.6 ms | 14.10× |
+| A2 Group into 10 buckets | 7.1 ms | 629.9 ms | 88.54× |
+| A2 Up to 200_000 groups | 28.2 ms | 947.7 ms | 33.57× |
+| A3 Top 100 by amount | 7.0 ms | 51.2 ms | 7.30× |
+| A3 Sort 1 million rows | 100.9 ms | 522.4 ms | 5.18× |
+| A4 Join, filter and group | 13.1 ms | 564.7 ms | 43.18× |
+| A6 Count distinct values | 11.1 ms | 384.6 ms | 34.75× |
+| A6 Number rows by group | 428.6 ms | 1_538.4 ms | 3.59× |
+| A7 Prefix search | 7.1 ms | 57.7 ms | 8.17× |
+| A7 Substring search | 9.5 ms | 73.5 ms | 7.70× |
 
 The [analytics suite](../benchmarks/ZoneTree.Sql.Benchmarks/Analytics.cs)
 loads 2_000_000 fact rows and 100_000 dimension rows with prepared inserts.
@@ -147,19 +147,19 @@ can give a slightly different result.
 ## TPC-H-derived queries
 
 **ZoneTree.Sql led SQLite on all 22 queries at both scale factors.**
-Summing the best time for each query gives a **107.1× speedup at SF1**
-(about 6 million line items) and **192.2× at SF10** (about 60 million).
+Summing the best time for each query gives a **122.6× speedup at SF1**
+(about 6 million line items) and **193.8× at SF10** (about 60 million).
 
 | Queries compared | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| SF1, all 22 | 762.3 ms | 81_667.3 ms | 107.1× |
-| SF10, all 22 | 6_832.9 ms | 1_313_263.7 ms | 192.2× |
+| SF1, all 22 | 666.3 ms | 81_667.3 ms | 122.6× |
+| SF10, all 22 | 6_775.4 ms | 1_313_263.7 ms | 193.8× |
 
 ![TPC-H-derived query times in milliseconds on a logarithmic scale. ZoneTree.Sql led SQLite on all 22 queries at both SF1 and SF10.](images/perf-tpch.svg)
 
 Q7 accounts for 83% of SQLite's time at SF1 and Q8 for 78% at SF10.
-Excluding the slowest SQLite query at each scale leaves an **18.7×**
-speedup at SF1 and **43.8×** at SF10.
+Excluding the slowest SQLite query at each scale leaves an **21.6×**
+speedup at SF1 and **44.2×** at SF10.
 
 The [workload](../benchmarks/ZoneTree.Sql.Benchmarks/Tpch.cs) uses TPC-H
 data distributions and query parameters. These results have no official
@@ -170,8 +170,8 @@ TPC-H score.
 
 | Scale | Load and stabilization | Executions per query | All 22 queries |
 | --- | ---: | ---: | ---: |
-| SF1 | 23.5 s | 2 | 762.3 ms |
-| SF10 | 140.1 s | 3 | 6_832.9 ms |
+| SF1 | 26.5 s | 2 | 666.3 ms |
+| SF10 | 140.9 s | 3 | 6_775.4 ms |
 
 The driver runs `ANALYZE` and checkpoints before timing. Each total sums
 the fastest execution of each query before rounding. Row counts and
@@ -181,7 +181,7 @@ Money uses `REAL` and dates use `YYYY-MM-DD` text. Q15 uses a CTE.
 The schema includes primary keys and indexes on `lineitem (l_partkey, l_suppkey)`,
 `orders (o_custkey)` and `partsupp (ps_suppkey)`.
 
-At SF10, Q14 ranged from 323.1 ms to 330.8 ms across its three executions.
+At SF10, Q14 ranged from 304.7 ms to 309.2 ms across its three executions.
 
 </details>
 
@@ -190,9 +190,9 @@ At SF10, Q14 ranged from 323.1 ms to 330.8 ms across its three executions.
 
 | Reduced query set | ZoneTree.Sql | SQLite raw | Speedup |
 | --- | ---: | ---: | ---: |
-| SF1, excluding Q7 | 725.0 ms | 13_567.4 ms | 18.7× |
-| SF10, excluding Q8 | 6_710.7 ms | 294_116.9 ms | 43.8× |
-| SF10, excluding Q7 and Q8 | 6_438.8 ms | 288_123.1 ms | 44.7× |
+| SF1, excluding Q7 | 628.7 ms | 13_567.4 ms | 21.6× |
+| SF10, excluding Q8 | 6_654.0 ms | 294_116.9 ms | 44.2× |
+| SF10, excluding Q7 and Q8 | 6_393.2 ms | 288_123.1 ms | 45.1× |
 
 We measured the engines in separate runs using the same queries.
 For SF1 Q13, both ZoneTree.Sql totals use the faster of two executions
@@ -205,43 +205,43 @@ ZoneTree.Sql time at the same scale.
 
 | Query | SF1 ZoneTree.Sql | SF1 SQLite | Ratio | SF10 ZoneTree.Sql | SF10 SQLite | Ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Q1 | 102.3 | 2_794.1 | 27.31× | 474.4 | 32_954.2 | 69.46× |
-| Q2 | 3.6 | 10.1 | 2.79× | 13.5 | 103.0 | 7.65× |
-| Q3 | 25.6 | 384.8 | 15.05× | 249.3 | 10_956.0 | 43.95× |
-| Q4 | 13.3 | 109.0 | 8.22× | 118.1 | 1_845.0 | 15.62× |
-| Q5 | 40.1 | 404.0 | 10.08× | 496.0 | 7_605.4 | 15.33× |
-| Q6 | 29.1 | 265.2 | 9.12× | 260.2 | 3_902.5 | 15.00× |
-| Q7 | 37.3 | 68_099.9 | 1_825.94× | 271.9 | 5_993.8 | 22.04× |
-| Q8 | 14.7 | 125.1 | 8.53× | 122.2 | 1_019_146.8 | 8_343.35× |
-| Q9 | 133.0 | 1_212.8 | 9.12× | 1_112.2 | 26_577.3 | 23.90× |
-| Q10 | 26.7 | 920.5 | 34.52× | 232.9 | 23_923.4 | 102.73× |
-| Q11 | 15.8 | 101.2 | 6.40× | 141.1 | 1_306.3 | 9.26× |
-| Q12 | 38.9 | 661.3 | 16.98× | 390.9 | 8_720.0 | 22.31× |
-| Q13 | 47.4 | 995.8 | 20.99× | 726.8 | 22_103.4 | 30.41× |
-| Q14 | 31.0 | 3_591.4 | 115.77× | 323.1 | 120_467.8 | 372.84× |
-| Q15 | 31.7 | 297.7 | 9.39× | 295.3 | 5_051.0 | 17.11× |
-| Q16 | 39.1 | 80.6 | 2.06× | 345.7 | 979.6 | 2.83× |
-| Q17 | 3.6 | 40.4 | 11.29× | 26.4 | 478.5 | 18.12× |
-| Q18 | 47.9 | 368.7 | 7.69× | 432.3 | 5_222.5 | 12.08× |
-| Q19 | 5.7 | 21.5 | 3.76× | 35.6 | 294.2 | 8.25× |
-| Q20 | 13.7 | 54.4 | 3.95× | 122.1 | 1_507.9 | 12.35× |
-| Q21 | 53.7 | 1_097.3 | 20.44× | 606.9 | 13_781.6 | 22.71× |
-| Q22 | 8.1 | 31.3 | 3.87× | 35.9 | 343.5 | 9.57× |
+| Q1 | 51.8 | 2_794.1 | 53.89× | 508.2 | 32_954.2 | 64.85× |
+| Q2 | 2.8 | 10.1 | 3.59× | 14.2 | 103.0 | 7.27× |
+| Q3 | 25.6 | 384.8 | 15.04× | 253.4 | 10_956.0 | 43.24× |
+| Q4 | 13.4 | 109.0 | 8.16× | 118.5 | 1_845.0 | 15.57× |
+| Q5 | 39.8 | 404.0 | 10.14× | 518.3 | 7_605.4 | 14.67× |
+| Q6 | 28.4 | 265.2 | 9.34× | 261.7 | 3_902.5 | 14.91× |
+| Q7 | 37.6 | 68_099.9 | 1_808.89× | 260.7 | 5_993.8 | 22.99× |
+| Q8 | 12.9 | 125.1 | 9.69× | 121.4 | 1_019_146.8 | 8_396.78× |
+| Q9 | 107.4 | 1_212.8 | 11.30× | 1_139.7 | 26_577.3 | 23.32× |
+| Q10 | 25.5 | 920.5 | 36.10× | 224.9 | 23_923.4 | 106.36× |
+| Q11 | 14.9 | 101.2 | 6.77× | 137.7 | 1_306.3 | 9.49× |
+| Q12 | 39.3 | 661.3 | 16.83× | 354.5 | 8_720.0 | 24.60× |
+| Q13 | 49.7 | 995.8 | 20.04× | 701.8 | 22_103.4 | 31.49× |
+| Q14 | 30.9 | 3_591.4 | 116.39× | 304.7 | 120_467.8 | 395.31× |
+| Q15 | 32.1 | 297.7 | 9.29× | 288.2 | 5_051.0 | 17.52× |
+| Q16 | 35.9 | 80.6 | 2.25× | 322.6 | 979.6 | 3.04× |
+| Q17 | 3.8 | 40.4 | 10.64× | 26.4 | 478.5 | 18.11× |
+| Q18 | 36.2 | 368.7 | 10.20× | 315.1 | 5_222.5 | 16.58× |
+| Q19 | 5.4 | 21.5 | 4.02× | 35.3 | 294.2 | 8.34× |
+| Q20 | 12.9 | 54.4 | 4.22× | 120.7 | 1_507.9 | 12.49× |
+| Q21 | 52.1 | 1_097.3 | 21.07× | 710.8 | 13_781.6 | 19.39× |
+| Q22 | 8.1 | 31.3 | 3.87× | 36.5 | 343.5 | 9.40× |
 
 </details>
 
 ## Startup and storage
 
 SQLite opened the database and returned the first row in **0.1 ms**
-after a load of one million accounts. ZoneTree.Sql took **53.7 ms**.
+after a load of one million accounts. ZoneTree.Sql took **55.5 ms**.
 In a separate profile load, ZoneTree.Sql used more peak resident memory
 and finished with smaller files once background work completed.
 
 | Profile load | ZoneTree.Sql | SQLite |
 | --- | ---: | ---: |
-| Peak process memory, server GC | 945.3 MiB | 271.1 MiB |
+| Peak process memory, server GC | 849.1 MiB | 271.1 MiB |
 | Files immediately after load | 298.1 MiB | 194.2 MiB |
-| Files after background work | 99.7 MiB | 177.9 MiB |
+| Files after background work | 99.8 MiB | 177.9 MiB |
 
 Peak resident memory excludes much of the operating system's file cache.
 The [SQL dump benchmark](perf-imports.md#memory-during-import) measures
@@ -252,15 +252,15 @@ total memory including file cache on three different databases.
 
 | Workload | ZoneTree.Sql | SQLite |
 | --- | ---: | ---: |
-| L1 open and first query, empty | 0.8 ms | 0.1 ms |
-| L1 open and first query, 1M rows | 53.7 ms | 0.1 ms |
-| L1 open and first query after a kill, 1M rows | 309.4 ms | 0.5 ms |
-| L2 new process, JIT | 369.2 ms | 27.7 ms |
-| L2 new process, Native AOT | 66.8 ms | 4.2 ms |
-| L3 peak RSS, server GC | 945.3 MiB | 271.1 MiB |
-| L3 peak RSS, workstation GC | 1_022.7 MiB | — |
+| L1 open and first query, empty | 0.5 ms | 0.1 ms |
+| L1 open and first query, 1M rows | 55.5 ms | 0.1 ms |
+| L1 open and first query after a kill, 1M rows | 295.6 ms | 0.5 ms |
+| L2 new process, JIT | 379.1 ms | 27.7 ms |
+| L2 new process, Native AOT | 69.8 ms | 4.2 ms |
+| L3 peak RSS, server GC | 849.1 MiB | 271.1 MiB |
+| L3 peak RSS, workstation GC | 1_030.8 MiB | — |
 | L3 files after load | 298.1 MiB | 194.2 MiB |
-| L3 files after settling | 99.7 MiB | 177.9 MiB |
+| L3 files after settling | 99.8 MiB | 177.9 MiB |
 
 L1 times open and the first point query, excluding close, after loading
 the accounts database and waiting for background work. It reports the
@@ -269,8 +269,8 @@ process after it loads 1_000_000 rows. L2 reports the median of three new
 processes including exit. Its JIT child uses standard tiering.
 
 When account transfers and mixed reads and writes ran first, ZoneTree.Sql
-took 17.3 ms to open and read the first row, 261.9 ms in a new JIT process
-and 31.5 ms in a new Native AOT process. Only ZoneTree.Sql ran this sequence.
+took 16.2 ms to open and read the first row, 260.3 ms in a new JIT process
+and 31.2 ms in a new Native AOT process. Only ZoneTree.Sql ran this sequence.
 
 L3 loads 1_000_000 profiles with three secondary indexes in batches of
 10_000 in a fresh process for each configuration. Linux `VmHWM` measures
@@ -284,8 +284,8 @@ directory.
 
 | Workload | ZoneTree.Sql | SQLite |
 | --- | ---: | ---: |
-| L4 `CREATE INDEX` | 430.6 ms | 455.6 ms |
-| L4 `DELETE` all rows, 3 indexes | 34.6 ms | 31.0 ms |
+| L4 `CREATE INDEX` | 399.7 ms | 455.6 ms |
+| L4 `DELETE` all rows, 3 indexes | 27.4 ms | 31.0 ms |
 | L4 `DROP TABLE`, 4 indexes | 0.1 ms | 28.9 ms |
 
 Each table held 1_000_000 rows. These times measure how long each
@@ -303,42 +303,42 @@ per layout. Concurrent read rates varied substantially.
 
 | Workload | Directory | Single file | Ratio |
 | --- | ---: | ---: | ---: |
-| O7 bulk insert, one transaction (native) | 724_276 ops/s | 687_581 ops/s | 0.95× |
-| O1 primary key (native) | 2_446_076 ops/s | 2_440_489 ops/s | 1.00× |
-| O2 unique index (native) | 2_011_437 ops/s | 2_011_643 ops/s | 1.00× |
-| O3 index range, `LIMIT 50` (native) | 2_807_648 ops/s | 2_725_464 ops/s | 0.97× |
-| O1, 16 clients (native) | 22_188_693 ops/s | 3_594_782 ops/s | 0.16× |
-| O3, 16 clients (native) | 11_838_523 ops/s | 9_614_460 ops/s | 0.81× |
-| O1, 20 clients (native) | 17_307_027 ops/s | 17_808_805 ops/s | 1.03× |
-| O3, 20 clients (native) | 7_841_907 ops/s | 10_793_308 ops/s | 1.38× |
-| O4 autocommit insert, 3 indexes (native) | 273_018 ops/s | 225_981 ops/s | 0.83× |
-| O5 autocommit update, indexed column (native) | 226_231 ops/s | 247_119 ops/s | 1.09× |
-| O6 autocommit delete by primary key (native) | 251_809 ops/s | 270_562 ops/s | 1.07× |
-| O1, 16 clients (ADO.NET) | 18_780_401 ops/s | 18_750_469 ops/s | 1.00× |
-| O8 bank transfer (16 clients) | 142_434 ops/s | 159_257 ops/s | 1.12× |
-| O8 TPC-C-like (16 clients) | 46_945 ops/s | 43_131 ops/s | 0.92× |
-| O9 durable insert (1 client) | 401 ops/s | 1_039 ops/s | 2.59× |
-| O9 durable insert (16 clients) | 3_210 ops/s | 4_709 ops/s | 1.47× |
-| O10 reads/writes, 95/5 (16 clients) | 4_585_095 ops/s | 3_199_120 ops/s | 0.70× |
-| O10 reads/writes, 50/50 (16 clients) | 640_620 ops/s | 479_752 ops/s | 0.75× |
-| L1 open and first query, 1M rows | 53.7 ms | 54.1 ms | 0.99× |
-| L1 open and first query after a kill, 1M rows | 309.4 ms | 302.2 ms | 1.02× |
-| L3 peak RSS, server GC | 945.3 MiB | 864.0 MiB | 1.09× |
-| L3 files after settling | 99.7 MiB | 375.3 MiB | 0.27× |
-| L4 `CREATE INDEX` | 430.6 ms | 443.0 ms | 0.97× |
-| L4 `DELETE` all rows, 3 indexes | 34.6 ms | 16.0 ms | 2.16× |
-| A1 `count`, `sum`, `avg`, `min`, `max` | 6.6 ms | 6.6 ms | 1.00× |
-| A2 `GROUP BY`, up to 200K groups | 30.2 ms | 30.3 ms | 1.00× |
-| A4 fact and dimension join, filter, `GROUP BY` | 15.1 ms | 14.7 ms | 1.03× |
-| A6 `count(DISTINCT)` | 11.6 ms | 13.0 ms | 0.89× |
-| A6 `row_number() OVER (PARTITION BY … ORDER BY …)` | 385.0 ms | 375.7 ms | 1.02× |
-| TPC-H-derived SF1, 22 queries | 762.3 ms | 707.3 ms | 1.08× |
-| SF1 load and stabilization | 23.5 s | 24.8 s | 0.95× |
+| O7 bulk insert, one transaction (native) | 733_643 ops/s | 708_261 ops/s | 0.97× |
+| O1 primary key (native) | 2_453_247 ops/s | 2_303_739 ops/s | 0.94× |
+| O2 unique index (native) | 1_971_811 ops/s | 1_874_854 ops/s | 0.95× |
+| O3 index range, `LIMIT 50` (native) | 2_768_549 ops/s | 2_783_344 ops/s | 1.01× |
+| O1, 16 clients (native) | 22_898_491 ops/s | 9_912_473 ops/s | 0.43× |
+| O3, 16 clients (native) | 12_417_733 ops/s | 9_459_843 ops/s | 0.76× |
+| O1, 20 clients (native) | 24_021_139 ops/s | 22_578_460 ops/s | 0.94× |
+| O3, 20 clients (native) | 18_518_519 ops/s | 17_193_948 ops/s | 0.93× |
+| O4 autocommit insert, 3 indexes (native) | 276_363 ops/s | 278_027 ops/s | 1.01× |
+| O5 autocommit update, indexed column (native) | 233_250 ops/s | 272_944 ops/s | 1.17× |
+| O6 autocommit delete by primary key (native) | 232_508 ops/s | 245_991 ops/s | 1.06× |
+| O1, 16 clients (ADO.NET) | 18_747_305 ops/s | 16_864_544 ops/s | 0.90× |
+| O8 bank transfer (16 clients) | 111_869 ops/s | 140_067 ops/s | 1.25× |
+| O8 TPC-C-like (16 clients) | 35_626 ops/s | 38_687 ops/s | 1.09× |
+| O9 durable insert (1 client) | 383 ops/s | 1_083 ops/s | 2.83× |
+| O9 durable insert (16 clients) | 3_234 ops/s | 4_597 ops/s | 1.42× |
+| O10 reads/writes, 95/5 (16 clients) | 2_954_096 ops/s | 2_460_327 ops/s | 0.83× |
+| O10 reads/writes, 50/50 (16 clients) | 481_983 ops/s | 535_794 ops/s | 1.11× |
+| L1 open and first query, 1M rows | 55.5 ms | 56.1 ms | 0.99× |
+| L1 open and first query after a kill, 1M rows | 295.6 ms | 288.4 ms | 1.02× |
+| L3 peak RSS, server GC | 849.1 MiB | 893.4 MiB | 0.95× |
+| L3 files after settling | 99.8 MiB | 378.8 MiB | 0.26× |
+| L4 `CREATE INDEX` | 399.7 ms | 452.7 ms | 0.88× |
+| L4 `DELETE` all rows, 3 indexes | 27.4 ms | 24.7 ms | 1.11× |
+| A1 `count`, `sum`, `avg`, `min`, `max` | 7.3 ms | 6.7 ms | 1.09× |
+| A2 `GROUP BY`, up to 200K groups | 28.2 ms | 31.3 ms | 0.90× |
+| A4 fact and dimension join, filter, `GROUP BY` | 13.1 ms | 14.2 ms | 0.92× |
+| A6 `count(DISTINCT)` | 11.1 ms | 14.1 ms | 0.79× |
+| A6 `row_number() OVER (PARTITION BY … ORDER BY …)` | 428.6 ms | 386.4 ms | 1.11× |
+| TPC-H-derived SF1, 22 queries | 666.3 ms | 722.8 ms | 0.92× |
+| SF1 load and stabilization | 26.5 s | 24.7 s | 1.07× |
 
 All 22 SF1 result counts and checksums matched between layouts.
-The totals include Q13 at 47.4 ms in a directory and 46.6 ms in a single file.
+The totals include Q13 at 49.7 ms in a directory and 58.7 ms in a single file.
 With Q13 timed in sequence alongside the other 21 queries, the SF1 totals
-were 822.9 ms in a directory and 709.0 ms in a single file.
+were 692.8 ms in a directory and 710.0 ms in a single file.
 
 A single file reuses space freed by merges and truncates a free tail
 once it reaches 16 MiB. Punching holes in freed extents is opt-in via
@@ -390,20 +390,20 @@ WHERE country = ? AND status = ? ORDER BY id LIMIT 50;
 
 | Operation | Time | Allocated |
 | --- | ---: | ---: |
-| O3 statement, per query | 353 ns | 32 B |
-| Walk 50 index entries | 4_721 ns | 5_889 B |
-| Create and dispose an iterator | 205 ns | 1_056 B |
-| Seek and advance 50 times on a reused iterator | 1_320 ns | 0 B |
-| Fetch 50 hot rows | 979 ns | 380 B |
+| O3 statement, per query | 4_511 ns | 33 B |
+| Walk 50 index entries | 2_838 ns | 5_888 B |
+| Create and dispose an iterator | 201 ns | 1_056 B |
+| Seek and advance 50 times on a reused iterator | 1_865 ns | 0 B |
+| Fetch 50 hot rows | 1_229 ns | 380 B |
 
 The [row cache](../src/ZoneTree.Sql/Storage/RowCache.cs) serves repeated point reads
 in read-only transactions. Per-bucket commit timestamps and writer counts protect
 snapshot visibility. The cache samples its own hit rate and steps aside below 10%.
 
 The standalone `bulk` test measures three fresh O7 loads. The median was
-**852_182 rows/s**, with 1_015 ns per row in statements and 158 ns per row at
+**814_831 rows/s**, with 1_062 ns per row in statements and 166 ns per row at
 commit for that trial. This separate test builds another index after the load.
-The index builds took 233–426 ms.
+The index builds took 236–436 ms.
 
 </details>
 
@@ -418,22 +418,22 @@ divided by the total operations across all threads.
 
 | Operation | ZoneTree MVCC | SQLite raw | Microsoft.Data.Sqlite |
 | --- | ---: | ---: | ---: |
-| Autocommit insert, no index | 1_584.3 ns | 11_621.2 ns | 14_392.0 ns |
-| Autocommit insert, 4 secondary indexes | 4_977.8 ns | 63_559.5 ns | — |
-| Bulk insert, one transaction, per row | 255.0 ns | 442.8 ns | — |
-| Random point read, 1 thread, memory | 1_177.3 ns | 1_012.9 ns | 1_586.6 ns |
-| Random point read, 16 threads, memory | 145.3 ns | 454.1 ns | — |
+| Autocommit insert, no index | 1_570.0 ns | 11_621.2 ns | 14_392.0 ns |
+| Autocommit insert, 4 secondary indexes | 5_003.8 ns | 63_559.5 ns | — |
+| Bulk insert, one transaction, per row | 275.5 ns | 442.8 ns | — |
+| Random point read, 1 thread, memory | 1_182.8 ns | 1_012.9 ns | 1_586.6 ns |
+| Random point read, 16 threads, memory | 142.1 ns | 454.1 ns | — |
 | Point read, new command per call | — | — | 2_802.4 ns |
-| Full scan, per row | 60.5 ns disk / 74.6 ns memory | 67.1 ns (step + column) | — |
+| Full scan, per row | 61.3 ns disk / 70.8 ns memory | 67.1 ns (step + column) | — |
 | `count(*)`, `sum(length(v))`, per row | — | 26.0 ns | — |
 
 - **Inline key prefix.** The separate `keys` experiment measured random MVCC
-  reads at 780.1 ns with `byte[]` keys and 619.7 ns with inline keys. On the plain
-  tree the times were 393.6 and 234.0 ns. `StoreKey` keeps the first 15 bytes
+  reads at 787.7 ns with `byte[]` keys and 614.3 ns with inline keys. On the plain
+  tree the times were 395.9 and 234.7 ns. `StoreKey` keeps the first 15 bytes
   inline so short keys need no separate array. Reusing one read transaction
-  brought the `byte[]` MVCC time to 647.5 ns.
-- **Writes.** Direct MVCC autocommit throughput was 7.3× that of raw SQLite
-  with no index and 12.8× with four indexes. The lead narrowed for
+  brought the `byte[]` MVCC time to 641.6 ns.
+- **Writes.** Direct MVCC autocommit throughput was 7.4× that of raw SQLite
+  with no index and 12.7× with four indexes. The lead narrowed for
   one large transaction. O7 also includes SQL execution and three indexes.
 - **Scans.** SQLite's bytecode loop computed the aggregate in 26.0 ns per row.
   ZoneTree's MVCC iterator merges segments and checks visibility. The SQL engine

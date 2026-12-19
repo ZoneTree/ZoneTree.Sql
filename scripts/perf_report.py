@@ -155,8 +155,7 @@ def profiles(results, doc, readme):
     ]:
         before, after = (without_lead, with_lead) if sqlite_won else (with_lead, without_lead)
         doc.text = doc.text.replace(before, after)
-    for page in (doc, readme):
-        page.update("{} of 33", wins)
+    doc.update("{} of 33", wins)
     doc.update("{} million\nprimary key lookups", number(native["primary20"] / 1e6, 2))
     doc.update("committed **{} individual", number(native["insert"]))
     doc.update("**{} range queries per second**", number(native["range20"]))
@@ -167,8 +166,6 @@ def profiles(results, doc, readme):
     doc.update("SQLite loaded {} rows/s", number(positive(sqlite["bulk"]["native"])))
     doc.update("following checkpoint took {} ms", number(results.checkpoint()))
     doc.update("and {} ms for SQLite in the native run", number(positive(results.settings["native_checkpoint_ms"])))
-    readme.update("handled {}× as many primary key lookups", number(speed["primary20"][0], 2))
-    readme.update("{}× as many individually committed inserts", number(speed["insert"][0], 2))
     readme.update("**{} primary key lookups per second**", number(native["primary20"]))
     readme.update("writer committed **{} inserts", number(native["insert"]))
     return rates
@@ -189,7 +186,6 @@ def transactions(results, doc, readme, data):
     doc.update("reached **{} inserts/s**", number(data["durable16"]))
     doc.update("ZoneTree.Sql and {} in SQLite", number(results.sqlite["durable"]))
     doc.update("SQLite\nreached {}.", number(results.sqlite["durable16"]))
-    readme.update("{}× as many operations", number(speed["mix95"], 2))
     readme.update("it committed **{} inserts", number(data["durable16"]))
     readme.update("compared with SQLite’s **{}**", number(results.sqlite["durable16"]))
     readme.update("completed **{} transfers", number(data["transfer16"]))
@@ -363,11 +359,20 @@ def report_files(run):
     layouts(doc, rates, regular | data, single | other, sf1)
     storage(results, doc)
 
+    # The README's overview: every speed comparison in the reports, by area.
+    won, total, areas = readme_charts.summary(doc.text, queries.text)
+    readme.update("faster than SQLite in **{} of {}** speed comparisons", won, total)
+    readme.update("![ZoneTree.Sql was faster than SQLite in {} of {} comparisons. Average speedups, with the largest in "
+                  "parentheses: {}× ({}×) for reads, {}× ({}×) for writes, {}× ({}×) for transactions, {}× ({}×) on "
+                  "sample databases, {}× ({}×) for analytics and {}× ({}×) for TPC-H-derived queries.]", won, total,
+                  *(value for *_, speedups, mean in areas
+                    for value in (readme_charts.figure(mean), readme_charts.figure(max(speedups)))))
+
     files = {"docs/perf.md": doc.text, "docs/perf-query.md": queries.text, "README.md": readme.text}
     for prefix, charts in [
         ("perf", perf_charts.render(doc.text)),
         ("query", query_svgs),
-        ("readme", {"throughput": readme_charts.throughput(doc.text),
+        ("readme", {"overview": readme_charts.overview_banner(doc.text, queries.text),
                     "analytics": readme_charts.analytics(doc.text), "queries": readme_charts.queries(queries.text)}),
     ]:
         for name, svg in charts.items():

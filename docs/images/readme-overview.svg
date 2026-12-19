@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="428" viewBox="0 0 1060 428" role="img" aria-labelledby="title desc" font-family="Inter, Arial, sans-serif">
+  <title id="title">Faster than SQLite in 124 of 125 comparisons</title>
+  <desc id="desc">ZoneTree.Sql was faster than SQLite in 124 of 125 speed comparisons. Reads: 26.2× on average, up to 140×, faster in 21 of 21. Writes: 10.8× on average, up to 20.9×, faster in 12 of 12. Transactions: 4.1× on average, up to 8.1×, faster in 11 of 12. Sample databases: 7.8× on average, up to 42.1×, faster in 26 of 26. Analytics: 24.6× on average, up to 88.5×, faster in 10 of 10. TPC-H-derived: 261× on average, up to 8_397×, faster in 44 of 44.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop offset="0" stop-color="#132741" />
+      <stop offset="1" stop-color="#091523" />
+    </linearGradient>
+    <linearGradient id="teal">
+      <stop offset="0" stop-color="#1abacd" />
+      <stop offset="1" stop-color="#53e5c1" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1060.00" height="428" rx="20" fill="url(#bg)" />
+  <text x="36" y="50" fill="#f4f8ff" font-size="30" font-weight="700" text-anchor="start">Faster than SQLite in 124 of 125 comparisons</text>
+  <text x="36" y="81" fill="#adc1d9" font-size="17" font-weight="400" text-anchor="start">Average speedup per area is the arithmetic mean of its comparisons   ·   20-core machine</text>
+  <line x1="36" x2="1024" y1="105" y2="105" stroke="#2a4059" />
+  <rect x="36" y="126" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="56" y="161" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Reads</text>
+  <text x="56" y="184" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">Lookups and ranges · 3 APIs</text>
+  <text x="54" y="236" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">26.2×</text>
+  <text x="336" y="212" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">21 of 21 faster</text>
+  <text x="336" y="236" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 140×</text>
+  <rect x="370" y="126" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="390" y="161" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Writes</text>
+  <text x="390" y="184" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">Single and bulk writes · 3 APIs</text>
+  <text x="388" y="236" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">10.8×</text>
+  <text x="670" y="212" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">12 of 12 faster</text>
+  <text x="670" y="236" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 20.9×</text>
+  <rect x="704" y="126" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="724" y="161" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Transactions</text>
+  <text x="724" y="184" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">Transfers, orders, counters</text>
+  <text x="722" y="236" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">4.1×</text>
+  <text x="1004" y="212" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">11 of 12 faster</text>
+  <text x="1004" y="236" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 8.1×</text>
+  <rect x="36" y="270" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="56" y="305" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Sample databases</text>
+  <text x="56" y="328" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">Sakila, Northwind, Employees</text>
+  <text x="54" y="380" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">7.8×</text>
+  <text x="336" y="356" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">26 of 26 faster</text>
+  <text x="336" y="380" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 42.1×</text>
+  <rect x="370" y="270" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="390" y="305" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">Analytics</text>
+  <text x="390" y="328" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">10 queries on 2 million rows</text>
+  <text x="388" y="380" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">24.6×</text>
+  <text x="670" y="356" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">10 of 10 faster</text>
+  <text x="670" y="380" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 88.5×</text>
+  <rect x="704" y="270" width="320.00" height="130" rx="14" fill="#163249" />
+  <text x="724" y="305" fill="#f4f8ff" font-size="21" font-weight="700" text-anchor="start">TPC-H-derived</text>
+  <text x="724" y="328" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="start">22 queries at SF1 and SF10</text>
+  <text x="722" y="380" fill="#53e5c1" font-size="44" font-weight="700" text-anchor="start">261×</text>
+  <text x="1004" y="356" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="end">44 of 44 faster</text>
+  <text x="1004" y="380" fill="#f4f8ff" font-size="20" font-weight="600" text-anchor="end">up to 8_397×</text>
+</svg>

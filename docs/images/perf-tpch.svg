@@ -41,7 +41,7 @@
   <line x1="30" x2="1024" y1="825" y2="825" stroke="#2a4059" />
   <text x="30" y="854" fill="#f4f8ff" font-size="16" font-weight="600" text-anchor="start">Total</text>
   <text x="96" y="144" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF1, all 22</text>
-  <text x="524" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">107.1× speedup</text>
+  <text x="524" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">122.6× speedup</text>
   <line x1="96.0" x2="96.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="96" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1</text>
   <line x1="127.71428571428572" x2="127.71428571428572" y1="193" y2="816" stroke="#2a4059" />
@@ -55,113 +55,113 @@
   <text x="286.286" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1M</text>
   <line x1="318.0" x2="318.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="405" y="181" fill="#53e5c1" font-size="15" font-weight="600" text-anchor="end">ZoneTree.Sql</text>
-  <text x="405" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">762.3</text>
+  <text x="405" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">666.3</text>
   <text x="524" y="181" fill="#ffba76" font-size="15" font-weight="600" text-anchor="end">SQLite</text>
   <text x="524" y="854" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">81_667.3</text>
-  <rect x="159.742" y="212" width="45.55" height="2" rx="1" fill="#adc1d9" />
+  <rect x="150.369" y="212" width="54.93" height="2" rx="1" fill="#adc1d9" />
   <rect x="200.795" y="208.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="159.74" cy="213.00" r="5" fill="#53e5c1" />
-  <text x="405" y="218" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">102.3</text>
+  <circle cx="150.37" cy="213.00" r="5" fill="#53e5c1" />
+  <text x="405" y="218" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">51.8</text>
   <text x="524" y="218" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">2_794.1</text>
-  <rect x="113.643" y="240" width="14.21" height="2" rx="1" fill="#adc1d9" />
+  <rect x="110.181" y="240" width="17.67" height="2" rx="1" fill="#adc1d9" />
   <rect x="123.351" y="236.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="113.64" cy="241.00" r="5" fill="#53e5c1" />
-  <text x="405" y="246" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">3.6</text>
+  <circle cx="110.18" cy="241.00" r="5" fill="#53e5c1" />
+  <text x="405" y="246" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">2.8</text>
   <text x="524" y="246" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">10.1</text>
   <rect x="140.661" y="268" width="37.33" height="2" rx="1" fill="#adc1d9" />
   <rect x="173.489" y="264.5" width="9.00" height="9" rx="1" fill="#ffba76" />
   <circle cx="140.66" cy="269.00" r="5" fill="#53e5c1" />
   <text x="405" y="274" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">25.6</text>
   <text x="524" y="274" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">384.8</text>
-  <rect x="131.642" y="296" width="28.97" height="2" rx="1" fill="#adc1d9" />
+  <rect x="131.745" y="296" width="28.87" height="2" rx="1" fill="#adc1d9" />
   <rect x="156.116" y="292.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="131.64" cy="297.00" r="5" fill="#53e5c1" />
-  <text x="405" y="302" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">13.3</text>
+  <circle cx="131.75" cy="297.00" r="5" fill="#53e5c1" />
+  <text x="405" y="302" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">13.4</text>
   <text x="524" y="302" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">109.0</text>
-  <rect x="146.843" y="324" width="31.82" height="2" rx="1" fill="#adc1d9" />
+  <rect x="146.739" y="324" width="31.92" height="2" rx="1" fill="#adc1d9" />
   <rect x="174.16" y="320.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="146.84" cy="325.00" r="5" fill="#53e5c1" />
-  <text x="405" y="330" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">40.1</text>
+  <circle cx="146.74" cy="325.00" r="5" fill="#53e5c1" />
+  <text x="405" y="330" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">39.8</text>
   <text x="524" y="330" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">404.0</text>
-  <rect x="142.426" y="352" width="30.44" height="2" rx="1" fill="#adc1d9" />
+  <rect x="142.091" y="352" width="30.77" height="2" rx="1" fill="#adc1d9" />
   <rect x="168.362" y="348.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="142.43" cy="353.00" r="5" fill="#53e5c1" />
-  <text x="405" y="358" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">29.1</text>
+  <circle cx="142.09" cy="353.00" r="5" fill="#53e5c1" />
+  <text x="405" y="358" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">28.4</text>
   <text x="524" y="358" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">265.2</text>
-  <rect x="145.846" y="380" width="103.43" height="2" rx="1" fill="#adc1d9" />
+  <rect x="145.956" y="380" width="103.32" height="2" rx="1" fill="#adc1d9" />
   <rect x="244.78" y="376.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="145.85" cy="381.00" r="5" fill="#53e5c1" />
-  <text x="405" y="386" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">37.3</text>
+  <circle cx="145.96" cy="381.00" r="5" fill="#53e5c1" />
+  <text x="405" y="386" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">37.6</text>
   <text x="524" y="386" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">68_099.9</text>
-  <rect x="133.021" y="408" width="29.49" height="2" rx="1" fill="#adc1d9" />
+  <rect x="131.222" y="408" width="31.29" height="2" rx="1" fill="#adc1d9" />
   <rect x="158.013" y="404.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="133.02" cy="409.00" r="5" fill="#53e5c1" />
-  <text x="405" y="414" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">14.7</text>
+  <circle cx="131.22" cy="409.00" r="5" fill="#53e5c1" />
+  <text x="405" y="414" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">12.9</text>
   <text x="524" y="414" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">125.1</text>
-  <rect x="163.356" y="436" width="30.44" height="2" rx="1" fill="#adc1d9" />
+  <rect x="160.412" y="436" width="33.39" height="2" rx="1" fill="#adc1d9" />
   <rect x="189.3" y="432.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="163.36" cy="437.00" r="5" fill="#53e5c1" />
-  <text x="405" y="442" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">133.0</text>
+  <circle cx="160.41" cy="437.00" r="5" fill="#53e5c1" />
+  <text x="405" y="442" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">107.4</text>
   <text x="524" y="442" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_212.8</text>
-  <rect x="141.241" y="464" width="48.76" height="2" rx="1" fill="#adc1d9" />
+  <rect x="140.607" y="464" width="49.39" height="2" rx="1" fill="#adc1d9" />
   <rect x="185.502" y="460.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="141.24" cy="465.00" r="5" fill="#53e5c1" />
-  <text x="405" y="470" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">26.7</text>
+  <circle cx="140.61" cy="465.00" r="5" fill="#53e5c1" />
+  <text x="405" y="470" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">25.5</text>
   <text x="524" y="470" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">920.5</text>
-  <rect x="134.015" y="492" width="25.58" height="2" rx="1" fill="#adc1d9" />
+  <rect x="133.207" y="492" width="26.39" height="2" rx="1" fill="#adc1d9" />
   <rect x="155.093" y="488.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="134.01" cy="493.00" r="5" fill="#53e5c1" />
-  <text x="405" y="498" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">15.8</text>
+  <circle cx="133.21" cy="493.00" r="5" fill="#53e5c1" />
+  <text x="405" y="498" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">14.9</text>
   <text x="524" y="498" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">101.2</text>
-  <rect x="146.424" y="520" width="39.02" height="2" rx="1" fill="#adc1d9" />
+  <rect x="146.565" y="520" width="38.88" height="2" rx="1" fill="#adc1d9" />
   <rect x="180.947" y="516.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="146.42" cy="521.00" r="5" fill="#53e5c1" />
-  <text x="405" y="526" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">38.9</text>
+  <circle cx="146.57" cy="521.00" r="5" fill="#53e5c1" />
+  <text x="405" y="526" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">39.3</text>
   <text x="524" y="526" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">661.3</text>
-  <rect x="149.146" y="548" width="41.94" height="2" rx="1" fill="#adc1d9" />
+  <rect x="149.799" y="548" width="41.29" height="2" rx="1" fill="#adc1d9" />
   <rect x="186.585" y="544.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="149.15" cy="549.00" r="5" fill="#53e5c1" />
-  <text x="405" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">47.4</text>
+  <circle cx="149.80" cy="549.00" r="5" fill="#53e5c1" />
+  <text x="405" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">49.7</text>
   <text x="524" y="554" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">995.8</text>
-  <rect x="143.297" y="576" width="65.46" height="2" rx="1" fill="#adc1d9" />
+  <rect x="143.253" y="576" width="65.50" height="2" rx="1" fill="#adc1d9" />
   <rect x="204.253" y="572.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="143.30" cy="577.00" r="5" fill="#53e5c1" />
-  <text x="405" y="582" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">31.0</text>
+  <circle cx="143.25" cy="577.00" r="5" fill="#53e5c1" />
+  <text x="405" y="582" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">30.9</text>
   <text x="524" y="582" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">3_591.4</text>
-  <rect x="143.605" y="604" width="30.85" height="2" rx="1" fill="#adc1d9" />
+  <rect x="143.778" y="604" width="30.68" height="2" rx="1" fill="#adc1d9" />
   <rect x="169.954" y="600.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="143.61" cy="605.00" r="5" fill="#53e5c1" />
-  <text x="405" y="610" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">31.7</text>
+  <circle cx="143.78" cy="605.00" r="5" fill="#53e5c1" />
+  <text x="405" y="610" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">32.1</text>
   <text x="524" y="610" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">297.7</text>
-  <rect x="146.495" y="632" width="9.96" height="2" rx="1" fill="#adc1d9" />
+  <rect x="145.319" y="632" width="11.14" height="2" rx="1" fill="#adc1d9" />
   <rect x="151.958" y="628.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="146.49" cy="633.00" r="5" fill="#53e5c1" />
-  <text x="405" y="638" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">39.1</text>
+  <circle cx="145.32" cy="633.00" r="5" fill="#53e5c1" />
+  <text x="405" y="638" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">35.9</text>
   <text x="524" y="638" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">80.6</text>
-  <rect x="113.643" y="660" width="33.30" height="2" rx="1" fill="#adc1d9" />
+  <rect x="114.387" y="660" width="32.56" height="2" rx="1" fill="#adc1d9" />
   <rect x="142.445" y="656.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="113.64" cy="661.00" r="5" fill="#53e5c1" />
-  <text x="405" y="666" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">3.6</text>
+  <circle cx="114.39" cy="661.00" r="5" fill="#53e5c1" />
+  <text x="405" y="666" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">3.8</text>
   <text x="524" y="666" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">40.4</text>
-  <rect x="149.291" y="688" width="28.11" height="2" rx="1" fill="#adc1d9" />
+  <rect x="145.433" y="688" width="31.97" height="2" rx="1" fill="#adc1d9" />
   <rect x="172.9" y="684.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="149.29" cy="689.00" r="5" fill="#53e5c1" />
-  <text x="405" y="694" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">47.9</text>
+  <circle cx="145.43" cy="689.00" r="5" fill="#53e5c1" />
+  <text x="405" y="694" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">36.2</text>
   <text x="524" y="694" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">368.7</text>
-  <rect x="119.972" y="716" width="18.29" height="2" rx="1" fill="#adc1d9" />
+  <rect x="119.227" y="716" width="19.03" height="2" rx="1" fill="#adc1d9" />
   <rect x="133.757" y="712.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="119.97" cy="717.00" r="5" fill="#53e5c1" />
-  <text x="405" y="722" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">5.7</text>
+  <circle cx="119.23" cy="717.00" r="5" fill="#53e5c1" />
+  <text x="405" y="722" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">5.4</text>
   <text x="524" y="722" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">21.5</text>
-  <rect x="132.05" y="744" width="18.99" height="2" rx="1" fill="#adc1d9" />
+  <rect x="131.222" y="744" width="19.82" height="2" rx="1" fill="#adc1d9" />
   <rect x="146.543" y="740.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="132.05" cy="745.00" r="5" fill="#53e5c1" />
-  <text x="405" y="750" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">13.7</text>
+  <circle cx="131.22" cy="745.00" r="5" fill="#53e5c1" />
+  <text x="405" y="750" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">12.9</text>
   <text x="524" y="750" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">54.4</text>
-  <rect x="150.865" y="772" width="41.56" height="2" rx="1" fill="#adc1d9" />
+  <rect x="150.448" y="772" width="41.97" height="2" rx="1" fill="#adc1d9" />
   <rect x="187.922" y="768.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="150.86" cy="773.00" r="5" fill="#53e5c1" />
-  <text x="405" y="778" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">53.7</text>
+  <circle cx="150.45" cy="773.00" r="5" fill="#53e5c1" />
+  <text x="405" y="778" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">52.1</text>
   <text x="524" y="778" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_097.3</text>
   <rect x="124.812" y="800" width="18.62" height="2" rx="1" fill="#adc1d9" />
   <rect x="138.93" y="796.5" width="9.00" height="9" rx="1" fill="#ffba76" />
@@ -169,7 +169,7 @@
   <text x="405" y="806" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">8.1</text>
   <text x="524" y="806" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">31.3</text>
   <text x="591" y="144" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF10, all 22</text>
-  <text x="1019" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">192.2× speedup</text>
+  <text x="1019" y="144" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">193.8× speedup</text>
   <line x1="591.0" x2="591.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="591" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1</text>
   <line x1="622.7142857142857" x2="622.7142857142857" y1="193" y2="816" stroke="#2a4059" />
@@ -183,117 +183,117 @@
   <text x="781.286" y="181" fill="#adc1d9" font-size="13" font-weight="400" text-anchor="middle">1M</text>
   <line x1="813.0" x2="813.0" y1="193" y2="816" stroke="#2a4059" />
   <text x="900" y="181" fill="#53e5c1" font-size="15" font-weight="600" text-anchor="end">ZoneTree.Sql</text>
-  <text x="900" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">6_832.9</text>
+  <text x="900" y="854" fill="#53e5c1" font-size="17" font-weight="700" text-anchor="end">6_775.4</text>
   <text x="1019" y="181" fill="#ffba76" font-size="15" font-weight="600" text-anchor="end">SQLite</text>
   <text x="1019" y="854" fill="#ffba76" font-size="17" font-weight="700" text-anchor="end">1_313_263.7</text>
-  <rect x="675.872" y="212" width="58.41" height="2" rx="1" fill="#adc1d9" />
+  <rect x="676.82" y="212" width="57.46" height="2" rx="1" fill="#adc1d9" />
   <rect x="729.782" y="208.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="675.87" cy="213.00" r="5" fill="#53e5c1" />
-  <text x="900" y="218" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">474.4</text>
+  <circle cx="676.82" cy="213.00" r="5" fill="#53e5c1" />
+  <text x="900" y="218" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">508.2</text>
   <text x="1019" y="218" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">32_954.2</text>
-  <rect x="626.848" y="240" width="27.99" height="2" rx="1" fill="#adc1d9" />
+  <rect x="627.544" y="240" width="27.29" height="2" rx="1" fill="#adc1d9" />
   <rect x="650.336" y="236.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="626.85" cy="241.00" r="5" fill="#53e5c1" />
-  <text x="900" y="246" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">13.5</text>
+  <circle cx="627.54" cy="241.00" r="5" fill="#53e5c1" />
+  <text x="900" y="246" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">14.2</text>
   <text x="1019" y="246" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">103.0</text>
-  <rect x="667.01" y="268" width="52.10" height="2" rx="1" fill="#adc1d9" />
+  <rect x="667.235" y="268" width="51.88" height="2" rx="1" fill="#adc1d9" />
   <rect x="714.615" y="264.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="667.01" cy="269.00" r="5" fill="#53e5c1" />
-  <text x="900" y="274" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">249.3</text>
+  <circle cx="667.24" cy="269.00" r="5" fill="#53e5c1" />
+  <text x="900" y="274" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">253.4</text>
   <text x="1019" y="274" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">10_956.0</text>
-  <rect x="656.72" y="296" width="37.86" height="2" rx="1" fill="#adc1d9" />
+  <rect x="656.766" y="296" width="37.81" height="2" rx="1" fill="#adc1d9" />
   <rect x="690.079" y="292.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="656.72" cy="297.00" r="5" fill="#53e5c1" />
-  <text x="900" y="302" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">118.1</text>
+  <circle cx="656.77" cy="297.00" r="5" fill="#53e5c1" />
+  <text x="900" y="302" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">118.5</text>
   <text x="1019" y="302" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_845.0</text>
-  <rect x="676.485" y="324" width="37.60" height="2" rx="1" fill="#adc1d9" />
+  <rect x="677.091" y="324" width="37.00" height="2" rx="1" fill="#adc1d9" />
   <rect x="709.587" y="320.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="676.49" cy="325.00" r="5" fill="#53e5c1" />
-  <text x="900" y="330" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">496.0</text>
+  <circle cx="677.09" cy="325.00" r="5" fill="#53e5c1" />
+  <text x="900" y="330" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">518.3</text>
   <text x="1019" y="330" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">7_605.4</text>
-  <rect x="667.6" y="352" width="37.30" height="2" rx="1" fill="#adc1d9" />
+  <rect x="667.679" y="352" width="37.22" height="2" rx="1" fill="#adc1d9" />
   <rect x="700.397" y="348.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="667.60" cy="353.00" r="5" fill="#53e5c1" />
-  <text x="900" y="358" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">260.2</text>
+  <circle cx="667.68" cy="353.00" r="5" fill="#53e5c1" />
+  <text x="900" y="358" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">261.7</text>
   <text x="1019" y="358" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">3_902.5</text>
-  <rect x="668.206" y="380" width="42.60" height="2" rx="1" fill="#adc1d9" />
+  <rect x="667.626" y="380" width="43.18" height="2" rx="1" fill="#adc1d9" />
   <rect x="706.307" y="376.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="668.21" cy="381.00" r="5" fill="#53e5c1" />
-  <text x="900" y="386" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">271.9</text>
+  <circle cx="667.63" cy="381.00" r="5" fill="#53e5c1" />
+  <text x="900" y="386" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">260.7</text>
   <text x="1019" y="386" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">5_993.8</text>
-  <rect x="657.19" y="408" width="124.36" height="2" rx="1" fill="#adc1d9" />
+  <rect x="657.1" y="408" width="124.45" height="2" rx="1" fill="#adc1d9" />
   <rect x="777.047" y="404.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="657.19" cy="409.00" r="5" fill="#53e5c1" />
-  <text x="900" y="414" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">122.2</text>
+  <circle cx="657.10" cy="409.00" r="5" fill="#53e5c1" />
+  <text x="900" y="414" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">121.4</text>
   <text x="1019" y="414" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_019_146.8</text>
-  <rect x="687.608" y="436" width="43.71" height="2" rx="1" fill="#adc1d9" />
+  <rect x="687.944" y="436" width="43.38" height="2" rx="1" fill="#adc1d9" />
   <rect x="726.82" y="432.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="687.61" cy="437.00" r="5" fill="#53e5c1" />
-  <text x="900" y="442" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">1_112.2</text>
+  <circle cx="687.94" cy="437.00" r="5" fill="#53e5c1" />
+  <text x="900" y="442" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">1_139.7</text>
   <text x="1019" y="442" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">26_577.3</text>
-  <rect x="666.073" y="464" width="63.80" height="2" rx="1" fill="#adc1d9" />
+  <rect x="665.592" y="464" width="64.28" height="2" rx="1" fill="#adc1d9" />
   <rect x="725.371" y="460.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="666.07" cy="465.00" r="5" fill="#53e5c1" />
-  <text x="900" y="470" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">232.9</text>
+  <circle cx="665.59" cy="465.00" r="5" fill="#53e5c1" />
+  <text x="900" y="470" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">224.9</text>
   <text x="1019" y="470" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">23_923.4</text>
-  <rect x="659.171" y="492" width="30.65" height="2" rx="1" fill="#adc1d9" />
+  <rect x="658.835" y="492" width="30.99" height="2" rx="1" fill="#adc1d9" />
   <rect x="685.323" y="488.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="659.17" cy="493.00" r="5" fill="#53e5c1" />
-  <text x="900" y="498" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">141.1</text>
+  <circle cx="658.83" cy="493.00" r="5" fill="#53e5c1" />
+  <text x="900" y="498" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">137.7</text>
   <text x="1019" y="498" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_306.3</text>
-  <rect x="673.206" y="520" width="42.77" height="2" rx="1" fill="#adc1d9" />
+  <rect x="671.859" y="520" width="44.11" height="2" rx="1" fill="#adc1d9" />
   <rect x="711.471" y="516.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="673.21" cy="521.00" r="5" fill="#53e5c1" />
-  <text x="900" y="526" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">390.9</text>
+  <circle cx="671.86" cy="521.00" r="5" fill="#53e5c1" />
+  <text x="900" y="526" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">354.5</text>
   <text x="1019" y="526" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">8_720.0</text>
-  <rect x="681.748" y="548" width="47.03" height="2" rx="1" fill="#adc1d9" />
+  <rect x="681.266" y="548" width="47.52" height="2" rx="1" fill="#adc1d9" />
   <rect x="724.281" y="544.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="681.75" cy="549.00" r="5" fill="#53e5c1" />
-  <text x="900" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">726.8</text>
+  <circle cx="681.27" cy="549.00" r="5" fill="#53e5c1" />
+  <text x="900" y="554" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">701.8</text>
   <text x="1019" y="554" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">22_103.4</text>
-  <rect x="670.582" y="576" width="81.55" height="2" rx="1" fill="#adc1d9" />
+  <rect x="669.774" y="576" width="82.36" height="2" rx="1" fill="#adc1d9" />
   <rect x="747.636" y="572.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="670.58" cy="577.00" r="5" fill="#53e5c1" />
-  <text x="900" y="582" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">323.1</text>
+  <circle cx="669.77" cy="577.00" r="5" fill="#53e5c1" />
+  <text x="900" y="582" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">304.7</text>
   <text x="1019" y="582" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">120_467.8</text>
-  <rect x="669.343" y="604" width="39.11" height="2" rx="1" fill="#adc1d9" />
+  <rect x="669.007" y="604" width="39.44" height="2" rx="1" fill="#adc1d9" />
   <rect x="703.95" y="600.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="669.34" cy="605.00" r="5" fill="#53e5c1" />
-  <text x="900" y="610" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">295.3</text>
+  <circle cx="669.01" cy="605.00" r="5" fill="#53e5c1" />
+  <text x="900" y="610" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">288.2</text>
   <text x="1019" y="610" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">5_051.0</text>
-  <rect x="671.513" y="632" width="14.35" height="2" rx="1" fill="#adc1d9" />
+  <rect x="670.56" y="632" width="15.30" height="2" rx="1" fill="#adc1d9" />
   <rect x="681.359" y="628.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="671.51" cy="633.00" r="5" fill="#53e5c1" />
-  <text x="900" y="638" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">345.7</text>
+  <circle cx="670.56" cy="633.00" r="5" fill="#53e5c1" />
+  <text x="900" y="638" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">322.6</text>
   <text x="1019" y="638" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">979.6</text>
   <rect x="636.085" y="660" width="39.91" height="2" rx="1" fill="#adc1d9" />
   <rect x="671.491" y="656.5" width="9.00" height="9" rx="1" fill="#ffba76" />
   <circle cx="636.09" cy="661.00" r="5" fill="#53e5c1" />
   <text x="900" y="666" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">26.4</text>
   <text x="1019" y="666" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">478.5</text>
-  <rect x="674.592" y="688" width="34.32" height="2" rx="1" fill="#adc1d9" />
+  <rect x="670.237" y="688" width="38.67" height="2" rx="1" fill="#adc1d9" />
   <rect x="704.41" y="684.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="674.59" cy="689.00" r="5" fill="#53e5c1" />
-  <text x="900" y="694" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">432.3</text>
+  <circle cx="670.24" cy="689.00" r="5" fill="#53e5c1" />
+  <text x="900" y="694" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">315.1</text>
   <text x="1019" y="694" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">5_222.5</text>
-  <rect x="640.203" y="716" width="29.09" height="2" rx="1" fill="#adc1d9" />
+  <rect x="640.087" y="716" width="29.20" height="2" rx="1" fill="#adc1d9" />
   <rect x="664.791" y="712.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="640.20" cy="717.00" r="5" fill="#53e5c1" />
-  <text x="900" y="722" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">35.6</text>
+  <circle cx="640.09" cy="717.00" r="5" fill="#53e5c1" />
+  <text x="900" y="722" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">35.3</text>
   <text x="1019" y="722" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">294.2</text>
-  <rect x="657.179" y="744" width="34.62" height="2" rx="1" fill="#adc1d9" />
+  <rect x="657.02" y="744" width="34.78" height="2" rx="1" fill="#adc1d9" />
   <rect x="687.3" y="740.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="657.18" cy="745.00" r="5" fill="#53e5c1" />
-  <text x="900" y="750" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">122.1</text>
+  <circle cx="657.02" cy="745.00" r="5" fill="#53e5c1" />
+  <text x="900" y="750" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">120.7</text>
   <text x="1019" y="750" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">1_507.9</text>
-  <rect x="679.265" y="772" width="43.01" height="2" rx="1" fill="#adc1d9" />
+  <rect x="681.441" y="772" width="40.83" height="2" rx="1" fill="#adc1d9" />
   <rect x="717.775" y="768.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="679.26" cy="773.00" r="5" fill="#53e5c1" />
-  <text x="900" y="778" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">606.9</text>
+  <circle cx="681.44" cy="773.00" r="5" fill="#53e5c1" />
+  <text x="900" y="778" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">710.8</text>
   <text x="1019" y="778" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">13_781.6</text>
-  <rect x="640.319" y="800" width="31.11" height="2" rx="1" fill="#adc1d9" />
+  <rect x="640.547" y="800" width="30.88" height="2" rx="1" fill="#adc1d9" />
   <rect x="666.925" y="796.5" width="9.00" height="9" rx="1" fill="#ffba76" />
-  <circle cx="640.32" cy="801.00" r="5" fill="#53e5c1" />
-  <text x="900" y="806" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">35.9</text>
+  <circle cx="640.55" cy="801.00" r="5" fill="#53e5c1" />
+  <text x="900" y="806" fill="#53e5c1" font-size="15" font-weight="500" text-anchor="end">36.5</text>
   <text x="1019" y="806" fill="#ffba76" font-size="15" font-weight="500" text-anchor="end">343.5</text>
 </svg>

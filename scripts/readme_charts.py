@@ -4,7 +4,7 @@ import math
 import xml.etree.ElementTree as ET
 from decimal import Decimal, ROUND_HALF_UP
 
-from bench_charts import Chart, GOLD, GRID, MINT, MUTED, WHITE
+from bench_charts import Chart, GRID, MINT, MUTED, WHITE
 from perf_charts import DOCS, number, table
 
 
@@ -16,34 +16,83 @@ def overview(height, title, subtitle, description):
     return chart
 
 
-def throughput(perf):
+def microseconds(cell):
+    value, unit = cell.split()
+    return float(value.replace("_", "")) * {"µs": 1, "ms": 1_000, "s": 1_000_000}[unit]
+
+
+def areas(perf, sample):
+    """Every speed comparison with SQLite in the published reports, by area: ZoneTree.Sql's speedup in each."""
     profiles = table(perf, "| Workload | Clients | ZT native/s |", 11, 7)
     transactions = table(perf, "| Workload | Clients | ZoneTree.Sql ops/s |", 12, 5)
-    rates = {(name, clients): results[:3] for name, clients, *results in profiles + transactions}
-    panels = [
-        ("Primary key lookups", "20 readers", rates["O1 Primary key lookup", "20"]),
-        ("Individual inserts", "1 writer · 3 indexes", rates["O4 Insert with 3 indexes", "1"]),
-        ("95% reads, 5% writes", "16 clients", rates["O10 95% reads, 5% writes", "16"]),
+    analytics = table(perf, "| Query | ZoneTree.Sql | SQLite raw |", 10, 4)
+    tpch = table(perf, "| Query | SF1 ZoneTree.Sql |", 22, 7)
+    header = "| ID | Query | Rows | Prepared ZT | Prepared SQLite |"
+    blocks = [block for block in sample.split("\n\n") if block.startswith(header)]
+    if len(blocks) != 3:
+        raise ValueError("Expected three warm query tables")
+    queries = [microseconds(row[4]) / microseconds(row[3])
+               for block, count in zip(blocks, (10, 8, 8)) for row in table(block, header, count, 7)]
+
+    def apis(workloads):
+        return [number(row[k]) for row in profiles if row[0].split()[0] in workloads for k in (4, 5, 6)]
+
+    return [
+        ("Reads", "Lookups and ranges · 3 APIs", apis({"O1", "O2", "O3"})),
+        ("Writes", "Single and bulk writes · 3 APIs", apis({"O4", "O5", "O6", "O7"})),
+        ("Transactions", "Transfers, orders, counters", [number(row[4]) for row in transactions]),
+        ("Sample databases", "Sakila, Northwind, Employees", queries),
+        ("Analytics", "10 queries on 2 million rows", [number(row[3]) for row in analytics]),
+        ("TPC-H-derived", "22 queries at SF1 and SF10", [number(row[k]) for row in tpch for k in (3, 6)]),
     ]
-    chart = overview(342, "Throughput versus SQLite",
-                     "Native API   ·   Operations per second   ·   Each pair has its own scale",
-                     " ".join(f"{name}, {clients}. ZoneTree.Sql {z} versus SQLite {s}, {ratio}."
-                              for name, clients, (z, s, ratio) in panels))
-    for x, name, color in [(731, "ZoneTree.Sql", MINT), (927, "SQLite", GOLD)]:
-        chart.point(x, 54, color)
-        chart.text(x + 16, 61, name, 20, color, 600)
-    for i, (name, clients, (z, s, ratio)) in enumerate(panels):
-        x = 36 + i * 344
-        if i:
-            chart.line(x - 22, 126, x - 22, 312)
-        chart.text(x, 146, name, 24, WHITE, 700)
-        chart.text(x, 175, clients, 19)
-        chart.text(x - 2, 235, ratio, 54, MINT, 700)
-        maximum = max(number(z), number(s))
-        for y, value, color, fill in [(268, z, MINT, "url(#teal)"), (302, s, GOLD, GOLD)]:
-            chart.rect(x, y - 7, 152, 14, GRID, 6)
-            chart.rect(x, y - 7, 152 * number(value) / maximum, 14, fill, 5)
-            chart.text(x + 300, y + 7, value, 21, color, 600, "end")
+
+
+def average(speedups):
+    """The arithmetic mean: every comparison counts at its full size, the largest ones included."""
+    return sum(speedups) / len(speedups)
+
+
+def times(value):
+    if value < 1:
+        return f"{value:.2f}×"
+    if value >= 1_000:
+        return f"{value:_.0f}×"
+    return f"{value:.0f}×" if value >= 100 else f"{value:.1f}×"
+
+
+def figure(value):
+    """A speedup as the overview prints it, without its sign."""
+    return times(value).removesuffix("×")
+
+
+def summary(perf, sample):
+    """The overview's figures: comparisons won and in all, and each area's name, scope, speedups and average."""
+    rows = [(name, scope, speedups, average(speedups)) for name, scope, speedups in areas(perf, sample)]
+    won = sum(s > 1 for *_, speedups, _ in rows for s in speedups)
+    total = sum(len(speedups) for *_, speedups, _ in rows)
+    return won, total, rows
+
+
+def overview_banner(perf, sample):
+    won, total, rows = summary(perf, sample)
+    chart = overview(428, f"Faster than SQLite in {won} of {total} comparisons",
+                     "Average speedup per area is the arithmetic mean of its comparisons   ·   20-core machine",
+                     f"ZoneTree.Sql was faster than SQLite in {won} of {total} speed comparisons. " +
+                     " ".join(f"{name}: {times(mean)} on average, up to {times(max(speedups))}, faster in "
+                              f"{sum(s > 1 for s in speedups)} of {len(speedups)}."
+                              for name, _, speedups, mean in rows))
+    # Six cards in two rows, each led by its average speedup.
+    width, height, gap = 320, 130, 14
+    for i, (name, scope, speedups, mean) in enumerate(rows):
+        x = 36 + (i % 3) * (width + gap)
+        top = 126 + (i // 3) * (height + gap)
+        chart.rect(x, top, width, height, "#163249", 14)
+        chart.text(x + 20, top + 35, name, 21, WHITE, 700)
+        chart.text(x + 20, top + 58, scope, 15)
+        chart.text(x + 18, top + 110, times(mean), 44, MINT, 700)
+        chart.text(x + width - 20, top + 86, f"{sum(s > 1 for s in speedups)} of {len(speedups)} faster", 15,
+                   MUTED, 400, "end")
+        chart.text(x + width - 20, top + 110, f"up to {times(max(speedups))}", 20, WHITE, 600, "end")
     return chart.render()
 
 
@@ -123,7 +172,8 @@ def analytics(perf):
 if __name__ == "__main__":
     perf = (DOCS / "perf.md").read_text(encoding="utf-8")
     sample = (DOCS / "perf-query.md").read_text(encoding="utf-8")
-    for name, svg in [("throughput", throughput(perf)), ("queries", queries(sample)), ("analytics", analytics(perf))]:
+    for name, svg in [("overview", overview_banner(perf, sample)), ("queries", queries(sample)),
+                      ("analytics", analytics(perf))]:
         path = DOCS / "images" / f"readme-{name}.svg"
         path.write_text(svg, encoding="utf-8")
         print(path)
