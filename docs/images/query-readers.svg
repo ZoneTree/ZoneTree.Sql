@@ -29,13 +29,13 @@
   <text x="278.889" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">16</text>
   <text x="330" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">20</text>
   <text x="215" y="381" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">Readers</text>
-  <polyline points="100.00,319.84 125.56,307.16 176.67,283.85 278.89,239.72 330.00,222.09" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
-  <circle cx="100.00" cy="319.84" r="5" fill="#53e5c1" />
-  <circle cx="125.56" cy="307.16" r="5" fill="#53e5c1" />
-  <circle cx="176.67" cy="283.85" r="5" fill="#53e5c1" />
-  <circle cx="278.89" cy="239.72" r="5" fill="#53e5c1" />
-  <circle cx="330.00" cy="222.09" r="5" fill="#53e5c1" />
-  <text x="243" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">6.16M</text>
+  <polyline points="100.00,319.89 125.56,307.27 176.67,287.42 278.89,241.48 330.00,223.54" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
+  <circle cx="100.00" cy="319.89" r="5" fill="#53e5c1" />
+  <circle cx="125.56" cy="307.27" r="5" fill="#53e5c1" />
+  <circle cx="176.67" cy="287.42" r="5" fill="#53e5c1" />
+  <circle cx="278.89" cy="241.48" r="5" fill="#53e5c1" />
+  <circle cx="330.00" cy="223.54" r="5" fill="#53e5c1" />
+  <text x="243" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">6.08M</text>
   <polyline points="100.00,324.50 125.56,316.12 176.67,300.23 278.89,286.13 330.00,288.64" fill="none" stroke="#ffba76" stroke-width="3" stroke-linejoin="round" />
   <rect x="95.5" y="320.002" width="9.00" height="9" rx="1" fill="#ffba76" />
   <rect x="121.056" y="311.623" width="9.00" height="9" rx="1" fill="#ffba76" />
@@ -59,13 +59,13 @@
   <text x="616.889" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">16</text>
   <text x="668" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">20</text>
   <text x="553" y="381" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">Readers</text>
-  <polyline points="438.00,318.32 463.56,310.50 514.67,277.99 616.89,223.14 668.00,199.45" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
-  <circle cx="438.00" cy="318.32" r="5" fill="#53e5c1" />
-  <circle cx="463.56" cy="310.50" r="5" fill="#53e5c1" />
-  <circle cx="514.67" cy="277.99" r="5" fill="#53e5c1" />
-  <circle cx="616.89" cy="223.14" r="5" fill="#53e5c1" />
-  <circle cx="668.00" cy="199.45" r="5" fill="#53e5c1" />
-  <text x="581" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">1.39M</text>
+  <polyline points="438.00,318.06 463.56,303.26 514.67,274.26 616.89,219.61 668.00,189.89" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
+  <circle cx="438.00" cy="318.06" r="5" fill="#53e5c1" />
+  <circle cx="463.56" cy="303.26" r="5" fill="#53e5c1" />
+  <circle cx="514.67" cy="274.26" r="5" fill="#53e5c1" />
+  <circle cx="616.89" cy="219.61" r="5" fill="#53e5c1" />
+  <circle cx="668.00" cy="189.89" r="5" fill="#53e5c1" />
+  <text x="581" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">1.49M</text>
   <polyline points="438.00,323.25 463.56,313.50 514.67,294.20 616.89,258.32 668.00,242.83" fill="none" stroke="#ffba76" stroke-width="3" stroke-linejoin="round" />
   <rect x="433.5" y="318.751" width="9.00" height="9" rx="1" fill="#ffba76" />
   <rect x="459.056" y="309.002" width="9.00" height="9" rx="1" fill="#ffba76" />
@@ -89,13 +89,13 @@
   <text x="954.889" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">16</text>
   <text x="1006" y="357" fill="#adc1d9" font-size="15" font-weight="400" text-anchor="middle">20</text>
   <text x="891" y="381" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">Readers</text>
-  <polyline points="776.00,287.92 801.56,245.54 852.67,208.88 954.89,198.19 1006.00,197.36" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
-  <circle cx="776.00" cy="287.92" r="5" fill="#53e5c1" />
-  <circle cx="801.56" cy="245.54" r="5" fill="#53e5c1" />
-  <circle cx="852.67" cy="208.88" r="5" fill="#53e5c1" />
-  <circle cx="954.89" cy="198.19" r="5" fill="#53e5c1" />
-  <circle cx="1006.00" cy="197.36" r="5" fill="#53e5c1" />
-  <text x="919" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">28.26M</text>
+  <polyline points="776.00,286.68 801.56,242.14 852.67,208.63 954.89,195.26 1006.00,192.10" fill="none" stroke="#53e5c1" stroke-width="3" stroke-linejoin="round" />
+  <circle cx="776.00" cy="286.68" r="5" fill="#53e5c1" />
+  <circle cx="801.56" cy="242.14" r="5" fill="#53e5c1" />
+  <circle cx="852.67" cy="208.63" r="5" fill="#53e5c1" />
+  <circle cx="954.89" cy="195.26" r="5" fill="#53e5c1" />
+  <circle cx="1006.00" cy="192.10" r="5" fill="#53e5c1" />
+  <text x="919" y="426" fill="#53e5c1" font-size="19" font-weight="700" text-anchor="end">29.35M</text>
   <polyline points="776.00,328.47 801.56,321.53 852.67,321.68 954.89,322.20 1006.00,321.80" fill="none" stroke="#ffba76" stroke-width="3" stroke-linejoin="round" />
   <rect x="771.5" y="323.973" width="9.00" height="9" rx="1" fill="#ffba76" />
   <rect x="797.056" y="317.029" width="9.00" height="9" rx="1" fill="#ffba76" />

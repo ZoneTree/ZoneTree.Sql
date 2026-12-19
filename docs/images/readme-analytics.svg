@@ -20,52 +20,52 @@
   <text x="36" y="199" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Group into 10 buckets</text>
   <rect x="294" y="187" width="215.00" height="12" rx="4" fill="#2a4059" />
   <rect x="294" y="187" width="215.00" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="200" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">88.68×</text>
+  <text x="604" y="200" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">83.17×</text>
   <text x="36" y="234" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Join, filter and group</text>
   <rect x="294" y="222" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="222" width="94.19" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="235" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">38.85×</text>
-  <text x="36" y="269" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Up to 200_000 groups</text>
+  <rect x="294" y="222" width="96.81" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="235" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">37.45×</text>
+  <text x="36" y="269" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Count distinct values</text>
   <rect x="294" y="257" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="257" width="70.58" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="270" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">29.11×</text>
-  <text x="36" y="304" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Count distinct values</text>
+  <rect x="294" y="257" width="85.44" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="270" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">33.05×</text>
+  <text x="36" y="304" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Up to 200_000 groups</text>
   <rect x="294" y="292" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="292" width="67.28" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="305" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">27.75×</text>
+  <rect x="294" y="292" width="81.09" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="305" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">31.37×</text>
   <text x="36" y="339" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Five aggregates</text>
   <rect x="294" y="327" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="327" width="36.88" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="340" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">15.21×</text>
-  <text x="36" y="374" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Top 100 by amount</text>
+  <rect x="294" y="327" width="40.35" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="340" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">15.61×</text>
+  <text x="36" y="374" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Prefix search</text>
   <rect x="294" y="362" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="362" width="17.38" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="375" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">7.17×</text>
+  <rect x="294" y="362" width="21.17" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="375" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">8.19×</text>
   <text x="36" y="409" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Substring search</text>
   <rect x="294" y="397" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="397" width="15.52" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="410" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">6.40×</text>
-  <text x="36" y="444" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Prefix search</text>
+  <rect x="294" y="397" width="20.09" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="410" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">7.77×</text>
+  <text x="36" y="444" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Top 100 by amount</text>
   <rect x="294" y="432" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="432" width="14.84" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="445" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">6.12×</text>
+  <rect x="294" y="432" width="18.82" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="445" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">7.28×</text>
   <text x="36" y="479" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Sort 1 million rows</text>
   <rect x="294" y="467" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="467" width="11.78" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="480" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">4.86×</text>
+  <rect x="294" y="467" width="13.60" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="480" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">5.26×</text>
   <text x="36" y="514" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">Number rows by group</text>
   <rect x="294" y="502" width="215.00" height="12" rx="4" fill="#2a4059" />
-  <rect x="294" y="502" width="9.29" height="12" rx="4" fill="url(#teal)" />
-  <text x="604" y="515" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">3.83×</text>
+  <rect x="294" y="502" width="10.34" height="12" rx="4" fill="url(#teal)" />
+  <text x="604" y="515" fill="#53e5c1" font-size="20" font-weight="700" text-anchor="end">4.00×</text>
   <text x="669" y="152" fill="#f4f8ff" font-size="25" font-weight="700" text-anchor="start">TPC-H-derived queries</text>
   <rect x="666" y="176" width="358.00" height="162" rx="14" fill="#163249" />
   <text x="686" y="209" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF1   ·   22 queries</text>
-  <text x="684" y="260" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">111.9×</text>
-  <text x="686" y="289" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">0.73 s vs 81.67 s</text>
-  <text x="686" y="317" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">19.6× excluding Q7</text>
+  <text x="684" y="260" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">107.1×</text>
+  <text x="686" y="289" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">0.76 s vs 81.67 s</text>
+  <text x="686" y="317" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">18.7× excluding Q7</text>
   <rect x="666" y="355" width="358.00" height="162" rx="14" fill="#163249" />
   <text x="686" y="388" fill="#f4f8ff" font-size="19" font-weight="600" text-anchor="start">SF10   ·   22 queries</text>
-  <text x="684" y="439" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">150.8×</text>
-  <text x="686" y="468" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">8.71 s vs 1_313.26 s</text>
-  <text x="686" y="496" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">34.3× excluding Q8</text>
+  <text x="684" y="439" fill="#53e5c1" font-size="45" font-weight="700" text-anchor="start">192.2×</text>
+  <text x="686" y="468" fill="#f4f8ff" font-size="19" font-weight="400" text-anchor="start">6.83 s vs 1_313.26 s</text>
+  <text x="686" y="496" fill="#adc1d9" font-size="18" font-weight="400" text-anchor="start">43.8× excluding Q8</text>
 </svg>

@@ -29,72 +29,72 @@
   <text x="650" y="139" fill="#adc1d9" font-size="14" font-weight="400" text-anchor="middle">100×</text>
   <text x="36" y="183" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A1</text>
   <text x="82" y="183" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Five aggregates</text>
-  <rect x="340" y="169" width="47.15" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="183" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">6.7</text>
+  <rect x="340" y="169" width="48.39" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="183" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">6.6</text>
   <text x="905" y="183" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">102.6</text>
   <rect x="929" y="160" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="183" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">15.21×</text>
+  <text x="975" y="183" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">15.61×</text>
   <text x="36" y="231" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A2</text>
   <text x="82" y="231" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Group into 10 buckets</text>
-  <rect x="340" y="217" width="274.91" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.1</text>
+  <rect x="340" y="217" width="257.83" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="231" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.6</text>
   <text x="905" y="231" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">629.9</text>
   <rect x="929" y="208" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="231" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">88.68×</text>
+  <text x="975" y="231" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">83.17×</text>
   <text x="36" y="279" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A2</text>
   <text x="82" y="279" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Up to 200_000 groups</text>
-  <rect x="340" y="265" width="90.24" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="279" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">32.6</text>
+  <rect x="340" y="265" width="97.25" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="279" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">30.2</text>
   <text x="905" y="279" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">947.7</text>
   <rect x="929" y="256" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="279" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">29.11×</text>
+  <text x="975" y="279" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">31.37×</text>
   <text x="36" y="327" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A3</text>
   <text x="82" y="327" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Top 100 by amount</text>
-  <rect x="340" y="313" width="22.23" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="327" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.1</text>
+  <rect x="340" y="313" width="22.57" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="327" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.0</text>
   <text x="905" y="327" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">51.2</text>
   <rect x="929" y="304" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="327" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">7.17×</text>
+  <text x="975" y="327" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">7.28×</text>
   <text x="36" y="375" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A3</text>
   <text x="82" y="375" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Sort 1 million rows</text>
-  <rect x="340" y="361" width="15.07" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="375" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">107.4</text>
+  <rect x="340" y="361" width="16.31" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="375" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">99.2</text>
   <text x="905" y="375" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">522.4</text>
   <rect x="929" y="352" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="375" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">4.86×</text>
+  <text x="975" y="375" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">5.26×</text>
   <text x="36" y="423" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A4</text>
   <text x="82" y="423" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Join, filter and group</text>
-  <rect x="340" y="409" width="120.44" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="423" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">14.5</text>
+  <rect x="340" y="409" width="116.09" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="423" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">15.1</text>
   <text x="905" y="423" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">564.7</text>
   <rect x="929" y="400" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="423" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">38.85×</text>
+  <text x="975" y="423" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">37.45×</text>
   <text x="36" y="471" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A6</text>
   <text x="82" y="471" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Count distinct values</text>
-  <rect x="340" y="457" width="86.03" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="471" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">13.9</text>
+  <rect x="340" y="457" width="102.45" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="471" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">11.6</text>
   <text x="905" y="471" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">384.6</text>
   <rect x="929" y="448" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="471" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">27.75×</text>
+  <text x="975" y="471" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">33.05×</text>
   <text x="36" y="519" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A6</text>
   <text x="82" y="519" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Number rows by group</text>
-  <rect x="340" y="505" width="11.87" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="519" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">401.7</text>
+  <rect x="340" y="505" width="12.40" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="519" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">385.0</text>
   <text x="905" y="519" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">1_538.4</text>
   <rect x="929" y="496" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="519" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">3.83×</text>
+  <text x="975" y="519" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">4.00×</text>
   <text x="36" y="567" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A7</text>
   <text x="82" y="567" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Prefix search</text>
-  <rect x="340" y="553" width="18.97" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="567" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.4</text>
+  <rect x="340" y="553" width="25.39" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="567" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">7.0</text>
   <text x="905" y="567" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">57.7</text>
   <rect x="929" y="544" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="567" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.12×</text>
+  <text x="975" y="567" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">8.19×</text>
   <text x="36" y="615" fill="#adc1d9" font-size="15" font-weight="600" text-anchor="start">A7</text>
   <text x="82" y="615" fill="#f4f8ff" font-size="17" font-weight="500" text-anchor="start">Substring search</text>
-  <rect x="340" y="601" width="19.84" height="16" rx="4" fill="#53e5c1" />
-  <text x="779" y="615" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">11.5</text>
+  <rect x="340" y="601" width="24.09" height="16" rx="4" fill="#53e5c1" />
+  <text x="779" y="615" fill="#53e5c1" font-size="18" font-weight="600" text-anchor="end">9.5</text>
   <text x="905" y="615" fill="#ffba76" font-size="18" font-weight="600" text-anchor="end">73.5</text>
   <rect x="929" y="592" width="92.00" height="34" rx="9" fill="#1c364b" />
-  <text x="975" y="615" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">6.40×</text>
+  <text x="975" y="615" fill="#f4f8ff" font-size="18" font-weight="700" text-anchor="middle">7.77×</text>
 </svg>
