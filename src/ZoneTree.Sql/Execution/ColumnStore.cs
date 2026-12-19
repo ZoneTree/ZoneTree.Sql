@@ -142,6 +142,13 @@ internal sealed class ColumnStore
     target.Count = rows.Length;
   }
 
+  /// <summary>Copies stored rows [start, start + count) to rows [0, count) of a chunk's first columns.</summary>
+  public void CopyRowsTo(int start, int count, DataChunk target)
+  {
+    for (var c = 0; c < Columns.Length; ++c)
+      target.Columns[c].CopyRange(Columns[c], start, count);
+  }
+
   public void CopyRowTo(int row, DataChunk target, int targetRow, int targetColumnOffset = 0, int columnCount = -1)
   {
     var n = columnCount < 0 ? Columns.Length : columnCount;

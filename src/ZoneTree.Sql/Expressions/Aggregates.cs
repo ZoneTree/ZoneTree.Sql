@@ -69,6 +69,47 @@ internal abstract class AggregateState
   public abstract SqlValue Result(int group);
 
   /// <summary>
+  /// Writes the results of groups [start, start + count) to rows [0, count) of target, as
+  /// <see cref="Result"/> and <see cref="Vector.Set"/> would one by one. States that keep their
+  /// results in arrays write a target of their own physical type directly.
+  /// </summary>
+  public virtual void ResultsInto(int start, int count, Vector target)
+  {
+    for (var r = 0; r < count; ++r)
+    {
+      var value = Result(start + r);
+      target.Set(r, in value);
+    }
+  }
+
+  /// <summary>Marks row r of a target the state writes directly: NULL, or a value written by the caller.</summary>
+  protected static void MarkNull(Vector target, int r, bool isNull)
+  {
+    if (isNull)
+      target.SetNull(r);
+    else if (target.HasNulls)
+      target.Nulls[r] = 0;
+  }
+
+  /// <summary>
+  /// Copies values of groups [start, start + count) to rows [0, count) of target, NULL where has
+  /// is false: one array copy, and a row at a time only when some group has no value.
+  /// </summary>
+  protected static void CopyResults<T>(T[] values, bool[] has, int start, int count, T[] target, Vector vector)
+  {
+    var stored = Math.Clamp(has.Length - start, 0, count);
+    Array.Copy(values, start, target, 0, stored);
+    if (stored == count && !has.AsSpan(start, count).Contains(false))
+    {
+      if (vector.HasNulls)
+        Array.Clear(vector.Nulls, 0, count);
+      return;
+    }
+    for (var r = 0; r < count; ++r)
+      MarkNull(vector, r, r >= stored || !has[start + r]);
+  }
+
+  /// <summary>
   /// About the bytes the state holds beyond a fixed size per group: DISTINCT sets and
   /// concatenated values, which a query's memory budget reserves (docs/design.md §9.5).
   /// </summary>
@@ -251,6 +292,20 @@ sealed class CountState(bool star) : AggregateState
 
   public override SqlValue Result(int group) => SqlValue.Integer(group < counts.Length ? counts[group] : 0);
 
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Int64)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    var stored = Math.Clamp(counts.Length - start, 0, count);
+    Array.Copy(counts, start, target.I64, 0, stored);
+    Array.Clear(target.I64, stored, count - stored);
+    if (target.HasNulls)
+      Array.Clear(target.Nulls, 0, count);
+  }
+
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
     var o = ((CountState)other).counts;
@@ -325,6 +380,16 @@ sealed class SumIntegerState : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.Integer(sums[group]) : SqlValue.NullOf(SqlType.Integer);
+
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Int64)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    CopyResults(sums, seen, start, count, target.I64, target);
+  }
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
@@ -410,6 +475,23 @@ sealed class SumRealState(bool total) : AggregateState
     return SqlValue.Real(sums[group] + compensation[group]);
   }
 
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Double)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    for (var r = 0; r < count; ++r)
+    {
+      var g = start + r;
+      var has = g < seen.Length && seen[g];
+      if (has || total)
+        target.F64[r] = has ? sums[g] + compensation[g] : 0;
+      MarkNull(target, r, !has && !total);
+    }
+  }
+
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
     var o = (SumRealState)other;
@@ -465,6 +547,23 @@ sealed class SumDecimalState(bool average) : AggregateState
     if (group >= counts.Length || counts[group] == 0)
       return SqlValue.NullOf(SqlType.Decimal);
     return SqlValue.Decimal(average ? sums[group] / counts[group] : sums[group]);
+  }
+
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Decimal)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    for (var r = 0; r < count; ++r)
+    {
+      var g = start + r;
+      var has = g < counts.Length && counts[g] != 0;
+      if (has)
+        target.Dec[r] = average ? sums[g] / counts[g] : sums[g];
+      MarkNull(target, r, !has);
+    }
   }
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
@@ -542,6 +641,23 @@ sealed class AvgState : AggregateState
     return SqlValue.Real((sums[group] + compensation[group]) / counts[group]);
   }
 
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Double)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    for (var r = 0; r < count; ++r)
+    {
+      var g = start + r;
+      var has = g < counts.Length && counts[g] != 0;
+      if (has)
+        target.F64[r] = (sums[g] + compensation[g]) / counts[g];
+      MarkNull(target, r, !has);
+    }
+  }
+
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
     var o = (AvgState)other;
@@ -612,6 +728,16 @@ sealed class MinMaxInt64State(bool isMax, SqlType type) : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.FromInt64(type, values[group]) : SqlValue.NullOf(type);
+
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Int64)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    CopyResults(values, seen, start, count, target.I64, target);
+  }
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
@@ -687,6 +813,16 @@ sealed class MinMaxRealState(bool isMax) : AggregateState
 
   public override SqlValue Result(int group) =>
       group < seen.Length && seen[group] ? SqlValue.Real(values[group]) : SqlValue.NullOf(SqlType.Real);
+
+  public override void ResultsInto(int start, int count, Vector target)
+  {
+    if (target.Type.Physical() != PhysicalType.Double)
+    {
+      base.ResultsInto(start, count, target);
+      return;
+    }
+    CopyResults(values, seen, start, count, target.F64, target);
+  }
 
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)
   {
@@ -1001,6 +1137,8 @@ internal sealed class DistinctState(AggregateState inner, SqlType[] types, Colla
   public override void Finish(ExecContext context) => inner.Finish(context);
 
   public override SqlValue Result(int group) => inner.Result(group);
+
+  public override void ResultsInto(int start, int count, Vector target) => inner.ResultsInto(start, count, target);
 
   /// <summary>Adds the other state's distinct values that this one lacks to the inner state.</summary>
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count)

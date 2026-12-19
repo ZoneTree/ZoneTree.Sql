@@ -626,17 +626,10 @@ internal sealed partial class ParallelAggregateOp : Operator
     ResetNulls(output);
     var keyCount = serial.GroupByCount;
     var n = Math.Min(DataChunk.DefaultCapacity, groups.Count - position);
-    for (var r = 0; r < n; ++r)
-    {
-      var g = position + r;
-      if (keyCount > 0)
-        groups.Keys.CopyRowTo(g, output, r);
-      for (var a = 0; a < states.Length; ++a)
-      {
-        var v = states[a].Result(g);
-        output.Columns[keyCount + a].Set(r, in v);
-      }
-    }
+    if (keyCount > 0)
+      groups.Keys.CopyRowsTo(position, n, output);
+    for (var a = 0; a < states.Length; ++a)
+      states[a].ResultsInto(position, n, output.Columns[keyCount + a]);
     output.Count = n;
     position += n;
     return output;

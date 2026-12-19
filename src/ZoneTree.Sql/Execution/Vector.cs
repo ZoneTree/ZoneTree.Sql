@@ -176,6 +176,45 @@ internal sealed class Vector
     }
   }
 
+  /// <summary>
+  /// Copies rows [start, start + count) of another vector of the same physical type to rows
+  /// [0, count), as <see cref="CopyRow"/> copies each.
+  /// </summary>
+  public void CopyRange(Vector source, int start, int count)
+  {
+    if (source.IsConstant)
+    {
+      for (var r = 0; r < count; ++r)
+        CopyRow(source, 0, r);
+      return;
+    }
+    switch (Type.Physical())
+    {
+      case PhysicalType.Int64:
+        Array.Copy(source.I64, start, I64, 0, count);
+        break;
+      case PhysicalType.Double:
+        Array.Copy(source.F64, start, F64, 0, count);
+        break;
+      case PhysicalType.Decimal:
+        Array.Copy(source.Dec, start, Dec, 0, count);
+        break;
+      case PhysicalType.Guid:
+        Array.Copy(source.Guids, start, Guids, 0, count);
+        break;
+      default:
+        Array.Copy(source.Bytes, start, Bytes, 0, count);
+        break;
+    }
+    if (source.HasNulls)
+    {
+      Array.Copy(source.Nulls, start, Nulls, 0, count);
+      HasNulls = true;
+    }
+    else if (HasNulls)
+      Array.Clear(Nulls, 0, count);
+  }
+
   /// <summary>Copies one row of another vector of the same physical type.</summary>
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public void CopyRow(Vector source, int sourceRow, int row)

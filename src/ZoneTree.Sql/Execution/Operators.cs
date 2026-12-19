@@ -1540,17 +1540,10 @@ internal sealed partial class HashAggregateOp : Operator
     output ??= NewChunk(Types);
     ResetNulls(output);
     var n = Math.Min(DataChunk.DefaultCapacity, groups.Count - position);
-    for (var r = 0; r < n; ++r)
-    {
-      var g = position + r;
-      if (!ungrouped)
-        groups.Keys.CopyRowTo(g, output, r);
-      for (var a = 0; a < states.Length; ++a)
-      {
-        var v = states[a].Result(g);
-        output.Columns[groupBy.Length + a].Set(r, in v);
-      }
-    }
+    if (!ungrouped)
+      groups.Keys.CopyRowsTo(position, n, output);
+    for (var a = 0; a < states.Length; ++a)
+      states[a].ResultsInto(position, n, output.Columns[groupBy.Length + a]);
     output.Count = n;
     position += n;
     return output;

@@ -66,6 +66,8 @@ internal sealed class OrderedAggregateState(AggregateState inner, SqlType[] type
 
   public override SqlValue Result(int group) => inner.Result(group);
 
+  public override void ResultsInto(int start, int count, Vector target) => inner.ResultsInto(start, count, target);
+
   public override void Merge(AggregateState other, int[] sources, int[] targets, int count) =>
       throw new InvalidOperationException("Ordered aggregates require a single input order.");
 }
