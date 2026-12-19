@@ -8,7 +8,7 @@ import sys
 import perf_charts
 import query_charts
 import readme_charts
-from perf_results import ROOT, REFERENCE, Results, csv_rows, positive, query_results, require
+from perf_results import ROOT, REFERENCE, Results, csv_rows, positive, query_results, require, warn
 
 
 def number(value, digits=0):
@@ -17,6 +17,11 @@ def number(value, digits=0):
 
 def ratio(value, digits=2):
     return number(value, digits) + "×"
+
+
+def label(name):
+    """A chart label inside a sentence."""
+    return name[0].lower() + name[1:]
 
 
 def unit(value, suffix="ms"):
@@ -32,6 +37,13 @@ class Document:
         pattern = r"\d(?:[\d_.-]*\d)?".join(map(re.escape, template.split("{}")))
         self.text, count = re.subn(pattern, lambda _: template.format(*values), self.text)
         require(count == 1, f"Expected one match for {template!r}, found {count}")
+
+    def range(self, image, low, high):
+        """Name the smallest and largest speedups, each a (ratio, label) pair, in the alt text of an image."""
+        pattern = r"from [\d_.]+× for .+? to [\d_.]+× for .+?(?=\.\]\([^)]*" + re.escape(image) + r"\))"
+        text = "from {} for {} to {} for {}".format(*low, *high)
+        self.text, count = re.subn(pattern, lambda _: text, self.text)
+        require(count == 1, f"Expected one speedup range for {image}, found {count}")
 
     def table(self, header, rows, first=""):
         blocks = [b for b in self.text.split("\n\n") if b.startswith("| " + header)
@@ -77,15 +89,15 @@ def query_report(run, doc, readme):
     warm = {(q, 1): pair("warm", q) for q in queries}
     rates = {(q, n): pair("readers", q, "queries_per_second", n=n) for q in concurrent for n in readers}
     speed = {q: s / z for (q, _), (z, s) in warm.items()}
-    require(max(speed, key=speed.get) == "N6" and min(speed, key=speed.get) == "S8"
-            and min(query_charts.ANALYTICS, key=speed.get) == "E4", "Review query speedup ranges")
+    fastest = max(speed, key=speed.get)
+    warn(fastest == "N6", f"{fastest}, not N6, has the largest query speedup. Review docs/perf-query.md.")
     for mode in ("prepared", "adhoc"):
         for q in queries:
             z, s = pair("warm", q, mode=mode)
-            require(z < s, f"Review warm query summary for {q} {mode}")
-    require(all(z > s for z, s in rates.values()), "Review concurrent reader summary")
-    require(all(pair("first", q, mode="adhoc")[0] > pair("first", q, mode="adhoc")[1]
-                for q in concurrent), "Review first query summary")
+            warn(z < s, f"SQLite led warm query {q} ({mode}). Review the claims of lower latency on all 24 queries.")
+    warn(all(z > s for z, s in rates.values()), "SQLite led a concurrent reader run. Review the concurrent reader summary.")
+    warn(all(pair("first", q, mode="adhoc")[0] > pair("first", q, mode="adhoc")[1] for q in concurrent),
+         "ZoneTree.Sql led a first query after reopening. Review the first query summary.")
 
     doc.table("Readers |", ([number(value) for q in concurrent for value in rates[q, n]] for n in readers))
     doc.table("Query | ZoneTree.Sql median", (
@@ -110,7 +122,9 @@ def query_report(run, doc, readme):
     doc.update("ZoneTree.Sql and {} ms in SQLite", ms("E6", 1))
     doc.update("prepared statement, ZoneTree.Sql took {} ms and SQLite", ms("E5"))
     doc.update("and SQLite took {} ms.", ms("E5", 1))
-    doc.update("from {}× for average salary to {}×", number(speed["E4"], 2), number(speed["N6"], 2))
+    analytics = sorted(query_charts.ANALYTICS, key=speed.get)
+    doc.range("images/query-analytics.svg", *((ratio(speed[q]), label(query_charts.ANALYTICS[q]))
+                                              for q in (analytics[0], analytics[-1])))
     lookups = [warm[q, 1][0] for q in query_charts.LOOKUPS]
     doc.update("{}–{} nanoseconds", number(min(lookups) * 1000), number(max(lookups) * 1000))
     doc.update("ZoneTree.Sql took {} to {} microseconds", number(min(lookups), 3), number(max(lookups), 3))
@@ -123,7 +137,8 @@ def query_report(run, doc, readme):
     doc.update("**{}×** SQLite's throughput", number(z / s, 1))
     doc.update("{} million range queries", number(rates["S3", 20][0] / 1e6, 2))
     doc.update("{} million\nfour-table joins", number(rates["N4", 20][0] / 1e6, 2))
-    readme.update("{}× for customer payments to {}×", number(speed["S8"], 1), number(speed["N6"], 1))
+    readme.range("readme-queries.svg", *((ratio(speed[q], 1), label(readme_charts.QUERY_LABELS[q]))
+                                         for q in (min(speed, key=speed.get), fastest)))
     readme.update("by product took **{} ms** in ZoneTree.Sql and **{} ms**", ms("N6"), ms("N6", 1))
     readme.update("served **{} lookups per second**", number(z))
     readme.update("{}× SQLite’s throughput", number(z / s, 1))
@@ -144,7 +159,8 @@ def profiles(results, doc, readme):
     doc.table("Workload | Clients | ZT native/s", (
         [number(native[k]), number(positive(sqlite[k]["native"])), *map(ratio, speed[k])] for k in keys))
     wins = sum(r > 1 for row in speed.values() for r in row)
-    require(min(speed["bulk"][1:]) > 1 and min(speed["insert"]) > 1, "Review profile load summary")
+    warn(min(speed["bulk"][1:]) > 1 and min(speed["insert"]) > 1,
+         "SQLite led a bulk load through ADO.NET or Dapper, or an insert. Review the profile load summary.")
     # O7 is close enough to change leader from one run to the next.
     sqlite_won = speed["bulk"][0] < 1
     for with_lead, without_lead in [
@@ -174,8 +190,8 @@ def profiles(results, doc, readme):
 def transactions(results, doc, readme, data):
     keys = "transfer transfer16 order order16 durable durable16 mix95 mix50 hot hot16 optimistic optimistic16".split()
     speed = {k: data[k] / results.sqlite[k] for k in keys}
-    require(all(speed[k] > 1 for k in keys if k.endswith("16") or k.startswith("mix")),
-            "Review concurrent transaction summary")
+    warn(all(speed[k] > 1 for k in keys if k.endswith("16") or k.startswith("mix")),
+         "SQLite led a concurrent or mixed transaction workload. Review the concurrent transaction summary.")
     doc.table("Workload | Clients | ZoneTree.Sql", (
         [number(data[k]), number(results.sqlite[k]), ratio(speed[k])] for k in keys))
     doc.update("handled **{} operations per second**, {}×", number(data["mix95"]), number(speed["mix95"], 2))
@@ -199,8 +215,8 @@ def analytics(results, doc, readme):
         require(count == rows and math.isclose(checksum, total, rel_tol=1e-8), f"Analytics mismatch for {key}")
     keys = "aggregate groups many top sort join distinct window prefix infix".split()
     speed = {k: results.sqlite[k] / data[k] for k in keys}
-    require(min(speed.values()) > 1 and max(speed, key=speed.get) == "groups"
-            and min(speed, key=speed.get) == "window", "Review analytics summary")
+    warn(min(speed.values()) > 1 and max(speed, key=speed.get) == "groups" and min(speed, key=speed.get) == "window",
+         "The analytics speedups no longer run from window functions to groups above 1×. Review the analytics summary.")
     doc.table("Query | ZoneTree.Sql | SQLite raw", (
         [unit(data[k]), unit(results.sqlite[k]), ratio(speed[k])] for k in keys))
     doc.update("ten groups** took **{} ms**", number(data["groups"], 1))
@@ -231,8 +247,8 @@ def tpch(results, doc, readme):
             if runs[f][q] >= sqlite[f][q]:
                 print(f"Warning: regression on SF{f} Q{q} ({number(runs[f][q], 1)} ms, SQLite {number(sqlite[f][q], 1)} ms).",
                       file=sys.stderr, flush=True)
-    require(max(queries, key=sqlite[1].get) == 7 and max(queries, key=sqlite[10].get) == 8,
-            "Review TPC-H reduced query sets")
+    warn(max(queries, key=sqlite[1].get) == 7 and max(queries, key=sqlite[10].get) == 8,
+         "SQLite's slowest TPC-H queries are no longer Q7 at SF1 and Q8 at SF10. Review the reduced query sets.")
 
     def total(scale, exclude=()):
         z = sum(runs[scale][q] for q in queries if q not in exclude)

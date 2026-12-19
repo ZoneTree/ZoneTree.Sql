@@ -96,15 +96,19 @@ def overview_banner(perf, sample):
     return chart.render()
 
 
+QUERY_GROUPS = [
+    ("Sakila", "S", ["Film title by ID", "Missing film", "50 film IDs", "Customer by name",
+                     "Customer rentals", "Latest 20 rentals", "Rental count", "Customer totals"]),
+    ("Northwind", "N", ["Customer by ID", "Order line by key", "Lines per order", "Order details",
+                        "Orders in 2016", "Units by product", "Order totals", "Top 10 customers"]),
+    ("Employees", "E", ["Employee by ID", "Salary history", "Latest salary", "Average salary",
+                        "Pay over 100_000", "Peak by employee", "Top 100 salaries", "Dept. averages"]),
+]
+QUERY_LABELS = {prefix + str(i): label for _, prefix, labels in QUERY_GROUPS for i, label in enumerate(labels, 1)}
+
+
 def queries(markdown):
-    groups = [
-        ("Sakila", "S", ["Film title by ID", "Missing film", "50 film IDs", "Customer by name",
-                         "Customer rentals", "Latest 20 rentals", "Rental count", "Customer totals"]),
-        ("Northwind", "N", ["Customer by ID", "Order line by key", "Lines per order", "Order details",
-                            "Orders in 2016", "Units by product", "Order totals", "Top 10 customers"]),
-        ("Employees", "E", ["Employee by ID", "Salary history", "Latest salary", "Average salary",
-                            "Pay over 100_000", "Peak by employee", "Top 100 salaries", "Dept. averages"]),
-    ]
+    groups = QUERY_GROUPS
     header = "| ID | Query | Rows | Prepared ZT | Prepared SQLite |"
     blocks = [block for block in markdown.split("\n\n") if block.startswith(header)]
     if len(blocks) != 3:

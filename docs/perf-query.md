@@ -6,37 +6,37 @@ the two extra `SELECT *` cases. Prepared and ad hoc results matched across
 all 191 inputs.
 
 The largest speedup came from grouping **609_283 Northwind order lines**
-by product. With a prepared statement, ZoneTree.Sql took **4.03 ms** and
-SQLite took **169.73 ms**, a **42.1× speedup**. SQLite led on all three
+by product. With a prepared statement, ZoneTree.Sql took **4.38 ms** and
+SQLite took **169.73 ms**, a **38.7× speedup**. SQLite led on all three
 [first queries after reopening](#first-query-after-reopening).
 
 [Full results](#full-results) · [Run the benchmark](#run-the-benchmark) · [SQL and inputs](../benchmarks/ZoneTree.Sql.Query/Queries.cs)
 
 ## Reporting and analytics
 
-ZoneTree.Sql calculated the gross amount for **16_282 orders in 5.85 ms**,
+ZoneTree.Sql calculated the gross amount for **16_282 orders in 6.07 ms**,
 including the time to read every total. SQLite took 83.29 ms. On Employees,
-finding the highest salary for each of 300_024 people took **14.03 ms** in
+finding the highest salary for each of 300_024 people took **13.99 ms** in
 ZoneTree.Sql and 158.74 ms in SQLite.
 
-![Prepared reports and scans. ZoneTree.Sql speedups range from 5.25× for average salary to 42.07× for grouping order lines by product.](images/query-analytics.svg)
+![Prepared reports and scans. ZoneTree.Sql speedups range from 5.22× for average salary to 38.75× for quantity by product.](images/query-analytics.svg)
 
 Filtering current salaries above 100_000 (E5) returned 17_497 rows. With a
-prepared statement, ZoneTree.Sql took 9.21 ms and SQLite took 88.97 ms.
+prepared statement, ZoneTree.Sql took 9.41 ms and SQLite took 88.97 ms.
 
 ## Primary key lookups
 
-A prepared lookup took **109–158 nanoseconds** in ZoneTree.Sql across integer,
+A prepared lookup took **106–159 nanoseconds** in ZoneTree.Sql across integer,
 text and two-column keys. These medians reflect repeated reads of 8 or 16 keys
 per query with warm caches.
 
-![ZoneTree.Sql took 0.109 to 0.158 microseconds per lookup. SQLite took 0.906 to 1.010 microseconds.](images/query-lookups.svg)
+![ZoneTree.Sql took 0.106 to 0.159 microseconds per lookup. SQLite took 0.906 to 1.010 microseconds.](images/query-lookups.svg)
 
 ## Concurrent readers
 
-With **20 readers**, ZoneTree.Sql completed **29.4 million employee lookups per
-second** across 16 employee IDs, **12.6×** SQLite's throughput. In separate
-runs it also completed **6.16 million range queries** and **1.48 million
+With **20 readers**, ZoneTree.Sql completed **32.2 million employee lookups per
+second** across 16 employee IDs, **13.8×** SQLite's throughput. In separate
+runs it also completed **6.17 million range queries** and **1.47 million
 four-table joins** per second.
 
 ![ZoneTree.Sql led on all three workloads at every reader count from 2 to 20. Each plot uses its own vertical scale.](images/query-readers.svg)
@@ -49,26 +49,26 @@ The readers cycled through the same 16 film ranges, 12 orders or 16 employees.
 
 | Readers | S3 ZoneTree.Sql | S3 SQLite | N4 ZoneTree.Sql | N4 SQLite | E1 ZoneTree.Sql | E1 SQLite |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 | 734_426 | 472_098 | 155_082 | 101_550 | 9_680_120 | 943_161 |
-| 4 | 1_467_272 | 937_600 | 306_903 | 203_103 | 19_127_448 | 2_389_733 |
-| 8 | 2_689_683 | 1_820_604 | 620_518 | 404_118 | 29_452_275 | 2_358_175 |
-| 16 | 5_076_782 | 2_603_727 | 1_194_232 | 777_922 | 30_162_914 | 2_249_529 |
-| 20 | 6_163_420 | 2_464_577 | 1_480_830 | 939_222 | 29_419_436 | 2_333_269 |
+| 2 | 718_238 | 472_098 | 153_045 | 101_550 | 9_804_403 | 943_161 |
+| 4 | 1_367_757 | 937_600 | 305_349 | 203_103 | 19_039_412 | 2_389_733 |
+| 8 | 2_635_751 | 1_820_604 | 611_895 | 404_118 | 32_236_856 | 2_358_175 |
+| 16 | 5_046_036 | 2_603_727 | 1_153_534 | 777_922 | 36_041_842 | 2_249_529 |
+| 20 | 6_168_848 | 2_464_577 | 1_473_350 | 939_222 | 32_222_400 | 2_333_269 |
 
 </details>
 
 ## First query after reopening
 
 SQLite led in all three cases. For example, the first employee lookup took
-**9.384 µs** in SQLite and **6.31 ms** in ZoneTree.Sql. Each of the 21 trials
+**9.384 µs** in SQLite and **6.32 ms** in ZoneTree.Sql. Each of the 21 trials
 per engine opened a fresh connection before timing the query. The operating
 system kept its file cache.
 
 | Query | ZoneTree.Sql median | SQLite median | ZoneTree.Sql p95 | SQLite p95 |
 | --- | ---: | ---: | ---: | ---: |
-| S3 · 50 film IDs | 47.37 µs | 11.98 µs | 76.34 µs | 15.30 µs |
-| N4 · Order details | 7.49 ms | 51.32 µs | 11.14 ms | 66.10 µs |
-| E1 · Employee name | 6.31 ms | 9.384 µs | 14.19 ms | 13.02 µs |
+| S3 · 50 film IDs | 47.68 µs | 11.98 µs | 72.69 µs | 15.30 µs |
+| N4 · Order details | 7.48 ms | 51.32 µs | 11.13 ms | 66.10 µs |
+| E1 · Employee name | 6.32 ms | 9.384 µs | 14.24 ms | 13.02 µs |
 
 ## Full results
 
@@ -83,16 +83,16 @@ by ZoneTree.Sql's median before rounding.
 
 | ID | Query | Rows | Prepared ZT | Prepared SQLite | Ad hoc ZT | Ad hoc SQLite |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| S1 | Film title by ID | 1 | 0.109 µs | 0.912 µs | 0.214 µs | 1.719 µs |
-| S1w | Film by ID, all 13 columns | 1 | 0.334 µs | 1.455 µs | 0.414 µs | 4.012 µs |
-| S2 | Missing film ID | 0 | 0.256 µs | 0.715 µs | 0.334 µs | 1.496 µs |
-| S3 | 50 films, IDs only | 50 | 2.052 µs | 3.806 µs | 2.176 µs | 5.103 µs |
-| S3w | 50 films, all 13 columns | 50 | 10.49 µs | 31.23 µs | 10.68 µs | 34.16 µs |
-| S4 | Customer by last name | 1 | 0.222 µs | 1.010 µs | 0.280 µs | 2.193 µs |
-| S5 | Rentals by customer | 19–36 | 0.767 µs | 6.307 µs | 0.855 µs | 7.731 µs |
-| S6 | Latest 20 rentals | 20 | 0.475 µs | 4.071 µs | 0.551 µs | 5.924 µs |
-| S7 | Rental count for a range of film IDs | 1 | 45.31 µs | 97.42 µs | 45.61 µs | 100.80 µs |
-| S8 | Total payments per customer | 599 | 636.84 µs | 822.24 µs | 635.25 µs | 823.89 µs |
+| S1 | Film title by ID | 1 | 0.106 µs | 0.912 µs | 0.211 µs | 1.719 µs |
+| S1w | Film by ID, all 13 columns | 1 | 0.316 µs | 1.455 µs | 0.408 µs | 4.012 µs |
+| S2 | Missing film ID | 0 | 0.246 µs | 0.715 µs | 0.334 µs | 1.496 µs |
+| S3 | 50 films, IDs only | 50 | 2.008 µs | 3.806 µs | 2.142 µs | 5.103 µs |
+| S3w | 50 films, all 13 columns | 50 | 10.45 µs | 31.23 µs | 10.58 µs | 34.16 µs |
+| S4 | Customer by last name | 1 | 0.211 µs | 1.010 µs | 0.273 µs | 2.193 µs |
+| S5 | Rentals by customer | 19–36 | 0.739 µs | 6.307 µs | 0.834 µs | 7.731 µs |
+| S6 | Latest 20 rentals | 20 | 0.464 µs | 4.071 µs | 0.545 µs | 5.924 µs |
+| S7 | Rental count for a range of film IDs | 1 | 45.06 µs | 97.42 µs | 45.55 µs | 100.80 µs |
+| S8 | Total payments per customer | 599 | 423.25 µs | 822.24 µs | 424.66 µs | 823.89 µs |
 
 </details>
 
@@ -101,14 +101,14 @@ by ZoneTree.Sql's median before rounding.
 
 | ID | Query | Rows | Prepared ZT | Prepared SQLite | Ad hoc ZT | Ad hoc SQLite |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| N1 | Customer by text ID | 1 | 0.147 µs | 0.972 µs | 0.218 µs | 1.925 µs |
-| N2 | Line by order and product ID | 1 | 0.158 µs | 1.010 µs | 0.230 µs | 2.243 µs |
-| N3 | Lines for one order | 3–77 | 3.524 µs | 10.52 µs | 3.756 µs | 11.71 µs |
-| N4 | Order, customer, lines and products | 3–77 | 11.31 µs | 20.66 µs | 11.76 µs | 25.12 µs |
-| N5 | Orders placed in 2016 | 1_506 | 148.54 µs | 974.17 µs | 148.80 µs | 964.95 µs |
-| N6 | Quantity by product | 77 | 4.03 ms | 169.73 ms | 4.10 ms | 169.30 ms |
-| N7 | Gross amount by order | 16_282 | 5.85 ms | 83.29 ms | 5.80 ms | 83.28 ms |
-| N8 | Top 10 customers by net revenue | 10 | 10.34 ms | 169.96 ms | 10.45 ms | 170.38 ms |
+| N1 | Customer by text ID | 1 | 0.150 µs | 0.972 µs | 0.223 µs | 1.925 µs |
+| N2 | Line by order and product ID | 1 | 0.159 µs | 1.010 µs | 0.225 µs | 2.243 µs |
+| N3 | Lines for one order | 3–77 | 3.504 µs | 10.52 µs | 3.753 µs | 11.71 µs |
+| N4 | Order, customer, lines and products | 3–77 | 11.31 µs | 20.66 µs | 11.73 µs | 25.12 µs |
+| N5 | Orders placed in 2016 | 1_506 | 152.45 µs | 974.17 µs | 152.75 µs | 964.95 µs |
+| N6 | Quantity by product | 77 | 4.381 ms | 169.729 ms | 4.52 ms | 169.30 ms |
+| N7 | Gross amount by order | 16_282 | 6.07 ms | 83.29 ms | 6.07 ms | 83.28 ms |
+| N8 | Top 10 customers by net revenue | 10 | 8.11 ms | 169.96 ms | 8.07 ms | 170.38 ms |
 
 </details>
 
@@ -117,14 +117,14 @@ by ZoneTree.Sql's median before rounding.
 
 | ID | Query | Rows | Prepared ZT | Prepared SQLite | Ad hoc ZT | Ad hoc SQLite |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| E1 | Employee name by ID | 1 | 0.118 µs | 0.906 µs | 0.222 µs | 1.765 µs |
-| E2 | One employee’s salary history | 2–17 | 1.398 µs | 3.289 µs | 1.547 µs | 4.526 µs |
-| E3 | Latest salary by employee ID | 1 | 0.191 µs | 0.977 µs | 0.284 µs | 2.299 µs |
-| E4 | Average salary across all records | 1 | 8.285 ms | 43.514 ms | 8.29 ms | 43.52 ms |
-| E5 | Current salaries above 100_000 | 17_497 | 9.21 ms | 88.97 ms | 9.24 ms | 89.05 ms |
-| E6 | Highest salary per employee | 300_024 | 14.03 ms | 158.74 ms | 13.98 ms | 158.57 ms |
-| E7 | 100 highest salary records | 100 | 8.76 ms | 78.06 ms | 8.78 ms | 78.58 ms |
-| E8 | Current average salary by department | 9 | 25.20 ms | 237.26 ms | 25.10 ms | 236.89 ms |
+| E1 | Employee name by ID | 1 | 0.118 µs | 0.906 µs | 0.221 µs | 1.765 µs |
+| E2 | One employee’s salary history | 2–17 | 1.389 µs | 3.289 µs | 1.560 µs | 4.526 µs |
+| E3 | Latest salary by employee ID | 1 | 0.189 µs | 0.977 µs | 0.281 µs | 2.299 µs |
+| E4 | Average salary across all records | 1 | 8.33 ms | 43.51 ms | 8.41 ms | 43.52 ms |
+| E5 | Current salaries above 100_000 | 17_497 | 9.41 ms | 88.97 ms | 9.35 ms | 89.05 ms |
+| E6 | Highest salary per employee | 300_024 | 13.99 ms | 158.74 ms | 13.94 ms | 158.57 ms |
+| E7 | 100 highest salary records | 100 | 8.83 ms | 78.06 ms | 8.78 ms | 78.58 ms |
+| E8 | Current average salary by department | 9 | 25.14 ms | 237.26 ms | 25.01 ms | 236.89 ms |
 
 </details>
 
@@ -148,23 +148,23 @@ do not measure total memory use.
 | S5 | 129.7 | 0 | 648 | 0 |
 | S6 | 7.8 | 0 | 648 | 0 |
 | S7 | 374 | 0 | 1_022 | 2_640 |
-| S8 | 816 | 0 | 1_464 | 0 |
-| N1 | 35.5 | 0 | 648 | 0 |
+| S8 | 792 | 0 | 1_440 | 0 |
+| N1 | 37.4 | 0 | 648 | 0 |
 | N2 | 1.9 | 0 | 648 | 0 |
 | N3 | 117.3 | 0 | 765.3 | 0 |
 | N4 | 223 | 0 | 829.3 | 4_344 |
-| N5 | 40_025.6 | 0 | 42_535.2 | 0 |
-| N6 | 254_300 | 14_622_944 | 253_700 | 14_622_944 |
-| N7 | 195_592 | 0 | 196_176 | 0 |
-| N8 | 672_160 | 26_605_576 | 672_744 | 26_614_040 |
+| N5 | 41_957.6 | 0 | 43_160 | 0 |
+| N6 | 253_436 | 14_622_944 | 254_052 | 14_622_944 |
+| N7 | 195_592 | 0 | 196_112 | 0 |
+| N8 | 672_404 | 26_605_576 | 672_800 | 26_614_040 |
 | E1 | 3.5 | 0 | 648 | 0 |
 | E2 | 80 | 0 | 728 | 0 |
 | E3 | 14.2 | 0 | 648 | 0 |
-| E4 | 214_424 | 0 | 214_752 | 0 |
-| E5 | 210_544 | 0 | 211_216 | 0 |
-| E6 | 215_936 | 0 | 216_648 | 0 |
-| E7 | 754_632 | 20_160 | 755_152 | 20_160 |
-| E8 | 412_828 | 8_535_312 | 412_108 | 8_543_048 |
+| E4 | 214_376 | 0 | 214_664 | 0 |
+| E5 | 210_672 | 0 | 211_256 | 0 |
+| E6 | 215_912 | 0 | 216_624 | 0 |
+| E7 | 754_672 | 20_160 | 755_320 | 20_160 |
+| E8 | 404_756 | 8_535_312 | 403_832 | 8_543_048 |
 
 </details>
 

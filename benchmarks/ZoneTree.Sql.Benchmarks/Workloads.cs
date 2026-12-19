@@ -549,7 +549,8 @@ public static class Workloads
         {
           const int threads = 16;
           var workers = Enumerable.Range(0, threads).Select(_ => db.Connect()).ToArray();
-          var per = ops / threads;
+          // Each client runs the base count, so the timing spans more than one pause or late thread.
+          var per = ops;
           var written = new long[threads];
           var extra = new long[threads];
           var elapsed = Parallel(threads, t =>

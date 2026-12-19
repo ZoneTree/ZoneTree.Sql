@@ -438,34 +438,36 @@ public static class OltpBenchmark
     results["O2 point select by unique index"] = (ops, sw.Elapsed, checksum);
 
     checksum = 0;
-    var queries = Math.Max(1, ops / 10);
     sw.Restart();
-    for (var i = 0; i < queries; ++i)
+    for (var i = 0; i < ops; ++i)
       checksum += engine.QueryCountryStatus(Countries[i % Countries.Length], i % 5, 50);
-    results["O3 index range, LIMIT 50"] = (queries, sw.Elapsed, checksum);
+    results["O3 index range, LIMIT 50"] = (ops, sw.Elapsed, checksum);
 
     int[] clients = BenchStorage.Report && Environment.ProcessorCount != 16 ? [16, Environment.ProcessorCount] : [16];
     foreach (var threads in clients)
     {
+      // Each client runs every operation of the one-client test, from its own starting point: a total
+      // split across clients timed a millisecond or two, which one pause or late thread decided.
       var workers = Enumerable.Range(0, threads).Select(_ => engine.OpenWorker()).ToArray();
-      var per = ops / threads;
       var sums = new long[threads];
       var elapsed = Parallel(threads, t =>
       {
         long sum = 0;
-        for (var i = 0; i < per; ++i)
-          sum += workers[t].GetById(ids[(t * per + i) % ops]);
+        var start = t * (ops / threads);
+        for (var i = 0; i < ops; ++i)
+          sum += workers[t].GetById(ids[(start + i) % ops]);
         sums[t] = sum;
       });
-      results[$"O1 point select by primary key, {threads} threads"] = (per * threads, elapsed, sums.Sum());
+      results[$"O1 point select by primary key, {threads} threads"] = ((long)ops * threads, elapsed, sums.Sum());
       elapsed = Parallel(threads, t =>
       {
         long sum = 0;
-        for (var i = 0; i < per / 10; ++i)
-          sum += workers[t].QueryCountryStatus(Countries[(t * per + i) % Countries.Length], i % 5, 50);
+        var start = t * (ops / threads);
+        for (var i = 0; i < ops; ++i)
+          sum += workers[t].QueryCountryStatus(Countries[(start + i) % Countries.Length], i % 5, 50);
         sums[t] = sum;
       });
-      results[$"O3 index range, LIMIT 50, {threads} threads"] = (per / 10 * threads, elapsed, sums.Sum());
+      results[$"O3 index range, LIMIT 50, {threads} threads"] = ((long)ops * threads, elapsed, sums.Sum());
       foreach (var w in workers)
         w.Dispose();
     }

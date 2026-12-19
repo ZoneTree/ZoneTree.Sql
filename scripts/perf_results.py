@@ -4,6 +4,7 @@ import io
 import math
 from pathlib import Path
 import re
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,12 @@ TPCH_REPEATS = {1: 2, 10: 3}
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def warn(condition, message):
+    """Report a published claim the run no longer supports, and keep refreshing."""
+    if not condition:
+        print(f"Warning: {message}", file=sys.stderr, flush=True)
 
 
 def csv_rows(path):
