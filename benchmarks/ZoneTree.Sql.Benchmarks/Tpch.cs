@@ -438,7 +438,7 @@ public static class Tpch
       DiskSegmentMaxItemCount = DiskSegmentMax,
     }));
 
-    static readonly int DiskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
+    static readonly int DiskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : ZoneTree.Options.DefaultValues.DiskSegmentMaxItemCount;
 
     ZoneTreeSqlSession session;
 

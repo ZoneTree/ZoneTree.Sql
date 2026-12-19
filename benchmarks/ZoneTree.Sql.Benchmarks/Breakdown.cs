@@ -20,19 +20,18 @@ internal static class Breakdown
     {
       DataDirectory = directory,
       RowCacheSize = env("ZTSQL_ROWCACHE", 65_536),
-      SparseArrayStepSize = env("ZTSQL_SPARSE", 64),
-      CompressDiskSegments = env("ZTSQL_COMPRESS", 1) != 0,
-      CompressionBlockSize = env("ZTSQL_BLOCK", 4 << 20),
-      KeyCacheSize = env("ZTSQL_KEYCACHE", 1024),
-      ValueCacheSize = env("ZTSQL_VALUECACHE", 1024),
-      TuneDiskSegments = x =>
+      DiskSegmentOptions =
       {
-        if (env("ZTSQL_SINGLE", 0) != 0)
-          x.Mode = ZoneTree.Options.DiskSegmentMode.SingleDiskSegment;
-        x.SearchHintPrefetchSize = env("ZTSQL_HINTS", x.SearchHintPrefetchSize);
-        x.MaterializedEntryCacheSize = env("ZTSQL_MATERIALIZED", x.MaterializedEntryCacheSize);
-        x.MaximumRecordCount = env("ZTSQL_PARTMAX", x.MaximumRecordCount);
-        x.MinimumRecordCount = env("ZTSQL_PARTMIN", x.MinimumRecordCount);
+        Mode = env("ZTSQL_SINGLE", 0) != 0 ? ZoneTree.Options.DiskSegmentMode.SingleDiskSegment : ZoneTree.Options.DiskSegmentDefaultValues.Mode,
+        DefaultSparseArrayStepSize = env("ZTSQL_SPARSE", 64),
+        CompressionMethod = env("ZTSQL_COMPRESS", 1) != 0 ? ZoneTree.Options.CompressionMethod.Zstd : ZoneTree.Options.CompressionMethod.None,
+        CompressionBlockSize = env("ZTSQL_BLOCK", 4 << 20),
+        KeyCacheSize = env("ZTSQL_KEYCACHE", 1024),
+        ValueCacheSize = env("ZTSQL_VALUECACHE", 1024),
+        SearchHintPrefetchSize = env("ZTSQL_HINTS", ZoneTree.Options.DiskSegmentDefaultValues.SearchHintPrefetchSize),
+        MaterializedEntryCacheSize = env("ZTSQL_MATERIALIZED", ZoneTree.Options.DiskSegmentDefaultValues.MaterializedEntryCacheSize),
+        MaximumRecordCount = env("ZTSQL_PARTMAX", ZoneTree.Options.DiskSegmentDefaultValues.MaximumRecordCount),
+        MinimumRecordCount = env("ZTSQL_PARTMIN", ZoneTree.Options.DiskSegmentDefaultValues.MinimumRecordCount),
       },
     };
     Console.WriteLine($"defaults: part max {new ZoneTree.Options.DiskSegmentOptions().MaximumRecordCount:N0} min {new ZoneTree.Options.DiskSegmentOptions().MinimumRecordCount:N0} hints {new ZoneTree.Options.DiskSegmentOptions().SearchHintPrefetchSize} materialized {new ZoneTree.Options.DiskSegmentOptions().MaterializedEntryCacheSize}");

@@ -75,12 +75,15 @@ public sealed class ZoneTreeSqlEngine : IOltpEngine
     var compress = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0";
     var block = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_BLOCK"), out var b) ? b : 4 << 20;
     // ZTSQL_DISK_SEGMENT_MAX: ZoneTree's disk segment limit, for reads over bottom segments.
-    var diskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : 0;
+    var diskSegmentMax = int.TryParse(Environment.GetEnvironmentVariable("ZTSQL_DISK_SEGMENT_MAX"), out var max) ? max : ZoneTree.Options.DefaultValues.DiskSegmentMaxItemCount;
     database = ZoneTreeSqlDatabase.Open(BenchStorage.Apply(new ZoneTreeSqlOptions
     {
       DataDirectory = directory,
-      CompressDiskSegments = compress,
-      CompressionBlockSize = block,
+      DiskSegmentOptions =
+      {
+        CompressionMethod = compress ? ZoneTree.Options.CompressionMethod.Zstd : ZoneTree.Options.CompressionMethod.None,
+        CompressionBlockSize = block,
+      },
       DiskSegmentMaxItemCount = diskSegmentMax,
     }));
     owner = true;

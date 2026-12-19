@@ -226,7 +226,10 @@ public static class Analytics
   static ZoneTreeSqlOptions Options(string directory) => BenchStorage.Apply(new()
   {
     DataDirectory = directory,
-    CompressDiskSegments = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0",
+    DiskSegmentOptions =
+    {
+      CompressionMethod = Environment.GetEnvironmentVariable("ZTSQL_COMPRESS") != "0" ? ZoneTree.Options.CompressionMethod.Zstd : ZoneTree.Options.CompressionMethod.None,
+    },
   });
 
   /// <summary>The raw iterator over the fact rows against the A1 statement, ZoneTree only.</summary>

@@ -211,9 +211,12 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
       throw new ArgumentOutOfRangeException(nameof(options), options.OutOfRowThreshold, "OutOfRowThreshold cannot be negative.");
     if (options.PlanBufferLimit < 0)
       throw new ArgumentOutOfRangeException(nameof(options), options.PlanBufferLimit, "PlanBufferLimit cannot be negative; zero keeps every plan.");
-    if (options.CheckpointInterval < TimeSpan.Zero || options.CheckpointInterval.TotalMilliseconds > int.MaxValue)
-      throw new ArgumentOutOfRangeException(nameof(options), options.CheckpointInterval,
-          "CheckpointInterval is from zero, which turns it off, to int.MaxValue milliseconds.");
+    if (options.DiskSegmentOptions == null)
+      throw new ArgumentException("DiskSegmentOptions is required: ZoneTree's options of the disk segments.", nameof(options));
+    if (options.MaintainerOptions == null)
+      throw new ArgumentException("MaintainerOptions is required: ZoneTree's maintainer settings.", nameof(options));
+    // ZoneTree checks its tree options as the trees open; the maintainer's are ours to check.
+    options.MaintainerOptions.Validate();
     return new ZoneTreeSqlDatabase(options);
   }
 

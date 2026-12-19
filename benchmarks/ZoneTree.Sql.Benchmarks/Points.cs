@@ -24,8 +24,11 @@ internal static class Points
     {
       DataDirectory = directory,
       RowCacheSize = env("ZTSQL_ROWCACHE", 0),
-      SparseArrayStepSize = env("ZTSQL_SPARSE", 64),
-      CompressDiskSegments = env("ZTSQL_COMPRESS", 1) != 0,
+      DiskSegmentOptions =
+      {
+        DefaultSparseArrayStepSize = env("ZTSQL_SPARSE", 64),
+        CompressionMethod = env("ZTSQL_COMPRESS", 1) != 0 ? ZoneTree.Options.CompressionMethod.Zstd : ZoneTree.Options.CompressionMethod.None,
+      },
     };
     using var db = ZoneTreeSqlDatabase.Open(options);
     using var session = db.OpenSession();

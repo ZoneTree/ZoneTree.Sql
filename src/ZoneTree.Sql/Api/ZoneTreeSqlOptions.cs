@@ -1,4 +1,5 @@
 using ZoneTree.Logging;
+using ZoneTree.Options;
 
 namespace ZoneTree.Sql;
 
@@ -75,22 +76,34 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   public TimeSpan BusyTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
-  /// <summary>Records in the active memory segment before it moves toward disk.</summary>
-  public int MutableSegmentMaxItemCount { get; set; } = 1_000_000;
+  /// <summary>
+  /// ZoneTree's MutableSegmentMaxItemCount: the records of the mutable segment, in memory, before it moves forward
+  /// and a merge takes it to disk. ZoneTree's default is 1,000,000.
+  /// </summary>
+  public int MutableSegmentMaxItemCount { get; set; } = DefaultValues.MutableSegmentMaxItemCount;
+
+  /// <summary>
+  /// ZoneTree's DiskSegmentMaxItemCount: a merge that makes the disk segment larger moves it into the bottom
+  /// segments, which merge size-tiered (<see cref="ZoneTreeSqlMaintainerOptions.MinimumBottomSegmentsToMerge"/>).
+  /// ZoneTree's default is 20,000,000, and its least 10,000.
+  /// </summary>
+  public int DiskSegmentMaxItemCount { get; set; } = DefaultValues.DiskSegmentMaxItemCount;
+
+  /// <summary>
+  /// ZoneTree's options of the data tree's disk segments, as ZoneTree documents them: their layout, compression,
+  /// sparse arrays and caches. ZoneTree's defaults, except <c>DefaultSparseArrayStepSize</c>: 64 instead of 1024,
+  /// which reads points 20% faster for more memory (docs/perf.md). The system tree keeps ZoneTree's defaults.
+  /// </summary>
+  public DiskSegmentOptions DiskSegmentOptions { get; set; } = new() { DefaultSparseArrayStepSize = 64 };
+
+  /// <summary>
+  /// ZoneTree's maintainer settings for both trees: when segments merge, how caches are cleaned, and the periodic
+  /// compaction that moves the records in memory to disk.
+  /// </summary>
+  public ZoneTreeSqlMaintainerOptions MaintainerOptions { get; set; } = new();
 
   /// <summary>Periodic WAL syncs, bounding what a power loss can take under Normal. Zero disables them.</summary>
   public TimeSpan AutoSyncInterval { get; set; }
-
-  /// <summary>
-  /// How often the records in memory move to disk (a checkpoint, as <see cref="ZoneTreeSqlDatabase.Checkpoint"/> does,
-  /// without waiting for it): the active memory segment moves toward disk at
-  /// <see cref="MutableSegmentMaxItemCount"/> records, so a database that writes fewer would otherwise keep them in
-  /// memory, and in the WAL that an open replays, until it closes. 60 minutes by default; zero turns it off, up to
-  /// <see cref="int.MaxValue"/> milliseconds. It runs in the background, and only for a writable database on disk:
-  /// a read-only one holds nothing in memory, and an in-memory one has no disk to move to. PRAGMA wal_checkpoint
-  /// runs one at once.
-  /// </summary>
-  public TimeSpan CheckpointInterval { get; set; } = TimeSpan.FromMinutes(60);
 
   /// <summary>Enforce foreign keys.</summary>
   public bool ForeignKeys { get; set; } = true;
@@ -114,27 +127,12 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   public long PlanBufferLimit { get; set; } = 16L << 20;
 
-  /// <summary>Every n-th disk record is kept in memory to narrow searches. Smaller is faster and uses more memory: 64 reads points 20% faster than ZoneTree's default 1024 (docs/perf.md).</summary>
-  public int SparseArrayStepSize { get; set; } = 64;
-
   /// <summary>
   /// Large inserts, such as bulk loads and CREATE INDEX, skip the WAL and memory segments: ZoneTree
   /// merges their rows into the disk segment at the commit, reusing the parts they do not overlap, so
   /// they need no merge afterward and add no segment.
   /// </summary>
   public bool IngestLargeTransactions { get; set; } = true;
-
-  /// <summary>Compresses disk segments with Zstd. Off reads faster and uses more disk.</summary>
-  public bool CompressDiskSegments { get; set; } = true;
-
-  /// <summary>The size of a compressed disk block, 1 MiB to 64 MiB.</summary>
-  public int CompressionBlockSize { get; set; } = 4 * 1024 * 1024;
-
-  /// <summary>Circular key and value cache slots per disk segment part.</summary>
-  public int KeyCacheSize { get; set; } = 1024;
-
-  /// <summary>Circular value cache slots per disk segment part.</summary>
-  public int ValueCacheSize { get; set; } = 1024;
 
   /// <summary>
   /// Rows and index entries that read-only statements fetch by key, kept for the next
@@ -227,18 +225,36 @@ public sealed class ZoneTreeSqlOptions
   /// </summary>
   internal long ForceQueryMemoryLimit { get; set; }
 
-  /// <summary>For measurements: adjusts the data tree's disk segment options last.</summary>
-  internal Action<ZoneTree.Options.DiskSegmentOptions> TuneDiskSegments { get; set; }
-
   /// <summary>Tests: false leaves dropped tables' keys for a later open to purge.</summary>
   internal bool PurgeDroppedStorage { get; set; } = true;
-
-  /// <summary>Tests: ZoneTree's disk segment limit, past which segments join the bottom layer; 0 keeps its default.</summary>
-  internal int DiskSegmentMaxItemCount { get; set; }
 
   /// <summary>Tests: lets the data tree take ZoneTree option values below its safe minimums, as small segments.</summary>
   internal bool AllowUnsafeOptionValues { get; set; }
 
   /// <summary>A copy of these options, for a database made from this one (a backup's copy).</summary>
-  internal ZoneTreeSqlOptions Clone() => (ZoneTreeSqlOptions)MemberwiseClone();
+  internal ZoneTreeSqlOptions Clone()
+  {
+    var copy = (ZoneTreeSqlOptions)MemberwiseClone();
+    copy.DiskSegmentOptions = CopyOf(DiskSegmentOptions);
+    copy.MaintainerOptions = MaintainerOptions?.Clone();
+    return copy;
+  }
+
+  /// <summary>A copy of ZoneTree's disk segment options, which have no copy method of their own.</summary>
+  internal static DiskSegmentOptions CopyOf(DiskSegmentOptions options) => options == null ? null : new()
+  {
+    Mode = options.Mode,
+    CompressionBlockSize = options.CompressionBlockSize,
+    CompressionMethod = options.CompressionMethod,
+    CompressionLevel = options.CompressionLevel,
+    MaximumRecordCount = options.MaximumRecordCount,
+    MinimumRecordCount = options.MinimumRecordCount,
+    KeyCacheSize = options.KeyCacheSize,
+    ValueCacheSize = options.ValueCacheSize,
+    MaterializedEntryCacheSize = options.MaterializedEntryCacheSize,
+    SearchHintPrefetchSize = options.SearchHintPrefetchSize,
+    KeyCacheRecordLifetime = options.KeyCacheRecordLifetime,
+    ValueCacheRecordLifetime = options.ValueCacheRecordLifetime,
+    DefaultSparseArrayStepSize = options.DefaultSparseArrayStepSize,
+  };
 }

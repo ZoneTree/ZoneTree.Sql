@@ -521,12 +521,17 @@ and `SET DEFAULT` still run during the modifying statement.
   option. `NORMAL` and `FULL` can change per session at any time.
 - `ZoneTreeSqlOptions.AutoSyncInterval` sets ZoneTree's `AutoSyncInterval`, which bounds the power-loss window
   under `NORMAL`.
+- **ZoneTree's settings** keep ZoneTree's names, types and defaults, so ZoneTree's documentation describes
+  them: `ZoneTreeSqlOptions.MutableSegmentMaxItemCount`, `DiskSegmentMaxItemCount` and `DiskSegmentOptions`
+  (ZoneTree's own type) set the data tree, and `MaintainerOptions` sets both trees' maintainers with
+  `IMaintainer`'s settings. Two defaults differ: `DiskSegmentOptions.DefaultSparseArrayStepSize` is 64, not
+  1024, and periodic compaction is on. `ZoneTreeSqlDatabase.Maintenance` runs the maintainer's operations.
 - **Checkpoints:** the memory segment moves to disk at `MutableSegmentMaxItemCount` records, so a database that
   writes little would keep its records in memory, and in the WAL an open replays, until it closes.
-  `ZoneTreeSqlOptions.CheckpointInterval` (60 minutes by default) turns on ZoneTree's periodic compaction on
-  both trees' maintainers (`EnablePeriodicCompaction`, `PeriodicCompactionInterval`), which calls
-  `EvictToDisk` on a timer: the memory segment moves forward, an empty one stays, and a merge takes it to
-  disk. Only a writable database on disk runs it. `PRAGMA wal_checkpoint` evicts at once: `PASSIVE`, the
+  `MaintainerOptions.EnablePeriodicCompaction` (on, every `PeriodicCompactionInterval`, 60 minutes by default)
+  turns on ZoneTree's periodic compaction on both trees' maintainers, which calls `EvictToDisk` on a timer: the
+  memory segment moves forward, an empty one stays, and a merge takes it to disk. Only a writable database on
+  disk runs it. `PRAGMA wal_checkpoint` evicts at once: `PASSIVE`, the
   default, without waiting; `FULL`, `RESTART` and `TRUNCATE` wait for the merges, as `Checkpoint()` does. Its
   row is SQLite's (`busy`, `log`, `checkpointed`), counting records: those in memory when it ran, and those on
   disk by the time it returned.

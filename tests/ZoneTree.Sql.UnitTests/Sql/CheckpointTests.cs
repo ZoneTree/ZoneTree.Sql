@@ -4,8 +4,8 @@ using ZoneTree.Transactional.Versioning;
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
-/// Checkpoints move the records in memory to disk: every CheckpointInterval in the background for a writable
-/// database on disk, and at once with PRAGMA wal_checkpoint.
+/// Checkpoints move the records in memory to disk: by ZoneTree's periodic compaction in the background for a
+/// writable database on disk, and at once with PRAGMA wal_checkpoint.
 /// </summary>
 public sealed class CheckpointTests
 {
@@ -22,13 +22,26 @@ public sealed class CheckpointTests
       Directory.Delete(root, true);
   }
 
-  ZoneTreeSqlDatabase Open(TimeSpan? interval = null, bool readOnly = false) =>
-      ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
-      {
-        DataDirectory = root,
-        CheckpointInterval = interval ?? new ZoneTreeSqlOptions().CheckpointInterval,
-        ReadOnly = readOnly,
-      });
+  /// <summary>Opens with periodic compaction every <paramref name="interval"/>; zero turns it off.</summary>
+  ZoneTreeSqlDatabase Open(TimeSpan? interval = null, bool readOnly = false)
+  {
+    var options = new ZoneTreeSqlOptions { DataDirectory = root, ReadOnly = readOnly };
+    if (interval is { } every)
+    {
+      options.MaintainerOptions.EnablePeriodicCompaction = every != TimeSpan.Zero;
+      options.MaintainerOptions.PeriodicCompactionInterval = every;
+    }
+    return ZoneTreeSqlDatabase.Open(options);
+  }
+
+  /// <summary>The interval both maintainers compact at, or zero when neither does.</summary>
+  static TimeSpan Interval(ZoneTreeSqlDatabase db)
+  {
+    TimeSpan Of(ZoneTree.IMaintainer m) => m.EnablePeriodicCompaction ? m.PeriodicCompactionInterval : TimeSpan.Zero;
+    var data = Of(db.Store.DataMaintainer);
+    Assert.That(Of(db.Store.SystemMaintainer), Is.EqualTo(data), "Both trees compact alike.");
+    return data;
+  }
 
   static void Load(ZoneTreeSqlSession session, int rows)
   {
@@ -39,21 +52,22 @@ public sealed class CheckpointTests
   [Test]
   public void TheIntervalIsAnHourByDefaultForAWritableDatabaseOnDiskOnly()
   {
-    Assert.That(new ZoneTreeSqlOptions().CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(60)));
+    var defaults = new ZoneTreeSqlOptions().MaintainerOptions;
+    Assert.That((defaults.EnablePeriodicCompaction, defaults.PeriodicCompactionInterval), Is.EqualTo((true, TimeSpan.FromMinutes(60))));
     using (var db = Open())
     {
-      Assert.That(db.Store.CheckpointInterval, Is.EqualTo(TimeSpan.FromMinutes(60)));
+      Assert.That(Interval(db), Is.EqualTo(TimeSpan.FromMinutes(60)));
       using var session = db.OpenSession();
       Load(session, 10);
     }
     using (var db = Open(TimeSpan.FromSeconds(90)))
-      Assert.That(db.Store.CheckpointInterval, Is.EqualTo(TimeSpan.FromSeconds(90)));
+      Assert.That(Interval(db), Is.EqualTo(TimeSpan.FromSeconds(90)));
     using (var db = Open(TimeSpan.Zero))
-      Assert.That(db.Store.CheckpointInterval, Is.EqualTo(TimeSpan.Zero), "Zero turns them off.");
+      Assert.That(Interval(db), Is.EqualTo(TimeSpan.Zero), "Turned off.");
     using (var db = Open(readOnly: true))
-      Assert.That(db.Store.CheckpointInterval, Is.EqualTo(TimeSpan.Zero), "A read-only database holds nothing in memory.");
+      Assert.That(Interval(db), Is.EqualTo(TimeSpan.Zero), "A read-only database holds nothing in memory.");
     using (var db = ZoneTreeSqlDatabase.OpenInMemory())
-      Assert.That(db.Store.CheckpointInterval, Is.EqualTo(TimeSpan.Zero), "An in-memory database has no disk to move to.");
+      Assert.That(Interval(db), Is.EqualTo(TimeSpan.Zero), "An in-memory database has no disk to move to.");
 
     Assert.Throws<ArgumentOutOfRangeException>(() => Open(TimeSpan.FromMilliseconds(-1)));
     Assert.Throws<ArgumentOutOfRangeException>(() => Open(TimeSpan.FromMilliseconds(int.MaxValue + 1L)));
@@ -325,7 +339,7 @@ public sealed class CheckpointTests
     using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
     {
       DataDirectory = root,
-      TuneDiskSegments = options => options.Mode = Options.DiskSegmentMode.SingleDiskSegment,
+      DiskSegmentOptions = { Mode = Options.DiskSegmentMode.SingleDiskSegment },
     });
     using var session = db.OpenSession();
     Load(session, 3000);

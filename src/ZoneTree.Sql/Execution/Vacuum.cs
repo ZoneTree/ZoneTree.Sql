@@ -61,9 +61,7 @@ internal static class Vacuum
       DataDirectory = path,
       SingleFile = singleFile,
       SingleFileOptions = database.Options.SingleFileOptions,
-      CompressDiskSegments = database.Options.CompressDiskSegments,
-      CompressionBlockSize = database.Options.CompressionBlockSize,
-      SparseArrayStepSize = database.Options.SparseArrayStepSize,
+      DiskSegmentOptions = ZoneTreeSqlOptions.CopyOf(database.Options.DiskSegmentOptions),
       RowCacheSize = 0,
     };
     // TEMP tables' rows are one session's: they are not copied.

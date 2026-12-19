@@ -172,8 +172,8 @@ internal sealed class Store : IDisposable
         IngestLargeTransactions = options.IngestLargeTransactions && !inMemory && !options.ReadOnly,
         IngestThresholdKeys = (int)Math.Min(int.MaxValue, 16L * options.MutableSegmentMaxItemCount),
       };
-      if (!options.ReadOnly && !inMemory && options.CheckpointInterval > TimeSpan.Zero)
-        store.StartPeriodicCheckpoints(options.CheckpointInterval);
+      // Periodic compaction moves records in memory to disk: a writable database on disk has some.
+      store.Configure(options.MaintainerOptions, periodicCompaction: !options.ReadOnly && !inMemory);
       return store;
     }
     catch (ZoneTree.Exceptions.DatabaseNotFoundException e)
@@ -215,17 +215,9 @@ internal sealed class Store : IDisposable
           x.Mode = walMode;
           x.CompressionMethod = CompressionMethod.None;
         })
-        .ConfigureDiskSegmentOptions(x =>
-        {
-          x.DefaultSparseArrayStepSize = options.SparseArrayStepSize;
-          x.CompressionMethod = options.CompressDiskSegments ? CompressionMethod.Zstd : CompressionMethod.None;
-          x.CompressionBlockSize = options.CompressionBlockSize;
-          x.KeyCacheSize = options.KeyCacheSize;
-          x.ValueCacheSize = options.ValueCacheSize;
-          options.TuneDiskSegments?.Invoke(x);
-        });
-    if (options.DiskSegmentMaxItemCount > 0)
-      factory.SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
+        .SetDiskSegmentMaxItemCount(options.DiskSegmentMaxItemCount);
+    // A copy: changes to the caller's options after the open do not reach the tree.
+    factory.Options.DiskSegmentOptions = ZoneTreeSqlOptions.CopyOf(options.DiskSegmentOptions);
     factory.Options.AllowUnsafeOptionValues = options.AllowUnsafeOptionValues;
     if (options.Logger != null)
       factory.SetLogger(options.Logger);
@@ -302,22 +294,31 @@ internal sealed class Store : IDisposable
       Task.WhenAll(treeMaintainer.WaitForBackgroundThreadsAsync(), systemMaintainer.WaitForBackgroundThreadsAsync());
 
   /// <summary>
-  /// Moves both trees' memory segments to disk every <paramref name="interval"/>, in the background
-  /// (ZoneTreeSqlOptions.CheckpointInterval). The maintainers' timers stop when they are disposed.
+  /// Applies ZoneTree's maintainer settings to both trees' maintainers. The timers read their intervals when they
+  /// start, so the cache cleanup, which a maintainer starts at once, starts again with the interval set here.
   /// </summary>
-  void StartPeriodicCheckpoints(TimeSpan interval)
+  void Configure(ZoneTreeSqlMaintainerOptions options, bool periodicCompaction)
   {
     foreach (var maintainer in new[] { treeMaintainer, systemMaintainer })
     {
-      // ZoneTree reads the interval when the timer starts.
-      maintainer.PeriodicCompactionInterval = interval;
-      maintainer.EnablePeriodicCompaction = true;
+      maintainer.MergeThreshold = options.MergeThreshold;
+      maintainer.MaximumReadOnlySegmentCount = options.MaximumReadOnlySegmentCount;
+      maintainer.MinimumBottomSegmentsToMerge = options.MinimumBottomSegmentsToMerge;
+      maintainer.BottomSegmentsSizeRatio = options.BottomSegmentsSizeRatio;
+      maintainer.BlockCacheLifetime = options.BlockCacheLifetime;
+      maintainer.InactiveBlockCacheCleanupInterval = options.InactiveBlockCacheCleanupInterval;
+      maintainer.EnableInactiveCacheCleanup = false;
+      maintainer.EnableInactiveCacheCleanup = options.EnableInactiveCacheCleanup;
+      maintainer.PeriodicCompactionInterval = options.PeriodicCompactionInterval;
+      maintainer.EnablePeriodicCompaction = periodicCompaction && options.EnablePeriodicCompaction;
     }
   }
 
-  /// <summary>The periodic checkpoints' interval, or zero when they are off.</summary>
-  internal TimeSpan CheckpointInterval =>
-      treeMaintainer.EnablePeriodicCompaction ? treeMaintainer.PeriodicCompactionInterval : TimeSpan.Zero;
+  /// <summary>Tests: the data tree's maintainer.</summary>
+  internal IMaintainer DataMaintainer => treeMaintainer;
+
+  /// <summary>Tests: the system tree's maintainer.</summary>
+  internal IMaintainer SystemMaintainer => systemMaintainer;
 
   /// <summary>Records both trees hold in memory segments, which a checkpoint moves to disk.</summary>
   public long InMemoryRecordCount => Tree.Maintenance.ZoneTree.Maintenance.InMemoryRecordCount + System.Maintenance.InMemoryRecordCount;

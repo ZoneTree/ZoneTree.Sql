@@ -18,16 +18,22 @@ public sealed class MaintenanceTests
       Directory.Delete(root, true);
   }
 
-  ZoneTreeSqlDatabase Open(int mutableSegmentMaxItemCount = 1_000_000, int diskSegmentMaxItemCount = 0) =>
-      ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
-      {
-        DataDirectory = root,
-        CheckpointInterval = TimeSpan.Zero,
-        MutableSegmentMaxItemCount = mutableSegmentMaxItemCount,
-        DiskSegmentMaxItemCount = diskSegmentMaxItemCount,
-        // Small disk segments, below ZoneTree's safe minimum, keep the bottom segments cheap to build.
-        AllowUnsafeOptionValues = diskSegmentMaxItemCount > 0,
-      });
+  ZoneTreeSqlDatabase Open(int mutableSegmentMaxItemCount = 1_000_000, int? diskSegmentMaxItemCount = null)
+  {
+    var options = new ZoneTreeSqlOptions
+    {
+      DataDirectory = root,
+      MaintainerOptions = { EnablePeriodicCompaction = false },
+      MutableSegmentMaxItemCount = mutableSegmentMaxItemCount,
+    };
+    if (diskSegmentMaxItemCount is { } small)
+    {
+      // Small disk segments, below ZoneTree's safe minimum, keep the bottom segments cheap to build.
+      options.DiskSegmentMaxItemCount = small;
+      options.AllowUnsafeOptionValues = true;
+    }
+    return ZoneTreeSqlDatabase.Open(options);
+  }
 
   static void Insert(ZoneTreeSqlSession s, int from, int to) =>
       s.Execute($"INSERT INTO t SELECT value, 'v' || value FROM generate_series({from}, {to})");

@@ -91,7 +91,7 @@ public sealed class ZoneTreeSqlMaintenance
   /// Asks the running merges to stop at their next check. A stopped merge discards its partial output and changes
   /// no data: the segments it read stay as they were, in memory, across a close and an open too, until the next
   /// merge takes them: a checkpoint (<see cref="ZoneTreeSqlDatabase.Checkpoint"/>, <see cref="EvictToDisk"/>,
-  /// <c>PRAGMA wal_checkpoint</c>, or the periodic one of <see cref="ZoneTreeSqlOptions.CheckpointInterval"/>), or
+  /// <c>PRAGMA wal_checkpoint</c>, or the periodic compaction of <see cref="ZoneTreeSqlOptions.MaintainerOptions"/>), or
   /// the merge that starts when writes fill the memory segment
   /// (<see cref="ZoneTreeSqlOptions.MutableSegmentMaxItemCount"/>). Call it before
   /// <see cref="ZoneTreeSqlDatabase.Dispose"/> to close without waiting for a merge.
