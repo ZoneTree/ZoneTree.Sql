@@ -8,10 +8,10 @@ namespace ZoneTree.Sql.Expressions;
 /// Matches LIKE, GLOB and REGEXP patterns over UTF-8 text.
 /// </summary>
 /// <remarks>
-/// LIKE is case-insensitive for ASCII letters by default, as in SQLite. Simple patterns
-/// (a prefix, a suffix, a substring, an exact match) compile to span operations: the base
-/// library's vectorized searches when case matters or the literal has no ASCII letter, and
-/// the kernels' folded compare and search otherwise.
+/// LIKE is case-insensitive for ASCII letters by default, as in SQLite. Patterns whose only
+/// wildcard is % (an exact match, a prefix, a suffix, pieces in order) compile to span
+/// operations: the base library's vectorized searches when case matters or the pattern has no
+/// ASCII letter, and the kernels' folded compare and search otherwise.
 /// </remarks>
 internal abstract class LikeMatcher
 {
@@ -32,75 +32,73 @@ internal abstract class LikeMatcher
     }
   }
 
-  static LikeMatcher CreateLike(string pattern, int escape, bool caseSensitive)
-  {
-    if (escape < 0)
-    {
-      var wildcards = pattern.Count(c => c is '%' or '_');
-      var underscore = pattern.Contains('_');
-      if (!underscore)
-      {
-        if (wildcards == 0)
-          return new SimpleLike(Encoding.UTF8.GetBytes(pattern), SimpleLike.Mode.Exact, caseSensitive);
-        if (wildcards == 1 && pattern.EndsWith('%'))
-          return new SimpleLike(Encoding.UTF8.GetBytes(pattern[..^1]), SimpleLike.Mode.Prefix, caseSensitive);
-        if (wildcards == 1 && pattern.StartsWith('%'))
-          return new SimpleLike(Encoding.UTF8.GetBytes(pattern[1..]), SimpleLike.Mode.Suffix, caseSensitive);
-        if (wildcards == 2 && pattern.Length >= 2 && pattern.StartsWith('%') && pattern.EndsWith('%'))
-          return new SimpleLike(Encoding.UTF8.GetBytes(pattern[1..^1]), SimpleLike.Mode.Contains, caseSensitive);
-      }
-    }
-    return new GeneralLike(pattern, escape, caseSensitive);
-  }
+  static LikeMatcher CreateLike(string pattern, int escape, bool caseSensitive) =>
+      escape < 0 && !pattern.Contains('_') ? new SegmentLike(pattern, caseSensitive) : new GeneralLike(pattern, escape, caseSensitive);
 
   static byte Fold(byte b) => b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
 
-  sealed class SimpleLike : LikeMatcher
+  /// <summary>
+  /// LIKE whose only wildcard is %: literal pieces the text starts with, ends with, and holds in
+  /// between in order, such as '%special%requests%'. Each middle piece is found at its leftmost
+  /// place, which leaves the most text for the pieces after it, so one forward search per piece
+  /// decides the match. A piece of UTF-8 starts with a lead byte, so a byte search finds it only at
+  /// the start of a character.
+  /// </summary>
+  sealed class SegmentLike : LikeMatcher
   {
-    public enum Mode
-    {
-      Exact,
-      Prefix,
-      Suffix,
-      Contains,
-    }
+    // The text starts with first and ends with last; without a %, it equals first.
+    readonly byte[] first;
 
-    readonly byte[] literal;
+    readonly byte[] last;
 
-    readonly Mode mode;
+    readonly byte[][] middle;
+
+    readonly bool exact;
 
     readonly bool caseSensitive;
 
-    public SimpleLike(byte[] literal, Mode mode, bool caseSensitive)
+    public SegmentLike(string pattern, bool caseSensitive)
     {
-      // A literal without ASCII letters folds to itself, and folding a byte of text makes
-      // it equal to such a literal byte only if it was already: case does not matter.
-      if (!caseSensitive && !literal.Any(b => b is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z'))
+      // A pattern without ASCII letters folds to itself, and folding a byte of text makes
+      // it equal to such a pattern byte only if it was already: case does not matter.
+      if (!caseSensitive && !pattern.Any(char.IsAsciiLetter))
         caseSensitive = true;
       this.caseSensitive = caseSensitive;
-      this.mode = mode;
-      this.literal = caseSensitive ? literal : literal.Select(Fold).ToArray();
+      var pieces = pattern.Split('%');
+      exact = pieces.Length == 1;
+      first = Encode(pieces[0]);
+      last = exact ? [] : Encode(pieces[^1]);
+      middle = [.. pieces.Skip(1).SkipLast(1).Where(p => p.Length > 0).Select(Encode)];
     }
+
+    byte[] Encode(string piece)
+    {
+      var bytes = Encoding.UTF8.GetBytes(piece);
+      if (!caseSensitive)
+      {
+        for (var i = 0; i < bytes.Length; ++i)
+          bytes[i] = Fold(bytes[i]);
+      }
+      return bytes;
+    }
+
+    bool Equal(ReadOnlySpan<byte> text, byte[] piece) => caseSensitive ? text.SequenceEqual(piece) : Kernels.EqualsFolded(text, piece);
 
     public override bool IsMatch(ReadOnlySpan<byte> text)
     {
-      if (caseSensitive)
+      if (exact)
+        return Equal(text, first);
+      if (text.Length < first.Length + last.Length || !Equal(text[..first.Length], first) || !Equal(text[^last.Length..], last))
+        return false;
+      var rest = text[first.Length..^last.Length];
+      foreach (var piece in middle)
       {
-        return mode switch
-        {
-          Mode.Exact => text.SequenceEqual(literal),
-          Mode.Prefix => text.StartsWith(literal),
-          Mode.Suffix => text.EndsWith(literal),
-          _ => text.IndexOf(literal) >= 0,
-        };
+        var at = caseSensitive ? rest.IndexOf(piece) : Kernels.IndexOfFolded(rest, piece);
+        if (at < 0)
+          return false;
+        rest = rest[(at + piece.Length)..];
       }
-      return mode switch
-      {
-        Mode.Exact => Kernels.EqualsFolded(text, literal),
-        Mode.Prefix => text.Length >= literal.Length && Kernels.EqualsFolded(text[..literal.Length], literal),
-        Mode.Suffix => text.Length >= literal.Length && Kernels.EqualsFolded(text[^literal.Length..], literal),
-        _ => Kernels.ContainsFolded(text, literal),
-      };
+      return true;
     }
   }
 

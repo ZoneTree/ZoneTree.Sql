@@ -883,16 +883,16 @@ internal static class Kernels
   }
 
   /// <summary>
-  /// Whether text, folded as EqualsFolded folds it, contains folded: LIKE '%infix%',
-  /// case-insensitive. The vector path tests a vector of start positions at once by the
-  /// folded first and last bytes of the infix, and compares the whole infix only where both
-  /// match; the scalar loop compares at each position in turn.
+  /// Where text, folded as EqualsFolded folds it, first contains folded, or -1: the pieces
+  /// of a case-insensitive LIKE between its '%' wildcards. The vector path tests a vector of
+  /// start positions at once by the folded first and last bytes of the infix, and compares
+  /// the whole infix only where both match; the scalar loop compares at each position in turn.
   /// </summary>
-  public static bool ContainsFolded(ReadOnlySpan<byte> text, ReadOnlySpan<byte> folded)
+  public static int IndexOfFolded(ReadOnlySpan<byte> text, ReadOnlySpan<byte> folded)
   {
     var m = folded.Length;
     if (m == 0)
-      return true;
+      return 0;
     // The last position the infix can start at.
     var last = text.Length - m;
     var i = 0;
@@ -910,8 +910,9 @@ internal static class Kernels
         var bits = MostSignificantBits(match);
         while (bits != 0)
         {
-          if (EqualsFolded(text.Slice(i + BitOperations.TrailingZeroCount(bits), m), folded))
-            return true;
+          var at = i + BitOperations.TrailingZeroCount(bits);
+          if (EqualsFolded(text.Slice(at, m), folded))
+            return at;
           bits &= bits - 1;
         }
       }
@@ -919,9 +920,9 @@ internal static class Kernels
     for (; i <= last; ++i)
     {
       if (EqualsFolded(text.Slice(i, m), folded))
-        return true;
+        return i;
     }
-    return false;
+    return -1;
   }
 
   // ───────────────────────────── Aggregates ─────────────────────────────

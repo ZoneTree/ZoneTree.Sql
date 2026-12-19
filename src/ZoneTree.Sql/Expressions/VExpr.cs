@@ -1545,7 +1545,8 @@ internal sealed class VLike : VExpr
 
   readonly bool caseSensitive;
 
-  string cachedPattern;
+  // The UTF-8 pattern and escape the matcher was made for.
+  byte[] cachedPattern;
 
   int cachedEscape = -2;
 
@@ -1570,6 +1571,9 @@ internal sealed class VLike : VExpr
     var constant = v.IsConstant && p.IsConstant && (e?.IsConstant ?? true);
     var count = constant ? 1 : input.Count;
     var o = constant ? ConstantResult() : Result(count);
+    // A constant pattern and escape give every row the matcher of the first row that reads them.
+    var fixedPattern = p.IsConstant && (e?.IsConstant ?? true);
+    LikeMatcher rowMatcher = null;
     for (var i = 0; i < count; ++i)
     {
       if (v.IsNull(i) || p.IsNull(i) || (e != null && e.IsNull(i)))
@@ -1577,24 +1581,33 @@ internal sealed class VLike : VExpr
         o.SetNull(i);
         continue;
       }
-      var patternText = p.Get(i).TextValue;
-      var escapeChar = -1;
-      if (e != null)
-      {
-        var es = e.Get(i).Span;
-        if (System.Text.Rune.DecodeFromUtf8(es, out var rune, out var size) != System.Buffers.OperationStatus.Done || size != es.Length)
-          throw ZoneTreeSqlException.Error("ESCAPE expression must be a single character");
-        escapeChar = rune.Value;
-      }
-      if (matcher == null || cachedPattern != patternText || cachedEscape != escapeChar)
-      {
-        matcher = LikeMatcher.Create(kind, patternText, escapeChar, caseSensitive);
-        cachedPattern = patternText;
-        cachedEscape = escapeChar;
-      }
+      if (rowMatcher == null || !fixedPattern)
+        rowMatcher = Matcher(p, e, i);
       var text = v.Type is SqlType.Text or SqlType.Blob ? v.Bytes[v.IsConstant ? 0 : i].Span : System.Text.Encoding.UTF8.GetBytes(v.Get(i).ToString());
-      o.I64[i] = matcher.IsMatch(text) != not ? 1 : 0;
+      o.I64[i] = rowMatcher.IsMatch(text) != not ? 1 : 0;
     }
     return o;
+  }
+
+  /// <summary>The matcher for row i's pattern and escape: the last one made while they stay the same.</summary>
+  LikeMatcher Matcher(Vector p, Vector e, int i)
+  {
+    ReadOnlySpan<byte> patternBytes = p.Type is SqlType.Text or SqlType.Blob
+        ? p.Bytes[p.IsConstant ? 0 : i].Span : System.Text.Encoding.UTF8.GetBytes(p.Get(i).ToString());
+    var escapeChar = -1;
+    if (e != null)
+    {
+      var es = e.Get(i).Span;
+      if (System.Text.Rune.DecodeFromUtf8(es, out var rune, out var size) != System.Buffers.OperationStatus.Done || size != es.Length)
+        throw ZoneTreeSqlException.Error("ESCAPE expression must be a single character");
+      escapeChar = rune.Value;
+    }
+    if (matcher == null || cachedEscape != escapeChar || !patternBytes.SequenceEqual(cachedPattern))
+    {
+      matcher = LikeMatcher.Create(kind, System.Text.Encoding.UTF8.GetString(patternBytes), escapeChar, caseSensitive);
+      cachedPattern = patternBytes.ToArray();
+      cachedEscape = escapeChar;
+    }
+    return matcher;
   }
 }

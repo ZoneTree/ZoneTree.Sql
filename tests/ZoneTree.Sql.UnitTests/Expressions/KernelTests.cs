@@ -397,11 +397,11 @@ public sealed class KernelTests
         }
         var folded = literal.Select(Fold).ToArray();
         var foldedText = text.Select(Fold).ToArray();
-        var contains = foldedText.AsSpan().IndexOf(folded) >= 0 || m == 0;
+        var index = foldedText.AsSpan().IndexOf(folded);
         var equals = foldedText.AsSpan().SequenceEqual(folded);
-        var (scalar, vector) = Both(() => (Kernels.ContainsFolded(text, folded), Kernels.EqualsFolded(text, folded)));
-        Assert.That(scalar, Is.EqualTo((contains, equals)), $"scalar n={n} m={m}");
-        Assert.That(vector, Is.EqualTo((contains, equals)), $"vector n={n} m={m}");
+        var (scalar, vector) = Both(() => (Kernels.IndexOfFolded(text, folded), Kernels.EqualsFolded(text, folded)));
+        Assert.That(scalar, Is.EqualTo((index, equals)), $"scalar n={n} m={m}");
+        Assert.That(vector, Is.EqualTo((index, equals)), $"vector n={n} m={m}");
         var (scalarSelf, vectorSelf) = Both(() => Kernels.EqualsFolded(text, foldedText));
         Assert.That(scalarSelf && vectorSelf, Is.True);
       }
