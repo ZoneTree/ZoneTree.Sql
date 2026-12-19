@@ -182,17 +182,22 @@ internal static class ParallelScan
   /// The partitions of the scan a pipeline reads, for this execution; null when the query
   /// must run serially: a writing transaction, parallelism off, or a small range.
   /// </summary>
+  /// <remarks>
+  /// ranges are the key ranges the scan reads in this execution, planned once: each partition's scan
+  /// keeps the parts inside its bounds instead of planning them again (<see cref="TableScanOp.Restrict"/>).
+  /// </remarks>
   public static List<(StoreKey? Lower, StoreKey? Upper)> Partitions(ExecContext context, Operator pipeline, out int degree,
-      bool filteredResult = false)
+      out List<(StoreKey Lower, StoreKey Upper)> ranges, bool filteredResult = false)
   {
     degree = Degree(context);
+    ranges = null;
     // Inside a worker a query runs serially: its operators were planned for one thread.
     if (degree <= 1 || inWorker || context.Transaction is not { IsReadOnly: true })
       return null;
     var scan = FindScan(pipeline);
     if (scan == null)
       return null;
-    var ranges = scan.PlanRanges(context);
+    ranges = scan.PlanRanges(context);
     if (ranges.Count == 0)
       return null;
     var splits = RangeSplitter.Split(context, ranges[0].Lower, ranges[^1].Upper, degree * 4, filteredResult);
@@ -404,6 +409,12 @@ internal sealed partial class ParallelAggregateOp : Operator
 
   long reuseLimit;
 
+  // The groups each partition and merge bucket held in the last run. Partials too large to keep
+  // between runs start with room for these, so their tables are allocated once instead of doubling.
+  int[] partitionGroups;
+
+  int[] bucketGroups;
+
   bool useSerial;
 
   List<(GroupTable Groups, AggregateState[] States)> results;
@@ -433,7 +444,7 @@ internal sealed partial class ParallelAggregateOp : Operator
     Close();
     var previous = reusable;
     reusable = null;
-    var partitions = ParallelScan.Partitions(context, serial.Input, out var degree);
+    var partitions = ParallelScan.Partitions(context, serial.Input, out var degree, out var ranges);
     useSerial = partitions == null;
     if (useSerial)
     {
@@ -468,8 +479,8 @@ internal sealed partial class ParallelAggregateOp : Operator
         ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
         {
           var op = pipelines[w];
-          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
-          partials[p] = op.AggregatePartial(worker, partials[p]);
+          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper, ranges);
+          partials[p] = op.AggregatePartial(worker, partials[p], partitionGroups?.Length == partials.Length ? partitionGroups[p] : 0);
         }, sharedSubqueries);
       }
       finally
@@ -477,6 +488,10 @@ internal sealed partial class ParallelAggregateOp : Operator
         unshare();
         ParallelScan.MergeProfiles(context, serial, used);
       }
+      if (partitionGroups?.Length != partials.Length)
+        partitionGroups = new int[partials.Length];
+      for (var p = 0; p < partials.Length; ++p)
+        partitionGroups[p] = partials[p].Groups.Count;
       serial.SelectGrouping(context);
       firstRows = null;
       results = serial.Ungrouped ? MergeUngrouped(partials)
@@ -550,7 +565,8 @@ internal sealed partial class ParallelAggregateOp : Operator
     ParallelScan.ForEach(workers, partials.Length, p =>
         members[p] = partials[p].Groups.ConsumeBuckets(buckets));
     var merged = new (GroupTable, AggregateState[])[buckets];
-    var templates = Enumerable.Range(0, buckets).Select(_ => (serial.NewPartitionGroups(), serial.NewStates())).ToArray();
+    var expected = bucketGroups?.Length == buckets ? bucketGroups : new int[buckets];
+    var templates = Enumerable.Range(0, buckets).Select(b => serial.NewPartitionTables(expected[b])).ToArray();
     var keyTypes = serial.Types.Take(serial.GroupByCount).ToArray();
     ParallelScan.ForEach(workers, buckets, b =>
     {
@@ -588,6 +604,9 @@ internal sealed partial class ParallelAggregateOp : Operator
       }
       merged[b] = (table, states);
     });
+    bucketGroups = expected;
+    for (var b = 0; b < buckets; ++b)
+      bucketGroups[b] = merged[b].Item1.Count;
     return [.. merged];
   }
 
@@ -704,7 +723,8 @@ internal sealed partial class ParallelSortOp : Operator
     Close();
     var bounds = serial.Bounds(context);
     var degree = 1;
-    var partitions = bounds.Take == 0 ? null : ParallelScan.Partitions(context, serial.Input, out degree);
+    List<(StoreKey Lower, StoreKey Upper)> ranges = null;
+    var partitions = bounds.Take == 0 ? null : ParallelScan.Partitions(context, serial.Input, out degree, out ranges);
     useSerial = partitions == null;
     if (useSerial)
     {
@@ -738,7 +758,7 @@ internal sealed partial class ParallelSortOp : Operator
         ParallelScan.Run(context, transactions, partitions.Count, (w, p, worker) =>
         {
           var op = pipelines[w];
-          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper);
+          ParallelScan.FindScan(op.Input).Restrict(partitions[p].Lower, partitions[p].Upper, ranges);
           runs[p] = op.SortRun(worker, keep);
         }, sharedSubqueries);
       }
@@ -872,10 +892,13 @@ internal sealed class ParallelGatherOp : Operator
 
   bool useSerial;
 
-  ColumnStore[] results;
+  RowBlocks[] results;
 
   // Only selective results without a query memory budget may keep their empty buffers.
-  ColumnStore[] reusable;
+  RowBlocks[] reusable;
+
+  /// <summary>The rows the partitions hold after a parallel open; null when the pipeline runs serially.</summary>
+  public long? BufferedRows => useSerial || results == null ? null : results.Sum(r => (long)(r?.Count ?? 0));
 
   /// <summary>What each partition's rows reserved, returned as the consumer reads past them.</summary>
   long[] charges;
@@ -884,9 +907,8 @@ internal sealed class ParallelGatherOp : Operator
 
   int part;
 
-  int position;
-
-  DataChunk output;
+  // The next block of the current partition.
+  int block;
 
   public ParallelGatherOp(Operator serial, Func<Operator> factory, List<Expressions.VSubquery> sharedSubqueries,
       bool filteredResult = false)
@@ -902,7 +924,7 @@ internal sealed class ParallelGatherOp : Operator
 
   protected override void OpenCore(ExecContext context)
   {
-    var partitions = ParallelScan.Partitions(context, serial, out var degree, filteredResult);
+    var partitions = ParallelScan.Partitions(context, serial, out var degree, out var ranges, filteredResult);
     useSerial = partitions == null;
     if (useSerial)
     {
@@ -929,7 +951,7 @@ internal sealed class ParallelGatherOp : Operator
     }
     var memory = context.Memory;
     results = memory == null && reusable?.Length == partitions.Count
-        ? reusable : new ColumnStore[partitions.Count];
+        ? reusable : new RowBlocks[partitions.Count];
     reusable = null;
     var rowBytes = MemoryEstimate.RowBytes(Types);
     var hasBytes = MemoryEstimate.HasBytes(Types);
@@ -945,7 +967,7 @@ internal sealed class ParallelGatherOp : Operator
         if (Volatile.Read(ref overBudget))
           return;
         var op = used[w];
-        ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper);
+        ParallelScan.FindScan(op).Restrict(partitions[p].Lower, partitions[p].Upper, ranges);
         var rows = results[p];
         op.Open(worker);
         try
@@ -968,7 +990,7 @@ internal sealed class ParallelGatherOp : Operator
               if (reserved != null)
                 reserved[p] += bytes;
             }
-            rows ??= new ColumnStore(Types, filteredResult ? Math.Max(256, chunk.Count) : 1024);
+            rows ??= new RowBlocks(Types);
             rows.Append(chunk);
           }
         }
@@ -993,7 +1015,7 @@ internal sealed class ParallelGatherOp : Operator
       return;
     }
     part = 0;
-    position = 0;
+    block = 0;
   }
 
   protected override DataChunk NextCore(ExecContext context)
@@ -1002,7 +1024,7 @@ internal sealed class ParallelGatherOp : Operator
       return serial.Next(context);
     if (filteredResult)
       context.CheckCancellation();
-    while (part < results.Length && (results[part] == null || position >= results[part].Count))
+    while (part < results.Length && (results[part] == null || block >= results[part].BlockCount))
     {
       if (!filteredResult || charges != null)
         results[part] = null;
@@ -1012,25 +1034,13 @@ internal sealed class ParallelGatherOp : Operator
         charges[part] = 0;
       }
       ++part;
-      position = 0;
+      block = 0;
     }
     if (part >= results.Length)
       return null;
-    var rows = results[part];
-    if (filteredResult && rows.Count <= DataChunk.DefaultCapacity)
-    {
-      // The partition owns these vectors until the next call. Hand them straight to the reader.
-      position = rows.Count;
-      return new DataChunk(rows.Columns, rows.Count);
-    }
-    var n = Math.Min(DataChunk.DefaultCapacity, rows.Count - position);
-    output ??= NewChunk(Types);
-    ResetNulls(output);
-    for (var r = 0; r < n; ++r)
-      rows.CopyRowTo(position + r, output, r);
-    output.Count = n;
-    position += n;
-    return output;
+    // The partition owns these vectors until the next call. Hand a block straight to the reader.
+    var rows = results[part].Block(block++);
+    return new DataChunk(rows.Columns, rows.Count);
   }
 
   public override void Close()
@@ -1055,7 +1065,7 @@ internal sealed class ParallelGatherOp : Operator
       {
         if (rows == null)
           continue;
-        remaining -= width * rows.Columns[0].Capacity;
+        remaining -= width * rows.Capacity;
         if (remaining < 0)
           break;
         rows.Clear(clearReferences: true);

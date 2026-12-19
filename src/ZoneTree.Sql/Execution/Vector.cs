@@ -66,9 +66,13 @@ internal sealed class Vector
 
   public void EnsureCapacity(int capacity)
   {
-    if (capacity <= Capacity)
-      return;
-    var size = Math.Max(capacity, Capacity * 2);
+    if (capacity > Capacity)
+      Resize(Math.Max(capacity, Capacity * 2));
+  }
+
+  /// <summary>Holds exactly size rows, keeping the rows that fit.</summary>
+  public void Resize(int size)
+  {
     switch (Type.Physical())
     {
       case PhysicalType.Int64:

@@ -708,13 +708,20 @@ internal sealed class TableScanOp : Operator
 
   StoreKey restrictLower, restrictUpper;
 
-  /// <summary>Limits later scans to [lower, upper); null leaves a side open. A parallel scan's partition.</summary>
-  public void Restrict(StoreKey? lower, StoreKey? upper)
+  // The ranges of the whole scan, planned once for every partition of the execution. Read only.
+  List<(StoreKey Lower, StoreKey Upper)> plannedRanges;
+
+  /// <summary>
+  /// Limits later scans to [lower, upper); null leaves a side open. A parallel scan's partition, which
+  /// reads its part of planned, the ranges the whole scan reads in this execution.
+  /// </summary>
+  public void Restrict(StoreKey? lower, StoreKey? upper, List<(StoreKey Lower, StoreKey Upper)> planned)
   {
     hasRestrictLower = lower.HasValue;
     restrictLower = lower.GetValueOrDefault();
     hasRestrictUpper = upper.HasValue;
     restrictUpper = upper.GetValueOrDefault();
+    plannedRanges = planned;
   }
 
   /// <summary>The key ranges a scan would read for this execution's parameters.</summary>
@@ -741,19 +748,28 @@ internal sealed class TableScanOp : Operator
     }
     codec ??= new TableCodec(table);
     activeReferences = references?.For(context.Transaction);
-    ranges = seek.Ranges(context, codec, rangeBuilder, ranges ?? []);
-    if (hasRestrictLower || hasRestrictUpper)
+    // A partition takes its part of the ranges planned for the whole scan.
+    var all = plannedRanges;
+    ranges ??= [];
+    if (all == null)
+      all = ranges = seek.Ranges(context, codec, rangeBuilder, ranges);
+    if (hasRestrictLower || hasRestrictUpper || !ReferenceEquals(all, ranges))
     {
       var kept = 0;
-      for (var i = 0; i < ranges.Count; ++i)
+      for (var i = 0; i < all.Count; ++i)
       {
-        var (lower, upper) = ranges[i];
+        var (lower, upper) = all[i];
         if (hasRestrictLower && StoreKey.Compare(in lower, in restrictLower) < 0)
           lower = restrictLower;
         if (hasRestrictUpper && StoreKey.Compare(in upper, in restrictUpper) > 0)
           upper = restrictUpper;
-        if (StoreKey.Compare(in lower, in upper) < 0)
-          ranges[kept++] = (lower, upper);
+        if (StoreKey.Compare(in lower, in upper) >= 0)
+          continue;
+        if (kept < ranges.Count)
+          ranges[kept] = (lower, upper);
+        else
+          ranges.Add((lower, upper));
+        ++kept;
       }
       ranges.RemoveRange(kept, ranges.Count - kept);
     }

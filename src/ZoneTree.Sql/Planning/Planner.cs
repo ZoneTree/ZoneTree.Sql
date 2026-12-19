@@ -1791,11 +1791,12 @@ internal sealed partial class Planner
         joined |= nextBit;
         continue;
       }
-      var right = GatherBuildSide(rel.Node, rel.Local, BuildSide(rel.Node, rel.Local));
       var relRows = step != null ? (long)Math.Min(step.RelationRows, long.MaxValue / 2) : EstimateRows(rel.Node);
       // A hash join builds its right side: build the smaller one, known from stored records.
       // The cost-based order already chose which side builds: the relation does.
       var swap = step == null && leftKeys.Count > 0 && relRows >= 0 && currentRows >= 0 && relRows > currentRows;
+      var projection = swap || leftKeys.Count == 0 ? null : ProjectRelation(rel, rightKeys);
+      var right = GatherBuildSide(rel.Node, rel.Local, BuildSide(rel.Node, rel.Local), projection);
       if (swap)
       {
         newPosition = [];
@@ -1817,7 +1818,7 @@ internal sealed partial class Planner
       else
         current = leftKeys.Count > 0
             ? new HashJoinOp(current, right, CompileJoinKeys(leftKeys, rightKeys), CompileJoinKeys(rightKeys, leftKeys), [.. collations],
-                residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner)
+                residualExpr == null ? null : Compile(residualExpr), JoinKind.Inner, projection)
             {
               // A correlated subquery can reuse the hash table only if both
               // the rows and their computed keys stay the same across opens.
@@ -2147,6 +2148,36 @@ internal sealed partial class Planner
     if (above.Count > 0)
       op = Filter(op, above.Aggregate(BoundExprs.And));
     return op;
+  }
+
+  /// <summary>
+  /// The columns of a build relation over one table scan that the query reads, the only ones its partitions
+  /// and hash table keep, as an outer join keeps them; null to keep all. Remaps the build keys to them.
+  /// </summary>
+  HashJoinOp.BuildProjection ProjectRelation(Relation rel, List<BoundExpr> rightKeys)
+  {
+    var node = rel.Node;
+    while (node is LogicalFilter)
+      node = node.Inputs.Single();
+    if (node is not LogicalScan scan || !needed.TryGetValue(scan, out var flags) || flags.Length != rel.Width)
+      return null;
+    var keep = new HashSet<int>();
+    for (var c = 0; c < flags.Length; ++c)
+    {
+      if (flags[c])
+        keep.Add(c);
+    }
+    foreach (var key in rightKeys)
+      ColumnsWithOuter(key, keep);
+    if (keep.Count == rel.Width)
+      return null;
+    var columns = keep.Order().ToArray();
+    var position = new Dictionary<int, int>(columns.Length);
+    for (var i = 0; i < columns.Length; ++i)
+      position.Add(columns[i], i);
+    for (var i = 0; i < rightKeys.Count; ++i)
+      rightKeys[i] = Remap(rightKeys[i], position);
+    return new HashJoinOp.BuildProjection(rel.Node.Types, columns);
   }
 
   // A right-only ON filter runs before the gather. Keep its inputs out of both

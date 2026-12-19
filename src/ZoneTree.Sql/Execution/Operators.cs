@@ -974,9 +974,31 @@ internal sealed partial class GroupTable
     return slot;
   }
 
-  void GrowIndex()
+  void GrowIndex() => ResizeIndex(Math.Max(16, checked(slots.Length * 2)));
+
+  /// <summary>
+  /// Makes room for count groups, when about that many are known to come: the keys and the
+  /// index grow once, to that size, instead of doubling from a few groups.
+  /// </summary>
+  public void Reserve(int count, bool index = true)
   {
-    slots = new int[Math.Max(16, checked(slots.Length * 2))];
+    Keys.Reserve(count);
+    if (!index)
+      return;
+    if (singleInt64)
+    {
+      // The index stays at most three quarters full.
+      var size = (int)Math.Min(1L << 30, (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)Math.Max(16L, count + count / 3L + 1)));
+      if (slots.Length < size)
+        ResizeIndex(size);
+    }
+    else
+      byteGroups?.EnsureCapacity(count);
+  }
+
+  void ResizeIndex(int size)
+  {
+    slots = new int[size];
     slotShift = 64 - System.Numerics.BitOperations.Log2((uint)slots.Length);
     var keys = Keys.Columns[0].I64;
     for (var g = 0; g < Count; ++g)
@@ -1260,6 +1282,21 @@ internal sealed partial class HashAggregateOp : Operator
   // Most can start small. Ordered groups can have one key per input row.
   public GroupTable NewPartitionGroups() => orderedKey ? NewGroupTable() : new(groupTypes, groupCollations, 16);
 
+  /// <summary>A partition's or merge bucket's groups and states, with room for the groups expected, when known.</summary>
+  public (GroupTable Groups, AggregateState[] States) NewPartitionTables(int expectedGroups)
+  {
+    var groups = expectedGroups > 0 ? new GroupTable(groupTypes, groupCollations, 16) : NewPartitionGroups();
+    var states = NewStates();
+    if (expectedGroups > 0)
+    {
+      // Ordered keys group by comparing neighbors and need no index.
+      groups.Reserve(expectedGroups, index: !orderedKey);
+      foreach (var state in states)
+        state.EnsureGroups(expectedGroups);
+    }
+    return (groups, states);
+  }
+
   readonly int extremum = -1;
   readonly int[] bareColumns;
 
@@ -1291,8 +1328,11 @@ internal sealed partial class HashAggregateOp : Operator
     return result;
   }
 
-  /// <summary>Aggregates one range into its own partial, optionally cleared after the last execution.</summary>
-  public Partial AggregatePartial(ExecContext context, Partial partial)
+  /// <summary>
+  /// Aggregates one range into its own partial, optionally cleared after the last execution; a new one has
+  /// room for the groups expected.
+  /// </summary>
+  public Partial AggregatePartial(ExecContext context, Partial partial, int expectedGroups = 0)
   {
     var start = Stopwatch.GetTimestamp();
     input.Open(context);
@@ -1300,7 +1340,11 @@ internal sealed partial class HashAggregateOp : Operator
     {
       try
       {
-        partial ??= new Partial { Groups = NewPartitionGroups(), States = NewStates() };
+        if (partial == null)
+        {
+          var (newGroups, newStates) = NewPartitionTables(expectedGroups);
+          partial = new Partial { Groups = newGroups, States = newStates };
+        }
         groups = partial.Groups;
         states = partial.States;
         Consume(context);
@@ -1740,6 +1784,9 @@ internal sealed partial class HashJoinOp : Operator
 
   readonly bool singleInt64;
 
+  // The distinct keys the last build held: a new table's key index starts with room for them instead of doubling.
+  int lastKeys;
+
   readonly KeyBuilder builder = new();
 
   readonly Collation[] keyCollations;
@@ -1854,6 +1901,18 @@ internal sealed partial class HashJoinOp : Operator
     try
     {
       right.Open(context);
+      // A parallel read already holds the build rows: size the table for them once instead of growing it.
+      if (right is ParallelGatherOp { BufferedRows: long buffered and > 0 } && table.Rows.Count + buffered <= Array.MaxLength)
+      {
+        var rows = table.Rows.Count + (int)buffered;
+        table.Rows.Reserve(rows);
+        if (table.Next.Length < rows)
+          Array.Resize(ref table.Next, rows);
+      }
+      if (singleInt64)
+        table.LongHeads.EnsureCapacity(lastKeys);
+      else
+        table.ByteHeads.EnsureCapacity(lastKeys);
       DataChunk chunk;
       while ((chunk = right.Next(context)) != null)
       {
@@ -1888,6 +1947,7 @@ internal sealed partial class HashJoinOp : Operator
         }
         return false;
       }
+      lastKeys = singleInt64 ? table.LongHeads.Count : table.ByteHeads.Count;
       return true;
     }
     finally

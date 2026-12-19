@@ -29,6 +29,16 @@ internal sealed class ColumnStore
       c.EnsureCapacity(count);
   }
 
+  /// <summary>Makes room for count rows in all, when the rows to come are known: the columns grow once, to that size.</summary>
+  public void Reserve(int count)
+  {
+    foreach (var c in Columns)
+    {
+      if (c.Capacity < count)
+        c.Resize(count);
+    }
+  }
+
   public void Clear(bool clearReferences = false)
   {
     foreach (var c in Columns)
@@ -47,7 +57,10 @@ internal sealed class ColumnStore
   /// <summary>Appends the rows of a chunk; extra holds more vectors appended as further columns.</summary>
   public void Append(DataChunk chunk, Vector[] extra = null) => Append(chunk.Columns, chunk.Count, extra);
 
-  public void Append(Vector[] columns, int n, Vector[] extra = null)
+  public void Append(Vector[] columns, int n, Vector[] extra = null) => Append(columns, 0, n, extra);
+
+  /// <summary>Appends n rows of the vectors, from row start on.</summary>
+  public void Append(Vector[] columns, int start, int n, Vector[] extra = null)
   {
     if (n == 0)
       return;
@@ -56,12 +69,12 @@ internal sealed class ColumnStore
     for (var c = 0; c < Columns.Length; ++c)
     {
       var source = c < width ? columns[c] : extra[c - width];
-      AppendVector(Columns[c], source, n);
+      AppendVector(Columns[c], source, start, n);
     }
     Count += n;
   }
 
-  void AppendVector(Vector target, Vector source, int n)
+  void AppendVector(Vector target, Vector source, int start, int n)
   {
     if (source.IsConstant)
     {
@@ -72,24 +85,24 @@ internal sealed class ColumnStore
     switch (target.Type.Physical())
     {
       case PhysicalType.Int64:
-        Array.Copy(source.I64, 0, target.I64, Count, n);
+        Array.Copy(source.I64, start, target.I64, Count, n);
         break;
       case PhysicalType.Double:
-        Array.Copy(source.F64, 0, target.F64, Count, n);
+        Array.Copy(source.F64, start, target.F64, Count, n);
         break;
       case PhysicalType.Decimal:
-        Array.Copy(source.Dec, 0, target.Dec, Count, n);
+        Array.Copy(source.Dec, start, target.Dec, Count, n);
         break;
       case PhysicalType.Guid:
-        Array.Copy(source.Guids, 0, target.Guids, Count, n);
+        Array.Copy(source.Guids, start, target.Guids, Count, n);
         break;
       default:
-        Array.Copy(source.Bytes, 0, target.Bytes, Count, n);
+        Array.Copy(source.Bytes, start, target.Bytes, Count, n);
         break;
     }
     if (source.HasNulls)
     {
-      Array.Copy(source.Nulls, 0, target.Nulls, Count, n);
+      Array.Copy(source.Nulls, start, target.Nulls, Count, n);
       target.HasNulls = true;
     }
     else if (target.HasNulls)
@@ -134,6 +147,65 @@ internal sealed class ColumnStore
     var n = columnCount < 0 ? Columns.Length : columnCount;
     for (var c = 0; c < n; ++c)
       target.Columns[targetColumnOffset + c].CopyRow(Columns[c], row, targetRow);
+  }
+}
+
+/// <summary>
+/// Rows held in blocks that never move: when a block is full, the next one starts, twice as large up to a
+/// batch. Holding rows costs their size and part of one block, without the copies and the discarded arrays
+/// of a buffer that grows. A block is a batch a reader can take as it is.
+/// </summary>
+internal sealed class RowBlocks(SqlType[] types)
+{
+  const int FirstBlock = 256;
+
+  readonly List<ColumnStore> blocks = [];
+
+  readonly List<int> capacities = [];
+
+  /// <summary>Blocks holding rows; the blocks after them are empty and kept for reuse.</summary>
+  public int BlockCount { get; private set; }
+
+  public int Count { get; private set; }
+
+  public ColumnStore Block(int index) => blocks[index];
+
+  /// <summary>The rows the blocks can hold, used or not.</summary>
+  public long Capacity { get; private set; }
+
+  public void Append(DataChunk chunk)
+  {
+    var start = 0;
+    while (start < chunk.Count)
+    {
+      if (BlockCount == 0 || blocks[BlockCount - 1].Count == capacities[BlockCount - 1])
+      {
+        if (BlockCount == blocks.Count)
+        {
+          // A first chunk sizes the first block, so a batch of rows fills one block.
+          var size = (int)Math.Min(DataChunk.DefaultCapacity, System.Numerics.BitOperations.RoundUpToPowerOf2(
+              (uint)Math.Max(FirstBlock, Math.Max(Count, chunk.Count - start))));
+          blocks.Add(new ColumnStore(types, size));
+          capacities.Add(size);
+          Capacity += size;
+        }
+        ++BlockCount;
+      }
+      var block = blocks[BlockCount - 1];
+      var n = Math.Min(chunk.Count - start, capacities[BlockCount - 1] - block.Count);
+      block.Append(chunk.Columns, start, n);
+      start += n;
+      Count += n;
+    }
+  }
+
+  /// <summary>Empties the blocks and keeps them for the rows of a later run.</summary>
+  public void Clear(bool clearReferences)
+  {
+    for (var b = 0; b < BlockCount; ++b)
+      blocks[b].Clear(clearReferences);
+    BlockCount = 0;
+    Count = 0;
   }
 }
 
