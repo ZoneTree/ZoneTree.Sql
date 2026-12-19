@@ -19,7 +19,7 @@ ACID transactions use **serializable isolation by default**.
 
 [Quick start](#quick-start) · [SQL docs](https://zonetree.dev/docs/sql/) · [Server docs](https://zonetree.dev/docs/server/) · [Benchmarks](#performance) · [SQL features](#sql) · [Import from SQLite](#import-from-sqlite) · [CLI](#the-ztsql-shell)
 
-![ZoneTree.Sql was faster than SQLite in 124 of 125 comparisons. Average speedups, with the largest in parentheses: 26.2× (140×) for reads, 10.8× (20.9×) for writes, 4.1× (8.1×) for transactions, 7.8× (42.1×) on sample databases, 24.6× (88.5×) for analytics and 261× (8_397×) for TPC-H-derived queries.]](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-overview.svg)
+![ZoneTree.Sql was faster than SQLite in 124 of 125 comparisons. Average speedups, with the largest in parentheses: 26.2× (140×) for reads, 10.8× (20.9×) for writes, 4.1× (8.1×) for transactions, 7.8× (42.1×) on sample databases, 24.6× (88.5×) for analytics and 261× (8_397×) for TPC-H-derived queries.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql/main/docs/images/readme-overview.svg)
 
 On a 20-core machine, ZoneTree.Sql was faster than SQLite in **124 of 125** speed comparisons:
 [reads and writes](https://github.com/ZoneTree/ZoneTree.Sql/blob/main/docs/perf.md#reads-and-writes) through three APIs,
