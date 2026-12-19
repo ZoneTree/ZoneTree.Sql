@@ -295,7 +295,7 @@ internal sealed class Store : IDisposable
 
   /// <summary>
   /// Applies ZoneTree's maintainer settings to both trees' maintainers. The timers read their intervals when they
-  /// start, so the cache cleanup, which a maintainer starts at once, starts again with the interval set here.
+  /// start, so the cache cleanup, which a maintainer starts at once, starts again when its interval changes here.
   /// </summary>
   void Configure(ZoneTreeSqlMaintainerOptions options, bool periodicCompaction)
   {
@@ -306,8 +306,11 @@ internal sealed class Store : IDisposable
       maintainer.MinimumBottomSegmentsToMerge = options.MinimumBottomSegmentsToMerge;
       maintainer.BottomSegmentsSizeRatio = options.BottomSegmentsSizeRatio;
       maintainer.BlockCacheLifetime = options.BlockCacheLifetime;
-      maintainer.InactiveBlockCacheCleanupInterval = options.InactiveBlockCacheCleanupInterval;
-      maintainer.EnableInactiveCacheCleanup = false;
+      if (maintainer.InactiveBlockCacheCleanupInterval != options.InactiveBlockCacheCleanupInterval)
+      {
+        maintainer.InactiveBlockCacheCleanupInterval = options.InactiveBlockCacheCleanupInterval;
+        maintainer.EnableInactiveCacheCleanup = false;
+      }
       maintainer.EnableInactiveCacheCleanup = options.EnableInactiveCacheCleanup;
       maintainer.PeriodicCompactionInterval = options.PeriodicCompactionInterval;
       maintainer.EnablePeriodicCompaction = periodicCompaction && options.EnablePeriodicCompaction;
