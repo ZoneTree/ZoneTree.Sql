@@ -100,6 +100,34 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void BinaryGroupKeysCanBeComparedWithAnotherCollationAfterGrouping()
+  {
+    Exec("CREATE TABLE c(name TEXT); INSERT INTO c VALUES ('Alice'),('alice'),('alice'),('Bob')");
+    Assert.That(Query("""
+        SELECT name, count(*) FROM c GROUP BY name
+        HAVING name COLLATE NOCASE = 'ALICE' ORDER BY name
+        """), Is.EqualTo("Alice|1\nalice|2"));
+    Assert.That(Query("""
+        SELECT lower(name) COLLATE NOCASE AS label, count(*) FROM c
+        GROUP BY lower(name) HAVING label = 'ALICE'
+        """), Is.EqualTo("alice|3"));
+    // A case-insensitive group cannot supply a unique binary spelling.
+    Assert.That(() => Query("SELECT name, count(*) FROM c GROUP BY name COLLATE NOCASE"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
+  public void ChangingTheComparisonOfAnExtremumStillSelectsOneWinningRow()
+  {
+    Exec("CREATE TABLE c(id INTEGER, name TEXT); INSERT INTO c VALUES (1,'a'),(2,'B')");
+    Assert.That(Query("""
+        SELECT id, min(name) FROM c HAVING min(name) COLLATE NOCASE = 'b'
+        """), Is.EqualTo("2|B"));
+    Assert.That(() => Query("SELECT id, min(name), min(name COLLATE NOCASE) FROM c"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
   public void ResultCollationDoesNotChangeMinOrMaxInputs()
   {
     Exec("CREATE TABLE c(k TEXT); INSERT INTO c VALUES ('a'),('B')");

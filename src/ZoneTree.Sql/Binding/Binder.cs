@@ -1471,14 +1471,18 @@ internal sealed class Binder
       return null;
     for (var i = 0; i < groups.Count; ++i)
     {
-      if (ExprEquals(e, groups[i]))
+      // Binary grouping preserves the exact spelling. A later comparison
+      // can apply another collation to that value without changing the groups.
+      var key = groups[i];
+      if (ExprEquals(e, key, ignoreResultCollation: key.Type == SqlType.Text && key.Collation == Collation.Binary))
         return new BoundColumn { Index = i, Type = e.Type, Name = (e as BoundColumn)?.Name, Collation = e.Collation, ExplicitCollation = e.ExplicitCollation, Source = (e as BoundColumn)?.Source };
     }
     switch (e)
     {
       case BoundAggregate a:
         {
-          var index = aggregates.FindIndex(x => ExprEquals(x, a));
+          // A COLLATE on the result leaves the aggregate's inputs unchanged.
+          var index = aggregates.FindIndex(x => ExprEquals(x, a, ignoreResultCollation: true));
           if (index < 0)
           {
             index = aggregates.Count;
@@ -1630,12 +1634,17 @@ internal sealed class Binder
   }
 
   /// <summary>Structural equality of bound expressions.</summary>
-  public static bool ExprEquals(BoundExpr a, BoundExpr b)
+  public static bool ExprEquals(BoundExpr a, BoundExpr b) => ExprEquals(a, b, ignoreResultCollation: false);
+
+  // Only the result may be re-collated. Child comparisons, function inputs,
+  // DISTINCT arguments and ordering keys always keep their own collations.
+  static bool ExprEquals(BoundExpr a, BoundExpr b, bool ignoreResultCollation)
   {
     SqlDepth.EnsureStack();
     if (ReferenceEquals(a, b))
       return true;
-    if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type || a.Collation != b.Collation)
+    if (a == null || b == null || a.GetType() != b.GetType() || a.Type != b.Type ||
+        a.Collation != b.Collation && !ignoreResultCollation)
       return false;
     switch (a)
     {
