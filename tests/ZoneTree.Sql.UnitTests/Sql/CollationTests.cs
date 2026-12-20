@@ -117,6 +117,21 @@ public sealed class CollationTests : SqlTestBase
   }
 
   [Test]
+  public void SortTermsRecognizeTheSameCollatedGroupingKey()
+  {
+    Exec("CREATE TABLE c(name TEXT); INSERT INTO c VALUES ('Bob'),('alice'),('Alice')");
+    Assert.That(Query("""
+        SELECT count(*) FROM c GROUP BY name COLLATE NOCASE ORDER BY name COLLATE NOCASE
+        """), Is.EqualTo("2\n1"));
+    Assert.That(Query("""
+        SELECT trim(name) COLLATE NOCASE, count(*) FROM c
+        GROUP BY trim(name) COLLATE NOCASE ORDER BY trim(name) COLLATE NOCASE DESC LIMIT 1
+        """), Is.EqualTo("Bob|1"));
+    Assert.That(() => Query("SELECT count(*) FROM c GROUP BY name COLLATE NOCASE ORDER BY name COLLATE BINARY"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
   public void ChangingTheComparisonOfAnExtremumStillSelectsOneWinningRow()
   {
     Exec("CREATE TABLE c(id INTEGER, name TEXT); INSERT INTO c VALUES (1,'a'),(2,'B')");

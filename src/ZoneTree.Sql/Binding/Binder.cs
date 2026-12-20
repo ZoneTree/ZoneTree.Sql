@@ -1357,8 +1357,13 @@ internal sealed class Binder
         having = ToCondition(Lift(having, groupExprs, aggregates));
       for (var i = 0; i < orderItems.Count; ++i)
       {
-        if (orderItems[i].Expr != null)
-          orderItems[i] = (orderItems[i].SelectIndex, Lift(orderItems[i].Expr, groupExprs, aggregates), orderItems[i].Term);
+        var (index, expression, term) = orderItems[i];
+        if (expression == null)
+          continue;
+        // ORDER BY stores the outer COLLATE on the term, separately from
+        // the expression. It can match a GROUP BY with that same collation.
+        Collation? ordering = term.Expression is CollateExpr ce ? ParseCollation(ce.Collation) : null;
+        orderItems[i] = (index, Lift(expression, groupExprs, aggregates, ordering), term);
       }
       CheckBareColumns(groupExprs, aggregates, scope);
       aggregateNode.Aggregates = aggregates;
@@ -1464,7 +1469,7 @@ internal sealed class Binder
   /// expressions and aggregates become column references. A bare column becomes
   /// any_value(column), as SQLite allows bare columns in aggregate queries.
   /// </summary>
-  BoundExpr Lift(BoundExpr e, List<BoundExpr> groups, List<BoundAggregate> aggregates)
+  BoundExpr Lift(BoundExpr e, List<BoundExpr> groups, List<BoundAggregate> aggregates, Collation? ordering = null)
   {
     SqlDepth.EnsureStack();
     if (e == null)
@@ -1474,7 +1479,8 @@ internal sealed class Binder
       // Binary grouping preserves the exact spelling. A later comparison
       // can apply another collation to that value without changing the groups.
       var key = groups[i];
-      if (ExprEquals(e, key, ignoreResultCollation: key.Type == SqlType.Text && key.Collation == Collation.Binary))
+      var reuseText = key.Type == SqlType.Text && (key.Collation == Collation.Binary || key.Collation == ordering);
+      if (ExprEquals(e, key, ignoreResultCollation: reuseText))
         return new BoundColumn { Index = i, Type = e.Type, Name = (e as BoundColumn)?.Name, Collation = e.Collation, ExplicitCollation = e.ExplicitCollation, Source = (e as BoundColumn)?.Source };
     }
     switch (e)
