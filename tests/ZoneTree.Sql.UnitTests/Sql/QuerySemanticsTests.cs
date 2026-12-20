@@ -1525,6 +1525,25 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ImpliedJoinFiltersPushDownArithmeticAndStatementStableDates()
+  {
+    Exec("""
+        CREATE TABLE customer(id INTEGER PRIMARY KEY, region INTEGER);
+        CREATE TABLE sale(customer_id INTEGER, sold TEXT, price INTEGER, units INTEGER);
+        INSERT INTO customer VALUES (1,1),(2,2),(3,2);
+        INSERT INTO sale VALUES (1,'2023-01-01',6,2),(2,'2024-02-01',4,1),(3,'invalid',6,2);
+        """);
+    const string sql = """
+        SELECT c.id FROM customer c JOIN sale s ON c.id=s.customer_id
+        WHERE (c.region=1 AND s.price*s.units>10) OR (c.region=2 AND strftime('%Y',s.sold)='2024')
+        ORDER BY c.id
+        """;
+    var plan = Query("EXPLAIN QUERY PLAN " + sql);
+    Assert.That(plan.Split('\n').Count(line => line.EndsWith("|FILTER", StringComparison.Ordinal)), Is.EqualTo(2), plan);
+    Assert.That(Query(sql), Is.EqualTo("1\n2"));
+  }
+
+  [Test]
   public void ImpliedJoinFiltersCannotRepeatAVolatilePredicate()
   {
     Exec(JoinTables);

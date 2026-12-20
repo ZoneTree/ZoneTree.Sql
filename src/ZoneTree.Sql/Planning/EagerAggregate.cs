@@ -241,20 +241,19 @@ internal sealed partial class Planner
     return project;
   }
 
-  // Early aggregates and implied join filters also see rows with no match.
-  // Even deterministic expressions can fail on those rows.
-  // Keep checked arithmetic and fallible conversions above the join.
+  // Early aggregates and implied filters can see unmatched rows. Keep division,
+  // modulo, fallible parsing and callbacks after the join. Like early SUM,
+  // arithmetic and numeric casts can overflow on rows the join discards.
   static bool NeedsJoinedRow(BoundExpr e) => e switch
   {
     BoundAggregate a => a.Function.Registered,
-    BoundFunction f => !SafeOnUnmatchedRows(f.Function),
-    BoundColumn or BoundOuterColumn or BoundConstant or BoundParameter or BoundIsNull => false,
-    BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo ||
-        b.Op.IsArithmetic() && b.Type != SqlType.Real,
-    BoundUnary u => u.Op == UnaryOp.Negate && u.Type == SqlType.Integer,
-    BoundCast c => !c.Truth && !(c.Type == SqlType.Real && c.Operand.Type.IsNumeric() ||
-        c.Type == SqlType.Integer && c.Operand.Type == SqlType.Boolean ||
-        c.Type == SqlType.Decimal && c.DecimalPrecision < 0 && c.Operand.Type == SqlType.Integer),
+    BoundFunction f => !CanRunBeforeJoin(f.Function),
+    BoundColumn or BoundOuterColumn or BoundConstant or BoundParameter or BoundIsNull or BoundUnary => false,
+    BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo,
+    BoundCast { Truth: true } => false,
+    // Only an explicit cast can turn a BLOB into text.
+    BoundCast { Type: SqlType.Text } c => c.Implicit && c.Operand.Type == SqlType.Blob,
+    BoundCast c when c.Type.IsNumeric() => !c.Operand.Type.IsNumeric() && c.Operand.Type != SqlType.Boolean,
     BoundCase or BoundBetween or BoundBetweenValue or BoundInList => false,
     BoundLike { Kind: LikeKind.Like or LikeKind.Glob, Escape: null } => false,
     _ => true,
@@ -262,16 +261,12 @@ internal sealed partial class Planner
 
   // Callers check the arguments separately. Use the resolved built-in
   // name so aliases qualify, excluding even deterministic application overrides.
-  static bool SafeOnUnmatchedRows(ScalarFunction f) =>
-      !f.Registered && f.Deterministic && f.Name switch
-      {
-        "lower" or "upper" or "trim" or "ltrim" or "rtrim" or "length" or "octet_length" or "instr" => true,
-        "coalesce" or "ifnull" or "nullif" or "iif" or "min" or "max" => true,
-        "round" or "floor" or "ceil" or "ceiling" or "trunc" or "sign" or "sqrt" => true,
-        // abs(long.MinValue) overflows.
-        "abs" => f.ReturnType is SqlType.Real or SqlType.Decimal,
-        _ => false,
-      };
+  static bool CanRunBeforeJoin(ScalarFunction f) =>
+      !f.Registered && (f.Deterministic || f.Stable) && f.Name is
+          "lower" or "upper" or "trim" or "ltrim" or "rtrim" or "length" or "octet_length" or "instr" or "substr" or "replace" or
+          "coalesce" or "ifnull" or "nullif" or "iif" or "min" or "max" or
+          "round" or "floor" or "ceil" or "ceiling" or "trunc" or "sign" or "sqrt" or "abs" or
+          "date" or "time" or "datetime" or "julianday" or "unixepoch" or "strftime" or "timediff";
 
   /// <summary>Whether the groups hold every primary key column of the table read at offset, so a group has one of its rows.</summary>
   static bool Unique(List<BoundExpr> groups, LogicalScan scan, int offset)

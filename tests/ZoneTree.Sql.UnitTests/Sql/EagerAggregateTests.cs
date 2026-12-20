@@ -96,15 +96,41 @@ public sealed class EagerAggregateTests : SqlTestBase
     Assert.That(Query(sql), Is.EqualTo("0|2\n1|2\n2|1"));
   }
 
-  [Test]
-  public void RealArithmeticStillAggregatesBeforeTheJoin()
+  [TestCase("sum(CAST(p.amount AS REAL) * p.id)", "1|6\n2|NULL\n3|19.75\n5|24")]
+  [TestCase("sum(p.amount * p.id)", "1|6.00\n2|NULL\n3|19.75\n5|24.00")]
+  [TestCase("sum((p.id + 1) * (p.id - 1))", "1|3\n2|8\n3|39\n5|63")]
+  [TestCase("sum(round(p.amount * p.id))", "1|7\n2|NULL\n3|20\n5|24")]
+  [TestCase("sum(abs(p.id))", "1|3\n2|3\n3|9\n5|8")]
+  [TestCase("sum(CASE WHEN p.note = 'a' THEN -p.id ELSE p.id END)", "1|1\n2|3\n3|9\n5|8")]
+  [TestCase("sum(CAST(p.id AS DECIMAL(10,2)))", "1|3.00\n2|3.00\n3|9.00\n5|8.00")]
+  [TestCase("group_concat(p.id ORDER BY p.id)", "1|1,2\n2|3\n3|4,5\n5|8")]
+  [TestCase("count(DISTINCT substr(replace(p.note, 'a', 'b'), 1, 1))", "1|1\n2|1\n3|1\n5|1")]
+  public void ExpressionsAggregateBeforeTheInnerJoin(string expression, string expected)
   {
-    const string sql = """
-        SELECT c.id, sum(CAST(p.amount AS REAL) * p.id) FROM customer c JOIN payment p ON p.customer_id = c.id
+    var sql = $"""
+        SELECT c.id, {expression} FROM customer c JOIN payment p ON p.customer_id = c.id
         GROUP BY c.id ORDER BY c.id
         """;
     Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
-    Assert.That(Query(sql), Is.EqualTo("1|6\n2|NULL\n3|19.75\n5|24"));
+    Assert.That(Query(sql), Is.EqualTo(expected));
+    // Both keys are equal, but grouping across the two tables keeps the join first.
+    var reference = sql.Replace("GROUP BY c.id", "GROUP BY c.id, p.customer_id");
+    Assert.That(AggregatesFirst(reference), Is.False, Plan(reference));
+    Assert.That(Query(reference), Is.EqualTo(expected));
+  }
+
+  [Test]
+  public void ImplicitBlobToTextConversionStaysAfterTheJoin()
+  {
+    Exec("CREATE TABLE entry(customer_id INTEGER, payload BLOB); INSERT INTO entry VALUES (1, NULL), (99, X'01')");
+    const string sql = """
+        SELECT c.id, group_concat(e.payload) FROM customer c JOIN entry e ON e.customer_id = c.id
+        GROUP BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|NULL"));
+    Exec("INSERT INTO customer VALUES (99, 'new', 1)");
+    Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("cannot convert BLOB"));
   }
 
   [Test]
@@ -169,16 +195,18 @@ public sealed class EagerAggregateTests : SqlTestBase
     Assert.That(sawUnmatched, Is.False);
   }
 
-  [Test]
-  public void AggregateExpressionsOnlySeeRowsThatJoin()
+  [TestCase("/", "1|25\n2|10")]
+  [TestCase("%", "1|0\n2|0")]
+  public void ZeroDivisorsOnlyFailOnJoinedRows(string op, string expected)
   {
     Exec("CREATE TABLE sale(customer_id INTEGER, price INTEGER, units INTEGER)");
     Exec("INSERT INTO sale VALUES (1, 42, 2), (1, 12, 3), (2, 20, 2), (99, 5, 0), (NULL, 2, 0)");
-    const string sql = """
-        SELECT c.id, sum(s.price / s.units) FROM customer c JOIN sale s ON s.customer_id = c.id
+    var sql = $"""
+        SELECT c.id, sum(s.price {op} s.units) FROM customer c JOIN sale s ON s.customer_id = c.id
         GROUP BY c.id ORDER BY c.id
         """;
-    Assert.That(Query(sql), Is.EqualTo("1|25\n2|10"));
+    Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo(expected));
     Exec("INSERT INTO sale VALUES (2, 4, 0)");
     var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
     Assert.That(error.Message, Does.Contain("division by zero"));
@@ -320,10 +348,6 @@ public sealed class EagerAggregateTests : SqlTestBase
       "1|3.75\n2|1\n3|4.75\n4|1\n5|3.00")]
   [TestCase("SELECT c.id, count(lower(coalesce(p.note, ''))) FROM customer c LEFT JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
       "1|2\n2|1\n3|2\n4|1\n5|1")]
-  [TestCase("SELECT c.id, sum(abs(p.id)) FROM customer c JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
-      "1|3\n2|3\n3|9\n5|8")]
-  [TestCase("SELECT c.id, sum(round(p.amount * p.id)) FROM customer c JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
-      "1|7\n2|NULL\n3|20\n5|24")]
   [TestCase("SELECT p.customer_id, sum(c.region) FROM customer c RIGHT JOIN payment p ON p.customer_id = c.id GROUP BY p.customer_id ORDER BY p.customer_id",
       "NULL|NULL\n1|2\n2|2\n3|6\n5|1\n99|NULL")]
   [TestCase("SELECT c.id, sum(p.amount) FROM customer c JOIN payment p ON p.customer_id = c.id + 0 GROUP BY c.id ORDER BY c.id",

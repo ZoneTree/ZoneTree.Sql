@@ -1942,9 +1942,8 @@ internal sealed partial class Planner
     return result;
   }
 
-  // The original OR still runs after the join. Its extra filter must be safe
-  // both to repeat and to run on unmatched rows. Check the column range in
-  // the same walk, without collecting a set of ordinals for every term.
+  // The original OR still runs after the join. Check that the term can run
+  // early and be repeated, and check its column range in the same walk.
   static bool CanFilterBeforeJoin(BoundExpr e, Relation rel, ref bool reads)
   {
     SqlDepth.EnsureStack();
