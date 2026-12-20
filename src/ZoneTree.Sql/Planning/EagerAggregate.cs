@@ -262,32 +262,12 @@ internal sealed partial class Planner
   /// <summary>Whether the groups hold every primary key column of the table read at offset, so a group has one of its rows.</summary>
   static bool Unique(List<BoundExpr> groups, LogicalScan scan, int offset)
   {
-    var table = scan.Table;
-    if (table.View != null || table.Key.Length == 0)
-      return false;
     foreach (BoundColumn g in groups)
     {
       if (g.Index < offset || g.Index >= offset + scan.Columns.Count)
         return false;
     }
-    foreach (var key in table.Key)
-    {
-      var found = false;
-      foreach (BoundColumn g in groups)
-      {
-        var slot = g.Index - offset;
-        var ordinal = table.ResolveRowidAlias(slot);
-        if (key.Ordinal >= 0 ? ordinal != key.Ordinal : slot != scan.RowidIndex && (slot != table.RowidColumn || slot < 0))
-          continue;
-        if (!g.DistinguishesKeyValues(key))
-          continue;
-        found = true;
-        break;
-      }
-      if (!found)
-        return false;
-    }
-    return true;
+    return BoundExprs.GroupsPrimaryKey(groups, scan.Table, offset);
   }
 
   /// <summary>

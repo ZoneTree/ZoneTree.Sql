@@ -447,7 +447,7 @@ internal sealed class Binder
           continue;
         scope.Columns.Add(new ScopeColumn
         {
-          Table = alias, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true,
+          Table = alias, Owner = table, Temporary = table.Temporary, Name = name, Index = rowidIndex, Type = SqlType.Integer, Hidden = true,
           Source = table.RowidColumn >= 0 ? table.Columns[table.RowidColumn] : null,
         });
       }
@@ -1561,29 +1561,11 @@ internal sealed class Binder
         break;
       }
     }
-    if (input?.Owner is not { } table || input.Source == null || table.Key.Length == 0)
+    if (input?.Owner is not { } table || input.Derived)
       return false;
     // A FROM item's columns sit in order from its first: the same start tells a self-join's two items apart.
-    var start = input.Index - input.Source.Ordinal;
-    foreach (var key in table.Key)
-    {
-      if (key.Ordinal < 0)
-        return false;
-      var keyColumn = table.Columns[key.Ordinal];
-      var found = false;
-      foreach (var g in groups)
-      {
-        if (g is BoundColumn grouped && grouped.Index == start + key.Ordinal &&
-            ReferenceEquals(grouped.Source, keyColumn) && grouped.DistinguishesKeyValues(key))
-        {
-          found = true;
-          break;
-        }
-      }
-      if (!found)
-        return false;
-    }
-    return true;
+    var start = input.Index - (input.Hidden ? table.ColumnCount : input.Source.Ordinal);
+    return BoundExprs.GroupsPrimaryKey(groups, table, start);
   }
 
   // Subqueries in the projection, HAVING and ORDER BY see the grouped row.

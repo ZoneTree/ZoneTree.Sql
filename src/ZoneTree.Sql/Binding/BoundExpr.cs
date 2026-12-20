@@ -64,11 +64,6 @@ internal sealed class BoundColumn : BoundExpr
   /// <summary>The table column this reads, when it reads one directly.</summary>
   public ColumnDef Source { get; set; }
 
-  // Grouping must keep distinct key values apart. Binary grouping
-  // distinguishes every text value even when the key folds case or spaces.
-  public bool DistinguishesKeyValues(KeyColumn key) =>
-      Type != SqlType.Text || Collation == Collation.Binary || Collation == key.Collation;
-
   public override string ToString() => Name ?? "#" + Index;
 }
 
@@ -488,6 +483,35 @@ internal sealed class BoundWindow : BoundExpr
 internal static class BoundExprs
 {
   public static BoundConstant Constant(in SqlValue value) => new() { Value = value, Type = value.Type };
+
+  /// <summary>Whether each group identifies at most one row of the table at this FROM offset.</summary>
+  public static bool GroupsPrimaryKey(List<BoundExpr> groups, TableDef table, int offset)
+  {
+    if (table.View != null || table.Key.Length == 0)
+      return false;
+    foreach (var key in table.Key)
+    {
+      var found = false;
+      foreach (var g in groups)
+      {
+        if (g is not BoundColumn column)
+          continue;
+        // All unshadowed rowid names read the slot following the declared columns.
+        // With an INTEGER PRIMARY KEY the declared column reads the same value.
+        var slot = column.Index - offset;
+        if (key.Ordinal < 0 ? !table.IsRowidTable || slot != table.ColumnCount : table.ResolveRowidAlias(slot) != key.Ordinal)
+          continue;
+        // Binary grouping distinguishes every text value even when the key folds case or spaces.
+        if (column.Type == SqlType.Text && column.Collation != Collation.Binary && column.Collation != key.Collation)
+          continue;
+        found = true;
+        break;
+      }
+      if (!found)
+        return false;
+    }
+    return true;
+  }
 
   public static BoundExpr And(BoundExpr left, BoundExpr right)
   {

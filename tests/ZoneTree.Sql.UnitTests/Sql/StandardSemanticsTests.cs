@@ -91,6 +91,36 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void GroupingByAnIntegerPrimaryKeyRecognizesItsRowidAliases()
+  {
+    Exec("""
+        CREATE TABLE customer(name TEXT, id INTEGER PRIMARY KEY);
+        CREATE TABLE sale(customer_id INTEGER);
+        INSERT INTO customer VALUES ('Ann',10), ('Bob',20);
+        INSERT INTO sale VALUES (10), (10);
+        """);
+    Assert.That(Query("""
+        SELECT c.id, c.name, count(s.customer_id) FROM customer c LEFT JOIN sale s ON s.customer_id = c.id
+        GROUP BY c._rowid_ ORDER BY c.id
+        """), Is.EqualTo("10|Ann|2\n20|Bob|0"));
+    Assert.That(Query("SELECT rowid, name FROM customer GROUP BY id ORDER BY oid"), Is.EqualTo("10|Ann\n20|Bob"));
+    Assert.That(() => Query("SELECT b.name FROM customer a JOIN customer b ON a.id < b.id GROUP BY a.rowid"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
+  public void OnlyTheActualRowidDeterminesTheRowWhenAColumnShadowsAnAlias()
+  {
+    Exec("""
+        CREATE TABLE sale(rowid INTEGER, amount INTEGER);
+        INSERT INTO sale VALUES (1,10), (1,20);
+        """);
+    Assert.That(() => Query("SELECT amount FROM sale GROUP BY rowid"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+    Assert.That(Query("SELECT amount FROM sale GROUP BY _rowid_ ORDER BY amount"), Is.EqualTo("10\n20"));
+  }
+
+  [Test]
   public void GroupedPrimaryKeyDeterminesColumnsReadByCorrelatedSubqueries()
   {
     Exec("""
