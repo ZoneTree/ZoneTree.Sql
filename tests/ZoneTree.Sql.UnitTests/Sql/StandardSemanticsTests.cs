@@ -210,6 +210,9 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   [TestCase("SELECT name FROM t ORDER BY -2.5", "non-integer constant")]
   [TestCase("SELECT name FROM t ORDER BY 4294967297", "out of range")]
   [TestCase("SELECT name FROM t UNION SELECT name FROM t ORDER BY 'name'", "non-integer constant")]
+  [TestCase("SELECT 'pending' UNION ALL SELECT name FROM t ORDER BY 'pending'", "non-integer constant")]
+  [TestCase("SELECT id FROM t UNION ALL SELECT 1.5 ORDER BY 1.5", "non-integer constant")]
+  [TestCase("SELECT NULL UNION ALL SELECT name FROM t ORDER BY NULL", "non-integer constant")]
   public void AConstantOrderByTermFails(string sql, string message)
   {
     Exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES(1, 'b'), (2, 'a')");
@@ -227,6 +230,7 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
     Assert.That(Query("SELECT name AS n FROM t ORDER BY n"), Is.EqualTo("a\nb"));
     Assert.That(Query("SELECT name FROM t ORDER BY length(name), id DESC"), Is.EqualTo("a\nb"));
     Assert.That(Query("SELECT name FROM t UNION SELECT name FROM t ORDER BY 1"), Is.EqualTo("a\nb"));
+    Assert.That(Query("SELECT 'pending' AS status UNION ALL SELECT name FROM t ORDER BY status"), Is.EqualTo("a\nb\npending"));
     Assert.That(Query("SELECT name FROM t ORDER BY ?1, id", "x"), Is.EqualTo("b\na"));
   }
 

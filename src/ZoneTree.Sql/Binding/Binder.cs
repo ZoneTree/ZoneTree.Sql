@@ -996,6 +996,9 @@ internal sealed class Binder
         expr = collate.Operand;
       if (TryOrdinal(expr, out _))
         continue;
+      // A projected literal can have its SQL text as its output label.
+      // Matching that label must not turn a literal sort key into a position.
+      RejectConstantOrder(expr, k + 1, items.Count);
       if (expr is not ColumnExpr { Table: not null })
       {
         var name = expr is ColumnExpr c ? c.Column : Text(expr);
