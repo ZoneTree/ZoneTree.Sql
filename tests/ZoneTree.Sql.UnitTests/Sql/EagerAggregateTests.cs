@@ -1,3 +1,5 @@
+using ZoneTree.Sql.Types;
+
 namespace ZoneTree.Sql.UnitTests.Sql;
 
 /// <summary>
@@ -103,6 +105,68 @@ public sealed class EagerAggregateTests : SqlTestBase
         """;
     Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
     Assert.That(Query(sql), Is.EqualTo("1|6\n2|NULL\n3|19.75\n5|24"));
+  }
+
+  [Test]
+  public void SafeBuiltInsAggregateBeforeTheJoin()
+  {
+    Exec("UPDATE payment SET note = ' A ' WHERE id = 2");
+    const string sql = """
+        SELECT c.id, count(DISTINCT lower(trim(p.note))), sum(round(abs(p.amount))),
+               count(*) FILTER (WHERE length(coalesce(p.note, '')) > 0)
+        FROM customer c JOIN payment p ON p.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|1|4|2\n2|1|NULL|1\n3|1|5|1\n5|1|3|1"));
+  }
+
+  [Test]
+  public void LeftJoinRecognizesFunctionsThatPropagateTheMissingRow()
+  {
+    const string sql = """
+        SELECT c.id, count(lcase(trim(p.note))), max(upper(p.note))
+        FROM customer c LEFT JOIN payment p ON p.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|2|B\n2|1|C\n3|1|SPECIAL REQUESTS\n4|0|NULL\n5|1|F"));
+  }
+
+  [Test]
+  public void SafeWrapperDoesNotMoveJsonParsingBeforeTheJoin()
+  {
+    Exec("""
+        CREATE TABLE event(customer_id INTEGER, payload TEXT);
+        INSERT INTO event VALUES (1, '{"country":"CA"}'), (99, 'invalid');
+        """);
+    const string sql = """
+        SELECT c.id, max(lower(json_extract(e.payload, '$.country')))
+        FROM customer c JOIN event e ON e.customer_id = c.id GROUP BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|ca"));
+    Exec("UPDATE event SET customer_id = 1 WHERE customer_id = 99");
+    Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("malformed JSON"));
+  }
+
+  [Test]
+  public void ApplicationOverrideOfLowerOnlySeesJoinedRows()
+  {
+    var sawUnmatched = false;
+    Database.CreateFunction("lower", 1, SqlType.Text, args =>
+    {
+      if (!args[0].IsNull && args[0].TextValue == "e")
+        sawUnmatched = true;
+      return args[0];
+    });
+    const string sql = """
+        SELECT c.id, count(lower(p.note)) FROM customer c JOIN payment p ON p.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|2\n2|1\n3|1\n5|1"));
+    Assert.That(sawUnmatched, Is.False);
   }
 
   [Test]
@@ -236,6 +300,12 @@ public sealed class EagerAggregateTests : SqlTestBase
       "3|0.75\n4|NULL")]
   [TestCase("SELECT c.id, sum(coalesce(p.amount, 1)) FROM customer c LEFT JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
       "1|3.75\n2|1\n3|4.75\n4|1\n5|3.00")]
+  [TestCase("SELECT c.id, count(lower(coalesce(p.note, ''))) FROM customer c LEFT JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
+      "1|2\n2|1\n3|2\n4|1\n5|1")]
+  [TestCase("SELECT c.id, sum(abs(p.id)) FROM customer c JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
+      "1|3\n2|3\n3|9\n5|8")]
+  [TestCase("SELECT c.id, sum(round(p.amount * p.id)) FROM customer c JOIN payment p ON p.customer_id = c.id GROUP BY c.id ORDER BY c.id",
+      "1|7\n2|NULL\n3|20\n5|24")]
   [TestCase("SELECT p.customer_id, sum(c.region) FROM customer c RIGHT JOIN payment p ON p.customer_id = c.id GROUP BY p.customer_id ORDER BY p.customer_id",
       "NULL|NULL\n1|2\n2|2\n3|6\n5|1\n99|NULL")]
   [TestCase("SELECT c.id, sum(p.amount) FROM customer c JOIN payment p ON p.customer_id = c.id + 0 GROUP BY c.id ORDER BY c.id",
@@ -259,7 +329,11 @@ public sealed class EagerAggregateTests : SqlTestBase
           random.Next(8) == 0 ? null : random.Next(-50, 50), random.NextDouble());
     foreach (var join in new[] { "JOIN", "LEFT JOIN" })
     {
-      var sql = $"SELECT a.id, count(b.v), count(*), sum(b.v), min(b.v), max(b.v), avg(b.v), total(b.w) FROM a {join} b ON b.k = a.k GROUP BY a.id ORDER BY a.id";
+      var sql = $"""
+          SELECT a.id, count(b.v), count(*), sum(b.v), min(b.v), max(b.v), avg(b.v), total(b.w),
+                 max(abs(b.w)), min(round(b.w, 2)), count(sign(b.v))
+          FROM a {join} b ON b.k = a.k GROUP BY a.id ORDER BY a.id
+          """;
       // Grouping by an expression keeps the join first.
       var reference = sql.Replace("a.id, count", "a.id + 0, count").Replace("GROUP BY a.id ORDER BY a.id", "GROUP BY a.id + 0 ORDER BY 1");
       Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));

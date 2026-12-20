@@ -247,6 +247,7 @@ internal sealed partial class Planner
   static bool NeedsJoinedRow(BoundExpr e) => e switch
   {
     BoundAggregate a => a.Function.Registered,
+    BoundFunction f => !SafeOnUnmatchedRows(f.Function),
     BoundColumn or BoundOuterColumn or BoundConstant or BoundParameter or BoundIsNull => false,
     BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo ||
         b.Op.IsArithmetic() && b.Type != SqlType.Real,
@@ -258,6 +259,19 @@ internal sealed partial class Planner
     BoundLike { Kind: LikeKind.Like or LikeKind.Glob, Escape: null } => false,
     _ => true,
   };
+
+  // BoundExprs.Any checks the arguments separately. Use the resolved built-in
+  // name so aliases qualify, excluding even deterministic application overrides.
+  static bool SafeOnUnmatchedRows(ScalarFunction f) =>
+      !f.Registered && f.Deterministic && f.Name switch
+      {
+        "lower" or "upper" or "trim" or "ltrim" or "rtrim" or "length" or "octet_length" or "instr" => true,
+        "coalesce" or "ifnull" or "nullif" or "iif" or "min" or "max" => true,
+        "round" or "floor" or "ceil" or "ceiling" or "trunc" or "sign" or "sqrt" => true,
+        // abs(long.MinValue) overflows.
+        "abs" => f.ReturnType is SqlType.Real or SqlType.Decimal,
+        _ => false,
+      };
 
   /// <summary>Whether the groups hold every primary key column of the table read at offset, so a group has one of its rows.</summary>
   static bool Unique(List<BoundExpr> groups, LogicalScan scan, int offset)
@@ -283,8 +297,8 @@ internal sealed partial class Planner
       };
 
   /// <summary>
-  /// A LEFT JOIN aggregate whose value over the one row of NULLs of an unmatched table row is known: a built-in
-  /// count, sum, total, avg, min or max over a column of the other side, or count(*).
+  /// Whether we know the aggregate's value on the single row a LEFT JOIN supplies
+  /// for a missing match. The argument must evaluate to NULL on that row, except for count(*).
   /// </summary>
   static bool Fillable(BoundAggregate x)
   {
@@ -292,8 +306,13 @@ internal sealed partial class Planner
       return false;
     if (x.Function.IsCountStar)
       return x.Arguments.Count == 0;
-    // A column, or a conversion of one, is NULL in that row.
-    return x.Arguments is [BoundColumn or BoundCast { Operand: BoundColumn }];
+    if (x.Arguments is not [var value])
+      return false;
+    // One NULL argument suffices. Follow the first through calls such as
+    // lower(trim(note)), stopping at functions like coalesce that can replace NULL.
+    while (value is BoundFunction { Function.PropagatesNull: true, Arguments: [var first, ..] })
+      value = first;
+    return value is BoundColumn or BoundCast { Operand: BoundColumn };
   }
 
   /// <summary>The value of a fillable aggregate over one row of NULLs, where it is not NULL.</summary>
