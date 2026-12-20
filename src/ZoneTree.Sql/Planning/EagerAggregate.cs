@@ -254,7 +254,6 @@ internal sealed partial class Planner
     BoundCast { Truth: true } => false,
     // Only an explicit cast can turn a BLOB into text.
     BoundCast { Type: SqlType.Text } c => c.Implicit && c.Operand.Type == SqlType.Blob,
-    BoundCast { Implicit: false, Operand.Type: SqlType.Text, Type: SqlType.Real or SqlType.Decimal } => false,
     BoundCast { Operand.Type: SqlType.Timestamp, Type: SqlType.Date } => false,
     BoundCast c when c.Type.IsNumeric() => !c.Operand.Type.IsNumeric() && c.Operand.Type != SqlType.Boolean,
     BoundCase or BoundBetween or BoundBetweenValue or BoundInList => false,

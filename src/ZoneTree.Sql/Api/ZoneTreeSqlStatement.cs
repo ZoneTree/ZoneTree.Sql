@@ -738,8 +738,8 @@ public sealed class ZoneTreeSqlStatement : IDisposable
   }
 
   /// <summary>
-  /// The current row's value at a column as a decimal, converted as CAST(x AS DECIMAL) converts it.
-  /// NULL reads as 0.
+  /// The current row's value at a column as a decimal, as <see cref="SqlValue.ToDecimal"/> converts it.
+  /// TEXT and UTF-8 BLOBs use the leading number. NULL reads as 0.
   /// </summary>
   public decimal GetDecimal(int column) => GetValue(column).ToDecimal();
 

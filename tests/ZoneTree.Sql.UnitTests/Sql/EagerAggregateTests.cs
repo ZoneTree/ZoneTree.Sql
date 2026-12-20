@@ -122,30 +122,31 @@ public sealed class EagerAggregateTests : SqlTestBase
   }
 
   [Test]
-  public void ImportedAmountsAndTimestampDatesAggregateBeforeTheJoin()
+  public void TimestampDatesAggregateBeforeTheJoin()
   {
     Exec("""
-        CREATE TABLE entry(customer_id INTEGER, amount TEXT, created TIMESTAMP);
-        INSERT INTO entry VALUES (1,'12.50','2026-04-04 01:00:00'), (1,'bad','2026-04-04 02:00:00'),
-                                 (1,'2.25','2026-04-05 01:00:00'), (99,'8','2026-04-06 01:00:00');
+        CREATE TABLE entry(customer_id INTEGER, created TIMESTAMP);
+        INSERT INTO entry VALUES (1,'2026-04-04 01:00:00'), (1,'2026-04-04 02:00:00'),
+                                 (1,'2026-04-05 01:00:00'), (99,'2026-04-06 01:00:00');
         """);
     const string sql = """
-        SELECT c.id, sum(CAST(e.amount AS REAL)), sum(CAST(e.amount AS DECIMAL)),
-               count(DISTINCT CAST(e.created AS DATE))
+        SELECT c.id, count(DISTINCT CAST(e.created AS DATE))
         FROM customer c JOIN entry e ON e.customer_id = c.id GROUP BY c.id
         """;
     Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
-    Assert.That(Query(sql), Is.EqualTo("1|14.75|14.75|2"));
+    Assert.That(Query(sql), Is.EqualTo("1|2"));
   }
 
   [TestCase("group_concat(e.payload)", "cannot convert BLOB")]
+  [TestCase("sum(CAST(e.amount AS REAL))", "cannot cast TEXT")]
+  [TestCase("sum(CAST(e.amount AS DECIMAL))", "cannot cast TEXT")]
   [TestCase("max(CAST(e.code AS INTEGER))", "cannot cast UUID")]
   [TestCase("max(CAST(e.code AS BOOLEAN))", "cannot cast UUID")]
-  public void UnsupportedConversionsStayAfterTheJoin(string expression, string error)
+  public void FallibleConversionsStayAfterTheJoin(string expression, string error)
   {
     Exec("""
-        CREATE TABLE entry(customer_id INTEGER, payload BLOB, code UUID);
-        INSERT INTO entry VALUES (1, NULL, NULL), (99, X'01', '11111111-2222-3333-4444-555555555555');
+        CREATE TABLE entry(customer_id INTEGER, payload BLOB, code UUID, amount TEXT);
+        INSERT INTO entry VALUES (1, NULL, NULL, NULL), (99, X'01', '11111111-2222-3333-4444-555555555555','bad');
         """);
     var sql = $"""
         SELECT c.id, {expression} FROM customer c JOIN entry e ON e.customer_id = c.id GROUP BY c.id

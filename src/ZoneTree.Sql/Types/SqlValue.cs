@@ -279,11 +279,15 @@ public readonly struct SqlValue
   }
 
   /// <summary>
-  /// The value as a decimal, converted as CAST(x AS DECIMAL) converts it, as
-  /// <see cref="ZoneTreeSqlStatement.GetDecimal"/> reads a column. NULL reads as 0.
+  /// The value as a decimal, as <see cref="ZoneTreeSqlStatement.GetDecimal"/> reads a column.
+  /// TEXT and UTF-8 BLOBs use the leading number. NULL reads as 0.
   /// </summary>
-  public decimal ToDecimal() =>
-      isNull ? 0 : Expressions.Comparison.ToDecimal(Expressions.Conversions.Cast(this, SqlType.Decimal));
+  public decimal ToDecimal() => isNull ? 0 : type switch
+  {
+    SqlType.Decimal => dec,
+    SqlType.Text or SqlType.Blob => Expressions.Conversions.TextToDecimal(Span),
+    _ => Expressions.Comparison.ToDecimal(Expressions.Conversions.Cast(this, SqlType.Decimal)),
+  };
 
   /// <summary>
   /// Converts to the .NET object that ADO.NET returns for this type.

@@ -131,13 +131,17 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
-  public void StrictIntegerCastsDoNotChangeGettersFormattingOrTruth()
+  public void StrictNumericCastsDoNotChangeGettersFormattingOrTruth()
   {
-    using var s = Session.Prepare("SELECT '9007199254740993.9 kg', '12345e-2x', 1e400");
+    using var s = Session.Prepare("SELECT '9007199254740993.9 kg', '12345e-2x', 1e400, 'bad', X'313278'");
     Assert.That(s.Step(), Is.True);
     Assert.That(s.GetInt64(0), Is.EqualTo(9_007_199_254_740_993L));
     Assert.That(s.GetValue(1).ToInt64(), Is.EqualTo(123));
     Assert.That(s.GetInt64(2), Is.EqualTo(long.MaxValue));
+    Assert.That(s.GetDecimal(0), Is.EqualTo(9007199254740993.9m));
+    Assert.That(s.GetDouble(1), Is.EqualTo(123.45));
+    Assert.That(s.GetDecimal(3), Is.Zero);
+    Assert.That(s.GetDecimal(4), Is.EqualTo(12m));
     Assert.That(Query("""
         SELECT printf('%d', '15kg'), CAST('5x' AS BOOLEAN),
                CASE WHEN '1e-2x' THEN 1 ELSE CAST('bad' AS INT) END
@@ -145,16 +149,42 @@ public sealed class SqlValueConversionTests : SqlTestBase
   }
 
   [Test]
-  public void DecimalCastsKeepSignificantDigitsInTextAndBlobPrefixes()
+  public void DecimalCastsKeepSignificantDigitsInTextAndBlobs()
   {
     Assert.That(Query("""
-        SELECT CAST(' 9007199254740993x' AS DECIMAL),
+        SELECT CAST(' 9007199254740993 ' AS DECIMAL),
                CAST(CAST('9007199254740993' AS BLOB) AS DECIMAL),
-               CAST('123.45678901234567890123e2x' AS DECIMAL),
-               CAST('abc' AS DECIMAL)
-        """), Is.EqualTo("9007199254740993|9007199254740993|12345.678901234567890123|0"));
-    var error = Assert.Throws<ZoneTreeSqlException>(() => Query("SELECT CAST('1e400' AS DECIMAL(8,2))"));
-    Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+               CAST('123.45678901234567890123e2' AS DECIMAL)
+        """), Is.EqualTo("9007199254740993|9007199254740993|12345.678901234567890123"));
+  }
+
+  [TestCase("REAL")]
+  [TestCase("DECIMAL")]
+  [TestCase("DECIMAL(8,2)")]
+  public void NumericCastsRequireTheWholeTextOrBlob(string type)
+  {
+    var sql = $"SELECT CAST(?1 AS {type})";
+    Assert.That(Query(sql, "\u2003 -1.255e1 \u00a0"), Is.EqualTo("-12.55"));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST('bad' AS {type})")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
+    Assert.That(Query($"SELECT CAST(X'312E3235' AS {type}), CAST(NULL AS {type})"), Is.EqualTo("1.25|NULL"));
+    foreach (var value in new[] { "", "bad", "NaN", "15kg", "123\0", "12e", "1.25e2x" })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(sql, value)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch), value);
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST(X'313278' AS {type})")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
+    Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT CAST('1e400' AS {type})")).Code,
+        Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+  }
+
+  [TestCase("REAL")]
+  [TestCase("DECIMAL(10,2)")]
+  public void InvalidAmountsCannotSilentlyChangeTotalsOrWrites(string type)
+  {
+    Exec($"CREATE TABLE invoice(raw TEXT, amount {type}); INSERT INTO invoice VALUES ('12.50', 1), ('bad', 2)");
+    Assert.Throws<ZoneTreeSqlException>(() => Query($"SELECT sum(CAST(raw AS {type})) FROM invoice"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec($"UPDATE invoice SET amount = CAST(raw AS {type})"));
+    Assert.That(Query("SELECT count(*) FROM invoice WHERE amount = rowid"), Is.EqualTo("2"));
+    Assert.That(Query($"SELECT CASE WHEN 1 THEN 1 ELSE CAST('bad' AS {type}) END IS NOT NULL"), Is.EqualTo("1"));
   }
 
   [Test]

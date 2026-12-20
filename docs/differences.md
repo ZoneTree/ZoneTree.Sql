@@ -19,6 +19,7 @@ when porting queries or [importing a dump](compatibility.md).
 | Concatenating two BLOBs | The result is TEXT | The result is a BLOB. All bytes are preserved, including zeros. Concatenation with TEXT still returns TEXT. |
 | `text_column = integer_column` | Compares by affinity | A type error that suggests a `CAST` |
 | `CAST(x AS INTEGER)` | Reads the integer prefix of text, so `'1.5e2'` gives `1` and `'abc'` gives `0`. Overflow clamps to the nearest limit. | Text and UTF-8 BLOBs must spell a whole number. `'1.5e2'` gives `150`. `'123.99'` and `'15kg'` raise an error. Numeric `REAL` and `DECIMAL` values truncate toward zero, so `-123.99` gives `-123`. An integer outside the signed 64-bit range raises an error. `NULL` stays `NULL`. |
+| `CAST(x AS DECIMAL)` and `CAST(x AS REAL)` | Reads a leading number and returns zero if there is none. | Text and UTF-8 BLOBs must spell a complete number. Surrounding whitespace, signs and exponents are allowed. `'12kg'`, `'bad'` and empty strings raise an error. `NULL` stays `NULL`. |
 | A literal of another storage class: `'hello' = int_column` | False | False: values of different storage classes never compare equal, and order numbers before text before blobs |
 | Integer overflow in `+`, `-`, `*` | The result becomes `REAL` | An error: `integer overflow` |
 | `date()`, `time()`, `datetime()`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP` | TEXT | TEXT, as in SQLite. Beside a `DATE`, `TIME` or `TIMESTAMP` value (a column default, an `INSERT`, a comparison, `BETWEEN`, `IN`, `CASE`, `COALESCE`) the text takes the type it spells, as a literal adapts: `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP` and `WHERE day >= date('now', '-7 days')` need no `CAST` |
@@ -30,8 +31,8 @@ when porting queries or [importing a dump](compatibility.md).
 
 `INSERT` and `UPDATE` require lossless conversion to an `INTEGER` column. They accept `'123.00'` and
 `'1.5e2'` and reject both `1.5` and `'1.5'`. To discard the fraction of a numeric value explicitly,
-use `CAST(1.5 AS INTEGER)`. The `GetInt64` and `ToInt64` accessors and `printf('%d', …)` still read
-a leading number from text.
+use `CAST(1.5 AS INTEGER)`. The numeric accessors (`GetInt64`, `GetDouble`, `GetDecimal` and their
+`SqlValue` equivalents) and `printf('%d', …)` still read a leading number from text.
 
 ## Expressions and functions
 

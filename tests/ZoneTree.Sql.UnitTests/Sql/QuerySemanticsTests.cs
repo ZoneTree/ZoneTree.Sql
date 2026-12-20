@@ -1497,8 +1497,10 @@ public sealed class QuerySemanticsTests : SqlTestBase
         Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("aggregate"));
   }
 
-  [Test]
-  public void ImpliedJoinFiltersOnlyEvaluateFallibleTermsOnJoinedRows()
+  [TestCase("INTEGER")]
+  [TestCase("REAL")]
+  [TestCase("DECIMAL")]
+  public void ImpliedJoinFiltersOnlyEvaluateFallibleTermsOnJoinedRows(string type)
   {
     Exec("""
         CREATE TABLE customer(id INTEGER PRIMARY KEY, region INTEGER);
@@ -1511,7 +1513,7 @@ public sealed class QuerySemanticsTests : SqlTestBase
         WHERE (c.region=1 AND s.price/s.units>0) OR (c.region=2 AND s.amount IS NULL)
         ORDER BY s.id
         """;
-    var cast = sql.Replace("s.price/s.units", "CAST(s.amount AS INTEGER)");
+    var cast = sql.Replace("s.price/s.units", $"CAST(s.amount AS {type})");
     Assert.That(Query(sql), Is.EqualTo("1\n2"));
     Assert.That(Query(cast), Is.EqualTo("1\n2"));
     // Both sides still get an early filter when every branch supplies a safe term.

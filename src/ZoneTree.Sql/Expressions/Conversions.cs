@@ -10,13 +10,13 @@ namespace ZoneTree.Sql.Expressions;
 /// </summary>
 /// <remarks>
 /// Implicit conversions are lossless or fail, as values stored into SQLite STRICT
-/// tables are. An INTEGER cast can truncate a numeric value, but text must spell a whole number.
+/// tables are. Numeric casts require the whole input to spell a number.
 /// </remarks>
 internal static class Conversions
 {
   static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-  static bool TryParseInteger(ReadOnlySpan<byte> text, out long value)
+  static ReadOnlySpan<byte> TrimNumber(ReadOnlySpan<byte> text)
   {
     // Preserve the Unicode whitespace accepted by string.Trim without decoding a string.
     text = text[Ascii.Trim(text)];
@@ -29,8 +29,14 @@ internal static class Conversions
     }
 
     // .NET accepts trailing NULs. SQL treats them as part of the value.
+    return !text.IsEmpty && text[^1] == 0 ? default : text;
+  }
+
+  static bool TryParseInteger(ReadOnlySpan<byte> text, out long value)
+  {
+    text = TrimNumber(text);
     value = 0;
-    return !text.IsEmpty && text[^1] != 0 &&
+    return !text.IsEmpty &&
         (long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out value) ||
          long.TryParse(text, NumberStyles.Float, Invariant, out value));
   }
@@ -309,6 +315,21 @@ internal static class Conversions
     }
   }
 
+  static SqlValue CastNumericText(in SqlValue value, SqlType target)
+  {
+    var text = TrimNumber(value.Span);
+    if (target == SqlType.Decimal && decimal.TryParse(text, NumberStyles.Float, Invariant, out var number))
+      return SqlValue.Decimal(number);
+
+    // On a failed DECIMAL parse, distinguish an out-of-range number from malformed input.
+    if (!double.TryParse(text, NumberStyles.Float, Invariant, out var real) || double.IsNaN(real))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Mismatch,
+          $"cannot cast {value.Type.DeclaredName()} to {target.DeclaredName()}. Expected a number");
+    if (target == SqlType.Decimal || double.IsInfinity(real))
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, $"numeric field overflow: value exceeds {target.DeclaredName()} range");
+    return SqlValue.Real(real);
+  }
+
   /// <summary>CAST(value AS target).</summary>
   public static SqlValue Cast(in SqlValue value, SqlType target)
   {
@@ -316,36 +337,15 @@ internal static class Conversions
       return SqlValue.NullOf(target);
     if (target == SqlType.Integer)
       return CastInteger(in value);
+    if (target is SqlType.Real or SqlType.Decimal && value.Type is SqlType.Text or SqlType.Blob)
+      return CastNumericText(in value, target);
     if (TryConvertImplicit(in value, target, out var result))
       return result;
     var source = value.Type;
     switch (target)
     {
-      case SqlType.Real:
-        switch (source)
-        {
-          case SqlType.Text:
-          case SqlType.Blob:
-            return SqlValue.Real(TextToReal(Encoding.UTF8.GetString(value.Span)));
-        }
-        break;
-      case SqlType.Decimal:
-        switch (source)
-        {
-          case SqlType.Real:
-            return SqlValue.Decimal(value.Double > 0 ? decimal.MaxValue : decimal.MinValue);
-          case SqlType.Text:
-          case SqlType.Blob:
-            {
-              var digits = NumericPrefix(Encoding.UTF8.GetString(value.Span), out _);
-              if (digits.IsEmpty)
-                return SqlValue.Decimal(0);
-              if (decimal.TryParse(digits, NumberStyles.Float, Invariant, out var number))
-                return SqlValue.Decimal(number);
-              throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "numeric field overflow: value exceeds DECIMAL range");
-            }
-        }
-        break;
+      case SqlType.Decimal when source == SqlType.Real:
+        return SqlValue.Decimal(value.Double > 0 ? decimal.MaxValue : decimal.MinValue);
       case SqlType.Boolean:
         switch (source)
         {
@@ -445,6 +445,18 @@ internal static class Conversions
     if (text.Length == integerLength && long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out var integer))
       return integer;
     return double.Parse(text, NumberStyles.Float, Invariant);
+  }
+
+  public static decimal TextToDecimal(ReadOnlySpan<byte> text)
+  {
+    if (decimal.TryParse(text, NumberStyles.Float, Invariant, out var number))
+      return number;
+    var digits = NumericPrefix(Encoding.UTF8.GetString(text), out _);
+    if (digits.IsEmpty)
+      return 0;
+    if (decimal.TryParse(digits, NumberStyles.Float, Invariant, out number))
+      return number;
+    throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "numeric field overflow: value exceeds DECIMAL range");
   }
 
   static ReadOnlySpan<char> NumericPrefix(ReadOnlySpan<char> s, out int integerLength)
