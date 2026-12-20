@@ -815,9 +815,12 @@ Record intentional [differences from SQLite](differences.md). Error wording and 
   meet in `TIMESTAMP`, and untyped NULL takes the other type. Use an explicit `CAST` for incompatible
   types such as `INTEGER` and `TEXT`. A recursive CTE binds again while its column types widen.
   Conditional results can still format a value as text. Binary values require an explicit conversion.
-- **Truth values:** a condition, `NOT`, `AND`, `OR` and `CAST(x AS BOOLEAN)` take a number, or the 64-bit form
-  of a `BOOLEAN`, `DATE`, `TIME` or `TIMESTAMP`, as true when it is not zero, and `TEXT` and `BLOB` by their
-  leading number, as SQLite does. A `UUID` has no truth value: it fails with `Mismatch`.
+- **Truth values** in conditions, `NOT`, `AND` and `OR` use the leading number of `TEXT` and `BLOB` values.
+  Numbers and the 64-bit form of a `BOOLEAN`, `DATE`, `TIME` or `TIMESTAMP` are true when nonzero.
+  A `UUID` has no truth value and raises `Mismatch`.
+- **`CAST(x AS BOOLEAN)`** follows the same rules except for `TEXT`. Like a `BOOLEAN` column, it accepts
+  `'true'`, `'false'`, `'1'` and `'0'`, ignoring case and surrounding whitespace. Other text raises
+  `Mismatch`. For imported text flags, `WHERE CAST(flag AS BOOLEAN)` selects both `'true'` and `'1'`.
 - **Date and time functions:** `date`, `time`, `datetime`, `julianday`, `unixepoch`, `strftime` and
   `timediff`, with SQLite's modifiers. They accept SQLite's text, integer and real forms as well as native
   `DATE`, `TIME` and `TIMESTAMP` values. Validate calendar dates before applying modifiers. Invalid date

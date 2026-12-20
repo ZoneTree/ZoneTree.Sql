@@ -140,6 +140,7 @@ public sealed class EagerAggregateTests : SqlTestBase
   [TestCase("group_concat(e.payload)", "cannot convert BLOB")]
   [TestCase("sum(CAST(e.amount AS REAL))", "cannot cast TEXT")]
   [TestCase("sum(CAST(e.amount AS DECIMAL))", "cannot cast TEXT")]
+  [TestCase("max(CAST(e.amount AS BOOLEAN))", "cannot cast TEXT")]
   [TestCase("max(CAST(e.code AS INTEGER))", "cannot cast UUID")]
   [TestCase("max(CAST(e.code AS BOOLEAN))", "cannot cast UUID")]
   public void FallibleConversionsStayAfterTheJoin(string expression, string error)

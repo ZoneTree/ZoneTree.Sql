@@ -1696,7 +1696,9 @@ internal sealed class Binder
       case BoundCast x:
         {
           var y = (BoundCast)b;
-          return x.DecimalPrecision == y.DecimalPrecision && x.DecimalScale == y.DecimalScale && x.MaxLength == y.MaxLength &&
+          // A text condition reads a numeric prefix. An explicit BOOLEAN cast parses the whole value.
+          return (x.Truth == y.Truth || x.Operand.Type != SqlType.Text) &&
+              x.DecimalPrecision == y.DecimalPrecision && x.DecimalScale == y.DecimalScale && x.MaxLength == y.MaxLength &&
               ExprEquals(x.Operand, y.Operand);
         }
       case BoundFunction x:

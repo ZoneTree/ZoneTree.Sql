@@ -16,7 +16,7 @@ internal static class Conversions
 {
   static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-  static ReadOnlySpan<byte> TrimNumber(ReadOnlySpan<byte> text)
+  static ReadOnlySpan<byte> TrimForParsing(ReadOnlySpan<byte> text)
   {
     // Preserve the Unicode whitespace accepted by string.Trim without decoding a string.
     text = text[Ascii.Trim(text)];
@@ -34,7 +34,7 @@ internal static class Conversions
 
   static bool TryParseInteger(ReadOnlySpan<byte> text, out long value)
   {
-    text = TrimNumber(text);
+    text = TrimForParsing(text);
     value = 0;
     return !text.IsEmpty &&
         (long.TryParse(text, NumberStyles.AllowLeadingSign, Invariant, out value) ||
@@ -182,13 +182,13 @@ internal static class Conversions
             break;
           case SqlType.Text:
             {
-              var s = value.TextValue.Trim();
-              if (s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase))
+              var s = TrimForParsing(value.Span);
+              if (s.SequenceEqual("1"u8) || Ascii.EqualsIgnoreCase(s, "true"u8))
               {
                 result = SqlValue.Boolean(true);
                 return true;
               }
-              if (s == "0" || s.Equals("false", StringComparison.OrdinalIgnoreCase))
+              if (s.SequenceEqual("0"u8) || Ascii.EqualsIgnoreCase(s, "false"u8))
               {
                 result = SqlValue.Boolean(false);
                 return true;
@@ -317,7 +317,7 @@ internal static class Conversions
 
   static SqlValue CastNumericText(in SqlValue value, SqlType target)
   {
-    var text = TrimNumber(value.Span);
+    var text = TrimForParsing(value.Span);
     if (target == SqlType.Decimal && decimal.TryParse(text, NumberStyles.Float, Invariant, out var number))
       return SqlValue.Decimal(number);
 
@@ -355,8 +355,6 @@ internal static class Conversions
             return SqlValue.Boolean(value.Double != 0);
           case SqlType.Decimal:
             return SqlValue.Boolean(value.DecimalValue != 0);
-          case SqlType.Text:
-            return SqlValue.Boolean(TextToReal(value.TextValue) != 0);
         }
         break;
       case SqlType.Text:

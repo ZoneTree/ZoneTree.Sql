@@ -143,7 +143,7 @@ public sealed class SqlValueConversionTests : SqlTestBase
     Assert.That(s.GetDecimal(3), Is.Zero);
     Assert.That(s.GetDecimal(4), Is.EqualTo(12m));
     Assert.That(Query("""
-        SELECT printf('%d', '15kg'), CAST('5x' AS BOOLEAN),
+        SELECT printf('%d', '15kg'), CASE WHEN '5x' THEN 1 ELSE 0 END,
                CASE WHEN '1e-2x' THEN 1 ELSE CAST('bad' AS INT) END
         """), Is.EqualTo("15|1|1"));
   }
@@ -218,6 +218,37 @@ public sealed class SqlValueConversionTests : SqlTestBase
     Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Exec(sql)).Constraint, Is.EqualTo(ZoneTreeSqlConstraint.DataType));
     Assert.That(Query("SELECT count(*) FROM b"), Is.EqualTo("0"));
     Assert.That(Query("SELECT count(*) FROM t WHERE flag"), Is.EqualTo("0"));
+  }
+
+  [Test]
+  public void BooleanCastsAndStorageAcceptTheSameText()
+  {
+    Exec("""
+        CREATE TABLE flags(raw TEXT, stored BOOLEAN);
+        INSERT INTO flags(raw) VALUES ('true'), ('FALSE'), ('1'), ('0'), (NULL);
+        UPDATE flags SET stored = raw;
+        """);
+    Assert.That(Query("SELECT CAST(raw AS BOOLEAN), stored FROM flags ORDER BY rowid"),
+        Is.EqualTo("1|1\n0|0\n1|1\n0|0\nNULL|NULL"));
+    Assert.That(Query("SELECT CAST('true' AS BOOLEAN), CAST(?1 AS BOOLEAN), CAST(?2 AS BOOLEAN)",
+        "\u2003 TrUe \u00a0", " false "), Is.EqualTo("1|1|0"));
+    Assert.That(Query("SELECT count(*) FROM flags WHERE CAST(raw AS BOOLEAN)"), Is.EqualTo("2"));
+
+    // The two filters differ even though both produce a BOOLEAN from the same column.
+    Assert.That(Query("SELECT count(*) FILTER (WHERE raw), count(*) FILTER (WHERE CAST(raw AS BOOLEAN)) FROM flags"),
+        Is.EqualTo("1|2"));
+  }
+
+  [TestCase("5", "1")]
+  [TestCase("5x", "1")]
+  [TestCase("abc", "0")]
+  [TestCase("yes", "0")]
+  [TestCase("", "0")]
+  public void InvalidBooleanTextFailsOnlyInExplicitCasts(string value, string truth)
+  {
+    Assert.That(Query("SELECT count(*) FROM (SELECT ?1 AS v) WHERE v", value), Is.EqualTo(truth));
+    foreach (var sql in new[] { "SELECT CAST(?1 AS BOOLEAN)", "SELECT CAST(v AS BOOLEAN) FROM (SELECT ?1 AS v)" })
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Query(sql, value)).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Mismatch));
   }
 
   [Test]

@@ -94,7 +94,8 @@ internal sealed class ExpressionCompiler
       case BoundIsNull n:
         return new VIsNull(Compile(n.Operand), n.Not) { Type = SqlType.Boolean };
       case BoundCast c:
-        if (c.Truth || (c.Type == SqlType.Boolean && c.Operand.Type != SqlType.Boolean && !c.Implicit))
+        // Explicit TEXT to BOOLEAN uses the same parser as a BOOLEAN column.
+        if (c.Truth || (c.Type == SqlType.Boolean && c.Operand.Type is not (SqlType.Boolean or SqlType.Text) && !c.Implicit))
           return new VTruth(Compile(c.Operand)) { Type = SqlType.Boolean };
         return new VCast(Compile(c.Operand), c.Type, c.Implicit, c.DecimalPrecision, c.DecimalScale, c.MaxLength);
       case BoundCase c:

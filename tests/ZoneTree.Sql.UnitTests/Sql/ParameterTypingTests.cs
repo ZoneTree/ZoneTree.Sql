@@ -400,7 +400,7 @@ public sealed class ParameterTypingTests : SqlTestBase
     var cases = new (SqlValue Value, string Truth)[]
     {
       (SqlValue.Integer(5), "1"), (SqlValue.Integer(0), "0"), (SqlValue.Real(2.5), "1"), (SqlValue.Real(0), "0"),
-      (SqlValue.Text("5"), "1"), (SqlValue.Text("abc"), "0"), (SqlValue.Blob("1"u8.ToArray()), "1"), (SqlValue.Blob([1]), "0"),
+      (SqlValue.Text("1"), "1"), (SqlValue.Text("0"), "0"), (SqlValue.Blob("1"u8.ToArray()), "1"), (SqlValue.Blob([1]), "0"),
       (SqlValue.Boolean(true), "1"), (SqlValue.Boolean(false), "0"), (SqlValue.Decimal(1.5m), "1"), (SqlValue.Decimal(0m), "0"),
       (SqlValue.Date(new DateOnly(2024, 2, 29)), "1"), (SqlValue.Time(new TimeOnly(0, 0, 1)), "1"),
       (SqlValue.Timestamp(new DateTime(2024, 2, 29)), "1"), (SqlValue.Null, "NULL"), (SqlValue.NullOf(SqlType.Uuid), "NULL"),
