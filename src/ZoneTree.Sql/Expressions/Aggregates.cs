@@ -172,7 +172,8 @@ internal static class Aggregates
 
   public static AggregateFunction Resolve(string name, SqlType[] types)
   {
-    switch (name.ToLowerInvariant())
+    var canonical = name.ToLowerInvariant();
+    switch (canonical)
     {
       case "count":
         if (types.Length == 0)
@@ -201,13 +202,13 @@ internal static class Aggregates
       case "max":
         {
           Expect(name, types, 1);
-          var isMax = name.Equals("max", StringComparison.OrdinalIgnoreCase);
+          var isMax = canonical == "max";
           var t = types[0];
           if (t.Physical() == PhysicalType.Int64 && t != SqlType.Null)
-            return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxInt64State(isMax, t) };
+            return new AggregateFunction { Name = canonical, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxInt64State(isMax, t) };
           if (t == SqlType.Real)
-            return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxRealState(isMax) };
-          return new AggregateFunction { Name = name, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = c => new MinMaxValueState(isMax, c, t) };
+            return new AggregateFunction { Name = canonical, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = _ => new MinMaxRealState(isMax) };
+          return new AggregateFunction { Name = canonical, IsExtremum = true, ReturnType = t, ArgumentTypes = [t], CreateState = c => new MinMaxValueState(isMax, c, t) };
         }
       case "group_concat":
       case "string_agg":

@@ -76,6 +76,21 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void RepeatingTheSameExtremumWithDifferentCasingStillNamesOneRow()
+  {
+    Exec("""
+        CREATE TABLE sale(region TEXT, seller TEXT, amount INTEGER);
+        INSERT INTO sale VALUES ('west','Ann',10), ('east','Bob',30), ('west','Cam',20);
+        """);
+    Assert.That(Query("""
+        SELECT region, seller, MAX(amount) FROM sale
+        GROUP BY region HAVING Max(amount) > 10 ORDER BY max(amount) DESC
+        """), Is.EqualTo("east|Bob|30\nwest|Cam|20"));
+    Assert.That(() => Query("SELECT seller, MAX(amount), max(amount + 1) FROM sale"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
   public void GroupedPrimaryKeyDeterminesColumnsReadByCorrelatedSubqueries()
   {
     Exec("""
