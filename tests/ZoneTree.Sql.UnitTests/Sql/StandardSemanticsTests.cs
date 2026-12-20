@@ -76,6 +76,32 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void GroupedPrimaryKeyDeterminesColumnsReadByCorrelatedSubqueries()
+  {
+    Exec("""
+        CREATE TABLE customer(id INTEGER PRIMARY KEY, region INTEGER);
+        CREATE TABLE sale(customer_id INTEGER);
+        CREATE TABLE region(id INTEGER PRIMARY KEY, label TEXT);
+        INSERT INTO customer VALUES (1, 20), (2, 10), (3, NULL);
+        INSERT INTO sale VALUES (1), (1), (3);
+        INSERT INTO region VALUES (10, 'east'), (20, 'west');
+        """);
+    const string sql = """
+        SELECT c.id, (SELECT r.label FROM region r WHERE r.id = c.region), count(s.customer_id)
+        FROM customer c LEFT JOIN sale s ON s.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(Query(sql), Is.EqualTo("1|west|2\n2|east|0\n3|NULL|1"));
+    Assert.That(Query("""
+        SELECT c.id FROM customer c GROUP BY c.id
+        HAVING EXISTS (SELECT 1 FROM region r WHERE r.id = c.region) ORDER BY c.id
+        """), Is.EqualTo("1\n2"));
+    Assert.That(() => Query("""
+        SELECT (SELECT b.region), count(*) FROM customer a JOIN customer b ON a.id < b.id GROUP BY a.id
+        """), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+  }
+
+  [Test]
   public void GroupingMustDistinguishThePrimaryKeysToSelectOtherColumns()
   {
     Exec("""

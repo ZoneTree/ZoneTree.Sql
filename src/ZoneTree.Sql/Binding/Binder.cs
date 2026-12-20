@@ -1550,28 +1550,37 @@ internal sealed class Binder
   /// <summary>Whether the GROUP BY holds every primary key column of the table a column reads, in the same FROM item.</summary>
   static bool KeyGrouped(BoundColumn column, List<BoundExpr> groups, Scope scope)
   {
-    if (column.Source == null)
-      return false;
-    TableDef table = null;
+    // A reference lifted from a correlated subquery carries the outer
+    // slot index but may have no Source. Resolve it in the grouping scope.
+    ScopeColumn input = null;
     foreach (var slot in scope.Columns)
     {
-      if (slot.Index == column.Index && ReferenceEquals(slot.Source, column.Source))
+      if (slot.Index == column.Index && (column.Source == null || ReferenceEquals(slot.Source, column.Source)))
       {
-        table = slot.Owner;
+        input = slot;
         break;
       }
     }
-    if (table == null || table.Key.Length == 0)
+    if (input?.Owner is not { } table || input.Source == null || table.Key.Length == 0)
       return false;
     // A FROM item's columns sit in order from its first: the same start tells a self-join's two items apart.
-    var start = column.Index - column.Source.Ordinal;
+    var start = input.Index - input.Source.Ordinal;
     foreach (var key in table.Key)
     {
       if (key.Ordinal < 0)
         return false;
       var keyColumn = table.Columns[key.Ordinal];
-      if (!groups.Exists(g => g is BoundColumn grouped && ReferenceEquals(grouped.Source, keyColumn) &&
-          grouped.Index == start + key.Ordinal && grouped.DistinguishesKeyValues(key)))
+      var found = false;
+      foreach (var g in groups)
+      {
+        if (g is BoundColumn grouped && grouped.Index == start + key.Ordinal &&
+            ReferenceEquals(grouped.Source, keyColumn) && grouped.DistinguishesKeyValues(key))
+        {
+          found = true;
+          break;
+        }
+      }
+      if (!found)
         return false;
     }
     return true;
