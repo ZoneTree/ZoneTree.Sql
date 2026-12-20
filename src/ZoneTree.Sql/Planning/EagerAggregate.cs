@@ -141,7 +141,7 @@ internal sealed partial class Planner
         slots[i] = -1;
         continue;
       }
-      if (x.Function.Registered || !CanOmit(x))
+      if (BoundExprs.Any(x, NeedsJoinedRow))
         return null;
       columns.Clear();
       BoundExprs.Columns(x, columns);
@@ -240,6 +240,24 @@ internal sealed partial class Planner
     }
     return project;
   }
+
+  // The early aggregate also sees rows with no match. Even deterministic
+  // arguments, FILTER predicates and ordering keys can fail on those rows.
+  // Keep checked arithmetic and fallible conversions above the join.
+  static bool NeedsJoinedRow(BoundExpr e) => e switch
+  {
+    BoundAggregate a => a.Function.Registered,
+    BoundColumn or BoundOuterColumn or BoundConstant or BoundParameter or BoundIsNull => false,
+    BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo ||
+        b.Op.IsArithmetic() && b.Type != SqlType.Real,
+    BoundUnary u => u.Op == UnaryOp.Negate && u.Type == SqlType.Integer,
+    BoundCast c => !c.Truth && !(c.Type == SqlType.Real && c.Operand.Type.IsNumeric() ||
+        c.Type == SqlType.Integer && c.Operand.Type == SqlType.Boolean ||
+        c.Type == SqlType.Decimal && c.DecimalPrecision < 0 && c.Operand.Type == SqlType.Integer),
+    BoundCase or BoundBetween or BoundBetweenValue or BoundInList => false,
+    BoundLike { Kind: LikeKind.Like or LikeKind.Glob, Escape: null } => false,
+    _ => true,
+  };
 
   /// <summary>Whether the groups hold every primary key column of the table read at offset, so a group has one of its rows.</summary>
   static bool Unique(List<BoundExpr> groups, LogicalScan scan, int offset)

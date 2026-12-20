@@ -95,6 +95,58 @@ public sealed class EagerAggregateTests : SqlTestBase
   }
 
   [Test]
+  public void RealArithmeticStillAggregatesBeforeTheJoin()
+  {
+    const string sql = """
+        SELECT c.id, sum(CAST(p.amount AS REAL) * p.id) FROM customer c JOIN payment p ON p.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|6\n2|NULL\n3|19.75\n5|24"));
+  }
+
+  [Test]
+  public void AggregateExpressionsOnlySeeRowsThatJoin()
+  {
+    Exec("CREATE TABLE sale(customer_id INTEGER, price INTEGER, units INTEGER)");
+    Exec("INSERT INTO sale VALUES (1, 42, 2), (1, 12, 3), (2, 20, 2), (99, 5, 0), (NULL, 2, 0)");
+    const string sql = """
+        SELECT c.id, sum(s.price / s.units) FROM customer c JOIN sale s ON s.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(Query(sql), Is.EqualTo("1|25\n2|10"));
+    Exec("INSERT INTO sale VALUES (2, 4, 0)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
+    Assert.That(error.Message, Does.Contain("division by zero"));
+  }
+
+  [Test]
+  public void AggregateFiltersAndSortKeysOnlySeeRowsThatJoin()
+  {
+    Exec("CREATE TABLE entry(customer_id INTEGER, seq TEXT)");
+    Exec("INSERT INTO entry VALUES (1, '12'), (1, '3'), (2, '4'), (99, 'invalid')");
+    const string sql = """
+        SELECT c.id, count(*) FILTER (WHERE CAST(e.seq AS INTEGER) > 3),
+               group_concat(e.seq ORDER BY CAST(e.seq AS INTEGER))
+        FROM customer c JOIN entry e ON e.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(Query(sql), Is.EqualTo("1|1|3,12\n2|1|4"));
+  }
+
+  [Test]
+  public void LeftJoinSkipsBadNumbersOnUnmatchedRows()
+  {
+    Exec("CREATE TABLE entry(customer_id INTEGER, amount TEXT)");
+    Exec("INSERT INTO entry VALUES (1, '12'), (1, '3'), (2, '4'), (99, 'invalid')");
+    const string sql = """
+        SELECT c.id, sum(CAST(e.amount AS INTEGER)) FROM customer c LEFT JOIN entry e ON e.customer_id = c.id
+        GROUP BY c.id ORDER BY c.id
+        """;
+    Assert.That(Query(sql), Is.EqualTo("1|15\n2|4\n3|NULL\n4|NULL\n5|NULL"));
+  }
+
+  [Test]
   public void SharedJoinValuesGiveEachRowTheGroup()
   {
     Exec("CREATE TABLE target (region INTEGER, goal INTEGER)");
