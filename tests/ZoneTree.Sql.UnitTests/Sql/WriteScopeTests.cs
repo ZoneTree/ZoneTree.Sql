@@ -337,6 +337,32 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReturningCtesReadTheTargetAfterEachWrite()
+  {
+    Exec("""
+        CREATE TABLE t(x INTEGER);
+        CREATE VIEW totals AS WITH items AS MATERIALIZED (SELECT x FROM t) SELECT sum(x) AS total FROM items;
+        """);
+    const string total = "(WITH q AS (SELECT sum(x) AS total FROM t) SELECT total FROM q)";
+    Assert.That(Query("INSERT INTO t VALUES(1),(2),(3) RETURNING " + total), Is.EqualTo("1\n3\n6"));
+    Assert.That(Query("UPDATE t SET x=x+1 RETURNING (SELECT total FROM totals)"), Is.EqualTo("7\n8\n9"));
+    Assert.That(Query("DELETE FROM t RETURNING " + total), Is.EqualTo("7\n4\nNULL"));
+  }
+
+  [Test]
+  public void ReturningRefreshesNestedCteReadersButKeepsIndependentResults()
+  {
+    Exec("CREATE TABLE t(x INTEGER)");
+    Assert.That(Query("""
+        INSERT INTO t VALUES(1),(2),(3) RETURNING
+          (WITH items AS (SELECT x FROM t),
+                totals AS (SELECT sum(x) AS total FROM items),
+                first_row AS MATERIALIZED (SELECT last_insert_rowid() AS n)
+           SELECT (SELECT total FROM totals) + n FROM first_row)
+        """), Is.EqualTo("2\n4\n7"));
+  }
+
+  [Test]
   public void ReturningDoesNotRereadAnUnrelatedTableAfterEachTrigger()
   {
     Exec("""

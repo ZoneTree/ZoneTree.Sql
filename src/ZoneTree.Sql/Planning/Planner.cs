@@ -2267,10 +2267,11 @@ internal sealed partial class Planner
     // The CTE's plan runs inside the plan that reads it: CTEs that read CTEs recurse as deep as they nest.
     SqlDepth.EnsureStack();
     var cte = reference.Cte;
+    var execution = cte.ReadsReturningTarget ? context.ReturningExecutionId : context.ExecutionId;
     var outerId = reference.OuterOffset is int offset ? context.OuterRowId(offset) : 0;
     if (cteResults.TryGetValue(cte, out var cached))
     {
-      if (cached.Execution == context.ExecutionId && cached.OuterId == outerId)
+      if (cached.Execution == execution && cached.OuterId == outerId)
         return cached.Rows;
       cached.Held.Release();
       cteResults.Remove(cte);
@@ -2311,7 +2312,7 @@ internal sealed partial class Planner
     {
       op.Close();
     }
-    cteResults[cte] = (context.ExecutionId, outerId, rows, held);
+    cteResults[cte] = (execution, outerId, rows, held);
     return rows;
   }
 

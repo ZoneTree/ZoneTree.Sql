@@ -700,7 +700,12 @@ internal sealed class Binder
     var outerDeepest = deepest;
     deepest = depth;
     var before = OuterHits(outer);
+    var reads = returningTargetReads;
     BindCteQuery(cte, definition, scope.Recursive, outer);
+    // Attribute target reads to the CTE's consumers, including nested subqueries.
+    // An unused definition must not force its enclosing query to run for every write.
+    definition.ReadsReturningTarget = returningTargetReads != reads;
+    returningTargetReads = reads;
     scope.Binding = previous;
     if (OuterHits(outer) != before)
       (correlatedCtes ??= [])[definition] = outer;
@@ -1855,6 +1860,8 @@ internal sealed class Binder
           deepest = reached;
         if (cte.Recursive && cte.Plan == null)
           return AddDerived(new LogicalRecursiveRef { Cte = cte, Columns = cte.Columns }, cte.Columns, alias, scope);
+        if (cte.ReadsReturningTarget)
+          ++returningTargetReads;
         cte.RegisterReader(cteScopes.FindLast(static s => s.Binding != null)?.Binding);
         var node = new LogicalCteRef { Cte = cte, Columns = cte.Forwarded.Scan?.Columns ?? cte.Columns };
         if (correlatedCtes != null && correlatedCtes.TryGetValue(cte, out var owner))
