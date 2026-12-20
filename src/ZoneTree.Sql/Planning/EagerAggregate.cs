@@ -1,5 +1,6 @@
 using ZoneTree.Sql.Binding;
 using ZoneTree.Sql.Catalog;
+using ZoneTree.Sql.Execution;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Types;
@@ -28,6 +29,67 @@ internal sealed partial class Planner
   }
 
   static readonly HashSet<string> OuterFillable = new(StringComparer.OrdinalIgnoreCase) { "count", "sum", "total", "avg", "min", "max", "any_value" };
+
+  static bool CheckedTotal(BoundAggregate a) =>
+      a.Function.Name == "sum" && a.Type is SqlType.Integer or SqlType.Decimal ||
+      a.Function.Name == "avg" && a.Type == SqlType.Decimal;
+
+  // A retry must never repeat an application callback or a volatile expression
+  // inside a derived table or a virtual column. Join predicates pass CanOmit too.
+  static bool CanRepeatInput(LogicalNode node)
+  {
+    SqlDepth.EnsureStack();
+    return node switch
+    {
+      LogicalScan scan => !scan.Table.HasVirtualColumns,
+      LogicalProject p => p.Expressions.TrueForAll(CanOmit) && CanRepeatInput(p.Input),
+      LogicalFilter f => CanOmit(f.Predicate) && CanRepeatInput(f.Input),
+      LogicalTrim t => CanRepeatInput(t.Input),
+      _ => false,
+    };
+  }
+
+  // The hash join consumes every early group while opening its build side, before
+  // it returns any rows. An exact total can overflow for a key the join discards.
+  // Only on overflow, build the original plan and let the joined rows decide.
+  sealed class EagerSumOp : Operator
+  {
+    Operator plan;
+    LogicalAggregate original;
+    readonly CatalogSnapshot catalog;
+
+    public EagerSumOp(Operator plan, LogicalAggregate original, CatalogSnapshot catalog)
+    {
+      this.plan = plan;
+      this.original = original;
+      this.catalog = catalog;
+      Types = plan.Types;
+    }
+
+    protected override void OpenCore(ExecContext context)
+    {
+      try
+      {
+        plan.Open(context);
+      }
+      catch (Exception e) when (original != null && e is OverflowException or ZoneTreeSqlException { Code: ZoneTreeSqlErrorCode.Range })
+      {
+        plan.Close();
+        // A subquery can open on a worker. Keep the retry local to this operator.
+        var planner = new Planner(context.Database, catalog) { buildingPartition = true };
+        planner.Require(original, AllColumns(original));
+        plan = planner.BuildHashAggregate(original);
+        original = null;
+        plan.Open(context);
+      }
+    }
+
+    protected override DataChunk NextCore(ExecContext context) => plan.Next(context);
+    public override void SetLimitHint(long rows) => plan.SetLimitHint(rows);
+    public override void Close() => plan.Close();
+    public override string Describe() => plan.Describe();
+    public override IEnumerable<Operator> Children => plan.Children;
+  }
 
   /// <summary>
   /// Aggregates the other side of a join before the join. A GROUP BY that holds a table's whole primary key has one
@@ -128,6 +190,9 @@ internal sealed partial class Planner
       comparisons.Add(b);
     }
     if (tableKeys.Count == 0)
+      return null;
+
+    if (a.Aggregates.Exists(CheckedTotal) && relations.Exists(static r => !CanRepeatInput(r.Node)))
       return null;
 
     // Aggregates over the other rows run first. A bare column of the table is its value.

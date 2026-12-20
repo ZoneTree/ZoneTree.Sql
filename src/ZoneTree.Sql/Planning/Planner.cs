@@ -641,7 +641,10 @@ internal sealed partial class Planner
         return BuildJoin(j, null);
       case LogicalAggregate a:
         if (EagerAggregate(a) is { } eager)
-          return BuildOperator(eager);
+        {
+          var plan = BuildOperator(eager);
+          return a.Aggregates.Exists(CheckedTotal) ? new EagerSumOp(plan, a, catalog) : plan;
+        }
         if (SplitDistinct(a) is { } split)
           return BuildOperator(split);
         if (!buildingPartition && CanAggregateInParallel(a))
