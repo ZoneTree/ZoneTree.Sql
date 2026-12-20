@@ -127,6 +127,35 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void LimitedWritesRejectLiteralSortKeysBeforeChangingRows()
+  {
+    Exec(Setup);
+    string[] statements =
+    [
+      "DELETE FROM t ORDER BY 'x' DESC LIMIT 1",
+      "UPDATE t SET x=0 ORDER BY 'id' COLLATE NOCASE LIMIT 1",
+      "UPDATE t SET x=y FROM u WHERE id=k ORDER BY y, -1.5 LIMIT 1",
+      "DELETE FROM t RETURNING id ORDER BY NULL LIMIT 1",
+      "UPDATE t SET x=0 ORDER BY 1 DESC LIMIT 1",
+    ];
+    foreach (var sql in statements)
+    {
+      Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ORDER BY"), sql);
+      Assert.That(Query("SELECT id,x FROM t ORDER BY id"), Is.EqualTo("1|1\n2|2\n3|3"));
+    }
+  }
+
+  [Test]
+  public void LimitedWritesStillOrderByColumnsExpressionsAndParameters()
+  {
+    Exec(Setup);
+    Assert.That(Exec("""UPDATE t SET x=9 ORDER BY "x" DESC LIMIT 1"""), Is.EqualTo(1));
+    Assert.That(Query("SELECT id FROM t WHERE x=9"), Is.EqualTo("3"));
+    Assert.That(Exec("DELETE FROM t ORDER BY ?1, abs(x-2) LIMIT 1", "x"), Is.EqualTo(1));
+    Assert.That(Query("SELECT id FROM t ORDER BY id"), Is.EqualTo("1\n3"));
+  }
+
+  [Test]
   public void JoinedUpdateLimitsTargetsAfterSortingAndRemovingDuplicateMatches()
   {
     Exec(Setup + "INSERT INTO u VALUES(3,31),(2,21)");

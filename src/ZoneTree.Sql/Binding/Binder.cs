@@ -1079,7 +1079,11 @@ internal sealed class Binder
     if (expr is not LiteralExpr literal)
       return;
     if (literal.Kind == LiteralKind.Integer)
+    {
+      if (columns == 0)
+        throw ZoneTreeSqlException.Error("ORDER BY on UPDATE or DELETE requires a column or expression instead of a position");
       throw ZoneTreeSqlException.Error($"{OrdinalWord(term)} ORDER BY term out of range - should be between 1 and {columns}");
+    }
     if (literal.Kind is LiteralKind.String or LiteralKind.Real or LiteralKind.Null or LiteralKind.Blob or LiteralKind.True or LiteralKind.False)
       throw ZoneTreeSqlException.Error(literal.Kind == LiteralKind.String
           ? "non-integer constant in ORDER BY: a column name takes no quotes, or double quotes"
@@ -4449,14 +4453,23 @@ internal sealed class Binder
 
   LogicalNode BindDmlLimit(LogicalNode source, List<OrderingTerm> orderBy, Expr limit, Expr offset, Scope scope)
   {
-    if (orderBy != null && orderBy.Count > 0)
+    if (orderBy is { Count: > 0 })
     {
-      var keys = orderBy.Select(t => new SortKey
+      var keys = new List<SortKey>(orderBy.Count);
+      foreach (var term in orderBy)
       {
-        Expression = BindExpr(t.Expression, scope, ExprMode.Plain),
-        Descending = t.Descending,
-        Nulls = t.Nulls,
-      }).ToList();
+        // The sort selects write targets before RETURNING. It has no select-list positions.
+        var expr = term.Expression;
+        while (expr is CollateExpr collate)
+          expr = collate.Operand;
+        RejectConstantOrder(expr, keys.Count + 1, columns: 0);
+        keys.Add(new SortKey
+        {
+          Expression = BindExpr(term.Expression, scope, ExprMode.Plain),
+          Descending = term.Descending,
+          Nulls = term.Nulls,
+        });
+      }
       source = new LogicalSort { Input = source, Keys = keys, Columns = source.Columns };
     }
     return BindLimit(source, limit, offset);
