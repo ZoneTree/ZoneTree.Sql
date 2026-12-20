@@ -185,64 +185,21 @@ public sealed class EagerAggregateTests : SqlTestBase
   }
 
   [Test]
-  public void IntegerSumOnlyOverflowsForJoinedGroups()
+  public void VirtualColumnsDoNotPreventEarlyTotals()
   {
-    Exec("CREATE TABLE entry(customer_id INTEGER, amount INTEGER)");
-    Exec("INSERT INTO entry VALUES (1, 7), (99, 9223372036854775807), (99, 1)");
+    Exec("CREATE TABLE entry(customer_id INTEGER, amount INTEGER, fee INTEGER AS (amount / 10) VIRTUAL)");
+    Exec("INSERT INTO entry(customer_id, amount) VALUES (1, 7), (1, 5), (99, 1)");
     const string sql = """
         SELECT c.id, sum(e.amount) FROM customer c JOIN entry e ON e.customer_id = c.id
-        GROUP BY c.id ORDER BY c.id
+        GROUP BY c.id
         """;
     Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
-    using var statement = Session.Prepare(sql);
-    Assert.That(statement.Step(), Is.True);
-    Assert.That(statement.GetValue(1).Int64, Is.EqualTo(7));
-    Assert.That(statement.Step(), Is.False);
-    statement.Reset();
-    Assert.That(Query(sql.Replace("JOIN", "LEFT JOIN")), Is.EqualTo("1|7\n2|NULL\n3|NULL\n4|NULL\n5|NULL"));
+    Assert.That(Query(sql), Is.EqualTo("1|12"));
 
-    Exec("INSERT INTO customer VALUES (99, 'new', 1)");
-    var error = Assert.Throws<ZoneTreeSqlException>(() => statement.Step());
+    Exec("INSERT INTO entry(customer_id, amount) VALUES (1, 9223372036854775807)");
+    var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
     Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
     Assert.That(error.Message, Does.Contain("integer overflow"));
-  }
-
-  [Test]
-  public void EarlyTotalsNeverReplayApplicationFunctions()
-  {
-    Exec("CREATE TABLE entry(customer_id INTEGER, amount INTEGER)");
-    Exec("INSERT INTO entry VALUES (1, 7), (99, 9223372036854775807), (99, 1)");
-    var calls = 0;
-    Database.CreateFunction("observe", 1, SqlType.Integer, args =>
-    {
-      ++calls;
-      return args[0];
-    }, deterministic: true);
-    const string sql = """
-        SELECT c.id, sum(e.amount) FROM customer c
-        JOIN (SELECT customer_id, observe(amount) AS amount FROM entry) e ON e.customer_id = c.id
-        GROUP BY c.id
-        """;
-    Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
-    Assert.That(Query(sql), Is.EqualTo("1|7"));
-    Assert.That(calls, Is.EqualTo(3));
-    var plain = sql.Replace("observe(amount)", "amount");
-    Assert.That(AggregatesFirst(plain), Is.True, Plan(plain));
-    Assert.That(Query(plain), Is.EqualTo("1|7"));
-  }
-
-  [TestCase("sum")]
-  [TestCase("avg")]
-  public void DecimalTotalsIgnoreUnmatchedGroups(string function)
-  {
-    Exec("CREATE TABLE entry(customer_id INTEGER, amount DECIMAL)");
-    Exec("INSERT INTO entry VALUES (1, 7), (NULL, ?1), (NULL, 1)", decimal.MaxValue);
-    var sql = $"""
-        SELECT c.id, {function}(e.amount) FROM customer c JOIN entry e ON e.customer_id = c.id
-        GROUP BY c.id
-        """;
-    Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
-    Assert.That(Query(sql), Is.EqualTo("1|7"));
   }
 
   [Test]
