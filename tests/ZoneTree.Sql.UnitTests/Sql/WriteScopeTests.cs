@@ -282,6 +282,34 @@ public sealed class WriteScopeTests(string storage) : SqlTestBase(storage)
   }
 
   [Test]
+  public void ReturningAcceptsBothTheTargetNameAndItsAlias()
+  {
+    Exec(Setup);
+    Assert.That(Query("INSERT INTO t AS a VALUES(4,40) RETURNING A.id,t.x,a.rowid"), Is.EqualTo("4|40|4"));
+    Assert.That(Query("""
+        UPDATE t AS a SET x=u.y FROM u WHERE a.id=u.k AND a.id=2
+        RETURNING a.id, a.x+1, t.x, (SELECT y FROM u WHERE k=a.id), (SELECT a.y FROM u a WHERE a.k=1)
+        """), Is.EqualTo("2|21|20|20|10"));
+    Assert.That(Query("DELETE FROM t AS a WHERE a.id=3 RETURNING t.id,a.x,a.*"), Is.EqualTo("3|3|3|3"));
+    Assert.Throws<ZoneTreeSqlException>(() => Exec("UPDATE t AS a SET x=0 FROM u WHERE a.id=u.k RETURNING u.y"));
+    Assert.That(Query("SELECT x FROM t WHERE id=2"), Is.EqualTo("20"));
+  }
+
+  [Test]
+  public void RenameKeepsTheReturningAliasAndRewritesTheTableQualifier()
+  {
+    Exec(Setup);
+    Exec("""
+        CREATE TRIGGER ai AFTER INSERT ON u BEGIN
+          UPDATE t AS a SET x=NEW.y WHERE a.id=NEW.k RETURNING t.id,a.x;
+        END;
+        ALTER TABLE t RENAME TO dest;
+        INSERT INTO u VALUES(2,42);
+        """);
+    Assert.That(Query("SELECT x FROM dest WHERE id=2"), Is.EqualTo("42"));
+  }
+
+  [Test]
   public void ReturningRefreshesOnlySubqueriesThatReadTheTarget()
   {
     Exec("CREATE TABLE t(x INTEGER)");

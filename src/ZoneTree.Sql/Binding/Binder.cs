@@ -412,6 +412,8 @@ internal sealed class Binder
     public List<(BoundAggregate Aggregate, BoundOuterColumn Reference)> OuterAggregates;
   }
 
+  sealed class ReturningScope() : Scope(null);
+
   enum ExprMode
   {
     Plain,
@@ -523,6 +525,15 @@ internal sealed class Binder
   {
     SqlDepth.EnsureStack();
     var found = FindLocalColumn(scope, table, name, temporary, out var ambiguous);
+    // RETURNING exposes just the target. Its alias and declared name both
+    // qualify the same row, as for alias.* and table.*. Inner scopes win first.
+    if (found == null && table != null && scope is ReturningScope &&
+        table.Equals(returningTarget.Name, StringComparison.OrdinalIgnoreCase))
+    {
+      found = FindLocalColumn(scope, null, name, temporary, out ambiguous);
+      if (found != null && Renaming?.Target == returningTarget && currentView == null && resolving != null)
+        Renaming.Nodes.Add(resolving);
+    }
     if (ambiguous)
       throw ZoneTreeSqlException.Error($"ambiguous column name: {(table == null ? name : table + "." + name)}");
     if (found != null)
@@ -4347,8 +4358,8 @@ internal sealed class Binder
   {
     if (returning == null)
       return null;
-    var scope = new Scope(null);
-    AddTableToScope(scope, table, null, 0);
+    var scope = new ReturningScope();
+    AddTableToScope(scope, table, alias, 0);
     var result = new BoundReturning { Expressions = [], Columns = [] };
     // A read of the target inside RETURNING sees each successive write.
     returningTarget = table;
