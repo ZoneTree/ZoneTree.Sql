@@ -306,8 +306,8 @@ internal sealed partial class Planner
     return project;
   }
 
-  // The early aggregate also sees rows with no match. Even deterministic
-  // arguments, FILTER predicates and ordering keys can fail on those rows.
+  // Early aggregates and implied join filters also see rows with no match.
+  // Even deterministic expressions can fail on those rows.
   // Keep checked arithmetic and fallible conversions above the join.
   static bool NeedsJoinedRow(BoundExpr e) => e switch
   {
@@ -325,7 +325,7 @@ internal sealed partial class Planner
     _ => true,
   };
 
-  // BoundExprs.Any checks the arguments separately. Use the resolved built-in
+  // Callers check the arguments separately. Use the resolved built-in
   // name so aliases qualify, excluding even deterministic application overrides.
   static bool SafeOnUnmatchedRows(ScalarFunction f) =>
       !f.Registered && f.Deterministic && f.Name switch

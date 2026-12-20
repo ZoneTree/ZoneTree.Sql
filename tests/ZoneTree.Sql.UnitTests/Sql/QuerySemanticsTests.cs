@@ -1498,6 +1498,33 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void ImpliedJoinFiltersOnlyEvaluateFallibleTermsOnJoinedRows()
+  {
+    Exec("""
+        CREATE TABLE customer(id INTEGER PRIMARY KEY, region INTEGER);
+        CREATE TABLE sale(id INTEGER PRIMARY KEY, customer_id INTEGER, amount TEXT, price INTEGER, units INTEGER);
+        INSERT INTO customer VALUES(1,1),(2,2);
+        INSERT INTO sale VALUES(1,1,'10',20,2),(2,2,NULL,12,3),(3,99,'invalid',50,0);
+        """);
+    const string sql = """
+        SELECT s.id FROM customer c JOIN sale s ON c.id=s.customer_id
+        WHERE (c.region=1 AND s.price/s.units>0) OR (c.region=2 AND s.amount IS NULL)
+        ORDER BY s.id
+        """;
+    var cast = sql.Replace("s.price/s.units", "CAST(s.amount AS INTEGER)");
+    Assert.That(Query(sql), Is.EqualTo("1\n2"));
+    Assert.That(Query(cast), Is.EqualTo("1\n2"));
+    // Both sides still get an early filter when every branch supplies a safe term.
+    var guarded = sql.Replace("s.price/s.units", "s.units>0 AND s.price/s.units");
+    var plan = Query("EXPLAIN QUERY PLAN " + guarded);
+    Assert.That(plan.Split('\n').Count(line => line.EndsWith("|FILTER", StringComparison.Ordinal)), Is.EqualTo(2), plan);
+    Assert.That(Query(guarded), Is.EqualTo("1\n2"));
+    Exec("INSERT INTO customer VALUES(99,1)");
+    Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("division by zero"));
+    Assert.That(() => Query(cast), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("cannot cast"));
+  }
+
+  [Test]
   public void ImpliedJoinFiltersCannotRepeatAVolatilePredicate()
   {
     Exec(JoinTables);

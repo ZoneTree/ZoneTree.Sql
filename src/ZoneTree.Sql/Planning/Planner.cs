@@ -1925,28 +1925,45 @@ internal sealed partial class Planner
     var rel = relations[r];
     var branches = new List<BoundExpr>();
     BoundExprs.Disjuncts(or, branches);
+    var terms = new List<BoundExpr>();
     BoundExpr result = null;
     foreach (var branch in branches)
     {
-      var terms = new List<BoundExpr>();
+      terms.Clear();
       BoundExprs.Conjuncts(branch, terms);
-      var own = terms.Where(t =>
+      BoundExpr restriction = null;
+      foreach (var term in terms)
       {
-        // The original OR still runs after the join. A second evaluation
-        // of a volatile term can discard rows that satisfy the original.
-        if (BoundExprs.Any(t, static x => x is BoundSubquery or BoundOuterColumn or
-            BoundFunction { Function.Deterministic: false, Function.Stable: false }))
-          return false;
-        var columns = new HashSet<int>();
-        BoundExprs.Columns(t, columns);
-        return columns.Count > 0 && columns.All(c => c >= rel.Offset && c < rel.Offset + rel.Width);
-      }).ToList();
-      if (own.Count == 0)
+        var reads = false;
+        if (CanFilterBeforeJoin(term, rel, ref reads) && reads)
+          restriction = BoundExprs.And(restriction, term);
+      }
+      if (restriction == null)
         return null;
-      var restriction = own.Aggregate(BoundExprs.And);
       result = result == null ? restriction : new BoundBinary { Op = BinaryOp.Or, Left = result, Right = restriction, Type = SqlType.Boolean };
     }
     return result;
+  }
+
+  // The original OR still runs after the join. Its extra filter must be safe
+  // both to repeat and to run on unmatched rows. Check the column range in
+  // the same walk, without collecting a set of ordinals for every term.
+  static bool CanFilterBeforeJoin(BoundExpr e, Relation rel, ref bool reads)
+  {
+    SqlDepth.EnsureStack();
+    if (e is BoundColumn column)
+    {
+      reads = true;
+      return column.Index >= rel.Offset && column.Index < rel.Offset + rel.Width;
+    }
+    if (e is BoundOuterColumn || NeedsJoinedRow(e))
+      return false;
+    if (e is BoundBinary b)
+      return CanFilterBeforeJoin(b.Left, rel, ref reads) && CanFilterBeforeJoin(b.Right, rel, ref reads);
+    foreach (var child in e.Children)
+      if (!CanFilterBeforeJoin(child, rel, ref reads))
+        return false;
+    return true;
   }
 
   /// <summary>
