@@ -99,6 +99,8 @@ public sealed class EagerAggregateTests : SqlTestBase
   [TestCase("sum(CAST(p.amount AS REAL) * p.id)", "1|6\n2|NULL\n3|19.75\n5|24")]
   [TestCase("sum(p.amount * p.id)", "1|6.00\n2|NULL\n3|19.75\n5|24.00")]
   [TestCase("sum((p.id + 1) * (p.id - 1))", "1|3\n2|8\n3|39\n5|63")]
+  [TestCase("sum(p.id / 100.0)", "1|0.03\n2|0.03\n3|0.09\n5|0.08")]
+  [TestCase("sum(p.id % (1 + 2))", "1|3\n2|0\n3|3\n5|2")]
   [TestCase("sum(round(p.amount * p.id))", "1|7\n2|NULL\n3|20\n5|24")]
   [TestCase("sum(abs(p.id))", "1|3\n2|3\n3|9\n5|8")]
   [TestCase("sum(CASE WHEN p.note = 'a' THEN -p.id ELSE p.id END)", "1|1\n2|3\n3|9\n5|8")]
@@ -120,17 +122,38 @@ public sealed class EagerAggregateTests : SqlTestBase
   }
 
   [Test]
-  public void ImplicitBlobToTextConversionStaysAfterTheJoin()
+  public void ImportedAmountsAndTimestampDatesAggregateBeforeTheJoin()
   {
-    Exec("CREATE TABLE entry(customer_id INTEGER, payload BLOB); INSERT INTO entry VALUES (1, NULL), (99, X'01')");
+    Exec("""
+        CREATE TABLE entry(customer_id INTEGER, amount TEXT, created TIMESTAMP);
+        INSERT INTO entry VALUES (1,'12.50','2026-04-04 01:00:00'), (1,'bad','2026-04-04 02:00:00'),
+                                 (1,'2.25','2026-04-05 01:00:00'), (99,'8','2026-04-06 01:00:00');
+        """);
     const string sql = """
-        SELECT c.id, group_concat(e.payload) FROM customer c JOIN entry e ON e.customer_id = c.id
-        GROUP BY c.id
+        SELECT c.id, sum(CAST(e.amount AS REAL)), sum(CAST(e.amount AS DECIMAL)),
+               count(DISTINCT CAST(e.created AS DATE))
+        FROM customer c JOIN entry e ON e.customer_id = c.id GROUP BY c.id
+        """;
+    Assert.That(AggregatesFirst(sql), Is.True, Plan(sql));
+    Assert.That(Query(sql), Is.EqualTo("1|14.75|14.75|2"));
+  }
+
+  [TestCase("group_concat(e.payload)", "cannot convert BLOB")]
+  [TestCase("max(CAST(e.code AS INTEGER))", "cannot cast UUID")]
+  [TestCase("max(CAST(e.code AS BOOLEAN))", "cannot cast UUID")]
+  public void UnsupportedConversionsStayAfterTheJoin(string expression, string error)
+  {
+    Exec("""
+        CREATE TABLE entry(customer_id INTEGER, payload BLOB, code UUID);
+        INSERT INTO entry VALUES (1, NULL, NULL), (99, X'01', '11111111-2222-3333-4444-555555555555');
+        """);
+    var sql = $"""
+        SELECT c.id, {expression} FROM customer c JOIN entry e ON e.customer_id = c.id GROUP BY c.id
         """;
     Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
     Assert.That(Query(sql), Is.EqualTo("1|NULL"));
     Exec("INSERT INTO customer VALUES (99, 'new', 1)");
-    Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("cannot convert BLOB"));
+    Assert.That(() => Query(sql), Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains(error));
   }
 
   [Test]
@@ -207,6 +230,7 @@ public sealed class EagerAggregateTests : SqlTestBase
         """;
     Assert.That(AggregatesFirst(sql), Is.False, Plan(sql));
     Assert.That(Query(sql), Is.EqualTo(expected));
+    Assert.That(AggregatesFirst(sql.Replace("s.units", "0")), Is.False);
     Exec("INSERT INTO sale VALUES (2, 4, 0)");
     var error = Assert.Throws<ZoneTreeSqlException>(() => Query(sql));
     Assert.That(error.Message, Does.Contain("division by zero"));

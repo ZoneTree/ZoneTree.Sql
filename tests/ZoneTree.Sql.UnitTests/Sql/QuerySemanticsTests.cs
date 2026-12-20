@@ -1535,7 +1535,7 @@ public sealed class QuerySemanticsTests : SqlTestBase
         """);
     const string sql = """
         SELECT c.id FROM customer c JOIN sale s ON c.id=s.customer_id
-        WHERE (c.region=1 AND s.price*s.units>10) OR (c.region=2 AND strftime('%Y',s.sold)='2024')
+        WHERE (c.region=1 AND s.price*s.units/100.0>0.1) OR (c.region=2 AND strftime('%Y',s.sold)='2024')
         ORDER BY c.id
         """;
     var plan = Query("EXPLAIN QUERY PLAN " + sql);

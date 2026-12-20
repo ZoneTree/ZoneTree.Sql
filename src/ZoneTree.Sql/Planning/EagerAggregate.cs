@@ -241,18 +241,21 @@ internal sealed partial class Planner
     return project;
   }
 
-  // Early aggregates and implied filters can see unmatched rows. Keep division,
-  // modulo, fallible parsing and callbacks after the join. Like early SUM,
+  // Early aggregates and implied filters can see unmatched rows. Keep zero or
+  // unknown divisors, strict parsing and callbacks after the join. Like early SUM,
   // arithmetic and numeric casts can overflow on rows the join discards.
   static bool NeedsJoinedRow(BoundExpr e) => e switch
   {
     BoundAggregate a => a.Function.Registered,
     BoundFunction f => !CanRunBeforeJoin(f.Function),
     BoundColumn or BoundOuterColumn or BoundConstant or BoundParameter or BoundIsNull or BoundUnary => false,
-    BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo,
+    BoundBinary b => b.Op is BinaryOp.Divide or BinaryOp.Modulo &&
+        (b.Right is not BoundConstant k || k.Value.IsNull || Comparison.ToDouble(k.Value) == 0),
     BoundCast { Truth: true } => false,
     // Only an explicit cast can turn a BLOB into text.
     BoundCast { Type: SqlType.Text } c => c.Implicit && c.Operand.Type == SqlType.Blob,
+    BoundCast { Implicit: false, Operand.Type: SqlType.Text, Type: SqlType.Real or SqlType.Decimal } => false,
+    BoundCast { Operand.Type: SqlType.Timestamp, Type: SqlType.Date } => false,
     BoundCast c when c.Type.IsNumeric() => !c.Operand.Type.IsNumeric() && c.Operand.Type != SqlType.Boolean,
     BoundCase or BoundBetween or BoundBetweenValue or BoundInList => false,
     BoundLike { Kind: LikeKind.Like or LikeKind.Glob, Escape: null } => false,
