@@ -1570,7 +1570,8 @@ internal sealed class Binder
       if (key.Ordinal < 0)
         return false;
       var keyColumn = table.Columns[key.Ordinal];
-      if (!groups.Exists(g => g is BoundColumn grouped && ReferenceEquals(grouped.Source, keyColumn) && grouped.Index == start + key.Ordinal))
+      if (!groups.Exists(g => g is BoundColumn grouped && ReferenceEquals(grouped.Source, keyColumn) &&
+          grouped.Index == start + key.Ordinal && grouped.DistinguishesKeyValues(key)))
         return false;
     }
     return true;

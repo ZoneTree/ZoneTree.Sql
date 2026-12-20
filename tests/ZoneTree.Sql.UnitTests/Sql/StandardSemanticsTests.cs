@@ -76,6 +76,34 @@ public sealed class StandardSemanticsTests(string storage) : SqlTestBase(storage
   }
 
   [Test]
+  public void GroupingMustDistinguishThePrimaryKeysToSelectOtherColumns()
+  {
+    Exec("""
+        CREATE TABLE account(tenant INTEGER, code TEXT, owner TEXT, PRIMARY KEY(tenant, code));
+        INSERT INTO account VALUES (1,'a','Ann'), (1,'A','Bob');
+        """);
+    const string group = "FROM account GROUP BY tenant, code COLLATE NOCASE";
+    Assert.That(Query("SELECT count(*) " + group), Is.EqualTo("2"));
+    Assert.That(() => Query("SELECT owner, count(*) " + group),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+    Assert.That(Query("SELECT owner, count(*) FROM account GROUP BY tenant, code ORDER BY owner"),
+        Is.EqualTo("Ann|1\nBob|1"));
+  }
+
+  [Test]
+  public void GroupingUsesTheKeysOwnCollationForUniqueness()
+  {
+    Exec("""
+        CREATE TABLE account(code TEXT COLLATE NOCASE, owner TEXT, PRIMARY KEY(code COLLATE BINARY));
+        INSERT INTO account VALUES ('a','Ann'), ('A','Bob');
+        """);
+    Assert.That(() => Query("SELECT owner, count(*) FROM account GROUP BY code"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("must appear in the GROUP BY"));
+    Assert.That(Query("SELECT owner, count(*) FROM account GROUP BY code COLLATE BINARY ORDER BY owner"),
+        Is.EqualTo("Ann|1\nBob|1"));
+  }
+
+  [Test]
   public void ArithmeticOnTextFollowsTheTypesAsInSqlServer()
   {
     Exec("CREATE TABLE t(s TEXT, n INTEGER); INSERT INTO t VALUES('ab', 2)");

@@ -279,9 +279,7 @@ internal sealed partial class Planner
         var ordinal = table.ResolveRowidAlias(slot);
         if (key.Ordinal >= 0 ? ordinal != key.Ordinal : slot != scan.RowidIndex && (slot != table.RowidColumn || slot < 0))
           continue;
-        // A collation coarser than the key's could put two of its rows in one group.
-        if (ordinal < table.Columns.Length && table.Columns[ordinal].Type == SqlType.Text &&
-            g.Collation != key.Collation && g.Collation != Collation.Binary)
+        if (!g.DistinguishesKeyValues(key))
           continue;
         found = true;
         break;

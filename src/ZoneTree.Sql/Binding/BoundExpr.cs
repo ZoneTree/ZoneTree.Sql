@@ -64,6 +64,11 @@ internal sealed class BoundColumn : BoundExpr
   /// <summary>The table column this reads, when it reads one directly.</summary>
   public ColumnDef Source { get; set; }
 
+  // Grouping must keep distinct key values apart. Binary grouping
+  // distinguishes every text value even when the key folds case or spaces.
+  public bool DistinguishesKeyValues(KeyColumn key) =>
+      Type != SqlType.Text || Collation == Collation.Binary || Collation == key.Collation;
+
   public override string ToString() => Name ?? "#" + Index;
 }
 
