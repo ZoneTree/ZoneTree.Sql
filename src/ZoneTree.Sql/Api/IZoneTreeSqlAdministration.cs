@@ -15,7 +15,7 @@ public enum ZoneTreeSqlDatabaseRole
 
 /// <summary>
 /// What a host does for the administration statements, which administer the server a session belongs to:
-/// CREATE, DROP and BACKUP DATABASE, CREATE, ALTER and DROP USER, GRANT, REVOKE, KILL SESSION and SHUTDOWN
+/// CREATE, ALTER, DROP and BACKUP DATABASE, CREATE, ALTER and DROP USER, GRANT, REVOKE, KILL SESSION and SHUTDOWN
 /// (docs/differences.md). ZoneTree.Sql parses them and calls the method of each with its arguments; the host
 /// authorizes the session, which it knows, and does the work. A server sets one on each session it opens
 /// (<see cref="ZoneTreeSqlSession.Administration"/>). Without one, and for a method a host does not implement,
@@ -46,6 +46,13 @@ public interface IZoneTreeSqlAdministration
   /// <param name="cancellationToken">The statement's.</param>
   ValueTask DropDatabaseAsync(string name, bool ifExists, CancellationToken cancellationToken) =>
       throw NotSupported("DROP DATABASE");
+
+  /// <summary>ALTER DATABASE name SET OFFLINE, or ALTER DATABASE name SET ONLINE.</summary>
+  /// <param name="name">The database's name.</param>
+  /// <param name="isOffline">True for SET OFFLINE, false for SET ONLINE.</param>
+  /// <param name="cancellationToken">The statement's.</param>
+  ValueTask AlterDatabaseOfflineAsync(string name, bool isOffline, CancellationToken cancellationToken) =>
+      throw NotSupported("ALTER DATABASE");
 
   /// <summary>
   /// BACKUP DATABASE name [TO 'backup'] [AS SINGLE FILE | AS DIRECTORY]; returns where the backup is, the

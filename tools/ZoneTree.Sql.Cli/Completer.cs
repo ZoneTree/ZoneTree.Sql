@@ -34,7 +34,7 @@ static class CommandTable
     new("checkpoint", "", "Move memory segments to disk", "Database"),
     new("backup", "[TARGET] [--single-file | --directory]", "Back up the database while it is used: to a new database at the path TARGET, or on a server, as the backup TARGET", "Database"),
 
-    new("databases", "", "List the server's databases and their sessions", "Server"),
+    new("databases", "", "List the server's databases, their sessions, and which are offline", "Server"),
     new("use", "[DATABASE]", "Open a session on a database of the server; alone, on this one again", "Server"),
     new("create-database", "NAME [--single-file]", "Create a database; in one file with --single-file", "Server"),
     new("drop-database", "NAME", "Drop a database: its sessions end, and it is deleted", "Server"),

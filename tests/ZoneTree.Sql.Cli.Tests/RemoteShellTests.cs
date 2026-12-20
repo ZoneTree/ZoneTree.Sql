@@ -582,8 +582,8 @@ public class RemoteShellTests
         .use archive
         SELECT 'archive' AS here;
         """);
-    Assert.That(result.Out, Is.EqualTo("name,sessions\nmain,1\nspare,0\n" +
-        "name,sessions\narchive,0\nmain,1\nshop,0\nspare,0\n" +
+    Assert.That(result.Out, Is.EqualTo("name,sessions,state\nmain,1,online\nspare,0,online\n" +
+        "name,sessions,state\narchive,0,online\nmain,1,online\nshop,0,online\nspare,0,online\n" +
         "main_tables\n0\nhere\narchive\n"));
     Assert.That(host.Created, Is.EqualTo(new[] { ("shop", false), ("archive", true) }));
     Assert.That(host.Dropped, Is.EqualTo(new[] { "shop" }));

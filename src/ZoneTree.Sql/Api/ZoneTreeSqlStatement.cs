@@ -63,7 +63,7 @@ public enum ZoneTreeSqlStatementKind
 
   /// <summary>
   /// A statement that administers the server the session belongs to, which the session's host runs
-  /// (<see cref="ZoneTreeSqlSession.Administration"/>): CREATE, DROP or BACKUP DATABASE, CREATE, ALTER or DROP
+  /// (<see cref="ZoneTreeSqlSession.Administration"/>): CREATE, ALTER, DROP or BACKUP DATABASE, CREATE, ALTER or DROP
   /// USER, GRANT, REVOKE, KILL SESSION or SHUTDOWN. BACKUP DATABASE and SHUTDOWN return one row.
   /// </summary>
   Administration,

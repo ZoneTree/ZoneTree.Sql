@@ -32,6 +32,24 @@ public sealed class AdministrationParserTests
   }
 
   [Test]
+  public void AlterDatabase()
+  {
+    var alter = P.One<AlterDatabaseStatement>("ALTER DATABASE shop SET OFFLINE");
+    Assert.That(alter.Name, Is.EqualTo("shop"));
+    Assert.That(alter.Offline, Is.True);
+    alter = P.One<AlterDatabaseStatement>("alter database \"my-shop\" set online");
+    Assert.That(alter.Name, Is.EqualTo("my-shop"));
+    Assert.That(alter.Offline, Is.False);
+    Assert.That(P.One<AlterDatabaseStatement>("ALTER DATABASE offline SET OFFLINE").Name, Is.EqualTo("offline"), "OFFLINE stays a name elsewhere.");
+
+    Assert.That(P.Fails("ALTER DATABASE shop").Message, Does.Contain("incomplete input"));
+    Assert.That(P.Fails("ALTER DATABASE shop SET").Message, Does.Contain("incomplete input"));
+    Assert.That(P.Fails("ALTER DATABASE shop OFFLINE").Message, Does.Contain("near \"OFFLINE\""));
+    Assert.That(P.Fails("ALTER DATABASE shop SET READONLY").Message, Does.Contain("near \"READONLY\""));
+    Assert.That(P.Fails("ALTER DATABASE 'shop' SET OFFLINE").Message, Does.Contain("near \"'shop'\""));
+  }
+
+  [Test]
   public void BackupDatabase()
   {
     var backup = P.One<BackupDatabaseStatement>("BACKUP DATABASE shop");

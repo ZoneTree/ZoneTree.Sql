@@ -22,8 +22,8 @@ sealed partial class Shell
       case "databases":
         {
           var databases = Remote.Wait(admin.ListDatabasesAsync(cancel));
-          PrintList([("name", SqlType.Text), ("sessions", SqlType.Integer)],
-              databases.Select(d => new[] { SqlValue.Text(d.Name), SqlValue.Integer(d.Sessions) }));
+          PrintList([("name", SqlType.Text), ("sessions", SqlType.Integer), ("state", SqlType.Text)],
+              databases.Select(d => new[] { SqlValue.Text(d.Name), SqlValue.Integer(d.Sessions), SqlValue.Text(d.IsOffline ? "offline" : "online") }));
           break;
         }
       case "use":

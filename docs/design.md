@@ -698,9 +698,9 @@ cannot change it. A refused statement fails with `Auth` (`not authorized: ...`).
 
 ### 5.12 Administration statements and host table functions
 
-A server administers itself through SQL with statements SQLite does not have: `CREATE DATABASE`, `DROP
-DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`, `KILL [SESSION]` and
-`SHUTDOWN` (the grammar is in differences.md and the server's README). ZoneTree.Sql knows nothing of databases
+A server administers itself through SQL with statements SQLite does not have: `CREATE DATABASE`, `ALTER
+DATABASE`, `DROP DATABASE`, `BACKUP DATABASE`, `CREATE USER`, `ALTER USER`, `DROP USER`, `GRANT`, `REVOKE`,
+`KILL [SESSION]` and `SHUTDOWN` (the grammar is in differences.md and the server's README). ZoneTree.Sql knows nothing of databases
 beyond its own, of users or of sessions: it parses the statements, and a statement of kind `Administration`
 calls the method of `IZoneTreeSqlAdministration` for it with typed arguments. The host sets one on each session
 it opens (`session.Administration`), so it knows which session asks: it authorizes it, refuses what would wait

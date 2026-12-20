@@ -26,6 +26,8 @@ public sealed class AdministrationStatementTests : SqlTestBase
       ("CREATE DATABASE IF NOT EXISTS \"my-shop\" SINGLE FILE", "CreateDatabase(my-shop, True, True)"),
       ("DROP DATABASE shop", "DropDatabase(shop, False)"),
       ("DROP DATABASE IF EXISTS shop", "DropDatabase(shop, True)"),
+      ("ALTER DATABASE shop SET OFFLINE", "AlterDatabaseOffline(shop, True)"),
+      ("ALTER DATABASE shop SET ONLINE", "AlterDatabaseOffline(shop, False)"),
       ("BACKUP DATABASE shop", "BackupDatabase(shop, <null>, <null>)"),
       ("BACKUP DATABASE shop TO 'nightly' AS SINGLE FILE", "BackupDatabase(shop, nightly, True)"),
       ("BACKUP DATABASE shop AS DIRECTORY", "BackupDatabase(shop, <null>, False)"),
@@ -183,7 +185,8 @@ public sealed class AdministrationStatementTests : SqlTestBase
   {
     string[] statements =
     [
-      "CREATE DATABASE shop", "DROP DATABASE shop", "BACKUP DATABASE shop", "CREATE USER ada PASSWORD 'v'", "ALTER USER ada ADMIN",
+      "CREATE DATABASE shop", "DROP DATABASE shop", "ALTER DATABASE shop SET OFFLINE", "ALTER DATABASE shop SET ONLINE",
+      "BACKUP DATABASE shop", "CREATE USER ada PASSWORD 'v'", "ALTER USER ada ADMIN",
       "ALTER USER ada WITH CERTIFICATE", "DROP USER ada", "GRANT READ ON DATABASE shop TO ada", "REVOKE ON ALL DATABASES FROM ada",
       "KILL SESSION 1", "SHUTDOWN",
     ];
@@ -379,6 +382,9 @@ public sealed class AdministrationStatementTests : SqlTestBase
         Record($"CreateDatabase({name}, {ifNotExists}, {singleFile})");
 
     public ValueTask DropDatabaseAsync(string name, bool ifExists, CancellationToken cancellationToken) => Record($"DropDatabase({name}, {ifExists})");
+
+    public ValueTask AlterDatabaseOfflineAsync(string name, bool isOffline, CancellationToken cancellationToken) =>
+        Record($"AlterDatabaseOffline({name}, {isOffline})");
 
     public async ValueTask<string> BackupDatabaseAsync(string name, string backup, bool? singleFile, CancellationToken cancellationToken)
     {

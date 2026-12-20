@@ -56,6 +56,9 @@ internal static class AdministrationStatements
       case DropDatabaseStatement s:
         await host.DropDatabaseAsync(s.Name, s.IfExists, cancellationToken).ConfigureAwait(false);
         break;
+      case AlterDatabaseStatement s:
+        await host.AlterDatabaseOfflineAsync(s.Name, s.Offline, cancellationToken).ConfigureAwait(false);
+        break;
       case BackupDatabaseStatement s:
         {
           var backup = s.BackupParameter == null ? s.Backup : Text(s.BackupParameter, parameters, "BACKUP DATABASE ... TO");
@@ -154,6 +157,7 @@ internal static class AdministrationStatements
   {
     CreateDatabaseStatement => "CREATE DATABASE",
     DropDatabaseStatement => "DROP DATABASE",
+    AlterDatabaseStatement => "ALTER DATABASE",
     BackupDatabaseStatement => "BACKUP DATABASE",
     CreateUserStatement => "CREATE USER",
     AlterUserStatement => "ALTER USER",

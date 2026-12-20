@@ -1710,6 +1710,8 @@ internal sealed class Parser
     Expect(Keyword.Alter);
     if (!Accept(Keyword.Table))
     {
+      if (Is(Keyword.Database))
+        return ParseAlterDatabase(start);
       if (IsWord("USER"))
         return ParseAlterUser(start);
       throw ErrorNear(Current);
@@ -1915,6 +1917,17 @@ internal sealed class Parser
     Expect(Keyword.Database);
     var drop = new DropDatabaseStatement { IfExists = ParseIfExists(), Name = ParseAdministrationName() };
     return Node(drop, start);
+  }
+
+  Statement ParseAlterDatabase(int start)
+  {
+    Expect(Keyword.Database);
+    var alter = new AlterDatabaseStatement { Name = ParseAdministrationName() };
+    Expect(Keyword.Set);
+    alter.Offline = AcceptWord("OFFLINE");
+    if (!alter.Offline)
+      ExpectWord("ONLINE");
+    return Node(alter, start);
   }
 
   Statement ParseBackupDatabase()

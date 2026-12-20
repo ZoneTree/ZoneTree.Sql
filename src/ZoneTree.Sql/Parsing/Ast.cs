@@ -425,6 +425,14 @@ public sealed class DropDatabaseStatement : AdministrationStatement
   public string Name { get; set; }
 }
 
+/// <summary>ALTER DATABASE name SET OFFLINE | SET ONLINE.</summary>
+public sealed class AlterDatabaseStatement : AdministrationStatement
+{
+  public string Name { get; set; }
+  /// <summary>True for SET OFFLINE, false for SET ONLINE.</summary>
+  public bool Offline { get; set; }
+}
+
 /// <summary>BACKUP DATABASE name [TO 'backup'] [AS SINGLE FILE | AS DIRECTORY].</summary>
 public sealed class BackupDatabaseStatement : AdministrationStatement
 {
