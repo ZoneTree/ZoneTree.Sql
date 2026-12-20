@@ -34,6 +34,22 @@ public sealed class DecimalScaleTests
   }
 
   [Test]
+  public void AggregateOverflowReportsARangeError()
+  {
+    using var db = ZoneTreeSqlDatabase.OpenInMemory();
+    using var s = db.OpenSession();
+    s.Execute("CREATE TABLE t (g INTEGER, d DECIMAL)");
+    s.Execute("INSERT INTO t VALUES (1, ?1), (1, 1), (2, ?1), (2, ?1)", decimal.MaxValue);
+    // The small addend joins the total at finalization. Two large values overflow during accumulation.
+    foreach (var sql in new[] { "SELECT sum(d) FROM t WHERE g = 1", "SELECT avg(d) FROM t WHERE g = 2 GROUP BY g" })
+    {
+      var error = Assert.Throws<ZoneTreeSqlException>(() => s.ExecuteScalar(sql));
+      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Range));
+      Assert.That(error.Message, Does.Contain("decimal overflow"));
+    }
+  }
+
+  [Test]
   public void ChecksThePrecision()
   {
     using var db = ZoneTreeSqlDatabase.OpenInMemory();

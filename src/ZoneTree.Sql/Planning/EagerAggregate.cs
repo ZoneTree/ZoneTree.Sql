@@ -72,7 +72,7 @@ internal sealed partial class Planner
       {
         plan.Open(context);
       }
-      catch (Exception e) when (original != null && e is OverflowException or ZoneTreeSqlException { Code: ZoneTreeSqlErrorCode.Range })
+      catch (ZoneTreeSqlException e) when (original != null && e.Code == ZoneTreeSqlErrorCode.Range)
       {
         plan.Close();
         // A subquery can open on a worker. Keep the retry local to this operator.

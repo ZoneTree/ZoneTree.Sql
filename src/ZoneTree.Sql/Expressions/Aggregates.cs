@@ -573,7 +573,7 @@ sealed class SumDecimalState(bool average) : AggregateState
       var current = units[group];
       if (current <= -UnitLimit || current >= UnitLimit)
       {
-        sums[group] += ToDecimal(current);
+        sums[group] = AddDecimal(sums[group], ToDecimal(current));
         current = 0;
       }
       unitScale = scale;
@@ -582,7 +582,19 @@ sealed class SumDecimalState(bool average) : AggregateState
       hasUnits[group] = true;
       return;
     }
-    sums[group] += value;
+    sums[group] = AddDecimal(sums[group], value);
+  }
+
+  static decimal AddDecimal(decimal left, decimal right)
+  {
+    try
+    {
+      return left + right;
+    }
+    catch (OverflowException e)
+    {
+      throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Range, "decimal overflow", e);
+    }
   }
 
   decimal ToDecimal(long value)
@@ -591,7 +603,7 @@ sealed class SumDecimalState(bool average) : AggregateState
     return new decimal((int)(uint)magnitude, (int)(uint)(magnitude >> 32), 0, value < 0, (byte)unitScale);
   }
 
-  decimal Total(int group) => hasUnits[group] ? sums[group] + ToDecimal(units[group]) : sums[group];
+  decimal Total(int group) => hasUnits[group] ? AddDecimal(sums[group], ToDecimal(units[group])) : sums[group];
 
   public override SqlValue Result(int group)
   {
@@ -629,8 +641,9 @@ sealed class SumDecimalState(bool average) : AggregateState
       var g = sources[i];
       if (g >= o.counts.Length)
         continue;
-      sums[targets[i]] += o.Total(g);
-      counts[targets[i]] += o.counts[g];
+      var target = targets[i];
+      sums[target] = AddDecimal(sums[target], o.Total(g));
+      counts[target] += o.counts[g];
     }
   }
 }
