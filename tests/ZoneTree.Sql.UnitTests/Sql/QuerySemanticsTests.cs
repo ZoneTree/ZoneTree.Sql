@@ -512,6 +512,52 @@ public sealed class QuerySemanticsTests : SqlTestBase
   }
 
   [Test]
+  public void DistinctOrderRecognizesTheSelectedWindowExpression()
+  {
+    Exec(Seed);
+    Assert.That(Query("""
+        SELECT DISTINCT k, count(*) OVER w FROM t WINDOW w AS (PARTITION BY k)
+        ORDER BY COUNT(*) OVER (PARTITION BY k) DESC
+        """), Is.EqualTo("10|2\n20|1"));
+    Assert.That(Query("""
+        SELECT DISTINCT k, row_number() OVER (ORDER BY id) FROM t
+        ORDER BY row_number() OVER (ORDER BY id) DESC
+        """), Is.EqualTo("20|3\n10|2\n10|1"));
+    const string rolling = "sum(id) OVER (ORDER BY id ROWS 1 PRECEDING)";
+    Assert.That(Query($"SELECT DISTINCT {rolling} + 1 FROM t ORDER BY {rolling} + 1 DESC"),
+        Is.EqualTo("6\n4\n2"));
+  }
+
+  [TestCase("sum(k) OVER (ORDER BY id ROWS 1 PRECEDING)")]
+  [TestCase("sum(id) FILTER (WHERE k = 10) OVER (ORDER BY id ROWS 1 PRECEDING)")]
+  [TestCase("sum(id) OVER (PARTITION BY k ORDER BY id ROWS 1 PRECEDING)")]
+  [TestCase("sum(id) OVER (ORDER BY id DESC ROWS 1 PRECEDING)")]
+  [TestCase("sum(id) OVER (ORDER BY id RANGE 1 PRECEDING)")]
+  [TestCase("sum(id) OVER (ORDER BY id ROWS 2 PRECEDING)")]
+  [TestCase("sum(id) OVER (ORDER BY id ROWS 1 PRECEDING EXCLUDE CURRENT ROW)")]
+  public void DistinctOrderRejectsADifferentWindowExpression(string order)
+  {
+    Exec(Seed);
+    Assert.That(() => Query($"SELECT DISTINCT sum(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM t ORDER BY {order}"),
+        Throws.TypeOf<ZoneTreeSqlException>().With.Message.Contains("ORDER BY term does not match"));
+  }
+
+  [Test]
+  public void WindowCallsWithVolatileArgumentsStayIndependent()
+  {
+    Exec(Seed);
+    var calls = 0;
+    Database.CreateFunction("tick", 1, SqlType.Integer, args =>
+    {
+      ++calls;
+      return args[0];
+    }, deterministic: false);
+    Assert.That(Query("SELECT sum(tick(id)) OVER (), sum(tick(id)) OVER () FROM t"),
+        Is.EqualTo("6|6\n6|6\n6|6"));
+    Assert.That(calls, Is.EqualTo(6));
+  }
+
+  [Test]
   public void NamedWindowChainsKeepPartitionsOrderingAndFramesWithinTheDepthLimit()
   {
     Exec(Seed);

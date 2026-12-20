@@ -1703,6 +1703,13 @@ internal sealed class Binder
               x.Function.IsBareColumn == y.Function.IsBareColumn &&
               ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) && OrderEquals(x.OrderBy, y.OrderBy);
         }
+      case BoundWindow x:
+        {
+          var y = (BoundWindow)b;
+          return x.Name == y.Name && x.Aggregate?.Registered != true && y.Aggregate?.Registered != true &&
+              ListEquals(x.Arguments, y.Arguments) && ExprEquals(x.Filter, y.Filter) &&
+              ListEquals(x.PartitionBy, y.PartitionBy) && OrderEquals(x.OrderBy, y.OrderBy) && FrameEquals(x.Frame, y.Frame);
+        }
       case BoundCase x:
         {
           var y = (BoundCase)b;
@@ -1724,6 +1731,10 @@ internal sealed class Binder
         return false;
     }
   }
+
+  static bool FrameEquals(BoundFrame a, BoundFrame b) =>
+      a.Unit == b.Unit && a.StartKind == b.StartKind && a.EndKind == b.EndKind && a.Exclude == b.Exclude &&
+      ExprEquals(a.StartOffset, b.StartOffset) && ExprEquals(a.EndOffset, b.EndOffset);
 
   static bool OrderEquals(List<SortKey> a, List<SortKey> b)
   {
@@ -3758,12 +3769,13 @@ internal sealed class Binder
       return null;
     if (e is BoundWindow w)
     {
-      var index = windows.IndexOf(w);
-      if (index < 0)
-      {
-        index = windows.Count;
+      // ORDER BY binds a repeated call independently. Give it the selected
+      // window's slot so DISTINCT can recognize the projected expression.
+      var index = 0;
+      while (index < windows.Count && !ExprEquals(windows[index], w))
+        ++index;
+      if (index == windows.Count)
         windows.Add(w);
-      }
       return new BoundColumn
       {
         Index = offset + index, Type = w.Type, Collation = w.Collation,
