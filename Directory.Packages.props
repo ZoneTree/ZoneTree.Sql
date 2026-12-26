@@ -6,7 +6,7 @@
 
   <!-- The library: ZoneTree only. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree" Version="2.2.7" />
+    <PackageVersion Include="ZoneTree" Version="2.2.9" />
   </ItemGroup>
 
   <!-- The mapper's source generator. -->
@@ -16,8 +16,8 @@
 
   <!-- Released client and server for ztsql and the mapper tests without a ZoneTree.Sql.Server checkout. -->
   <ItemGroup>
-    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.0.9" />
-    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.0.9" />
+    <PackageVersion Include="ZoneTree.Sql.Client" Version="1.1.0" />
+    <PackageVersion Include="ZoneTree.Sql.Server" Version="1.1.0" />
   </ItemGroup>
 
   <!-- Tests and benchmarks. -->
