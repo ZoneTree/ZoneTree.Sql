@@ -150,6 +150,8 @@ public sealed class SnapshotIntegrityTests(string storage) : SqlTestBase(storage
   [TestCase("DROP INDEX uk; CREATE UNIQUE INDEX uk ON p(k)", "INSERT INTO c VALUES(1)")]
   [TestCase("DROP INDEX uk; CREATE UNIQUE INDEX uk ON p(k)", "PRAGMA foreign_key_check")]
   [TestCase("ALTER TABLE c ADD COLUMN extra INTEGER", "PRAGMA foreign_key_check(c)")]
+  [TestCase("DROP INDEX uk; CREATE UNIQUE INDEX uk ON p(k)", "SELECT * FROM pragma_foreign_key_check")]
+  [TestCase("ALTER TABLE c ADD COLUMN extra INTEGER", "SELECT * FROM pragma_foreign_key_check('c')")]
   public void DirectForeignKeyReadsRequireVisibleTables(string ddl, string statement)
   {
     Exec("CREATE TABLE p(k INTEGER); CREATE UNIQUE INDEX uk ON p(k); " +

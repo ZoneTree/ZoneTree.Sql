@@ -53,6 +53,8 @@ An out-of-range value such as `CAST('1e400' AS REAL)` raises a range error.
 | Behavior | SQLite | ZoneTree.Sql |
 | --- | --- | --- |
 | Foreign keys | Off unless `PRAGMA foreign_keys = ON` | On by default (`Foreign Keys=false` or the PRAGMA turns them off) |
+| `pragma_foreign_key_check()` when a table or view has the same name | The object hides the function | Parentheses select the built-in function. The bare name selects the object. |
+| Checking a temporary child table | `pragma_foreign_key_check('child', 'temp')` | `temp.pragma_foreign_key_check('child')` |
 | Changing `PRAGMA foreign_keys` in a transaction | Silently ignored | An error unless the value already matches. Set it before `BEGIN` or the outermost `SAVEPOINT`. The same rule applies to `session.ForeignKeys`. |
 | Primary key columns | May hold NULL in rowid tables (a legacy bug) | `NOT NULL` |
 | Conflict policies in triggers | The outer statement's explicit policy takes precedence | An explicit policy on a trigger step takes precedence. Steps without one inherit the nearest enclosing policy. For example, an outer `OR REPLACE` preserves an inner `OR IGNORE`. |

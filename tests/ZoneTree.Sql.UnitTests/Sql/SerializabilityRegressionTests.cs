@@ -208,7 +208,11 @@ public sealed class SerializabilityRegressionTests
   [TestCase("BEGIN", true, true)]
   [TestCase("BEGIN", false, true)]
   [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", true, false)]
-  public void ForeignKeyCheckTracksTheRelationsItReads(string begin, bool replaceParentIndex, bool conflict)
+  [TestCase("BEGIN", true, true, "SELECT * FROM pragma_foreign_key_check('child')")]
+  [TestCase("BEGIN", false, true, "SELECT * FROM pragma_foreign_key_check")]
+  [TestCase("BEGIN ISOLATION LEVEL SNAPSHOT", true, false, "SELECT * FROM pragma_foreign_key_check()")]
+  public void ForeignKeyCheckTracksTheRelationsItReads(string begin, bool replaceParentIndex, bool conflict,
+      string check = "PRAGMA foreign_key_check(child)")
   {
     using var db = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions { InMemory = true, PurgeDroppedStorage = false });
     using var a = db.OpenSession();
@@ -224,7 +228,7 @@ public sealed class SerializabilityRegressionTests
         PRAGMA foreign_keys=ON;
         """);
     a.Execute(begin);
-    Assert.That(a.ExecuteScalar("PRAGMA foreign_key_check(child)"), Is.EqualTo("child"));
+    Assert.That(a.ExecuteScalar(check), Is.EqualTo("child"));
     b.Execute("BEGIN");
     Assert.That(b.ExecuteScalar("SELECT broken FROM audit"), Is.EqualTo(0));
     if (replaceParentIndex)
@@ -232,7 +236,7 @@ public sealed class SerializabilityRegressionTests
     else
       b.Execute("DROP TABLE child; CREATE TABLE child(k INTEGER REFERENCES parent(k))");
     b.Execute("COMMIT");
-    Assert.That(b.ExecuteScalar("PRAGMA foreign_key_check(child)"), Is.Null);
+    Assert.That(b.ExecuteScalar(check), Is.Null);
     a.Execute("UPDATE audit SET broken=1");
     if (conflict)
       Assert.That(Assert.Throws<ZoneTreeSqlException>(() => a.Execute("COMMIT")).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Schema));

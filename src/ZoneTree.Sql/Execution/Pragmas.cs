@@ -1,6 +1,7 @@
 using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Parsing;
 using ZoneTree.Sql.Planning;
+using ZoneTree.Sql.Transactions;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
@@ -125,29 +126,57 @@ internal static class Pragmas
     _ => "NO ACTION",
   };
 
-  /// <summary>
-  /// PRAGMA foreign_key_check: the child rows, of one table or all, whose keys have no
-  /// parent row; by table, rowid and key id as SQLite lists them. A WITHOUT ROWID table
-  /// reports NULL rowids.
-  /// </summary>
+  internal static readonly (string Name, SqlType Type)[] ForeignKeyCheckColumns =
+      [("table", SqlType.Text), ("rowid", SqlType.Integer), ("parent", SqlType.Text), ("fkid", SqlType.Integer)];
+
+  static IEnumerable<TableDef> ForeignKeyCheckTables(CatalogSnapshot catalog, string argument)
+  {
+    if (argument != null)
+      return [catalog.FindTable(argument) ?? throw ZoneTreeSqlException.Error($"no such table: {argument}")];
+    return catalog.Tables.Values.OrderBy(t => t.ObjectId);
+  }
+
+  /// <summary>The table function can suspend the scan between batches.</summary>
+  internal static IEnumerable<(SqlValue Table, SqlValue Rowid, SqlValue Parent, int Id)> ForeignKeyCheckRows(
+      CatalogSnapshot catalog, string argument, Transaction tx, Interruption interruption)
+  {
+    foreach (var table in ForeignKeyCheckTables(catalog, argument))
+    {
+      interruption.Check();
+      if (table.ForeignKeys.Count == 0)
+        continue;
+      // Encode each name once, even if every child row violates the same key.
+      SqlValue? child = null;
+      SqlValue?[] parents = null;
+      foreach (var (rowid, parent, id) in ForeignKeyEnforcer.Violations(table, table.ForeignKeys, catalog, tx, interruption))
+      {
+        parents ??= new SqlValue?[table.ForeignKeys.Count];
+        yield return (child ??= SqlValue.Text(table.Name), rowid, parents[id] ??= SqlValue.Text(parent), id);
+      }
+    }
+  }
+
   static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneTreeSqlSession session, CatalogSnapshot catalog, string argument, Interruption interruption)
   {
-    var r = new Result(("table", SqlType.Text), ("rowid", SqlType.Integer), ("parent", SqlType.Text), ("fkid", SqlType.Integer));
-    IEnumerable<TableDef> tables;
-    if (argument != null)
-      tables = [catalog.FindTable(argument) ?? throw ZoneTreeSqlException.Error($"no such table: {argument}")];
-    else
-      tables = catalog.Tables.Values.OrderBy(t => t.ObjectId);
+    var r = new Result(ForeignKeyCheckColumns);
+    var tables = ForeignKeyCheckTables(catalog, argument);
     var explicitTx = session.ExplicitTransaction(write: false);
     var tx = explicitTx ?? session.AcquireReadTransaction();
     try
     {
+      // The standalone PRAGMA consumes the scanner directly into its result.
       foreach (var table in tables)
       {
+        interruption.Check();
         if (table.ForeignKeys.Count == 0)
           continue;
+        SqlValue? child = null;
+        SqlValue?[] parents = null;
         foreach (var (rowid, parent, id) in ForeignKeyEnforcer.Violations(table, table.ForeignKeys, catalog, tx, interruption))
-          r.Add(SqlValue.Text(table.Name), rowid, SqlValue.Text(parent), SqlValue.Integer(id));
+        {
+          parents ??= new SqlValue?[table.ForeignKeys.Count];
+          r.Add(child ??= SqlValue.Text(table.Name), rowid, parents[id] ??= SqlValue.Text(parent), SqlValue.Integer(id));
+        }
       }
     }
     finally

@@ -644,14 +644,8 @@ internal static class BoundExprs
         break;
       // A lateral function's arguments see the FROM rows before it at depth 1: the
       // enclosing queries are one level further out.
-      case LogicalJsonEach je:
-        je.Arguments.ForEach(a => VisitAt(a, je.Lateral ? depth + 1 : depth));
-        break;
-      case LogicalGenerateSeries gs:
-        gs.Arguments.ForEach(a => VisitAt(a, gs.Lateral ? depth + 1 : depth));
-        break;
-      case LogicalHostTableFunction h:
-        h.Arguments.ForEach(a => VisitAt(a, h.Lateral ? depth + 1 : depth));
+      case LogicalTableFunction function:
+        function.Arguments.ForEach(a => VisitAt(a, function.Lateral ? depth + 1 : depth));
         break;
       case LogicalFilter f:
         Visit(f.Predicate);

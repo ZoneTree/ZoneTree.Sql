@@ -360,8 +360,8 @@ internal sealed partial class Planner
           var all = new HashSet<int>(required);
           RequireInputs(j.Condition, all);
           var width = j.Left.Columns.Count;
-          if (IsLateral(j.Right))
-            all.UnionWith(LateralReferences(j.Right));
+          if (j.Right is LogicalTableFunction { Lateral: true } function)
+            all.UnionWith(LateralReferences(function));
           Require(j.Left, [.. all.Where(i => i < width)]);
           Require(j.Right, [.. all.Where(i => i >= width).Select(i => i - width)]);
           break;
@@ -426,34 +426,20 @@ internal sealed partial class Planner
       case LogicalCteRef c:
         RequireCte(c, required);
         break;
-      case LogicalJsonEach je:
-        je.Arguments.ForEach(RequireSubqueries);
-        break;
-      case LogicalGenerateSeries gs:
-        gs.Arguments.ForEach(RequireSubqueries);
-        break;
-      case LogicalHostTableFunction h:
-        h.Arguments.ForEach(RequireSubqueries);
+      case LogicalTableFunction function:
+        function.Arguments.ForEach(RequireSubqueries);
         break;
     }
   }
 
   /// <summary>A table function that reads columns of the FROM items before it.</summary>
-  static bool IsLateral(LogicalNode node) =>
-      node is LogicalJsonEach { Lateral: true } or LogicalGenerateSeries { Lateral: true } or LogicalHostTableFunction { Lateral: true };
+  static bool IsLateral(LogicalNode node) => node is LogicalTableFunction { Lateral: true };
 
   /// <summary>The columns of the left side a lateral table function's arguments read.</summary>
-  static HashSet<int> LateralReferences(LogicalNode node)
+  static HashSet<int> LateralReferences(LogicalTableFunction function)
   {
     var result = new HashSet<int>();
-    var args = node switch
-    {
-      LogicalJsonEach j => j.Arguments,
-      LogicalGenerateSeries g => g.Arguments,
-      LogicalHostTableFunction h => h.Arguments,
-      _ => [],
-    };
-    foreach (var a in args)
+    foreach (var a in function.Arguments)
     {
       BoundExprs.Any(a, x =>
       {
@@ -564,6 +550,7 @@ internal sealed partial class Planner
       LogicalValues v => v.Rows.Any(Any),
       LogicalGenerateSeries { Lateral: false } g => Any(g.Arguments),
       LogicalJsonEach { Lateral: false } je => Any(je.Arguments),
+      LogicalForeignKeyCheck { Lateral: false } check => Any(check.Arguments),
       // Without arguments it runs once per execution (HostTableFunctionOp).
       LogicalHostTableFunction { Lateral: false, Arguments.Count: 0 } => false,
       _ => true,
@@ -681,6 +668,8 @@ internal sealed partial class Planner
         return new WorkingTableScanOp(r.Cte, r.Types);
       case LogicalGenerateSeries g:
         return new GenerateSeriesOp(g.Arguments.Select(Compile).ToArray());
+      case LogicalForeignKeyCheck check:
+        return new ForeignKeyCheckOp(check.Catalog, check.Arguments.Count == 0 ? null : Compile(check.Arguments[0]), check.Types);
       case LogicalJsonEach je:
         return new JsonEachOp(je.Arguments.Select(Compile).ToArray(), je.Tree);
       case LogicalHostTableFunction h:

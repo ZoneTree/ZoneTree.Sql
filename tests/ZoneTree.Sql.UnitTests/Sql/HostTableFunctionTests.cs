@@ -201,6 +201,7 @@ public sealed class HostTableFunctionTests : SqlTestBase
     }
     Assert.Throws<ArgumentException>(() => Database.CreateTableFunction("json_each", 0, PeopleColumns, Rows));
     Assert.Throws<ArgumentException>(() => Database.CreateTableFunction("Generate_Series", 0, PeopleColumns, Rows));
+    Assert.Throws<ArgumentException>(() => Database.CreateTableFunction("Pragma_Foreign_Key_Check", 1, PeopleColumns, Rows));
     Assert.Throws<ArgumentException>(() => Database.CreateTableFunction("", 0, PeopleColumns, Rows));
     Assert.Throws<ArgumentOutOfRangeException>(() => Database.CreateTableFunction("f", -2, PeopleColumns, Rows));
     Assert.Throws<ArgumentException>(() => Database.CreateTableFunction("f", 0, [], Rows));

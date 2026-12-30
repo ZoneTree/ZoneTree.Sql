@@ -28,6 +28,7 @@ public sealed class ForeignKeyPragmaTests : SqlTestBase
     const string expected = "c|2|p|1\nc|3|p|0\nc|4|p|0\nc|4|p|1";
     Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo(expected));
     Assert.That(Query("PRAGMA foreign_key_check(c)"), Is.EqualTo(expected));
+    Assert.That(Query("SELECT * FROM pragma_foreign_key_check('c') ORDER BY rowid, fkid"), Is.EqualTo(expected));
     Assert.That(Query("PRAGMA foreign_key_check(p)"), Is.EqualTo(""));
     Exec("DELETE FROM c WHERE id > 1");
     Assert.That(Query("PRAGMA foreign_key_check"), Is.EqualTo(""));

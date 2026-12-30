@@ -1910,6 +1910,9 @@ internal sealed class Binder
       var renamed = view.Columns == null ? OutputColumn.UniqueNames(columns) : RenameColumns(columns, view.Columns, alias);
       return AddDerived(plan, renamed, alias, scope, view.Temporary);
     }
+    // Only fall back to the diagnostic after ordinary CTE, table and view lookup.
+    if (name.Equals("pragma_foreign_key_check", StringComparison.OrdinalIgnoreCase))
+      return BindTableFunction(new TableFunctionReference { Name = t.Name, Alias = t.Alias }, scope);
     if (schema == null && currentView is { Temporary: false })
       throw ZoneTreeSqlException.Error($"no such table: main.{name}");
     throw ZoneTreeSqlException.Error($"no such table: {t.Name}");
@@ -1991,6 +1994,25 @@ internal sealed class Binder
   {
     lateralSource ??= scope;
     var name = f.Name.Name.ToLowerInvariant();
+    if (name == "pragma_foreign_key_check")
+    {
+      if (f.Arguments.Count > 1)
+        throw ZoneTreeSqlException.Error("pragma_foreign_key_check() takes 0 or 1 arguments");
+      var checkArgs = BindTableFunctionArguments(f, scope, lateralSource, ToText, out var checkLateral);
+      var alias = f.Alias ?? name;
+      var schema = f.Name.Schema ?? "main";
+      // The target may be a child or parent of a checked key, even with a table argument.
+      if (returningTarget != null)
+        ++returningTargetReads;
+      var check = new LogicalForeignKeyCheck
+      {
+        Catalog = catalog.ForSchema(schema),
+        Arguments = checkArgs,
+        Lateral = checkLateral,
+        Columns = Execution.Pragmas.ForeignKeyCheckColumns.Select(c => new OutputColumn(c.Name, c.Type, alias)).ToList(),
+      };
+      return AddDerived(check, check.Columns, alias, scope, CatalogSnapshot.IsTemporarySchema(schema));
+    }
     if (name is "json_each" or "json_tree")
     {
       var jsonArgs = BindTableFunctionArguments(f, scope, lateralSource, a => ToText(a), out var jsonLateral);
@@ -4526,8 +4548,7 @@ internal sealed class Binder
   }
 }
 
-/// <summary>generate_series(start, stop, step).</summary>
-internal sealed class LogicalGenerateSeries : LogicalNode
+internal abstract class LogicalTableFunction : LogicalNode
 {
   public List<BoundExpr> Arguments { get; set; }
 
@@ -4535,31 +4556,26 @@ internal sealed class LogicalGenerateSeries : LogicalNode
   public bool Lateral { get; set; }
 
   public override IEnumerable<LogicalNode> Inputs => [];
+}
+
+/// <summary>generate_series(start, stop, step).</summary>
+internal sealed class LogicalGenerateSeries : LogicalTableFunction;
+
+/// <summary>pragma_foreign_key_check([table]).</summary>
+internal sealed class LogicalForeignKeyCheck : LogicalTableFunction
+{
+  public CatalogSnapshot Catalog { get; init; }
 }
 
 /// <summary>A table-valued function the application registered (ZoneTreeSqlDatabase.CreateTableFunction).</summary>
-internal sealed class LogicalHostTableFunction : LogicalNode
+internal sealed class LogicalHostTableFunction : LogicalTableFunction
 {
   public TableFunction Function { get; set; }
-
-  public List<BoundExpr> Arguments { get; set; }
-
-  /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>
-  public bool Lateral { get; set; }
-
-  public override IEnumerable<LogicalNode> Inputs => [];
 }
 
 /// <summary>json_each(json [, path]) and json_tree(json [, path]).</summary>
-internal sealed class LogicalJsonEach : LogicalNode
+internal sealed class LogicalJsonEach : LogicalTableFunction
 {
-  public List<BoundExpr> Arguments { get; set; }
-
   /// <summary>json_tree: every descendant, depth first; json_each: the children only.</summary>
   public bool Tree { get; set; }
-
-  /// <summary>The arguments read columns of earlier FROM items: it runs once per row of them.</summary>
-  public bool Lateral { get; set; }
-
-  public override IEnumerable<LogicalNode> Inputs => [];
 }

@@ -20,6 +20,29 @@ public sealed class AdoNetTests
     return c;
   }
 
+  [TestCase("pragma_foreign_key_check")]
+  [TestCase("pragma_foreign_key_check()")]
+  [TestCase("pragma_foreign_key_check('child')")]
+  public void ForeignKeyCheckHasStableMetadataAndScalarCounts(string source)
+  {
+    using var c = Memory();
+    c.NativeSession.Execute("CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(pid INTEGER REFERENCES parent(id))");
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = $"SELECT * FROM {source}";
+    using (var reader = cmd.ExecuteReader())
+    {
+      Assert.That(Enumerable.Range(0, reader.FieldCount).Select(reader.GetName),
+          Is.EqualTo(new[] { "table", "rowid", "parent", "fkid" }));
+      Assert.That(Enumerable.Range(0, reader.FieldCount).Select(reader.GetFieldType),
+          Is.EqualTo(new[] { typeof(string), typeof(long), typeof(string), typeof(long) }));
+      Assert.That(reader.Read(), Is.False);
+    }
+    cmd.CommandText = $"SELECT count(*) FROM {source}";
+    Assert.That(cmd.ExecuteScalar(), Is.EqualTo(0L));
+    c.NativeSession.Execute("PRAGMA foreign_keys=OFF; INSERT INTO child VALUES(42)");
+    Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1L));
+  }
+
   // After a rollback the reader may stop or go on, but it never returns a row that only the
   // rolled-back work wrote, as with Microsoft.Data.Sqlite.
   [Test]

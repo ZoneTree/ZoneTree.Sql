@@ -98,7 +98,7 @@ namespace ZoneTree.Sql.Expressions
       ArgumentOutOfRangeException.ThrowIfLessThan(arguments, -1);
       ArgumentNullException.ThrowIfNull(columns);
       ArgumentNullException.ThrowIfNull(function);
-      if (name.ToLowerInvariant() is "json_each" or "json_tree" or "generate_series")
+      if (name.ToLowerInvariant() is "json_each" or "json_tree" or "generate_series" or "pragma_foreign_key_check")
         throw new ArgumentException($"{name} is a built-in table-valued function.", nameof(name));
       if (columns.Count == 0)
         throw new ArgumentException("A table-valued function has at least one column.", nameof(columns));

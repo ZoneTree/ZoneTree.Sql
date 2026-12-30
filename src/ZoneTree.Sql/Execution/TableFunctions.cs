@@ -1,8 +1,74 @@
 using System.Text.Json;
+using ZoneTree.Sql.Catalog;
 using ZoneTree.Sql.Expressions;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.Execution;
+
+/// <summary>Streams foreign key violations on the statement's transaction, including its pending writes.</summary>
+internal sealed class ForeignKeyCheckOp : Operator
+{
+  readonly CatalogSnapshot catalog;
+  readonly VExpr argument;
+  IEnumerator<(SqlValue Table, SqlValue Rowid, SqlValue Parent, int Id)> rows;
+  DataChunk output;
+  int limitHint = DataChunk.DefaultCapacity;
+  int batch;
+
+  public ForeignKeyCheckOp(CatalogSnapshot catalog, VExpr argument, SqlType[] types)
+  {
+    this.catalog = catalog;
+    this.argument = argument;
+    Types = types;
+  }
+
+  public override void SetLimitHint(long count) => limitHint = (int)Math.Clamp(count, 1, DataChunk.DefaultCapacity);
+
+  protected override void OpenCore(ExecContext context)
+  {
+    Close();
+    batch = limitHint;
+    var table = argument?.Evaluate(DataChunk.OneRow, context).Get(0).TextValue;
+    rows = Pragmas.ForeignKeyCheckRows(catalog, table, context.Transaction, context.Interruption).GetEnumerator();
+  }
+
+  protected override DataChunk NextCore(ExecContext context)
+  {
+    if (rows == null)
+      return null;
+    context.CheckCancellation();
+    if (!rows.MoveNext())
+    {
+      Close();
+      return null;
+    }
+    output ??= NewChunk(Types);
+    ResetNulls(output);
+    var count = 0;
+    do
+    {
+      var (table, rowid, parent, id) = rows.Current;
+      output.Columns[0].Set(count, table);
+      output.Columns[1].Set(count, rowid);
+      output.Columns[2].Set(count, parent);
+      output.Columns[3].I64[count++] = id;
+    } while (count < batch && rows.MoveNext());
+    if (count < batch)
+      Close();
+    // A filter can ask for more rows after discarding the first batch.
+    batch = DataChunk.DefaultCapacity;
+    output.Count = count;
+    return output;
+  }
+
+  public override void Close()
+  {
+    rows?.Dispose();
+    rows = null;
+  }
+
+  public override string Describe() => "SCAN pragma_foreign_key_check()";
+}
 
 /// <summary>
 /// json_each and json_tree: a row per child of a JSON value, or per descendant, with
