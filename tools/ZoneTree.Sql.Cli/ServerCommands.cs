@@ -12,6 +12,9 @@ namespace ZoneTree.Sql.Cli;
 /// </summary>
 sealed partial class Shell
 {
+  static readonly SqlValue OfflineState = SqlValue.Text("offline");
+  static readonly SqlValue OnlineState = SqlValue.Text("online");
+
   void ServerCommand(string name, List<string> args)
   {
     var admin = server.Client.Admin;
@@ -23,7 +26,7 @@ sealed partial class Shell
         {
           var databases = Remote.Wait(admin.ListDatabasesAsync(cancel));
           PrintList([("name", SqlType.Text), ("sessions", SqlType.Integer), ("state", SqlType.Text)],
-              databases.Select(d => new[] { SqlValue.Text(d.Name), SqlValue.Integer(d.Sessions), SqlValue.Text(d.IsOffline ? "offline" : "online") }));
+              databases.Select(d => new[] { SqlValue.Text(d.Name), SqlValue.Integer(d.Sessions), d.IsOffline ? OfflineState : OnlineState }));
           break;
         }
       case "use":
