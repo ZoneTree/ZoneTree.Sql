@@ -152,7 +152,7 @@ public sealed class SingleFileDatabaseTests
       // The message reads the child's errors only when the assertion fails: it would wait for the child to exit.
       Assert.That(child.StandardOutput.ReadLine(), Is.EqualTo("ready"), () => child.StandardError.ReadToEnd());
       var error = Assert.Throws<ZoneTreeSqlException>(() => Open(path).Dispose());
-      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
+      Assert.That(error.Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
       child.StandardInput.WriteLine("done");
       child.StandardInput.Flush();
       Assert.That(child.WaitForExit(60_000), Is.True);
@@ -285,9 +285,9 @@ public sealed class SingleFileDatabaseTests
       else
       {
         Assert.That(Assert.Throws<ZoneTreeSqlException>(() => OpenReadOnly(path).Dispose()).Code,
-            Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
+            Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
       }
-      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Open(path).Dispose()).Code, Is.EqualTo(ZoneTreeSqlErrorCode.CantOpen));
+      Assert.That(Assert.Throws<ZoneTreeSqlException>(() => Open(path).Dispose()).Code, Is.EqualTo(ZoneTreeSqlErrorCode.Busy));
       child.StandardInput.WriteLine("done");
       child.StandardInput.Flush();
       Assert.That(child.WaitForExit(60_000), Is.True);

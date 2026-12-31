@@ -112,7 +112,10 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
     set => this["Write Concurrency"] = value.ToString();
   }
 
-  /// <summary>Seconds a statement retries conflicts or waits for locks.</summary>
+  /// <summary>
+  /// Seconds a statement retries conflicts or waits for locks, and seconds opening the connection waits while
+  /// another process has the database open. Default 5; 0 does not wait.
+  /// </summary>
   public double BusyTimeout
   {
     get => double.TryParse(Get("Busy Timeout", "BusyTimeout", "Default Timeout"), NumberStyles.Float, CultureInfo.InvariantCulture, out var t) ? t : 5;
@@ -136,7 +139,12 @@ public sealed class ZoneTreeSqlConnectionStringBuilder : DbConnectionStringBuild
     set => this["Out Of Row Threshold"] = value.ToString(CultureInfo.InvariantCulture);
   }
 
-  /// <summary>Keeps a file database open after its last connection closes, so the next open is free.</summary>
+  /// <summary>
+  /// Keeps a file database open after its last connection closes, so the next open is free, until
+  /// <see cref="ZoneTreeSqlConnection.ClearPool"/>, <see cref="ZoneTreeSqlConnection.ClearAllPools"/> or the end of
+  /// the process closes it. True by default. Set when the database opens: connections that share it get the
+  /// setting of the first.
+  /// </summary>
   public bool Pooling
   {
     get => !bool.TryParse(Get("Pooling"), out var b) || b;

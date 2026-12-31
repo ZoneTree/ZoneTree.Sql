@@ -8,15 +8,22 @@ namespace ZoneTree.Sql;
 /// </summary>
 internal static class DatabaseRegistry
 {
-  sealed class Entry
+  /// <summary>
+  /// The database of one key. Its own lock is held while the database opens or closes, which can take a while
+  /// (recovery, a running merge), so that no other database waits for it.
+  /// </summary>
+  internal sealed class Entry(string key)
   {
+    public readonly string Key = key;
     public ZoneTreeSqlDatabase Database;
     public int References;
     public bool Pooling;
+    public bool Removed;
   }
 
   static readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
 
+  // Guards the dictionary only. It may be taken under an entry's lock, never the other way around.
   static readonly object gate = new();
 
   static DatabaseRegistry()
@@ -24,46 +31,107 @@ internal static class DatabaseRegistry
     AppDomain.CurrentDomain.ProcessExit += (_, _) => ClearAll(force: true);
   }
 
-  public static ZoneTreeSqlDatabase Acquire(string key, Func<ZoneTreeSqlDatabase> open, bool pooling)
+  public static Entry Acquire(string key, Func<ZoneTreeSqlDatabase> open, bool pooling)
   {
-    lock (gate)
+    while (true)
     {
-      if (!entries.TryGetValue(key, out var entry))
+      Entry entry;
+      lock (gate)
       {
-        entry = new Entry { Database = open(), Pooling = pooling };
-        entries[key] = entry;
+        if (!entries.TryGetValue(key, out entry))
+          entries[key] = entry = new Entry(key);
       }
-      ++entry.References;
-      return entry.Database;
+      lock (entry)
+      {
+        // It closed, or failed to open, while this thread waited for its lock.
+        if (entry.Removed)
+          continue;
+        if (entry.Database == null)
+        {
+          try
+          {
+            entry.Database = open();
+          }
+          catch
+          {
+            Remove(entry);
+            throw;
+          }
+          entry.Pooling = pooling;
+        }
+        ++entry.References;
+        return entry;
+      }
     }
   }
 
-  public static void Release(string key)
+  public static void Release(Entry entry)
   {
+    lock (entry)
+    {
+      if (entry.Removed || --entry.References > 0 || entry.Pooling)
+        return;
+      Close(entry);
+    }
+  }
+
+  /// <summary>
+  /// Closes the key's database if nothing uses it, and otherwise lets its last connection close it. Returns
+  /// whether the process holds it no longer.
+  /// </summary>
+  public static bool Clear(string key)
+  {
+    Entry entry;
     lock (gate)
     {
-      if (!entries.TryGetValue(key, out var entry))
-        return;
-      if (--entry.References > 0 || entry.Pooling)
-        return;
-      entries.Remove(key);
-      entry.Database.Dispose();
+      if (!entries.TryGetValue(key, out entry))
+        return true;
+    }
+    return Clear(entry, force: false);
+  }
+
+  static bool Clear(Entry entry, bool force)
+  {
+    lock (entry)
+    {
+      if (entry.Removed)
+        return true;
+      entry.Pooling = false;
+      if (entry.References > 0 && !force)
+        return false;
+      Close(entry);
+      return true;
     }
   }
 
   public static void ClearAll(bool force)
   {
+    List<Entry> all;
     lock (gate)
+      all = [.. entries.Values];
+    foreach (var entry in all)
+      Clear(entry, force);
+  }
+
+  // Under the entry's lock. The entry stays until its database has closed,
+  // so an open of the same path waits for it instead of finding the file held.
+  static void Close(Entry entry)
+  {
+    try
     {
-      foreach (var (key, entry) in entries.ToList())
-      {
-        if (entry.References == 0 || force)
-        {
-          entries.Remove(key);
-          entry.Database.Dispose();
-        }
-      }
+      entry.Database?.Dispose();
     }
+    finally
+    {
+      Remove(entry);
+    }
+  }
+
+  static void Remove(Entry entry)
+  {
+    entry.Removed = true;
+    lock (gate)
+      entries.Remove(entry.Key);
   }
 }
 
@@ -76,7 +144,7 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
 
   ConnectionState state = ConnectionState.Closed;
 
-  string registryKey;
+  DatabaseRegistry.Entry sharedDatabase;
 
   ZoneTreeSqlDatabase privateDatabase;
 
@@ -106,8 +174,44 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     ConnectionString = connectionString;
   }
 
-  /// <summary>Disposes the pooled databases that no connection uses.</summary>
+  /// <summary>
+  /// Closes every database that Pooling keeps open and no connection uses. One in use closes with its last
+  /// connection.
+  /// </summary>
   public static void ClearAllPools() => DatabaseRegistry.ClearAll(force: false);
+
+  /// <summary>
+  /// Closes the database a connection's connection string names, as <see cref="ClearAllPools"/> does, and leaves
+  /// every other database as it is: another process can then open it. It ends no connection: a database in use,
+  /// by this connection or another, closes with the last of them.
+  /// </summary>
+  /// <param name="connection">A connection to the database, open or closed.</param>
+  /// <returns>True when the database is closed; false while a connection still uses it.</returns>
+  public static bool ClearPool(ZoneTreeSqlConnection connection)
+  {
+    ArgumentNullException.ThrowIfNull(connection);
+    var key = RegistryKey(new ZoneTreeSqlConnectionStringBuilder(connection.connectionString), out _);
+    return key == null ? connection.state != ConnectionState.Open : DatabaseRegistry.Clear(key);
+  }
+
+  /// <summary>
+  /// The key connections share a database by; null for an in-memory database, which is one connection's alone.
+  /// The path is a file database's, else null.
+  /// </summary>
+  static string RegistryKey(ZoneTreeSqlConnectionStringBuilder builder, out string path)
+  {
+    path = null;
+    var source = builder.DataSource;
+    if (string.IsNullOrEmpty(source))
+      throw new InvalidOperationException("The connection string has no Data Source.");
+    if (source == ":memory:")
+      return null;
+    if (builder.Mode == ZoneTreeSqlOpenMode.Memory)
+      return builder.Cache == ZoneTreeSqlCacheMode.Private ? null : "memory:" + source;
+    // One database per path, however it is spelled: a trailing separator names the same directory.
+    path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+    return "file:" + path;
+  }
 
   /// <summary>
   /// The connection string (<see cref="ZoneTreeSqlConnectionStringBuilder"/> lists its keys). It cannot
@@ -150,19 +254,62 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   /// share one open database per path; it closes with the last of them unless Pooling keeps it
   /// open. ":memory:" opens a new in-memory database for this connection alone.
   /// </summary>
-  public override void Open()
+  /// <remarks>
+  /// One process has a database open at a time. While another has it, this waits up to the Busy Timeout for that
+  /// process to close it, and then fails with <see cref="ZoneTreeSqlErrorCode.Busy"/>.
+  /// </remarks>
+  public override void Open() => OpenAsync(blocking: true, CancellationToken.None).GetAwaiter().GetResult();
+
+  /// <summary>
+  /// Opens the connection as <see cref="Open"/> does, without holding the thread while another process has the
+  /// database open. When nothing waits, it completes synchronously. Cancelling the token ends the wait.
+  /// </summary>
+  public override Task OpenAsync(CancellationToken cancellationToken) =>
+      cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : OpenAsync(blocking: false, cancellationToken);
+
+  async Task OpenAsync(bool blocking, CancellationToken cancellationToken)
   {
     if (state == ConnectionState.Open)
       return;
+    if (state == ConnectionState.Connecting)
+      throw new InvalidOperationException("The connection is already opening.");
     var builder = new ZoneTreeSqlConnectionStringBuilder(connectionString);
-    var source = builder.DataSource;
-    if (string.IsNullOrEmpty(source))
-      throw new InvalidOperationException("The connection string has no Data Source.");
+    var busyTimeout = ZoneTreeSqlSession.WithinBusyTimeoutRange(TimeSpan.FromSeconds(builder.BusyTimeout));
+    var deadline = Environment.TickCount64 + (long)busyTimeout.TotalMilliseconds;
+    state = ConnectionState.Connecting;
+    try
+    {
+      // No system reports a released file lock, so try again, with nothing held in between.
+      for (var delay = 10; !TryOpen(builder, busyTimeout, deadline); delay = Math.Min(2 * delay, 100))
+      {
+        var wait = (int)Math.Clamp(deadline - Environment.TickCount64, 1, delay);
+        if (blocking)
+          Thread.Sleep(wait);
+        else
+          await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+        // An open given up without a token must not take the database later.
+        if (state != ConnectionState.Connecting)
+          throw new InvalidOperationException("The connection was closed while it was opening.");
+      }
+    }
+    catch
+    {
+      state = ConnectionState.Closed;
+      throw;
+    }
+    state = ConnectionState.Open;
+    OnStateChange(new StateChangeEventArgs(ConnectionState.Closed, ConnectionState.Open));
+  }
+
+  /// <summary>Opens the session; false when another process has the database and the deadline has not passed.</summary>
+  bool TryOpen(ZoneTreeSqlConnectionStringBuilder builder, TimeSpan busyTimeout, long deadline)
+  {
+    var key = RegistryKey(builder, out var path);
     var options = new ZoneTreeSqlOptions
     {
       Synchronous = builder.Synchronous,
       WriteConcurrency = builder.WriteConcurrency,
-      BusyTimeout = TimeSpan.FromSeconds(builder.BusyTimeout),
+      BusyTimeout = busyTimeout,
       ForeignKeys = builder.ForeignKeys,
       OutOfRowThreshold = builder.OutOfRowThreshold,
       QueryMemoryLimit = Math.Max(0, builder.QueryMemoryLimit),
@@ -172,42 +319,45 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
     // connection's in SQLite: a writing connection may share the database with it.
     var readOnly = builder.Mode == ZoneTreeSqlOpenMode.ReadOnly;
     ZoneTreeSqlDatabase database;
-    var memory = source == ":memory:" || builder.Mode == ZoneTreeSqlOpenMode.Memory;
-    if (memory && (source == ":memory:" || builder.Cache == ZoneTreeSqlCacheMode.Private))
+    if (key == null)
     {
       options.InMemory = true;
-      privateDatabase = ZoneTreeSqlDatabase.Open(options);
-      database = privateDatabase;
-    }
-    else if (memory)
-    {
-      options.InMemory = true;
-      registryKey = "memory:" + source;
-      database = DatabaseRegistry.Acquire(registryKey, () => ZoneTreeSqlDatabase.Open(options), pooling: false);
+      database = privateDatabase = ZoneTreeSqlDatabase.Open(options);
     }
     else
     {
-      // One database per path, however it is spelled: a trailing separator names the same directory.
-      var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
-      options.SingleFile = builder.SingleFile || File.Exists(path);
-      if (builder.Mode == ZoneTreeSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
-      // Read-only creates nothing.
-      if (readOnly && !Storage.Store.Exists(path))
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
-      options.DataDirectory = path;
-      registryKey = "file:" + path;
-      database = DatabaseRegistry.Acquire(registryKey, () => ZoneTreeSqlDatabase.Open(options), builder.Pooling);
+      var pooling = false;
+      if (path == null)
+        options.InMemory = true;
+      else
+      {
+        options.SingleFile = builder.SingleFile || File.Exists(path);
+        if (builder.Mode == ZoneTreeSqlOpenMode.ReadWrite && !(options.SingleFile ? File.Exists(path) : Directory.Exists(path)))
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
+        // Read-only creates nothing.
+        if (readOnly && !Storage.Store.Exists(path))
+          throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database: {path}");
+        options.DataDirectory = path;
+        pooling = builder.Pooling;
+      }
+      try
+      {
+        sharedDatabase = DatabaseRegistry.Acquire(key, () => ZoneTreeSqlDatabase.Open(options), pooling);
+      }
+      catch (ZoneTreeSqlException e) when (e.Code == ZoneTreeSqlErrorCode.Busy && Environment.TickCount64 < deadline)
+      {
+        return false;
+      }
+      database = sharedDatabase.Database;
     }
     Session = database.OpenSession();
     Session.ReadOnly = readOnly;
     Session.Synchronous = builder.Synchronous;
-    Session.BusyTimeout = ZoneTreeSqlSession.WithinBusyTimeoutRange(options.BusyTimeout);
+    Session.BusyTimeout = busyTimeout;
     Session.ForeignKeys = options.ForeignKeys;
     if (builder.ContainsKey("Query Memory Limit") || builder.ContainsKey("QueryMemoryLimit"))
       Session.QueryMemoryLimit = options.QueryMemoryLimit;
-    state = ConnectionState.Open;
-    OnStateChange(new StateChangeEventArgs(ConnectionState.Closed, ConnectionState.Open));
+    return true;
   }
 
   /// <summary>
@@ -218,6 +368,12 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
   {
     if (state == ConnectionState.Closed)
       return;
+    if (state == ConnectionState.Connecting)
+    {
+      // Nothing is open yet. The waiting open sees this and stops.
+      state = ConnectionState.Closed;
+      return;
+    }
     Transaction?.Dispose();
     Transaction = null;
     Session?.Dispose();
@@ -227,10 +383,10 @@ public sealed partial class ZoneTreeSqlConnection : DbConnection
       privateDatabase.Dispose();
       privateDatabase = null;
     }
-    else if (registryKey != null)
+    else if (sharedDatabase != null)
     {
-      DatabaseRegistry.Release(registryKey);
-      registryKey = null;
+      DatabaseRegistry.Release(sharedDatabase);
+      sharedDatabase = null;
     }
     state = ConnectionState.Closed;
     OnStateChange(new StateChangeEventArgs(ConnectionState.Open, ConnectionState.Closed));

@@ -94,6 +94,20 @@ internal sealed class Store : IDisposable
     MergeAllBottomSegments();
   }
 
+  /// <summary>
+  /// The error for a database file or LOCK file that did not open: Busy when another process, or another open in
+  /// this one, holds its lock, which is worth another try, and CantOpen for anything else.
+  /// </summary>
+  static ZoneTreeSqlException OpenFailure(string path, IOException e) => IsHeld(e)
+      ? new(ZoneTreeSqlErrorCode.Busy, $"database is locked: '{path}' is already open, most likely in another process", e)
+      : new(ZoneTreeSqlErrorCode.CantOpen, $"unable to open database '{path}': {e.Message}", e);
+
+  // Windows reports a sharing or lock violation. Elsewhere .NET takes the lock with
+  // flock and reports its error number, EWOULDBLOCK, whose value depends on the system.
+  static bool IsHeld(IOException e) => OperatingSystem.IsWindows()
+      ? e.HResult is unchecked((int)0x8007_0020) or unchecked((int)0x8007_0021)
+      : e.HResult == (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 11 : 35);
+
   public static Store Open(ZoneTreeSqlOptions options)
   {
     var inMemory = options.InMemory;
@@ -126,8 +140,7 @@ internal sealed class Store : IDisposable
       }
       catch (IOException e)
       {
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen,
-            $"unable to open database file '{path}', which may be open in another process: {e.Message}", e);
+        throw OpenFailure(path, e);
       }
       provider = options.ReadOnly ? new CopyOnWriteFileStreamProvider(container) : container;
       // The trees' directories are names inside the container.
@@ -146,7 +159,7 @@ internal sealed class Store : IDisposable
       }
       catch (IOException e)
       {
-        throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.CantOpen, $"The database at '{root}' is open in another process.", e);
+        throw OpenFailure(root, e);
       }
     }
     ITransactionalZoneTree<StoreKey, byte[]> tree = null;

@@ -341,7 +341,7 @@ builds and commit. The resulting database used **32.9% less disk space** than SQ
 | `Cache` | `Private` | `Private` or `Shared` for in-memory databases |
 | `Synchronous` | `Normal` | `Off`, `Normal` or `Full` |
 | `Write Concurrency` | `Optimistic` | `Optimistic` runs writers in parallel. `Serialized` admits one at a time. |
-| `Busy Timeout` | `5` | Seconds to wait for a lock |
+| `Busy Timeout` | `5` | Seconds to wait for a lock, including a database another process has open |
 | `Foreign Keys` | `True` | Enforce referential integrity |
 | `Pooling` | `True` | Keep the database open between connections |
 | `Out Of Row Threshold` | `4_096` | Size in bytes above which a value is stored separately |
@@ -376,6 +376,34 @@ using var backup = ZoneTreeSqlDatabase.Open(new ZoneTreeSqlOptions
 
 Choose a fresh destination. The backup appears when complete. The shell also supports `.backup`.
 Use `VACUUM INTO` to write a compacted copy.
+
+### Moving a database to another process
+
+One process has a database open at a time. To replace a running process, for example in a blue-green
+deployment, let the new one wait for the old one to close it.
+
+1. Start the new process and warm it up without opening the database.
+2. In the old process, stop taking work, close every connection and release the database:
+
+   ```csharp
+   bool released = ZoneTreeSqlConnection.ClearPool(connection);
+   ```
+
+   `false` means a connection is still open. The database then closes with the last one. Ending the
+   process releases it too.
+3. In the new process, open the connection. `Open` and `OpenAsync` wait up to `Busy Timeout` seconds for the
+   old process:
+
+   ```csharp
+   await using var connection = new ZoneTreeSqlConnection(
+       "Data Source=shop.ztdb;Single File=True;Mode=ReadWrite;Busy Timeout=30");
+   await connection.OpenAsync(cancellationToken);
+   ```
+
+4. Send traffic to the new process once the connection is open.
+
+If the wait runs out, opening fails with `ZoneTreeSqlErrorCode.Busy`, and `IsTransient` is true. A missing database
+fails at once with `CantOpen`. `ZoneTreeSqlDatabase.Open` in the native API does not wait.
 
 ## Documentation
 

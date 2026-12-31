@@ -42,7 +42,7 @@ technical design that the phases implement.
 | Concurrency | Optimistic MVCC with many writers. `SERIALIZABLE` by default, `SNAPSHOT` on request, and an optional serialized-writer mode that behaves like SQLite | Reads never block. Conflicts are reported as retryable errors, and autocommit statements retry by themselves. |
 | Execution | Vectorized push pipelines for queries, plus direct paths for single-row statements. No code is generated at run time. | AOT-safe. Point queries skip the pipeline machinery, and scans, joins and aggregates run in batches. |
 | Database shape | A directory, or one file | A directory holds ZoneTree's files as they are. `Single File=True` keeps them in one file, a ZoneTree single-file container ([design.md §2.7](design.md#27-single-file-databases)). `:memory:` databases use ZoneTree's in-memory file provider. |
-| Process model | One process opens a database | A lock rejects a second process: the `LOCK` file of a directory, or the database file itself. Access from several processes is out of scope for 1.0. |
+| Process model | One process opens a database | A lock keeps a second process out: the `LOCK` file of a directory, or the database file itself. An ADO.NET connection waits for it up to its busy timeout. Access from several processes is out of scope for 1.0. |
 
 **Naming:** the public types use the prefix `ZoneTreeSql` (`ZoneTreeSqlDatabase`, `ZoneTreeSqlSession`,
 `ZoneTreeSqlStatement`, `ZoneTreeSqlConnection`, `ZoneTreeSqlCommand`) in the namespace `ZoneTree.Sql`,

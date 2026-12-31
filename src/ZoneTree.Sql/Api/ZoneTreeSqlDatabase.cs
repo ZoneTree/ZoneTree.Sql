@@ -200,7 +200,8 @@ public sealed class ZoneTreeSqlDatabase : IDisposable
 
   /// <summary>
   /// Opens or creates a database with options. A database that is not in memory needs
-  /// <see cref="ZoneTreeSqlOptions.DataDirectory"/>.
+  /// <see cref="ZoneTreeSqlOptions.DataDirectory"/>. While another process has the database open, this fails at
+  /// once with <see cref="ZoneTreeSqlErrorCode.Busy"/>; <see cref="ZoneTreeSqlConnection.Open"/> waits for it.
   /// </summary>
   public static ZoneTreeSqlDatabase Open(ZoneTreeSqlOptions options)
   {

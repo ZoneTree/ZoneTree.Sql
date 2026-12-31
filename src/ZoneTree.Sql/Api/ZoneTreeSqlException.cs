@@ -21,7 +21,8 @@ public enum ZoneTreeSqlErrorCode
   Perm = 3,
   /// <summary>
   /// A conflicting transaction committed first, or in serialized-writer mode the writer lock stayed
-  /// taken past the busy timeout. Retry the transaction.
+  /// taken past the busy timeout: retry the transaction. Or the database did not open because another
+  /// process has it open: open it again once that process has closed it.
   /// </summary>
   Busy = 5,
   /// <summary>A lock could not be taken in time.</summary>
@@ -51,8 +52,9 @@ public enum ZoneTreeSqlErrorCode
   /// <summary>The disk is full, such as when a statement spills to disk.</summary>
   Full = 13,
   /// <summary>
-  /// The database could not be opened: it is missing in a mode that does not create it, the
-  /// path is a directory where a file is expected, or another process has it open.
+  /// The database could not be opened: it is missing in a mode that does not create it, or the
+  /// path is a directory where a file is expected. One that another process has open fails with
+  /// <see cref="Busy"/> instead.
   /// </summary>
   CantOpen = 14,
   /// <summary>
@@ -143,8 +145,9 @@ public class ZoneTreeSqlException : DbException
   /// <summary>
   /// True for <see cref="ZoneTreeSqlErrorCode.Busy"/>, <see cref="ZoneTreeSqlErrorCode.Locked"/>,
   /// <see cref="ZoneTreeSqlErrorCode.Schema"/> and <see cref="ZoneTreeSqlErrorCode.Connection"/>: the
-  /// transaction may succeed when it runs again. After <see cref="ZoneTreeSqlErrorCode.Connection"/> it runs
-  /// on a new connection, and the statement that was in flight may have taken effect.
+  /// transaction, or the open, may succeed when it runs again. After
+  /// <see cref="ZoneTreeSqlErrorCode.Connection"/> it runs on a new connection, and the statement that was in
+  /// flight may have taken effect.
   /// </summary>
   public override bool IsTransient => Code is ZoneTreeSqlErrorCode.Busy or ZoneTreeSqlErrorCode.Schema or ZoneTreeSqlErrorCode.Locked or ZoneTreeSqlErrorCode.Connection;
 

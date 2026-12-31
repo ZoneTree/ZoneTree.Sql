@@ -9,7 +9,7 @@ A database is a directory, or one file (§2.7):
 
 ```text
 <dir>/
-  LOCK      held open with FileShare.None while the database is open, so a second process fails at once
+  LOCK      held open with FileShare.None while the database is open, so no second process opens it
   data/     the transactional tree: rows, index entries, catalog
   system/   the plain tree: rowid reservations, statistics, reaper progress
 ```
@@ -27,7 +27,14 @@ Rowid counters are set up lazily, on each table's first insert (§5.7), so openi
 
 **Sharing:** a process-wide registry keyed by full path makes every open of a path return the same database
 object, counted by reference. Sessions (connections) are cheap views over it, so there is no connection pool
-to tune.
+to tune. Each path has its own lock, held while its database opens or closes, so a long recovery or merge does
+not hold up the others.
+
+**One process at a time:** a second process finds the lock taken (the `LOCK` file, or the container's), and its
+open fails with `Busy`; other I/O errors are `CantOpen`. `ZoneTreeSqlDatabase.Open` reports it at once. An ADO.NET
+connection tries again for its `Busy Timeout`, after 10 ms and then at growing intervals of up to 100 ms, since no
+system reports the release of a file lock. It holds nothing between two tries. `ZoneTreeSqlConnection.ClearPool`
+closes one pooled database, so that another process can open it; one in use closes with its last connection.
 
 **`:memory:`:** a private database per connection, on ZoneTree's in-memory file stream provider with WAL mode
 `None`. `Data Source=name;Mode=Memory;Cache=Shared` gives a named in-memory database shared within the
@@ -1419,10 +1426,10 @@ query.Reset();
 | `Cache` | `Private` or `Shared` (in-memory databases) |
 | `Synchronous` | `Off`, `Normal`, `Full` |
 | `Write Concurrency` | `Optimistic`, `Serialized` |
-| `Busy Timeout` | Seconds; default 5 |
+| `Busy Timeout` | Seconds a statement waits for locks, and an open for another process to close the database (§1.1); default 5 |
 | `Foreign Keys` | Default `true` |
 | `Out Of Row Threshold` | Bytes; default 4_096 (§3.1) |
-| `Pooling` | Keeps a file database open after its last connection closes, so the next open is free; default `true` |
+| `Pooling` | Keeps a file database open after its last connection closes, so the next open is free, until `ClearPool` or `ClearAllPools`; default `true` |
 | `Query Memory Limit` | Bytes per statement execution, past which statements spill (§9.5); default 0 (none) |
 | `Temp Directory` | Where statements spill to disk (§9.5) |
 
@@ -1430,6 +1437,8 @@ query.Reset();
 
 - **Statements in flight:** a connection allows several statements at once. Each has its own iterator in the
   same transaction, as SQLite allows.
+- **`OpenAsync`** waits for another process to close the database without blocking a thread, and its token ends
+  the wait. Opening itself is synchronous work.
 - **Async methods** run through the native async methods (§10.1): `ExecuteNonQueryAsync`,
   `ExecuteScalarAsync` and `ExecuteReaderAsync`, the reader's `NextResultAsync`, `CloseAsync` and
   `DisposeAsync`, `DbTransaction.CommitAsync`, and `DbBatch`'s. They await a durable commit's sync, the
