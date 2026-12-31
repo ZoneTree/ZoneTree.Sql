@@ -136,7 +136,7 @@ internal static class Pragmas
     return catalog.Tables.Values.OrderBy(t => t.ObjectId);
   }
 
-  /// <summary>The table function can suspend the scan between batches.</summary>
+  /// <summary>The violations, for the PRAGMA and the table function, which can suspend the scan between batches.</summary>
   internal static IEnumerable<(SqlValue Table, SqlValue Rowid, SqlValue Parent, int Id)> ForeignKeyCheckRows(
       CatalogSnapshot catalog, string argument, Transaction tx, Interruption interruption)
   {
@@ -159,25 +159,12 @@ internal static class Pragmas
   static (List<OutputColumn>, ColumnStore) ForeignKeyCheck(ZoneTreeSqlSession session, CatalogSnapshot catalog, string argument, Interruption interruption)
   {
     var r = new Result(ForeignKeyCheckColumns);
-    var tables = ForeignKeyCheckTables(catalog, argument);
     var explicitTx = session.ExplicitTransaction(write: false);
     var tx = explicitTx ?? session.AcquireReadTransaction();
     try
     {
-      // The standalone PRAGMA consumes the scanner directly into its result.
-      foreach (var table in tables)
-      {
-        interruption.Check();
-        if (table.ForeignKeys.Count == 0)
-          continue;
-        SqlValue? child = null;
-        SqlValue?[] parents = null;
-        foreach (var (rowid, parent, id) in ForeignKeyEnforcer.Violations(table, table.ForeignKeys, catalog, tx, interruption))
-        {
-          parents ??= new SqlValue?[table.ForeignKeys.Count];
-          r.Add(child ??= SqlValue.Text(table.Name), rowid, parents[id] ??= SqlValue.Text(parent), SqlValue.Integer(id));
-        }
-      }
+      foreach (var (table, rowid, parent, id) in ForeignKeyCheckRows(catalog, argument, tx, interruption))
+        r.Add(table, rowid, parent, SqlValue.Integer(id));
     }
     finally
     {
